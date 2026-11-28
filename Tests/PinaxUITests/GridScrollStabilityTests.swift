@@ -500,7 +500,16 @@ enum GridScrollerCase: String, CaseIterable, Sendable, CustomTestStringConvertib
     // Mid-May: the overlay names May.
     let may = try await headerTop(1)
     await scroll(to: may + 300)
-    let overlay = leaves(inDocument: false, band: (area.minY - 1)...(area.minY + height + 1))
+    func overlayLeaves() -> [CGRect] {
+      leaves(inDocument: false, band: (area.minY - 1)...(area.minY + height + 1))
+    }
+    // The overlay redraws after the scroll, which a busy runner can take
+    // more than the wait above to finish. A wrong title still fails.
+    let settleDeadline = Date().addingTimeInterval(5)
+    while abs((title(overlayLeaves())?.width ?? 0) - widths[1]) > 0.5, Date() < settleDeadline {
+      await spin(0.05)
+    }
+    let overlay = overlayLeaves()
     let pinned = try #require(title(overlay), "no pinned title in the overlay: \(overlay)")
     #expect(abs(pinned.width - widths[1]) <= 0.5, "pinned title \(pinned.width), May \(widths[1]), all \(widths)")
     #expect(overlay.contains { $0.width >= area.width / 2 }, "pinned overlay has no plate: \(overlay)")
