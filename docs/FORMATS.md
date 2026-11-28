@@ -1,6 +1,8 @@
 # Data formats
 
-The JSON documents other tools exchange with Pinax. Each carries `"schema": 1`. A breaking change bumps the number, and the previous reader stays for at least one release.
+The JSON documents other tools exchange with Pinax. Each one below carries an integer `"schema": 1`. A breaking change bumps the number, and the previous reader stays for at least one release.
+
+These integer documents keep that form. The other `--format json` documents of the CLI carry a string, `pinax.<name>.v1`, as does any new one; no document carries both. [CLI.md](CLI.md#schema-styles) lists which is which. `project source ls --format json` is a bare array.
 
 ## Manifest export
 
@@ -43,7 +45,7 @@ The manifest contains active assets only. The top-level `backend` is the project
 | `favorite` | `true` or `false`. |
 | `labels` | Colour labels, from `red`, `orange`, `yellow`, `green`, `blue`, `purple`, `gray`, in that order. |
 | `tags` | Tag names. |
-| `source` | `pinax`, `picgo`, `bucket`, `other_import` or `migrated`. |
+| `source` | `pinax`, `picgo`, `bucket`, `other-import` or `migrated`. |
 | `note` | The note, or `null`. |
 
 It also adds a top-level `next`. When more assets match than `--limit` allows, it is a string to pass back as `--after`, with the same filters, `--sort` and direction, to get the following page; otherwise it is `null`. Treat it as opaque.

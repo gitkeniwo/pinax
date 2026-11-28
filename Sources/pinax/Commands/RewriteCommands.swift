@@ -4,8 +4,9 @@ import Foundation
 
 typealias RewriteOutputFormat = OutputFormat
 
-enum RunLogOutputFormat: String, ExpressibleByArgument {
+enum RunLogOutputFormat: String, ExpressibleByArgument, CaseIterable {
   case table
+  case json
   case jsonl
 }
 
@@ -484,8 +485,14 @@ struct RunsShowCommand: AsyncParsableCommand {
       throw RewriteRunError.runNotFound(id)
     }
     let events = try RunLog.events(of: id, in: database)
-    if format == .jsonl {
+    switch format {
+    case .json:
+      return RewriteCommandOutput(
+        stdout: try encodedJSON(RunDocument(run: RunDetailJSON(run), entries: events)))
+    case .jsonl:
       return RewriteCommandOutput(stdout: events.map(\.jsonLine).joined(separator: "\n"))
+    case .table:
+      break
     }
     var header = "Run \(run.id) · \(run.kind.rawValue) · \(run.dryRun ? "preview" : "apply") · \(run.state.rawValue)"
     if let from = run.fromRunID { header += " · from run \(from)" }
@@ -498,6 +505,36 @@ struct RunsShowCommand: AsyncParsableCommand {
 private struct RunsJSON: Encodable {
   let schema = "pinax.runs.v1"
   let runs: [RunJSON]
+}
+
+/// `runs show --format json`: the run, and the entries `--format jsonl`
+/// prints one to a line.
+private struct RunDocument: Encodable {
+  let schema = "pinax.runs.show.v1"
+  let run: RunDetailJSON
+  let entries: [RunEventRecord]
+}
+
+/// The keys of a run in `runs ls` JSON, with `null` for a missing value.
+private struct RunDetailJSON: Encodable {
+  let run: RunJSON
+
+  init(_ record: RunRecord) {
+    run = RunJSON(record)
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: RunJSON.CodingKeys.self)
+    try container.encode(run.id, forKey: .id)
+    try container.encode(run.kind, forKey: .kind)
+    try container.encode(run.state, forKey: .state)
+    try container.encode(run.dryRun, forKey: .dryRun)
+    try container.encode(run.fromRunID, forKey: .fromRunID)
+    try container.encode(run.backendID, forKey: .backendID)
+    try container.encode(run.startedAt, forKey: .startedAt)
+    try container.encode(run.finishedAt, forKey: .finishedAt)
+    try container.encode(run.summary, forKey: .summary)
+  }
 }
 
 private struct RunJSON: Encodable {

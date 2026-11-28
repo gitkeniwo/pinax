@@ -6,7 +6,7 @@ import Foundation
   import AppKit
 #endif
 
-enum CLIUploadFormat: String, ExpressibleByArgument {
+enum CLIUploadFormat: String, ExpressibleByArgument, CaseIterable {
   case url
   case markdown
   case html

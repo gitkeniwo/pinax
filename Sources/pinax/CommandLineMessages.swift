@@ -1,0 +1,47 @@
+import ArgumentParser
+
+/// Where ArgumentParser's own messages differ from what `pinax` prints: a
+/// `ValidationError` thrown while a command runs is given that command's usage
+/// rather than the root's, and only the root's help lists `--version`.
+enum CommandLineMessages {
+  /// The command names from the root to `command`, or nil for a command that
+  /// is not in the tree.
+  static func path(
+    to command: ParsableCommand.Type, from node: ParsableCommand.Type = Pinax.self
+  ) -> [String]? {
+    let name = node._commandName
+    if node == command { return [name] }
+    for child in node.configuration.subcommands {
+      if let rest = path(to: command, from: child) { return [name] + rest }
+    }
+    return nil
+  }
+
+  /// What ArgumentParser prints for a `ValidationError` thrown by `validate()`
+  /// of `command`, or nil for a command that is not in the tree.
+  static func message(
+    for error: ValidationError, command: ParsableCommand.Type
+  ) -> String? {
+    guard let path = path(to: command) else { return nil }
+    // Continuation lines of a long usage line up under the first.
+    let usage = Pinax.usageString(for: command)
+      .split(separator: "\n", omittingEmptySubsequences: false)
+      .joined(separator: "\n       ")
+    return """
+      Error: \(error.message)
+      Usage: \(usage)
+        See '\(path.joined(separator: " ")) --help' for more information.
+      """
+  }
+
+  /// A subcommand's help without its `--version` line, or nil for any other
+  /// text. `--version` itself is still accepted after a subcommand.
+  static func hidingVersion(inSubcommandHelp text: String) -> String? {
+    guard text.contains("\nUSAGE: pinax "), !text.contains("\nUSAGE: pinax <subcommand>\n")
+    else { return nil }
+    let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+    return lines.filter {
+      $0.split(separator: " ") != ["--version", "Show", "the", "version."]
+    }.joined(separator: "\n")
+  }
+}
