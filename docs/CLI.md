@@ -85,7 +85,8 @@ A command naming one asset exits 64 for a malformed or ambiguous identifier (66 
 
 | Flag | Values |
 |---|---|
-| `--project` `--tag` `--backend` | slug / tag |
+| `--project` `--tag` `--backend` | slug / tag; a project's images are its members and what its latest scan references |
+| `--members-only` | with `--project`, members only |
 | `--state` | `active` (default), `archived`, `all` |
 | `--since` `--until` | `YYYY-MM`, `YYYY-MM-DD`, ISO-8601 |
 | `--search TEXT` | with `--search-field any\|filename\|key\|note`, `--match contains\|begins\|ends\|matches`, `--case-sensitive` |
@@ -126,7 +127,7 @@ Refused (77) unless every asset is archived, at most 100 per call, and unused (o
 |---|---|---|
 | `project add` | New project | `--slug` `--name` `--key-prefix` `--backend` `--key-template` |
 | `project ls` · `project show SLUG` | Read | `--format` |
-| `project set --slug S` | Change settings | `--name` `--key-prefix` `--backend` `--no-backend` `--usage-tracking tracked\|not-tracked` `--key-template` `--reset-key-template` `--compress/--no-compress` `--longest-edge` `--quality high\|medium\|small` `--remove-metadata/--keep-metadata` `--watch on\|off` `--schedule off\|hourly\|daily` |
+| `project set --slug S` | Change settings | `--name` `--key-prefix` `--backend` `--no-backend` (deprecated) `--usage-tracking tracked\|not-tracked` `--key-template` `--reset-key-template` `--compress/--no-compress` `--longest-edge` `--quality high\|medium\|small` `--remove-metadata/--keep-metadata` `--watch on\|off` `--schedule off\|hourly\|daily` |
 | `project source ls SLUG` | Usage-scan sources | `--format` |
 | `project source add SLUG [PATH]` | Folder or command source | `--command` `--in` `--label` `--include` `--exclude` |
 | `project source set SLUG LABEL` | Change one source | `--path` `--include` `--exclude` `--clear-include` `--clear-exclude` `--command` `--in` |

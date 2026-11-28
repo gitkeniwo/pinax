@@ -320,7 +320,9 @@ struct ProjectSet: ParsableCommand {
   @Option var name: String?
   @Option var keyPrefix: String?
   @Option var backend: String?
-  @Flag(help: "Remove the project's backend; uploads then use the only registered one.")
+  @Flag(
+    help:
+      "Deprecated. Remove the project's backend; uploads then use the only registered one, and with one backend the project gets it back when the catalog is next opened.")
   var noBackend = false
   @Option(help: "Whether the project's usage is tracked: tracked or not-tracked.")
   var usageTracking: UsageTrackingArgument?

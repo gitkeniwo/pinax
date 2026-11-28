@@ -79,9 +79,15 @@ import Testing
   @Test("project ls")
   func projects() throws {
     try withFixture { database, directory in
+      // A second backend: with only one, opening the catalog would give it to
+      // the project that has none.
       try database.write { db in
         try db.execute(
           sql: """
+            INSERT INTO backend (slug, kind, endpoint, bucket, url_prefix, keychain_ref,
+              created_at, updated_at)
+            VALUES ('spare', 's3', 'https://s3.example.invalid', 'spare',
+              'https://spare.invalid', '', 't', 't');
             UPDATE project SET backend_id = NULL, key_template = '{sha256}.{ext}'
             WHERE slug = 'notes'
             """)

@@ -236,8 +236,9 @@ extension CatalogConfiguration {
       sql: """
         SELECT p.slug AS slug,
                p.name AS name,
-               (SELECT COUNT(*) FROM asset_project ap JOIN asset a ON a.id = ap.asset_id
-                WHERE ap.project_id = p.id AND a.state = 'active') AS asset_count,
+               (SELECT COUNT(*) FROM asset a
+                WHERE a.state = 'active'
+                  AND a.id IN (\(CatalogAssets.projectScope("p.id")))) AS asset_count,
                (SELECT COUNT(*) FROM usage u
                 WHERE u.project_id = p.id
                   AND u.last_scan_id IS NOT NULL

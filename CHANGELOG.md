@@ -6,6 +6,18 @@ Entries marked **Upgrade note** need action before or after upgrading.
 
 ## Unreleased
 
+**Upgrade note:** `ls --project` and the project image counts now include more images; scripts that need the old list pass `--members-only`. Domains of one backend that differ only by their default port (`https://img.example.com` and `https://img.example.com:443`) are merged on upgrade: the current domain is kept, otherwise the older entry in the list of old domains. If two backends have such a pair, the catalog does not open and the error names both; remove one of them before upgrading, with `pinax backend old-domain rm BACKEND URL`.
+
+### Changed
+- A usage scan links a URL to its image whichever backend holds it, by any registered domain; when several domains match, the longest one wins. A project's backend now only decides where uploads go, and a project without one can be scanned. Links that stayed external before are linked by the next scan.
+- A project's images are its members and the images its latest scan references. This applies to `ls --project`, the project views and the project image counts. Orphans, deletion, manifest export and statistics still go by members.
+- A default port counts as no port (`:443` on `https`, `:80` on `http`) when matching, counting and rewriting links and when comparing domains. The catalog is migrated, and restoring an older backup applies the same rule.
+- A project without a backend is given the backend when the catalog has only one, on opening, and when a second backend is added. `doctor` lists projects without a backend when there are several.
+- `project set --no-backend` is deprecated. It works as before, but with one backend the project gets that backend again the next time the catalog is opened.
+
+### Added
+- `pinax ls --project P --members-only` lists the project's members only.
+
 ## 0.3.4 — 2026-11-20
 
 ### Changed

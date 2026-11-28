@@ -5,7 +5,6 @@ public enum UsageCatalogError: Error, Equatable, CustomStringConvertible {
   case unsupportedSchema(Int)
   case projectMismatch(expected: String, actual: String)
   case projectNotFound(String)
-  case projectHasNoBackend(String)
   case emptyScanRejected(previousFoundCount: Int)
   case invalidDocumentField(String)
 
@@ -17,8 +16,6 @@ public enum UsageCatalogError: Error, Equatable, CustomStringConvertible {
       return "Usage document is for project '\(actual)', not '\(expected)'."
     case let .projectNotFound(slug):
       return "Project '\(slug)' does not exist."
-    case let .projectHasNoBackend(slug):
-      return "Project '\(slug)' has no backend."
     case let .emptyScanRejected(previousFoundCount):
       return
         "The empty scan was rejected because the previous scan found \(previousFoundCount) refs. Use --allow-empty to accept it."
@@ -248,10 +245,8 @@ public enum CatalogUsage {
       guard var project = try Project.filter(Column("slug") == expectedProject).fetchOne(db) else {
         throw UsageCatalogError.projectNotFound(expectedProject)
       }
-      guard let projectID = project.id, let backendID = project.backendID,
-        let backend = try Backend.fetchOne(db, key: backendID)
-      else {
-        throw UsageCatalogError.projectHasNoBackend(expectedProject)
+      guard let projectID = project.id else {
+        throw UsageCatalogError.projectNotFound(expectedProject)
       }
       if !allowEmpty, document.refs.isEmpty, let previousScanID = project.lastScanID {
         let previousFoundCount =
@@ -264,7 +259,7 @@ public enum CatalogUsage {
           throw UsageCatalogError.emptyScanRejected(previousFoundCount: previousFoundCount)
         }
       }
-      let retiredPrefixes = try CatalogDomains.oldPrefixes(backendID: backendID, in: db)
+      let domains = try CatalogDomains.resolving(in: db)
       let coverageData = try JSONEncoder().encode(document.coverage)
       var scan = Scan(
         projectID: projectID,
@@ -276,8 +271,7 @@ public enum CatalogUsage {
       guard let scanID = scan.id else { throw UsageCatalogError.projectNotFound(expectedProject) }
 
       for reference in document.refs {
-        let assetID = try usageAssetID(
-          for: reference.rawURL, backend: backend, retiredPrefixes: retiredPrefixes, db: db)
+        let assetID = try usageAssetID(for: reference.rawURL, domains: domains, db: db)
         if let assetID,
           try Usage
             .filter(Column("project_id") == projectID)
@@ -329,23 +323,24 @@ public enum CatalogUsage {
     }
   }
 
-  /// The one rule that ties a usage URL to an asset:
-  /// the key under the project's backend — its current prefix or a retired
-  /// one — looked up by `(backend, key)`. `sync` and `relinkUnmatched` both
-  /// go through here, so a relink can never disagree with a rescan.
+  /// The one rule that ties a usage URL to an asset: the key on whichever
+  /// backend's domain the URL is on — current or old, the project's upload
+  /// backend or not — looked up by `(backend, key)`. `sync` and
+  /// `relinkUnmatched` both go through here, so a relink can never disagree
+  /// with a rescan.
   static func usageAssetID(
-    for rawURL: String, backend: Backend, retiredPrefixes: [String], db: GRDB.Database
+    for rawURL: String, domains: [CatalogDomain], db: GRDB.Database
   ) throws -> Int64? {
-    guard let backendID = backend.id,
-      let key = URLResolver.key(from: rawURL, backend: backend, retiredPrefixes: retiredPrefixes)
-    else {
-      return nil
+    for target in URLResolver.matches(rawURL, domains: domains) {
+      if let id = try Int64.fetchOne(
+        db,
+        sql: "SELECT id FROM asset WHERE backend_id = ? AND key = ?",
+        arguments: [target.backendID, target.key])
+      {
+        return id
+      }
     }
-    return try Int64.fetchOne(
-      db,
-      sql: "SELECT id FROM asset WHERE backend_id = ? AND key = ?",
-      arguments: [backendID, key]
-    )
+    return nil
   }
 
   /// After a claim, point the unmatched rows of each project's
@@ -374,11 +369,9 @@ public enum CatalogUsage {
     }
     var linked = 0
     var linkedAssets = Set<Int64>()
+    let domains = try CatalogDomains.resolving(in: db)
     for project in try request.fetchAll(db) {
-      guard let projectID = project.id, let scanID = project.lastScanID,
-        let backendID = project.backendID, let backend = try Backend.fetchOne(db, key: backendID)
-      else { continue }
-      let retiredPrefixes = try CatalogDomains.oldPrefixes(backendID: backendID, in: db)
+      guard let projectID = project.id, let scanID = project.lastScanID else { continue }
       let rows = try Row.fetchAll(
         db,
         sql: """
@@ -388,9 +381,7 @@ public enum CatalogUsage {
           """,
         arguments: [projectID, scanID])
       for row in rows {
-        guard
-          let assetID = try usageAssetID(
-            for: row["raw_url"], backend: backend, retiredPrefixes: retiredPrefixes, db: db)
+        guard let assetID = try usageAssetID(for: row["raw_url"], domains: domains, db: db)
         else { continue }
         try db.execute(
           sql: "UPDATE usage SET asset_id = ? WHERE id = ?",

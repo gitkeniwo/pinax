@@ -121,7 +121,12 @@ public struct AssetSort: Sendable, Equatable {
 
 public struct AssetQuery: Sendable, Equatable {
   public var sort = AssetSort()
+  /// A project's slug: its members, and the assets its latest scan
+  /// references. That second half comes from `asset_live_usage`, a lower
+  /// bound: this scope must never decide what may be deleted.
   public var project: String?
+  /// With `project`, only its members (`asset_project`).
+  public var membersOnly = false
   public var tag: String?
   public var state: AssetState?
   public var since: String?
@@ -245,6 +250,21 @@ extension CatalogAssets {
     )
   }
 
+  /// The ids of a project's assets, `projectID` being the SQL that names
+  /// it. The second half is `asset_live_usage`'s definition read from
+  /// `usage` itself: SQLite does not push a project filter into that
+  /// grouped view, which would read every project's rows. Both halves look
+  /// up by project, through `ix_asset_project_project` and `ux_usage`.
+  static func projectScope(_ projectID: String, membersOnly: Bool = false) -> String {
+    let members = "SELECT asset_id FROM asset_project WHERE project_id = \(projectID)"
+    guard !membersOnly else { return members }
+    return members + """
+       UNION SELECT u.asset_id FROM usage u \
+      JOIN project latest ON latest.id = u.project_id AND latest.last_scan_id = u.last_scan_id \
+      WHERE u.project_id = \(projectID) AND u.asset_id IS NOT NULL
+      """
+  }
+
   /// "Strictly under `prefix`" as a byte range on `a.key`: `prefix/` up to,
   /// not including, `prefix0` (`0` is the byte after `/`). `key` has the
   /// default BINARY collation, so the comparison is `memcmp` — case-exact
@@ -308,9 +328,12 @@ extension CatalogAssets {
     var conditions: [String] = []
     var arguments: [DatabaseValueConvertible?] = []
     if let project = query.project {
-      joins += " JOIN asset_project ap ON ap.asset_id = a.id JOIN project p ON p.id = ap.project_id"
-      conditions.append("p.slug = ?")
+      let scope = projectScope(
+        "(SELECT id FROM project WHERE slug = ?)", membersOnly: query.membersOnly)
+      conditions.append("a.id IN (\(scope))")
+      // One slug for each half of the scope.
       arguments.append(project)
+      if !query.membersOnly { arguments.append(project) }
     }
     if let tag = query.tag {
       joins += " JOIN asset_tag at2 ON at2.asset_id = a.id JOIN tag t ON t.id = at2.tag_id"

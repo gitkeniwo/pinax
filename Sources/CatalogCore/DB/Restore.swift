@@ -195,6 +195,12 @@ extension CatalogBackups {
     } else {
       try DomainBackfill.run(db)
     }
+    // Match keys written before the default-port rule are rewritten, as
+    // upgrading the catalog would have done.
+    var mergedDomains = 0
+    if !backup.migrations.contains(Database.domainPortMigration) {
+      mergedDomains = try DomainPortRekey.run(db)
+    }
     for var row in tables.assets { try row.insert(db) }
     for var row in tables.projects { try row.insert(db) }
     for var row in tables.assetProjects { try row.insert(db) }
@@ -223,7 +229,11 @@ extension CatalogBackups {
     let restored = try counts(db)
     var expected = CatalogTableCounts(tables)
     // A backup without domains says nothing about how many there are.
-    if tables.domains == nil { expected.domains = restored.domains }
+    if tables.domains == nil {
+      expected.domains = restored.domains
+    } else {
+      expected.domains -= mergedDomains
+    }
     guard restored == expected else {
       throw CatalogRestoreError.integrity(
         "restored \(restored.nonEmptyDescription), favorite \(restored.favorites); "

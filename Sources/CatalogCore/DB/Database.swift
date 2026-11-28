@@ -23,11 +23,13 @@ public enum Database {
     configuration.journalMode = .wal
     configuration.prepareDatabase { db in
       db.add(function: AssetSource.sqlFunction)
+      db.add(function: DomainLinks.sqlFunction)
     }
     return try DatabasePool(path: url.path, configuration: configuration)
   }
 
-  /// Brings the schema up to date. A catalog that a newer version of Pinax
+  /// Brings the schema up to date, then fills in what a catalog with one
+  /// backend leaves no choice about. A catalog that a newer version of Pinax
   /// migrated is refused with `NewerCatalogError` before anything is
   /// written to it: this version does not know what its writes would leave
   /// out. Every caller migrates before it reads or writes.
@@ -38,6 +40,7 @@ public enum Database {
       throw NewerCatalogError(unknownMigrations: unknown.sorted())
     }
     try migrator.migrate(database)
+    try CatalogConfiguration.fillMissingProjectBackends(in: database)
   }
 }
 

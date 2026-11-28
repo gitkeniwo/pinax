@@ -112,8 +112,42 @@ public enum CatalogConfiguration {
     return try database.write { db in
       let inserted = try backend.insertAndFetch(db)
       try CatalogDomains.addCurrent(of: inserted, in: db)
+      // With a second backend, a project without one no longer has only one
+      // to mean: it keeps the one it has been using.
+      if try Backend.fetchCount(db) == 2,
+        let first = try Backend.filter(Column("id") != inserted.id!).fetchOne(db)
+      {
+        try fillEmptyProjectBackends(with: first.id!, at: timestamp, db)
+      }
       return inserted
     }
+  }
+
+  /// In a catalog with one backend, gives it to every project that has
+  /// none. `Database.migrate` runs it on every open; it writes only when
+  /// there is something to fill. With several backends nothing is guessed.
+  static func fillMissingProjectBackends(
+    in database: DatabasePool, now: Date = Date()
+  ) throws {
+    func onlyBackend(_ db: GRDB.Database) throws -> Int64? {
+      guard try Project.filter(Column("backend_id") == nil).fetchCount(db) > 0 else { return nil }
+      let backends = try Backend.limit(2).fetchAll(db)
+      return backends.count == 1 ? backends[0].id : nil
+    }
+    guard try database.read(onlyBackend) != nil else { return }
+    let timestamp = timestamp(now)
+    try database.write { db in
+      guard let backendID = try onlyBackend(db) else { return }
+      try fillEmptyProjectBackends(with: backendID, at: timestamp, db)
+    }
+  }
+
+  private static func fillEmptyProjectBackends(
+    with backendID: Int64, at timestamp: String, _ db: GRDB.Database
+  ) throws {
+    try db.execute(
+      sql: "UPDATE project SET backend_id = ?, updated_at = ? WHERE backend_id IS NULL",
+      arguments: [backendID, timestamp])
   }
 
   public static func backends(in database: DatabasePool) throws -> [Backend] {
@@ -240,11 +274,10 @@ public enum CatalogConfiguration {
     }
   }
 
-  /// Sets a project's backend to NULL — "inherit": uploads for the project
-  /// resolve the sole registered backend instead of a project-specific one.
-  /// `setProject` cannot express this: its `nil` backendSlug means "leave
-  /// unchanged", so the GUI's "inherit / none" picker choice needs its own
-  /// write path.
+  /// Deprecated: a project is meant to name the backend it uploads to. This
+  /// leaves it without one, and in a catalog with a single backend the next
+  /// open fills that one back in. It stays until the settings pane stops
+  /// calling it.
   public static func clearProjectBackend(
     slug: String,
     in database: DatabasePool,
