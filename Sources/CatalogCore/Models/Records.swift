@@ -65,6 +65,60 @@ public struct BackendPrefixHistory: Codable, FetchableRecord, MutablePersistable
   }
 }
 
+/// A public URL prefix that points at one backend's bucket.
+public struct CatalogDomain: Codable, Equatable, FetchableRecord, MutablePersistableRecord, Sendable
+{
+  public static let databaseTableName = "domain"
+
+  public enum Role: String, Codable, Sendable {
+    /// The one new links are written with; a backend has at most one.
+    case current
+    /// Still recognised as the backend's, no longer written.
+    case old
+  }
+
+  public var id: Int64?
+  public var backendID: Int64
+  public var urlPrefix: String
+  /// `DomainKey` of `urlPrefix`; unique, so a domain belongs to one backend.
+  public var matchKey: String
+  public var role: Role
+  public var addedAt: String
+  public var retiredAt: String?
+  /// Where the domain sorts among old domains: set when it first becomes
+  /// one, and kept while it is current again. Nil for a domain that never
+  /// was one.
+  public var oldOrder: Int64?
+
+  enum CodingKeys: String, CodingKey {
+    case id, role
+    case backendID = "backend_id"
+    case urlPrefix = "url_prefix"
+    case matchKey = "match_key"
+    case addedAt = "added_at"
+    case retiredAt = "retired_at"
+    case oldOrder = "old_order"
+  }
+
+  public init(
+    id: Int64? = nil, backendID: Int64, urlPrefix: String, matchKey: String, role: Role,
+    addedAt: String, retiredAt: String? = nil, oldOrder: Int64? = nil
+  ) {
+    self.id = id
+    self.backendID = backendID
+    self.urlPrefix = urlPrefix
+    self.matchKey = matchKey
+    self.role = role
+    self.addedAt = addedAt
+    self.retiredAt = retiredAt
+    self.oldOrder = oldOrder
+  }
+
+  public mutating func didInsert(_ inserted: InsertionSuccess) {
+    id = inserted.rowID
+  }
+}
+
 public struct Asset: Codable, FetchableRecord, MutablePersistableRecord, Sendable {
   public static let databaseTableName = "asset"
 

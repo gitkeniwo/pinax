@@ -2,22 +2,20 @@ import Foundation
 import GRDB
 
 /// Registering an old domain. `set-prefix` retires the
-/// current prefix as it replaces it; an old domain is a retired prefix
-/// added or removed on its own, so `URLResolver` — and with it the next
+/// current prefix as it replaces it; an old domain can also be added or
+/// removed on its own, so `URLResolver` — and with it the next
 /// scan, the Usage page's Old Domains and Externals' Your Domains — knows
 /// it. The current prefix is never touched.
 extension CatalogConfiguration {
-  /// The backend's old domains: its retired prefixes, oldest first, once
-  /// each, without the current one — `rewriteMap`'s `retired`.
+  /// The backend's old domains, oldest first, without the current one — `rewriteMap`'s `retired`.
   public static func oldDomains(backendSlug: String, in database: DatabasePool) throws
     -> [String]
   {
     try rewriteMap(backendSlug: backendSlug, in: database).retired
   }
 
-  /// Adds one `backend_prefix_history` row and returns the prefix as
-  /// stored (trailing slashes trimmed, like `set-prefix`). One already
-  /// there is left as it is.
+  /// Adds an old domain and returns the prefix as stored (trailing slashes
+  /// trimmed, like `set-prefix`). One already there is left as it is.
   @discardableResult
   public static func addOldDomain(
     _ urlPrefix: String,
@@ -32,32 +30,11 @@ extension CatalogConfiguration {
     else {
       throw CatalogConfigurationError.invalidOldDomain(urlPrefix)
     }
-    let retiredAt = ISO8601DateFormatter().string(from: now)
-    return try database.write { db in
-      guard let backend = try Backend.filter(Column("slug") == backendSlug).fetchOne(db),
-        let backendID = backend.id
-      else {
-        throw CatalogConfigurationError.backendNotFound(backendSlug)
-      }
-      guard backend.urlPrefix != prefix else {
-        throw CatalogConfigurationError.oldDomainIsCurrent(prefix)
-      }
-      if let owner = try otherBackendOwning(prefix, besides: backendID, in: db) {
-        throw CatalogConfigurationError.domainOfOtherBackend(prefix: prefix, backend: owner)
-      }
-      let existing = try BackendPrefixHistory
-        .filter(Column("backend_id") == backendID && Column("url_prefix") == prefix)
-        .fetchCount(db)
-      if existing == 0 {
-        var row = BackendPrefixHistory(backendID: backendID, urlPrefix: prefix, retiredAt: retiredAt)
-        try row.insert(db)
-      }
-      return prefix
-    }
+    try CatalogDomains.add(prefix: prefix, backend: backendSlug, in: database, now: now)
+    return prefix
   }
 
-  /// Deletes the backend's `backend_prefix_history` rows for the prefix
-  /// and returns it as stored.
+  /// Removes the backend's old domain and returns it as stored.
   @discardableResult
   public static func removeOldDomain(
     _ urlPrefix: String,
@@ -65,42 +42,8 @@ extension CatalogConfiguration {
     in database: DatabasePool
   ) throws -> String {
     let prefix = normalizedOldDomain(urlPrefix)
-    return try database.write { db in
-      guard let backend = try Backend.filter(Column("slug") == backendSlug).fetchOne(db),
-        let backendID = backend.id
-      else {
-        throw CatalogConfigurationError.backendNotFound(backendSlug)
-      }
-      let deleted = try BackendPrefixHistory
-        .filter(Column("backend_id") == backendID && Column("url_prefix") == prefix)
-        .deleteAll(db)
-      guard deleted > 0 else {
-        throw CatalogConfigurationError.oldDomainNotFound(backend: backendSlug, prefix: prefix)
-      }
-      return prefix
-    }
-  }
-
-  /// The slug of a backend other than `backendID` whose current prefix or
-  /// any `backend_prefix_history` row is `prefix`, scheme and host compared
-  /// without case: a domain belongs to one backend. Conflicts already in the
-  /// catalog are left alone; only the entries that add a domain refuse.
-  static func otherBackendOwning(
-    _ prefix: String, besides backendID: Int64?, in db: GRDB.Database
-  ) throws -> String? {
-    let rows = try Row.fetchAll(
-      db,
-      sql: """
-        SELECT id, slug, url_prefix FROM backend
-        UNION ALL
-        SELECT b.id, b.slug, h.url_prefix FROM backend_prefix_history h JOIN backend b ON b.id = h.backend_id
-        ORDER BY 1
-        """)
-    for row in rows {
-      let id: Int64 = row["id"]
-      if id != backendID, DomainMigration.sameDomain(row["url_prefix"], prefix) { return row["slug"] }
-    }
-    return nil
+    try CatalogDomains.remove(prefix: prefix, backend: backendSlug, in: database)
+    return prefix
   }
 
   /// The backend's domains with the references under each: the current

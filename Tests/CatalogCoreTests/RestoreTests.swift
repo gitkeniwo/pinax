@@ -83,6 +83,7 @@ import Testing
           INSERT INTO asset_label (asset_id, label) VALUES
             (10, 'red'), (15, 'blue'), (15, 'gray');
           """)
+      try DomainBackfill.run(db)
     }
     return (database, directory)
   }

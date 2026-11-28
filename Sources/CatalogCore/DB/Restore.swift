@@ -1,12 +1,14 @@
 import Foundation
 import GRDB
 
-/// Rows per table: a backup's, or a catalog's. The same ten tables
+/// Rows per table: a backup's, or a catalog's. The same eleven tables
 /// `CatalogBackups.create` exports, plus the favourite flag it carries
 /// beside them.
 public struct CatalogTableCounts: Equatable, Sendable {
   public var backends = 0
   public var backendPrefixHistory = 0
+  /// 0 for a backup written without them.
+  public var domains = 0
   public var assets = 0
   public var projects = 0
   public var assetProjects = 0
@@ -22,6 +24,7 @@ public struct CatalogTableCounts: Equatable, Sendable {
   public init(_ tables: CatalogBackupTables) {
     backends = tables.backends.count
     backendPrefixHistory = tables.backendPrefixHistory.count
+    domains = tables.domains?.count ?? 0
     assets = tables.assets.count
     projects = tables.projects.count
     assetProjects = tables.assetProjects.count
@@ -33,17 +36,18 @@ public struct CatalogTableCounts: Equatable, Sendable {
     favorites = tables.assetFavorites.count
   }
 
-  /// The ten tables, by their SQLite names, in restore order.
+  /// The eleven tables, by their SQLite names, in restore order.
   public var tables: [(name: String, count: Int)] {
     [
       ("backend", backends), ("backend_prefix_history", backendPrefixHistory),
+      ("domain", domains),
       ("asset", assets), ("project", projects), ("asset_project", assetProjects),
       ("tag", tags), ("asset_tag", assetTags), ("scan", scans), ("usage", usages),
       ("asset_label", assetLabels),
     ]
   }
 
-  /// No row in any of the ten tables: the only catalog a restore writes to.
+  /// No row in any of the eleven tables: the only catalog a restore writes to.
   public var isEmpty: Bool { tables.allSatisfy { $0.count == 0 } }
 
   /// "tag 1, asset 3" — the non-empty tables, for messages.
@@ -147,7 +151,7 @@ extension CatalogBackups {
   /// The tables a restore writes, children first.
   static let replacedTables = [
     "asset_label", "asset_tag", "asset_project", "usage", "scan", "tag", "project",
-    "asset", "backend_prefix_history", "backend",
+    "asset", "domain", "backend_prefix_history", "backend",
   ]
 
   /// Replaces the whole catalog with the backup, keeping every id: the rows
@@ -186,6 +190,11 @@ extension CatalogBackups {
     let tables = backup.tables
     for var row in tables.backends { try row.insert(db) }
     for var row in tables.backendPrefixHistory { try row.insert(db) }
+    if let domains = tables.domains {
+      for var row in domains { try row.insert(db) }
+    } else {
+      try DomainBackfill.run(db)
+    }
     for var row in tables.assets { try row.insert(db) }
     for var row in tables.projects { try row.insert(db) }
     for var row in tables.assetProjects { try row.insert(db) }
@@ -212,7 +221,9 @@ extension CatalogBackups {
       )
     }
     let restored = try counts(db)
-    let expected = CatalogTableCounts(tables)
+    var expected = CatalogTableCounts(tables)
+    // A backup without domains says nothing about how many there are.
+    if tables.domains == nil { expected.domains = restored.domains }
     guard restored == expected else {
       throw CatalogRestoreError.integrity(
         "restored \(restored.nonEmptyDescription), favorite \(restored.favorites); "
@@ -276,6 +287,7 @@ extension CatalogBackups {
     var counts = CatalogTableCounts()
     counts.backends = try count("backend")
     counts.backendPrefixHistory = try count("backend_prefix_history")
+    counts.domains = try count("domain")
     counts.assets = try count("asset")
     counts.projects = try count("project")
     counts.assetProjects = try count("asset_project")

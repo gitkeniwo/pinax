@@ -268,7 +268,7 @@ import Testing
       #expect(!index.isUnique)
       let asset = try #require(try Asset.fetchOne(db))
       #expect(asset.sourceSHA256 == nil)
-      #expect(try Database.migrator.appliedMigrations(db).last == "v6_asset_source_sha256")
+      #expect(try Database.migrator.appliedMigrations(db).contains("v6_asset_source_sha256"))
     }
   }
 
@@ -279,7 +279,7 @@ import Testing
     let url = try fixture.write(Self.photoPNG, as: "photo.png")
     _ = try await fixture.pipeline().upload(fileURL: url, date: fixture.date, compression: .default)
     let backup = try CatalogBackups.create(from: fixture.database)
-    #expect(backup.migrations.last == "v6_asset_source_sha256")
+    #expect(backup.migrations.contains("v6_asset_source_sha256"))
 
     let target = try CompressionFixture(empty: true)
     defer { target.remove() }

@@ -73,12 +73,7 @@ public struct CatalogExternalsClaimer: ExternalsClaiming {
       let bySlug = Dictionary(uniqueKeysWithValues: projects.map { ($0.slug, $0) })
       let backends = Dictionary(
         uniqueKeysWithValues: try Backend.fetchAll(db).compactMap { b in b.id.map { ($0, b) } })
-      var retired: [Int64: [String]] = [:]
-      for row in try Row.fetchAll(
-        db, sql: "SELECT backend_id, url_prefix FROM backend_prefix_history ORDER BY id")
-      {
-        retired[row["backend_id"], default: []].append(row["url_prefix"])
-      }
+      let retired = try CatalogDomains.oldPrefixesByBackend(in: db)
       var fetchURLs: [String: String] = [:]
       var targets = Set<Int64>()
       // The core's own resolution (ExternalsClaim.Plan): the project's

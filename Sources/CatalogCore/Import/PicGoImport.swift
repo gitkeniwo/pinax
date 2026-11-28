@@ -171,11 +171,7 @@ public enum PicGoGalleryImporter {
       throw CatalogConfigurationError.backendNotFound(backend.slug)
     }
     let retiredPrefixes = try await database.read { db in
-      try String.fetchAll(
-        db,
-        sql: "SELECT url_prefix FROM backend_prefix_history WHERE backend_id = ? ORDER BY id",
-        arguments: [backendID]
-      )
+      try CatalogDomains.oldPrefixes(backendID: backendID, in: db)
     }
 
     // Resolve keys. A URL matching no prefix is skipped, never guessed at;
@@ -311,7 +307,7 @@ public enum PicGoGalleryImporter {
       meta: provenanceMeta)
   }
 
-  /// The current prefix wins; retired prefixes from `backend_prefix_history`
+  /// The current prefix wins; the backend's old domains
   /// are legitimate matches for objects uploaded before a prefix change.
   private static func resolveKey(
     of url: String,

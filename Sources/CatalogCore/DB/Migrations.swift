@@ -39,8 +39,30 @@ extension Database {
           CREATE INDEX ix_asset_backend_source_sha ON asset(backend_id, source_sha256);
           """)
     }
+    // Every backend's domains, current and old, in one table where a domain
+    // can belong to only one backend. The columns it is filled from stay.
+    migrator.registerMigration("v7_domain") { database in
+      try database.execute(sql: Self.domainSchema)
+      try DomainBackfill.run(database)
+    }
     return migrator
   }
+
+  private static let domainSchema = """
+    CREATE TABLE domain (
+      id INTEGER PRIMARY KEY,
+      backend_id INTEGER NOT NULL REFERENCES backend(id) ON DELETE CASCADE,
+      url_prefix TEXT NOT NULL,
+      match_key TEXT NOT NULL,
+      role TEXT NOT NULL CHECK (role IN ('current', 'old')),
+      added_at TEXT NOT NULL,
+      retired_at TEXT,
+      old_order INTEGER
+    );
+    CREATE UNIQUE INDEX ux_domain_match ON domain(match_key);
+    CREATE UNIQUE INDEX ux_domain_current ON domain(backend_id) WHERE role = 'current';
+    CREATE INDEX ix_domain_backend ON domain(backend_id);
+    """
 
   private static let runSchema = """
     CREATE TABLE run (

@@ -99,12 +99,7 @@ extension CatalogUsage {
     let backends = try Backend.filter(backendIDs.contains(Column("id"))).fetchAll(db)
     let backendByID = Dictionary(
       uniqueKeysWithValues: backends.compactMap { backend in backend.id.map { ($0, backend) } })
-    var retired: [Int64: [String]] = [:]
-    for row in try Row.fetchAll(
-      db, sql: "SELECT backend_id, url_prefix FROM backend_prefix_history ORDER BY id")
-    {
-      retired[row["backend_id"], default: []].append(row["url_prefix"])
-    }
+    let retired = try CatalogDomains.oldPrefixesByBackend(in: db)
     var items: [Int64: CatalogAssetItem] = [:]
     for asset in assets {
       guard let id = asset.id, let backend = backendByID[asset.backendID] else { continue }
