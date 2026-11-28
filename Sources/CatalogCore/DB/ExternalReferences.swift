@@ -131,12 +131,7 @@ extension CatalogUsage {
           """,
         arguments: StatementArguments(arguments))
       let backends = try Backend.order(Column("id")).fetchAll(db)
-      var retired: [Int64: [String]] = [:]
-      for row in try Row.fetchAll(
-        db, sql: "SELECT backend_id, url_prefix FROM backend_prefix_history ORDER BY id")
-      {
-        retired[row["backend_id"], default: []].append(row["url_prefix"])
-      }
+      let retired = try CatalogDomains.oldPrefixesByBackend(in: db)
       return ExternalReferenceSet(
         references: rows.map { row in
           let rawURL: String = row["raw_url"]

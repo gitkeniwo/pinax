@@ -6,6 +6,10 @@ import Foundation
 // Each document carries a `schema` string, `pinax.<name>.v1`; keys are
 // snake_case; a missing value is `null`, never an absent key. Standard output
 // holds the document only.
+//
+// Some older documents differ and keep their shape, because scripts and other
+// commands read them: those with an integer `schema` (docs/CLI.md lists them)
+// and the bare array of `project source ls`.
 
 enum OutputFormat: String, ExpressibleByArgument {
   case table
@@ -66,7 +70,7 @@ struct AssetRecordJSON: Encodable {
   let favorite: Bool
   let labels: [String]
   @ExplicitNull var note: String?
-  /// An `AssetSource` raw value.
+  /// An `AssetSource`, in its command-line spelling.
   let source: String
   /// The stored string, not parsed.
   let meta: String
@@ -92,7 +96,7 @@ struct AssetRecordJSON: Encodable {
     pinned = asset.pinned
     favorite = details.favorite
     labels = details.labels.map(\.rawValue)
-    source = AssetSource.of(meta: asset.meta).rawValue
+    source = AssetSource.of(meta: asset.meta).commandLineName
     note = asset.note
     meta = asset.meta
     uploadedAt = asset.uploadedAt
@@ -122,6 +126,19 @@ struct ProjectUsageJSON: Encodable {
   enum CodingKeys: String, CodingKey {
     case slug, name
     case liveUsage = "live_usage"
+  }
+}
+
+// MARK: - pinax doctor
+
+/// A `DoctorReport`'s checks. The report's own integer `schema` stays in
+/// CatalogCore.
+struct DoctorDocument: Encodable {
+  let schema = "pinax.doctor.v1"
+  let checks: [DoctorCheck]
+
+  init(_ report: DoctorReport) {
+    checks = report.checks
   }
 }
 

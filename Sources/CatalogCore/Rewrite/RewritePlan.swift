@@ -139,10 +139,7 @@ public enum RewritePlanner {
       let backends = try Backend.order(Column("id")).fetchAll(db).map { backend in
         UsageScanBackend(
           backend: backend,
-          retiredPrefixes: try String.fetchAll(
-            db,
-            sql: "SELECT url_prefix FROM backend_prefix_history WHERE backend_id = ? ORDER BY id",
-            arguments: [backend.id]))
+          retiredPrefixes: try CatalogDomains.oldPrefixes(backendID: backend.id ?? -1, in: db))
       }
       return (ProjectSettings(meta: project.meta).sources, backends)
     }

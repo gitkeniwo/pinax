@@ -2,7 +2,7 @@ import ArgumentParser
 import CatalogCore
 import Foundation
 
-enum AssetListFormat: String, ExpressibleByArgument {
+enum AssetListFormat: String, ExpressibleByArgument, CaseIterable {
   case table
   case json
   case url
@@ -54,7 +54,26 @@ enum AssetSortOrder: String, EnumerableFlag {
 extension SearchField: ExpressibleByArgument {}
 extension SearchMatch: ExpressibleByArgument {}
 extension AssetLabel: ExpressibleByArgument {}
-extension AssetSource: ExpressibleByArgument {}
+
+/// An `AssetSource` as the command line and the JSON documents spell it:
+/// kebab-case, like the other values. `--source` also takes the stored
+/// spelling.
+extension AssetSource: ExpressibleByArgument {
+  var commandLineName: String {
+    rawValue.replacingOccurrences(of: "_", with: "-")
+  }
+
+  public init?(argument: String) {
+    guard
+      let source = Self.allCases.first(where: {
+        argument == $0.commandLineName || argument == $0.rawValue
+      })
+    else { return nil }
+    self = source
+  }
+
+  public static var allValueStrings: [String] { allCases.map(\.commandLineName) }
+}
 
 /// `--after`'s string: the last row's keyset position and the sort that
 /// produced it, as base64url. Callers pass it back unchanged.
@@ -156,7 +175,7 @@ struct AssetListCommand: ParsableCommand {
   @Option(name: .long, help: "Continue after the `next` cursor of a JSON listing.")
   var after: String?
 
-  @Option(name: .long)
+  @Option(name: .long, help: "How to print the page; table by default.")
   var format: AssetListFormat?
 
   @OptionGroup var copy: CopyTemplateOption
@@ -298,7 +317,7 @@ struct ListedAssetJSON: Encodable {
       favorite: favorite,
       labels: labels.map(\.rawValue),
       tags: tags,
-      source: AssetSource.of(meta: item.asset.meta).rawValue,
+      source: AssetSource.of(meta: item.asset.meta).commandLineName,
       note: item.asset.note)
   }
 
@@ -310,7 +329,7 @@ struct ListedAssetJSON: Encodable {
 }
 
 /// `url --format`: the link forms `upload --format` prints.
-enum AssetURLFormat: String, ExpressibleByArgument {
+enum AssetURLFormat: String, ExpressibleByArgument, CaseIterable {
   case url
   case markdown
   case html

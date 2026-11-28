@@ -1,5 +1,6 @@
 import ArgumentParser
 import CatalogCore
+import Foundation
 
 @main
 struct Pinax: AsyncParsableCommand {
@@ -45,17 +46,38 @@ struct Pinax: AsyncParsableCommand {
   )
 
   /// ArgumentParser's own `main`, except that a classified runtime error
-  /// exits with its status from `CLIExit` and prints no usage.
+  /// exits with its status from `CLIExit` and prints no usage, and as
+  /// `CommandLineMessages` says.
   static func main() async {
+    var parsed: ParsableCommand.Type?
     do {
       var command = try await asyncParseAsRoot(nil)
+      parsed = type(of: command)
       if var asyncCommand = command as? AsyncParsableCommand {
         try await asyncCommand.run()
       } else {
         try command.run()
       }
     } catch {
-      exit(withError: CLIExit.translated(error))
+      report(error, from: parsed)
     }
+  }
+
+  /// Exits for `error`; `command` is the one that was running, nil while
+  /// still parsing.
+  private static func report(_ error: Error, from command: ParsableCommand.Type?) -> Never {
+    if let error = error as? ValidationError, let command,
+      let message = CommandLineMessages.message(for: error, command: command)
+    {
+      FileHandle.standardError.write(Data((message + "\n").utf8))
+      Foundation.exit(CLIExit.usage)
+    }
+    if exitCode(for: error) == .success,
+      let help = CommandLineMessages.hidingVersion(inSubcommandHelp: fullMessage(for: error))
+    {
+      print(help)
+      Foundation.exit(0)
+    }
+    exit(withError: CLIExit.translated(error))
   }
 }

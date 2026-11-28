@@ -239,6 +239,9 @@ public enum CatalogDoctor {
           detail: detail
         ))
 
+      checks.append(try domainCurrentCheck(db))
+      checks.append(try domainHistoryCheck(db))
+
       // Deletes still owed to the bucket. Absent when there are none,
       // so the report is unchanged; rows removed with keep_remote are not
       // owed anything.
@@ -259,11 +262,48 @@ public enum CatalogDoctor {
     }
     return DoctorReport(checks: checks)
   }
+
+  /// `backend.url_prefix` is a copy of the backend's current domain.
+  /// Reported, never repaired.
+  private static func domainCurrentCheck(_ db: GRDB.Database) throws -> DoctorCheck {
+    let mismatches = try CatalogDomains.currentMismatches(in: db)
+    guard !mismatches.isEmpty else {
+      return DoctorCheck(
+        name: "domain-current", status: .pass,
+        detail: "Every backend's URL prefix is its current domain.")
+    }
+    let detail = mismatches.map { mismatch in
+      "\(mismatch.backend): URL prefix \(mismatch.urlPrefix), current domain "
+        + (mismatch.current ?? "none")
+    }
+    return DoctorCheck(
+      name: "domain-current", status: .warning, detail: detail.joined(separator: "; "))
+  }
+
+  /// An older version of Pinax writes old domains to
+  /// `backend_prefix_history` only, where this version does not look.
+  private static func domainHistoryCheck(_ db: GRDB.Database) throws -> DoctorCheck {
+    let missing = try CatalogDomains.historyOnlyPrefixes(in: db)
+    guard !missing.isEmpty else {
+      return DoctorCheck(
+        name: "domain-history", status: .pass,
+        detail: "Every domain in the prefix history is registered.")
+    }
+    let commands = missing.map { "pinax backend old-domain add \($0.backend) \($0.prefix)" }
+    return DoctorCheck(
+      name: "domain-history", status: .warning,
+      detail:
+        "Old domains an older version of Pinax recorded are not registered. Add them with: "
+        + commands.joined(separator: "; "))
+  }
 }
 
 public struct CatalogBackupTables: Codable, Sendable {
   public let backends: [Backend]
   public let backendPrefixHistory: [BackendPrefixHistory]
+  /// Nil in a backup written before the `domain` table; restore then fills
+  /// the table from `backends` and `backendPrefixHistory`.
+  public let domains: [CatalogDomain]?
   public let assets: [Asset]
   public let projects: [Project]
   public let assetProjects: [AssetProject]
@@ -280,7 +320,7 @@ public struct CatalogBackupTables: Codable, Sendable {
   var hasFavoriteLabelKeys = true
 
   enum CodingKeys: String, CodingKey {
-    case backends, assets, projects, tags, scans, usages
+    case backends, domains, assets, projects, tags, scans, usages
     case backendPrefixHistory = "backend_prefix_history"
     case assetProjects = "asset_projects"
     case assetTags = "asset_tags"
@@ -298,6 +338,7 @@ extension CatalogBackupTables {
     backends = try container.decode([Backend].self, forKey: .backends)
     backendPrefixHistory = try container.decode(
       [BackendPrefixHistory].self, forKey: .backendPrefixHistory)
+    domains = try container.decodeIfPresent([CatalogDomain].self, forKey: .domains)
     assets = try container.decode([Asset].self, forKey: .assets)
     projects = try container.decode([Project].self, forKey: .projects)
     assetProjects = try container.decode([AssetProject].self, forKey: .assetProjects)
@@ -380,6 +421,7 @@ public enum CatalogBackups {
         tables: CatalogBackupTables(
           backends: try Backend.order(Column("id")).fetchAll(db),
           backendPrefixHistory: try BackendPrefixHistory.order(Column("id")).fetchAll(db),
+          domains: try CatalogDomain.order(Column("id")).fetchAll(db),
           assets: try Asset.order(Column("id")).fetchAll(db),
           projects: try Project.order(Column("id")).fetchAll(db),
           assetProjects: try AssetProject.order(Column("asset_id"), Column("project_id")).fetchAll(

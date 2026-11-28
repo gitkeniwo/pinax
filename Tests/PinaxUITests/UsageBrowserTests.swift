@@ -430,6 +430,7 @@ import Testing
           UPDATE project SET last_scan_id = 2 WHERE slug = 'blog';
           UPDATE project SET last_scan_id = 3 WHERE slug = 'notes';
           """)
+      try DomainBackfill.run(db)
       let references: [(String, String?, String, String, String, Int)] = [
         ("blog", "blog/asset-0.png", "https://img.example.com/blog/asset-0.png", "posts/a.md#L3", "markdown", 2),
         ("blog", "blog/asset-0.png", "https://img.example.com/blog/asset-0.png", "posts/a.md#L9", "markdown", 2),

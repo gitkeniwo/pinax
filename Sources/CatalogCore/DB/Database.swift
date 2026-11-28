@@ -27,7 +27,28 @@ public enum Database {
     return try DatabasePool(path: url.path, configuration: configuration)
   }
 
+  /// Brings the schema up to date. A catalog that a newer version of Pinax
+  /// migrated is refused with `NewerCatalogError` before anything is
+  /// written to it: this version does not know what its writes would leave
+  /// out. Every caller migrates before it reads or writes.
   public static func migrate(_ database: DatabasePool) throws {
+    let applied = try database.read { try migrator.appliedIdentifiers($0) }
+    let unknown = applied.subtracting(migrator.migrations)
+    guard unknown.isEmpty else {
+      throw NewerCatalogError(unknownMigrations: unknown.sorted())
+    }
     try migrator.migrate(database)
   }
+}
+
+/// The catalog holds migrations this version of Pinax does not have.
+public struct NewerCatalogError: Error, Equatable, LocalizedError, CustomStringConvertible {
+  public let unknownMigrations: [String]
+
+  public var description: String {
+    "This catalog was created by a newer version of Pinax "
+      + "(\(unknownMigrations.joined(separator: ", "))). Update Pinax to use it."
+  }
+
+  public var errorDescription: String? { description }
 }

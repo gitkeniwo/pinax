@@ -92,6 +92,7 @@ enum OverviewFixture {
           SELECT asset.id, tag.id FROM asset, tag
           WHERE asset.key = 'blog/asset-7.png' AND tag.name = 'cover';
           """)
+      try DomainBackfill.run(db)
     }
     let document = UsageDocument(
       project: "blog",

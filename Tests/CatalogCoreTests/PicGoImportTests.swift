@@ -130,6 +130,7 @@ import UniformTypeIdentifiers
         try db.execute(
           sql: "INSERT INTO backend_prefix_history (backend_id, url_prefix, retired_at) VALUES (?, ?, ?)",
           arguments: [backend.id ?? 0, "https://old-img.example.com", "2026-01-01T00:00:00Z"])
+        try DomainBackfill.run(db)
       }
       let records = [
         PicGoGalleryRecord(

@@ -57,9 +57,9 @@ import Testing
       try expectFailure(
         ["url", first, "blog/none.png", "abc", second], status: 66,
         ["blog/none.png", "'abc'"], in: directory)
-      // One identifier alone fails as it always has.
+      // One identifier alone fails with its own status, not the batch's.
       try expectFailure(["url", "deadbeef"], status: 66, ["deadbeef"], in: directory)
-      try expectFailure(["url", "abc"], status: 1, ["'abc'"], in: directory)
+      try expectFailure(["url", "abc"], status: 64, ["'abc'"], in: directory)
       try expectFailure(["url"], status: 64, ["Usage"], in: directory)
     }
   }
