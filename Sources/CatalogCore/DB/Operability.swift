@@ -239,6 +239,21 @@ public enum CatalogDoctor {
           detail: detail
         ))
 
+      // Absent when there is nothing to report, so the report is unchanged.
+      if backends.count > 1 {
+        let slugs = try String.fetchAll(
+          db, sql: "SELECT slug FROM project WHERE backend_id IS NULL ORDER BY slug")
+        if !slugs.isEmpty {
+          checks.append(
+            DoctorCheck(
+              name: "project-backend", status: .warning,
+              detail:
+                "Projects without a backend, so an upload has to name one. Set one with "
+                + "pinax project set --slug SLUG --backend BACKEND: "
+                + slugs.joined(separator: ", ")))
+        }
+      }
+
       checks.append(try domainCurrentCheck(db))
       checks.append(try domainHistoryCheck(db))
 

@@ -31,8 +31,8 @@ public enum RewriteRule: Equatable, Hashable, Sendable {
       return url == from ? to : nil
     case let .prefix(from, to):
       let base = RewriteRules.trimmingTrailingSlashes(from)
-      guard RewriteRules.isUnder(url, prefix: base) else { return nil }
-      return RewriteRules.trimmingTrailingSlashes(to) + url.dropFirst(base.count)
+      guard let remainder = RewriteRules.remainder(of: url, under: base) else { return nil }
+      return RewriteRules.trimmingTrailingSlashes(to) + remainder
     }
   }
 }
@@ -40,8 +40,8 @@ public enum RewriteRule: Equatable, Hashable, Sendable {
 /// Why a rule table cannot be planned with.
 public enum RewriteRuleProblem: Equatable, Sendable, CustomStringConvertible {
   case empty
-  /// Two rules of the same kind with the same `from` (prefixes compared
-  /// without their trailing `/`, scheme and host ignoring case).
+  /// Two rules of the same kind with the same `from` (prefixes compared by
+  /// `DomainKey`'s rule).
   case duplicateFrom(String)
   case unchanged(index: Int)
   /// `from` or `to` is not an absolute http(s) URL with a host; a prefix
@@ -104,7 +104,7 @@ public enum RewriteRules {
     }
     var best: (index: Int, url: String, length: Int)?
     for (index, rule) in rules.enumerated() where rule.isPrefix {
-      let length = trimmingTrailingSlashes(rule.from).count
+      let length = normalized(rule.from, prefix: true).count
       if let rewritten = rule.rewrite(url), length > best?.length ?? -1 {
         best = (index, rewritten, length)
       }
@@ -130,25 +130,25 @@ public enum RewriteRules {
     }
   }
 
-  /// Whether `url` starts with `prefix + "/"`, comparing the scheme and host
-  /// without regard to case and the rest exactly. `prefix` has no trailing
-  /// `/`.
+  /// Whether `url` is under `prefix` + `/`, by `DomainKey`'s rule: the
+  /// scheme and host without case, a default port as no port, the path
+  /// exactly. `prefix` has no trailing `/`.
   static func isUnder(_ url: String, prefix: String) -> Bool {
-    let urlBytes = Array(url.utf8)
-    let prefixBytes = Array(prefix.utf8)
-    guard urlBytes.count > prefixBytes.count, urlBytes[prefixBytes.count] == UInt8(ascii: "/")
-    else { return false }
-    let origin = originLength(prefix)
-    for offset in 0..<prefixBytes.count {
-      let lhs = urlBytes[offset]
-      let rhs = prefixBytes[offset]
-      if offset < origin {
-        if lowercased(lhs) != lowercased(rhs) { return false }
-      } else if lhs != rhs {
-        return false
-      }
-    }
-    return true
+    remainder(of: url, under: prefix) != nil
+  }
+
+  /// What `url`, as written, has after `prefix`: from the `/` on. Nil when
+  /// `url` is not under it.
+  static func remainder(of url: String, under prefix: String) -> Substring? {
+    let link = DomainKey.split(url)
+    let base = DomainKey.split(prefix)
+    guard link.origin.utf8.elementsEqual(base.origin.utf8) else { return nil }
+    let path = link.rest.utf8
+    let basePath = base.rest.utf8
+    guard path.count > basePath.count, path.starts(with: basePath) else { return nil }
+    let end = path.index(path.startIndex, offsetBy: basePath.count)
+    guard path[end] == UInt8(ascii: "/") else { return nil }
+    return link.rest[end...]
   }
 
   static func trimmingTrailingSlashes(_ value: String) -> String {
@@ -164,16 +164,15 @@ public enum RewriteRules {
     return value.utf8.distance(from: value.startIndex, to: end)
   }
 
-  private static func lowercased(_ byte: UInt8) -> UInt8 {
-    (65...90).contains(byte) ? byte + 32 : byte
-  }
-
+  /// An exact rule's `from` matches byte for byte, so only its origin's
+  /// case is folded; a prefix is compared as the domain it is.
   private static func normalized(_ url: String, prefix: Bool) -> String {
-    let value = prefix ? trimmingTrailingSlashes(url) : url
-    let bytes = Array(value.utf8)
-    let origin = originLength(value)
-    return String(decoding: bytes[..<origin].map(lowercased), as: UTF8.self)
-      + String(decoding: bytes[origin...], as: UTF8.self)
+    if prefix {
+      let parts = DomainKey.split(trimmingTrailingSlashes(url))
+      return parts.origin + parts.rest
+    }
+    let cut = url.utf8.index(url.startIndex, offsetBy: originLength(url))
+    return String(url[..<cut]).asciiLowercased + url[cut...]
   }
 
   private static func isHTTPURL(_ url: String, bare: Bool) -> Bool {

@@ -195,6 +195,11 @@ extension CatalogBackups {
     } else {
       try DomainBackfill.run(db)
     }
+    // Match keys written before the default-port rule are rewritten, as
+    // upgrading the catalog would have done.
+    if !backup.migrations.contains(Database.domainPortMigration) {
+      try DomainPortRekey.run(db)
+    }
     for var row in tables.assets { try row.insert(db) }
     for var row in tables.projects { try row.insert(db) }
     for var row in tables.assetProjects { try row.insert(db) }

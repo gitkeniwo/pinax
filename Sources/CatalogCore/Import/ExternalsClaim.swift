@@ -535,9 +535,9 @@ public enum ExternalsClaim {
     var projectSlugs: [String] = []
     /// sha256 → key, per backend, for the same-content skip.
     var knownHashes: [Int64: [String: String]] = [:]
-    /// Unmatched latest-scan rows by the (backend, key) they resolve to,
-    /// for a dry run's relink count.
-    private var unmatchedKeys: [Int64: [String: Int]] = [:]
+    /// Each unmatched latest-scan row as the `backend\0key` pairs it could
+    /// resolve to, for a dry run's relink count.
+    private var unmatched: [[String]] = []
     private var linkableNow = 0
 
     /// A plan whose entries are already resolved (the bucket import).
@@ -588,7 +588,7 @@ public enum ExternalsClaim {
         guard let project = projectsBySlug[reference.projectSlug], let projectID = project.id,
           let backendID = project.backendID, let backend = backends[backendID]
         else { continue }
-        // Only what the project's own scan would resolve.
+        // Only objects on the project's upload backend are claimed from it.
         guard reference.match?.backendSlug == backend.slug,
           let key = URLResolver.key(
             from: reference.rawURL, backend: backend, retiredPrefixes: retired[backendID] ?? [])
@@ -687,12 +687,12 @@ public enum ExternalsClaim {
       targetBackends = targets.sorted().compactMap { backends[$0] }
 
       // The relink scope, and what a dry run would relink.
+      let domains = try CatalogDomains.resolving(in: db)
       let scopeSlugs = Set(references.map(\.projectSlug))
       projectSlugs = scopeSlugs.sorted()
       for slug in projectSlugs {
         guard let project = projectsBySlug[slug], let projectID = project.id,
-          let scanID = project.lastScanID, let backendID = project.backendID,
-          let backend = backends[backendID]
+          let scanID = project.lastScanID
         else { continue }
         for rawURL in try String.fetchAll(
           db,
@@ -700,15 +700,13 @@ public enum ExternalsClaim {
             "SELECT raw_url FROM usage WHERE project_id = ? AND last_scan_id = ? AND asset_id IS NULL",
           arguments: [projectID, scanID])
         {
-          if try CatalogUsage.usageAssetID(
-            for: rawURL, backend: backend, retiredPrefixes: retired[backendID] ?? [], db: db)
-            != nil
-          {
+          if try CatalogUsage.usageAssetID(for: rawURL, domains: domains, db: db) != nil {
             linkableNow += 1
-          } else if let key = URLResolver.key(
-            from: rawURL, backend: backend, retiredPrefixes: retired[backendID] ?? [])
-          {
-            unmatchedKeys[backendID, default: [:]][key, default: 0] += 1
+          } else {
+            let targets = URLResolver.matches(rawURL, domains: domains)
+            if !targets.isEmpty {
+              unmatched.append(targets.map { "\($0.backendID)\u{0}\($0.key)" })
+            }
           }
         }
       }
@@ -720,13 +718,7 @@ public enum ExternalsClaim {
       let claimedKeys = Set(
         pending.filter { entry in claimed.contains { $0.key == entry.candidate.key } }
           .map { "\($0.backendID)\u{0}\($0.candidate.key)" })
-      var count = linkableNow
-      for (backendID, keys) in unmatchedKeys {
-        for (key, rows) in keys where claimedKeys.contains("\(backendID)\u{0}\(key)") {
-          count += rows
-        }
-      }
-      return count
+      return linkableNow + unmatched.count { $0.contains(where: claimedKeys.contains) }
     }
   }
 }

@@ -37,10 +37,14 @@ import Testing
     Sample("https://img.example.com/site", "https://img.example.com/other", false),
     Sample("https://bücher.example", "https://bücher.example", true),
     Sample("https://img.example.com:8443", "https://img.example.com", false),
-    // Where `URLResolver` differs: it takes a scheme's default port as no
-    // port, and ignores the case of non-ASCII letters in a host.
-    Sample("https://img.example.com:443", "https://img.example.com", false, resolver: true),
-    Sample("http://img.example.com:80", "http://img.example.com", false, resolver: true),
+    // A scheme's default port counts as no port; another port does not.
+    Sample("https://img.example.com:443", "https://img.example.com", true),
+    Sample("HTTP://img.example.com:80", "http://img.example.com", true),
+    Sample("https://img.example.com:443/site", "https://img.example.com/site", true),
+    Sample("http://img.example.com:443", "http://img.example.com", false),
+    Sample("https://img.example.com:80", "https://img.example.com", false),
+    // Where `URLResolver` differs: it ignores the case of non-ASCII letters
+    // in a host.
     Sample("https://bÜcher.example", "https://bücher.example", false, resolver: true),
   ]
 
@@ -62,7 +66,8 @@ import Testing
 
   @Test("The key itself, and what has none")
   func keys() {
-    #expect(DomainKey.make(" HTTPS://IMG.Example.com:443/Site/ ") == "https://img.example.com:443/Site")
+    #expect(DomainKey.make(" HTTPS://IMG.Example.com:443/Site/ ") == "https://img.example.com/Site")
+    #expect(DomainKey.make("http://img.example.com:443") == "http://img.example.com:443")
     #expect(DomainKey.make("") == nil)
     #expect(DomainKey.make("  / ") == nil)
   }

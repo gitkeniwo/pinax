@@ -13,19 +13,20 @@ public enum DomainLinks {
     RewriteRules.isUnder(url, prefix: RewriteRules.trimmingTrailingSlashes(prefix))
   }
 
-  /// The SQL form of `isUnder` on `column`. SQLite's `lower` and the
-  /// rule's own lowercasing both touch ASCII only; `substr` counts
-  /// characters, so the lengths are in Unicode scalars.
+  /// The SQL form of `isUnder` on `column`: the rule itself, as
+  /// `sqlFunction`, so a count can never disagree with a rewrite.
   static func condition(_ column: String, prefix: String) -> (sql: String, arguments: StatementArguments) {
-    let base = RewriteRules.trimmingTrailingSlashes(prefix)
-    let split = base.utf8.index(base.startIndex, offsetBy: RewriteRules.originLength(base))
-    let origin = String(base[..<split]).asciiLowercased
-    let rest = String(base[split...]) + "/"
-    let originLength = origin.unicodeScalars.count
-    return (
-      "(lower(substr(\(column), 1, ?)) = ? AND substr(\(column), ?, ?) = ?)",
-      [originLength, origin, originLength + 1, rest.unicodeScalars.count, rest]
-    )
+    ("\(sqlFunction.name)(\(column), ?)", [RewriteRules.trimmingTrailingSlashes(prefix)])
+  }
+
+  /// `pinax_url_under(url, prefix)`; `prefix` has no trailing `/`. Every
+  /// connection `Database.open` makes has it.
+  static let sqlFunction = DatabaseFunction("pinax_url_under", argumentCount: 2, pure: true) {
+    values in
+    guard let url = String.fromDatabaseValue(values[0]),
+      let prefix = String.fromDatabaseValue(values[1])
+    else { return false }
+    return RewriteRules.isUnder(url, prefix: prefix)
   }
 
   /// Links under each prefix, in every project or in `project` only.
