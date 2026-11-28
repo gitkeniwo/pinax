@@ -78,7 +78,7 @@ enum CLIExit {
       }
     case is DeletionRemoteError:
       return credentials
-    case is DatabaseLocationError:
+    case is DatabaseLocationError, is NewerCatalogError:
       return refused
     case is RunCommandsRequired:
       return refused

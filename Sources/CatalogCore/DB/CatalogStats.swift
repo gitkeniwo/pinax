@@ -169,12 +169,7 @@ public struct CatalogStats: Equatable, Sendable {
     let backends = try Backend.order(Column("id")).fetchAll(db)
     let backendByID = Dictionary(
       uniqueKeysWithValues: backends.compactMap { backend in backend.id.map { ($0, backend) } })
-    var retired: [Int64: [String]] = [:]
-    for row in try Row.fetchAll(
-      db, sql: "SELECT backend_id, url_prefix FROM backend_prefix_history ORDER BY id")
-    {
-      retired[row["backend_id"], default: []].append(row["url_prefix"])
-    }
+    let retired = try CatalogDomains.oldPrefixesByBackend(in: db)
     var counts = ReportCounts()
 
     // Live references: matched (Usage) and unmatched (Externals).

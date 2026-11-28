@@ -305,9 +305,7 @@ public enum BucketClaim {
   /// Keys on this backend that an unmatched row of any project's latest
   /// scan resolves to, by the scan's own rule (prefix + retired prefixes).
   private static func referencedKeys(backend: Backend, db: GRDB.Database) throws -> Set<String> {
-    let retired = try String.fetchAll(
-      db, sql: "SELECT url_prefix FROM backend_prefix_history WHERE backend_id = ? ORDER BY id",
-      arguments: [backend.id ?? -1])
+    let retired = try CatalogDomains.oldPrefixes(backendID: backend.id ?? -1, in: db)
     let rawURLs = try String.fetchAll(
       db,
       sql: """

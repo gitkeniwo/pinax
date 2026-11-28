@@ -249,7 +249,7 @@ import Testing
         [
           "schema": "pinax.restore.v1",
           "tables": [
-            "backend": 1, "backend_prefix_history": 1, "asset": 3, "project": 2,
+            "backend": 1, "backend_prefix_history": 1, "domain": 1, "asset": 3, "project": 2,
             "asset_project": 3, "tag": 1, "asset_tag": 1, "scan": 2, "usage": 4,
             "asset_label": 0,
           ],

@@ -107,6 +107,7 @@ import Testing
           INSERT INTO backend_prefix_history (backend_id, url_prefix, retired_at)
           VALUES (1, 'https://old.example.com', '2026-08-01T00:00:00Z')
           """)
+      try DomainBackfill.run(db)
     }
     try CatalogConfiguration.setProjectSources(
       slug: "blog", [ProjectSource(label: "site", path: fixture.site.path)], in: database)

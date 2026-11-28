@@ -105,7 +105,7 @@ public enum DomainMigration {
     guard !keepPrefix || !from.isEmpty else { throw DomainMigrationError.sameAsCurrent(map.current) }
     let backendID = try await database.read { try Backend.filter(Column("slug") == backendSlug).fetchOne($0)?.id }
     if !keepPrefix, let owner = try await database.read({
-      try CatalogConfiguration.otherBackendOwning(to, besides: backendID, in: $0)
+      try CatalogDomains.otherBackendOwning(to, besides: backendID, in: $0)
     }) {
       throw CatalogConfigurationError.domainOfOtherBackend(prefix: to, backend: owner)
     }
@@ -200,14 +200,8 @@ public enum DomainMigration {
     return result
   }
 
-  /// Equal with scheme and host compared without case, as rules match.
+  /// Whether two prefixes are one domain, by `DomainKey`.
   static func sameDomain(_ a: String, _ b: String) -> Bool {
-    func key(_ value: String) -> String {
-      guard var components = URLComponents(string: normalized(value)) else { return normalized(value) }
-      components.scheme = components.scheme?.lowercased()
-      components.host = components.host?.lowercased()
-      return components.string ?? normalized(value)
-    }
-    return key(a) == key(b)
+    DomainKey.make(a) == DomainKey.make(b)
   }
 }

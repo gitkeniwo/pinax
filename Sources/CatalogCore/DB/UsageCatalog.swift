@@ -264,11 +264,7 @@ public enum CatalogUsage {
           throw UsageCatalogError.emptyScanRejected(previousFoundCount: previousFoundCount)
         }
       }
-      let retiredPrefixes = try String.fetchAll(
-        db,
-        sql: "SELECT url_prefix FROM backend_prefix_history WHERE backend_id = ? ORDER BY id",
-        arguments: [backendID]
-      )
+      let retiredPrefixes = try CatalogDomains.oldPrefixes(backendID: backendID, in: db)
       let coverageData = try JSONEncoder().encode(document.coverage)
       var scan = Scan(
         projectID: projectID,
@@ -382,10 +378,7 @@ public enum CatalogUsage {
       guard let projectID = project.id, let scanID = project.lastScanID,
         let backendID = project.backendID, let backend = try Backend.fetchOne(db, key: backendID)
       else { continue }
-      let retiredPrefixes = try String.fetchAll(
-        db,
-        sql: "SELECT url_prefix FROM backend_prefix_history WHERE backend_id = ? ORDER BY id",
-        arguments: [backendID])
+      let retiredPrefixes = try CatalogDomains.oldPrefixes(backendID: backendID, in: db)
       let rows = try Row.fetchAll(
         db,
         sql: """

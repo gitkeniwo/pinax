@@ -110,7 +110,9 @@ public enum CatalogConfiguration {
       updatedAt: timestamp
     )
     return try database.write { db in
-      try backend.insertAndFetch(db)
+      let inserted = try backend.insertAndFetch(db)
+      try CatalogDomains.addCurrent(of: inserted, in: db)
+      return inserted
     }
   }
 
@@ -266,29 +268,8 @@ public enum CatalogConfiguration {
     in database: DatabasePool,
     now: Date = Date()
   ) throws -> Backend {
-    let normalizedPrefix = trimTrailingSlashes(urlPrefix)
-    let timestamp = timestamp(now)
-    return try database.write { db in
-      guard var backend = try Backend.filter(Column("slug") == slug).fetchOne(db),
-        let backendID = backend.id
-      else {
-        throw CatalogConfigurationError.backendNotFound(slug)
-      }
-      guard backend.urlPrefix != normalizedPrefix else { return backend }
-      if let owner = try otherBackendOwning(normalizedPrefix, besides: backendID, in: db) {
-        throw CatalogConfigurationError.domainOfOtherBackend(prefix: normalizedPrefix, backend: owner)
-      }
-      var retiredPrefix = BackendPrefixHistory(
-        backendID: backendID,
-        urlPrefix: backend.urlPrefix,
-        retiredAt: timestamp
-      )
-      try retiredPrefix.insert(db)
-      backend.urlPrefix = normalizedPrefix
-      backend.updatedAt = timestamp
-      try backend.update(db)
-      return backend
-    }
+    try CatalogDomains.makeCurrent(
+      prefix: trimTrailingSlashes(urlPrefix), backend: slug, in: database, now: now)
   }
 
   public static func rewriteMap(
@@ -301,20 +282,10 @@ public enum CatalogConfiguration {
       else {
         throw CatalogConfigurationError.backendNotFound(backendSlug)
       }
-      let prefixes = try String.fetchAll(
-        db,
-        sql: """
-          SELECT url_prefix
-          FROM backend_prefix_history
-          WHERE backend_id = ? AND url_prefix <> ?
-          ORDER BY id
-          """,
-        arguments: [backendID, backend.urlPrefix]
-      )
-      var seen = Set<String>()
       return RewriteMap(
         current: backend.urlPrefix,
-        retired: prefixes.filter { seen.insert($0).inserted }
+        retired: try CatalogDomains.oldPrefixes(backendID: backendID, in: db)
+          .filter { $0 != backend.urlPrefix }
       )
     }
   }
