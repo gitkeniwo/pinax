@@ -142,14 +142,15 @@ import Testing
         .onPreferenceChange(RowFramesKey.self) { sink.frames = $0 })
     window.orderFront(nil)
     // Ordering a window front can shrink it to fit the screen, and a hosted
-    // runner's screen is narrower than this; a `setFrame` afterwards is not
-    // limited, so ask again. Without it a round trip starts at one width and
-    // ends at another.
-    let size = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: width, height: 800)).size
-    window.setFrame(NSRect(origin: window.frame.origin, size: size), display: true)
+    // runner's screen is smaller than this. A `setFrame` afterwards is not
+    // limited in width (the height stays limited), so ask for the width
+    // again: otherwise a round trip starts at one width and ends at another.
+    var frame = window.frame
+    frame.size.width = width
+    window.setFrame(frame, display: true)
     await spin(1.0)
     let content = try #require(window.contentView)
-    try #require(content.bounds.size == CGSize(width: width, height: 800))
+    try #require(content.bounds.width == width)
     let scrollView = try #require(findScrollView(in: content))
     await spin(until: { scrollView.scrollerStyle == scroller.style })
     return Hosted(
