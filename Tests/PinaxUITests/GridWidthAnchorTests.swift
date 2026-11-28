@@ -205,6 +205,12 @@ import Testing
     await scrollDown(hosted, to: hosted.maximum * 0.45)
     let start = try #require(hosted.topRow, "no row on the top edge")
     let startOffset = hosted.offset
+    func diag(_ label: String) {
+      let doc = hosted.scrollView.documentView?.frame.height ?? 0
+      let row = hosted.sink.frames[start.id]
+      print("DIAG \(grouped) \(scroller) \(label) scale \(hosted.window.backingScaleFactor) offset \(hosted.offset) doc \(doc) rowY \(row?.minY ?? -1) w \(row?.width ?? -1) clip \(hosted.clip.bounds.size) cols \(hosted.model.gridColumns)")
+    }
+    diag("start")
 
     var path = Self.steps
     path.append(contentsOf: Self.steps.reversed().dropFirst())
@@ -212,6 +218,7 @@ import Testing
       hosted.resize(to: width)
       await spin(0.12)
       await hosted.settle()
+      diag("w\(Int(width))")
       let result = drift(hosted, from: start)
       let tolerance: CGFloat = start.y >= 0 ? 1 : 0.01
       #expect(
