@@ -455,6 +455,25 @@ import Testing
             && values.contains(details.bucket), "\(values)")
       }
 
+      func diag(_ label: String) {
+        let found = clippedViews(in: host, width: pageWidth, formWidth: m.contentWidth)
+        let scrolls = scrollViews(in: host).map {
+          "frame \($0.frame.width) clip \($0.contentView.bounds.size) doc \($0.documentView?.frame.size ?? .zero) legacy \($0.scrollerStyle == .legacy) vscroller \($0.hasVerticalScroller && !($0.verticalScroller?.isHidden ?? true))"
+        }
+        print("DIAG \(name) \(label) clipped \(found.count) \(scrolls)")
+      }
+      if name == "ProjectsSettingsPane" {
+        diag("t0.5")
+        for second in 1...4 {
+          RunLoop.main.run(until: Date().addingTimeInterval(1))
+          try? await Task.sleep(nanoseconds: 20_000_000)
+          diag("t+\(second)")
+        }
+        host.needsLayout = true
+        host.layoutSubtreeIfNeeded()
+        window.display()
+        diag("nudged")
+      }
       let clipped = clippedViews(in: host, width: pageWidth, formWidth: m.contentWidth)
       #expect(clipped.isEmpty, "\(name): \(clipped.count) views, first \(clipped.prefix(3))")
     }
