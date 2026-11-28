@@ -200,7 +200,7 @@ import Testing
     }
   }
 
-  @Test("doctor is its report, warnings included")
+  @Test("doctor is its checks, warnings included")
   func doctor() throws {
     try withFixture { database, directory in
       // Two asset rows for one object is a warning.
@@ -220,7 +220,8 @@ import Testing
       }
       let table = try CLIProcess.run(["doctor"], in: directory)
       let document = try json(["doctor"], in: directory)
-      #expect(document["schema"] as? Int == 1)
+      #expect(document["schema"] as? String == "pinax.doctor.v1")
+      #expect(Set(document.allKeys as? [String] ?? []) == ["schema", "checks"])
       let checks = try #require(document["checks"] as? [[String: String]])
       for check in checks {
         #expect(Set(check.keys) == ["name", "status", "detail"])

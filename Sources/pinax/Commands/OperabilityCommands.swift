@@ -25,7 +25,7 @@ struct DoctorCommand: ParsableCommand {
       credentialExists: { try keychain.load(for: $0) != nil }
     )
     // The JSON document carries the warnings itself.
-    if format == .json { print(try encodedJSON(report)) }
+    if format == .json { print(try encodedJSON(DoctorDocument(report))) }
     for check in report.checks where format == .table {
       let line = "\(check.status.rawValue.uppercased())\t\(check.name)\t\(check.detail)\n"
       let handle = check.status == .warning ? FileHandle.standardError : FileHandle.standardOutput

@@ -36,13 +36,13 @@ description: Drive the `pinax` CLI to find, upload, curate and delete images in 
 | Delete for good | `pinax delete ID...` (see Delete) |
 | Health check | `pinax doctor --format json` |
 
-`ls` filters: `--project` `--tag` `--state active|archived|all` (default `active`) `--since` `--until` (`YYYY-MM`, `YYYY-MM-DD` or ISO-8601) `--search TEXT` `--search-field any|filename|key|note` `--match contains|begins|ends|matches` `--case-sensitive` `--key-prefix` `--backend` `--favorites` `--label COLOR` `--source` `--sort uploaded|name|size|kind` `--asc|--desc` `--limit` (default 50).
+`ls` filters: `--project` `--tag` `--state active|archived|all` (default `active`) `--since` `--until` (`YYYY-MM`, `YYYY-MM-DD` or ISO-8601) `--search TEXT` `--search-field any|filename|key|note` `--match contains|begins|ends|matches` `--case-sensitive` `--key-prefix` `--backend` `--favorites` `--label COLOR` `--source pinax|picgo|bucket|other-import|migrated` `--sort uploaded|name|size|kind` `--asc|--desc` `--limit` (default 50).
 
 Colors: `red orange yellow green blue purple gray`.
 
 ## JSON
 
-Every document has a `schema` key. Keys are snake_case; a missing value is `null`, never an absent key.
+Every document but one has a `schema` key (see below). Keys are snake_case; treat an absent key as `null`.
 
 | Schema | Printed by `--format json` of |
 |---|---|
@@ -65,8 +65,10 @@ Every document has a `schema` key. Keys are snake_case; a missing value is `null
 | `pinax.rewrite.v1` | `rewrite`, `backend migrate-domain` |
 | `pinax.externals.migrate.v1` | `externals migrate` |
 | `pinax.runs.v1` | `runs ls` |
+| `pinax.runs.show.v1` | `runs show` (`run`, `entries`) |
+| `pinax.doctor.v1` | `doctor` (`checks`) |
 
-`ls`, `upload`, `usage report` and `doctor` print the older `"schema": 1` documents of [docs/FORMATS.md](../../docs/FORMATS.md).
+`ls`, `upload`, `usage report`, `usage scan --dry-run`, `export`, `backup`, `rewrite-map`, `reindex`, `import bucket`, `import picgo-gallery` and `externals import` print an integer `"schema": 1` ([docs/FORMATS.md](../../docs/FORMATS.md)). `project source ls` prints a bare array; `project show` has the same list as `sources`.
 
 `ls` / `upload` asset keys: `sha256 key url width height bytes mime filename uploaded_at`; `ls` adds `backend state favorite labels tags source note`.
 
@@ -107,12 +109,14 @@ Other guarded writes: `project unlink` and `project move` refuse (77) assets the
 | Code | Meaning | Do |
 |---|---|---|
 | 0 | Success | |
-| 1 | Other failure (e.g. an ambiguous SHA-256 prefix) | Read stderr |
-| 64 | Bad argument | Fix the command line |
-| 66 | Not found (asset, project, backend, source, run) | Check the identifier |
+| 1 | Other failure | Read stderr |
+| 64 | Bad argument, malformed or ambiguous identifier, or invalid tag | Fix the command line; use the full `sha256` |
+| 66 | Not found (asset, project, backend, source, run); also a batch of identifiers with any bad one | Check the identifier |
 | 69 | Object store or public URL failed | Retry later |
 | 77 | Refused by a safeguard | Read stderr; ask the user before overriding |
 | 78 | Credentials missing | Ask the user to run `pinax backend set-credentials --slug B` |
+
+A command naming one asset exits 64 for a malformed or ambiguous identifier; a batch command exits 66 for the whole batch and names every bad one.
 
 ## Examples
 

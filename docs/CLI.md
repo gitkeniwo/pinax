@@ -1,6 +1,6 @@
 # `pinax` CLI reference
 
-Checked against `pinax --help` of the current `main`. Every command takes `-h, --help`; `pinax --version` prints the version.
+Checked against `pinax --help` of the current `main`. Every command takes `-h, --help`; `pinax --version` prints the version (only the root help lists it).
 
 - **ID**: an exact object key, or a SHA-256 prefix of at least 6 characters. `ID...` takes several; nothing is written unless all resolve.
 - **Catalog**: `~/Library/Application Support/tech.gitkeniwo.pinax/catalog.sqlite`, or `PINAX_DB`.
@@ -34,9 +34,19 @@ Checked against `pinax --help` of the current `main`. Every command takes `-h, -
 | `pinax.rewrite.v1` | `rewrite`, `backend migrate-domain` |
 | `pinax.externals.migrate.v1` | `externals migrate` |
 | `pinax.runs.v1` | `runs ls` |
-| `1` | `ls`, `upload`, `usage report`, `usage scan --dry-run`, `export`, `backup`, `rewrite-map`, `doctor`, `reindex`, `import bucket`, `import picgo-gallery`, `externals import` — see [FORMATS.md](FORMATS.md) |
+| `pinax.runs.show.v1` | `runs show` |
+| `pinax.doctor.v1` | `doctor` |
+| `1` | `ls`, `upload`, `usage report`, `usage scan --dry-run`, `export`, `backup`, `rewrite-map`, `reindex`, `import bucket`, `import picgo-gallery`, `externals import` |
 
-Keys are snake_case; a missing value is `null`. `project source ls --format json` prints a bare array. `runs show` takes `--format jsonl`.
+### `schema` styles
+
+- A document with an integer `"schema": 1` keeps it: these are file formats that scripts and other commands read back (see [FORMATS.md](FORMATS.md)). It never gains a second, string `schema`.
+- Every other document is named `pinax.<name>.v1`, and so is any new one.
+- `project source ls --format json` prints a bare array of sources, with no `schema`. For the same sources inside a document with one, read `sources` of `project show --format json`.
+
+Keys are snake_case. A missing value is usually `null`, but some documents and the run log entries leave its key out (`runs ls`, `rewrite` and `externals migrate` among them), so read an absent key as `null`.
+
+`runs show --format json` is `{"schema", "run", "entries"}`: `run` has the keys of a `runs ls` item, and `entries` are the objects `--format jsonl` prints one to a line.
 
 ## Exit status
 
@@ -44,11 +54,13 @@ Keys are snake_case; a missing value is `null`. `project source ls --format json
 |---|---|
 | 0 | Success |
 | 1 | Other failure |
-| 64 | Bad argument (usage is printed) |
-| 66 | Not found: asset, backend, project, source, file or run |
+| 64 | Bad argument: a bad command line (usage of that command is printed), a malformed or ambiguous asset identifier, or an invalid tag |
+| 66 | Not found: asset, backend, project, source, file or run; also a batch of identifiers with any bad one |
 | 69 | Object store or public URL failed |
 | 77 | Refused by a safeguard |
 | 78 | Credentials missing |
+
+A command naming one asset exits 64 for a malformed or ambiguous identifier (66 if it matches nothing). A batch command (`archive`, `unarchive`, `favorite`, `label`, `project link|unlink|move`, `delete`, and `url` or `get` with several identifiers) exits 66 for the whole batch and names every bad identifier.
 
 ## Assets
 
@@ -80,7 +92,7 @@ Keys are snake_case; a missing value is `null`. `project source ls --format json
 | `--key-prefix` | e.g. `blog/2026` |
 | `--favorites` | |
 | `--label` | a color |
-| `--source` | `pinax`, `picgo`, `bucket`, `other_import`, `migrated`; repeatable |
+| `--source` | `pinax`, `picgo`, `bucket`, `other-import` (also accepted: `other_import`), `migrated`; repeatable |
 | `--sort` | `uploaded` (default), `name`, `size`, `kind`; `--asc` / `--desc` (default) |
 | `--limit` | default 50 |
 | `--after CURSOR` | next page |
@@ -150,7 +162,7 @@ Refused (77) unless every asset is archived, at most 100 per call, and unused (o
 |---|---|---|
 | `rewrite --project P` | Preview URL rewrites in sources; `--apply --from-run ID` writes it | `--map FILE` `--from-prefix` `--to-prefix` `--verify` `--diff` `--allow-source` `--run-commands` `--format` |
 | `rewrite-map --backend B` | Current and retired prefixes as JSON | |
-| `runs ls` · `runs show ID` | Run history and logs | `ls --limit` (default 20) `--format`; `show --format table\|jsonl` |
+| `runs ls` · `runs show ID` | Run history and logs | `ls --limit` (default 20) `--format`; `show --format table\|json\|jsonl` |
 
 ## Objects and maintenance
 
