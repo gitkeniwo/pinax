@@ -110,11 +110,13 @@ Other guarded writes: `project unlink` and `project move` refuse (77) assets the
 |---|---|---|
 | 0 | Success | |
 | 1 | Other failure | Read stderr |
-| 64 | Bad argument, ambiguous identifier or invalid tag | Fix the command line; use the full `sha256` |
-| 66 | Not found (asset, project, backend, source, run); from a batch write, also an ambiguous identifier | Check the identifier |
+| 64 | Bad argument, malformed or ambiguous identifier, or invalid tag | Fix the command line; use the full `sha256` |
+| 66 | Not found (asset, project, backend, source, run); also a batch of identifiers with any bad one | Check the identifier |
 | 69 | Object store or public URL failed | Retry later |
 | 77 | Refused by a safeguard | Read stderr; ask the user before overriding |
 | 78 | Credentials missing | Ask the user to run `pinax backend set-credentials --slug B` |
+
+A command naming one asset exits 64 for a malformed or ambiguous identifier; a batch command exits 66 for the whole batch and names every bad one.
 
 ## Examples
 

@@ -54,11 +54,13 @@ Keys are snake_case. A missing value is usually `null`, but some documents and t
 |---|---|
 | 0 | Success |
 | 1 | Other failure |
-| 64 | Bad argument: a bad command line (usage of that command is printed), an ambiguous SHA-256 prefix or key, or an invalid tag |
-| 66 | Not found: asset, backend, project, source, file or run. A command that takes `ID...` to change assets (`archive`, `unarchive`, `favorite`, `label`, `project link\|unlink\|move`, `delete`) also exits 66 for an ambiguous one |
+| 64 | Bad argument: a bad command line (usage of that command is printed), a malformed or ambiguous asset identifier, or an invalid tag |
+| 66 | Not found: asset, backend, project, source, file or run; also a batch of identifiers with any bad one |
 | 69 | Object store or public URL failed |
 | 77 | Refused by a safeguard |
 | 78 | Credentials missing |
+
+A command naming one asset exits 64 for a malformed or ambiguous identifier (66 if it matches nothing). A batch command (`archive`, `unarchive`, `favorite`, `label`, `project link|unlink|move`, `delete`, and `url` or `get` with several identifiers) exits 66 for the whole batch and names every bad identifier.
 
 ## Assets
 

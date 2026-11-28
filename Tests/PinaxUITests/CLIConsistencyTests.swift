@@ -250,6 +250,9 @@ import Testing
         ambiguous.stderr.hasPrefix("Error: Asset identifier '\(prefix)' is ambiguous"),
         "\(ambiguous.stderr)")
       #expect(!ambiguous.stderr.contains("Usage:"))
+      let malformed = try CLIProcess.run(["show", "abc"], in: directory)
+      #expect(malformed.status == 64)
+      #expect(malformed.stderr == "Error: \(AssetCatalogError.invalidSHA256Prefix("abc").description)\n")
       let tag = try CLIProcess.run(["tag", "add", first, "  "], in: directory)
       #expect(tag.status == 64)
       #expect(tag.stderr == "Error: \(AssetCatalogError.invalidTag("  ").description)\n")

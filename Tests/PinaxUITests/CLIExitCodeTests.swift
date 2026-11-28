@@ -122,7 +122,7 @@ import Testing
       (AssetCatalogError.unlinkBlockedByLiveUsage(project: "x", liveCount: 1), 77),
       (AssetCatalogError.invalidTag(""), 64),
       (AssetCatalogError.ambiguousIdentifier("x", candidates: []), 64),
-      (AssetCatalogError.invalidSHA256Prefix("x"), nil),
+      (AssetCatalogError.invalidSHA256Prefix("x"), 64),
       (AssetCatalogError.unresolvedIdentifiers([.assetNotFound("x")]), 66),
       (AssetCatalogError.unlinkBlockedForAssets(project: "x", assets: []), 77),
       (CatalogConfigurationError.backendNotFound("x"), 66),

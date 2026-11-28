@@ -40,8 +40,7 @@ enum CLIExit {
       switch error {
       case .assetNotFound, .projectNotFound, .unresolvedIdentifiers: return notFound
       case .unlinkBlockedByLiveUsage, .unlinkBlockedForAssets: return refused
-      case .ambiguousIdentifier, .invalidTag: return usage
-      case .invalidSHA256Prefix: return nil
+      case .ambiguousIdentifier, .invalidSHA256Prefix, .invalidTag: return usage
       }
     case let error as CatalogConfigurationError:
       switch error {
