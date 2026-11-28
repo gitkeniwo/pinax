@@ -134,7 +134,6 @@ pinax project ls
 pinax project set --slug blog --name 'Main Blog'
 pinax project show blog
 pinax project set --slug blog --usage-tracking not-tracked
-pinax project set --slug blog --no-backend
 pinax project source set blog site --path ~/sites/blog
 ```
 

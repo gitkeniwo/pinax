@@ -117,8 +117,13 @@ struct AssetListCommand: ParsableCommand {
     abstract: "List catalog assets."
   )
 
-  @Option(name: .long)
+  @Option(
+    name: .long,
+    help: "Only include a project's members and the assets its latest scan references.")
   var project: String?
+
+  @Flag(name: .long, help: "With --project, only include the project's members.")
+  var membersOnly = false
 
   @Option(name: .long)
   var tag: String?
@@ -222,7 +227,11 @@ struct AssetListCommand: ParsableCommand {
     }
     var query = AssetQuery()
     query.sort = AssetSort(field: sort.field, direction: order.direction)
+    guard project != nil || !membersOnly else {
+      throw ValidationError("--members-only needs --project.")
+    }
     query.project = project
+    query.membersOnly = membersOnly
     query.tag = tag
     query.state = state.queryState
     query.since = try normalizedDate(since, option: "Since")

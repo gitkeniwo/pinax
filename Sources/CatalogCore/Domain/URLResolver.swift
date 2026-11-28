@@ -17,28 +17,60 @@ public enum URLResolver {
     backend: Backend,
     retiredPrefixes: [String] = []
   ) -> String? {
-    guard let raw = URLComponents(string: rawURL),
-      raw.scheme != nil,
-      raw.host != nil
-    else {
-      return nil
-    }
+    guard let raw = absoluteURL(rawURL) else { return nil }
 
     for candidate in [backend.urlPrefix] + retiredPrefixes {
-      guard let prefix = URLComponents(string: candidate), sameOrigin(raw, prefix) else {
-        continue
-      }
-
-      let prefixPath = prefix.path.trimmingTrailingSlashes()
-      let boundary = prefixPath.isEmpty ? "/" : prefixPath + "/"
-      guard raw.path.hasPrefix(boundary) else { continue }
-
-      let key = raw.path.dropFirst(boundary.count)
-      if !key.isEmpty {
-        return String(key)
+      if let key = key(from: raw, under: candidate) {
+        return key
       }
     }
     return nil
+  }
+
+  /// The domain `rawURL` is on, whichever backend it belongs to, and the
+  /// object key it names there. The domain with the longest `matchKey` wins,
+  /// so a prefix with a path is preferred to the bare host above it.
+  public static func resolve(
+    _ rawURL: String, domains: [CatalogDomain]
+  ) -> (backendID: Int64, key: String)? {
+    matches(rawURL, domains: domains).first
+  }
+
+  /// `resolve`, with every backend that shares the winning domain, in the
+  /// order of `domains`.
+  static func matches(
+    _ rawURL: String, domains: [CatalogDomain]
+  ) -> [(backendID: Int64, key: String)] {
+    guard let raw = absoluteURL(rawURL) else { return [] }
+    var best: [(backendID: Int64, key: String)] = []
+    var longest = -1
+    for domain in domains {
+      let length = domain.matchKey.utf8.count
+      guard length >= longest, let key = key(from: raw, under: domain.urlPrefix) else { continue }
+      if length > longest {
+        best = []
+        longest = length
+      }
+      best.append((domain.backendID, key))
+    }
+    return best
+  }
+
+  private static func absoluteURL(_ rawURL: String) -> URLComponents? {
+    guard let raw = URLComponents(string: rawURL), raw.scheme != nil, raw.host != nil
+    else { return nil }
+    return raw
+  }
+
+  private static func key(from raw: URLComponents, under candidate: String) -> String? {
+    guard let prefix = URLComponents(string: candidate), sameOrigin(raw, prefix) else {
+      return nil
+    }
+    let prefixPath = prefix.path.trimmingTrailingSlashes()
+    let boundary = prefixPath.isEmpty ? "/" : prefixPath + "/"
+    guard raw.path.hasPrefix(boundary) else { return nil }
+    let key = raw.path.dropFirst(boundary.count)
+    return key.isEmpty ? nil : String(key)
   }
 
   private static func percentEncodedPath(_ path: Substring) -> String {
@@ -69,12 +101,7 @@ public enum URLResolver {
   }
 
   private static func effectivePort(_ components: URLComponents) -> Int? {
-    if let port = components.port { return port }
-    switch components.scheme?.lowercased() {
-    case "http": return 80
-    case "https": return 443
-    default: return nil
-    }
+    components.port ?? components.scheme.flatMap { DomainKey.defaultPort($0.lowercased()) }
   }
 }
 

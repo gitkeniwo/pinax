@@ -105,14 +105,17 @@ import Testing
       ]),
   ]
 
-  @Test("The migration lists the same old domains as the history did", arguments: unchanged)
+  @Test("The domain table's migration lists the same old domains as the history did",
+    arguments: unchanged)
   func sameRewriteMap(scenario: Case) throws {
     let catalog = try oldCatalog(
       [("a", Self.current)], history: scenario.history.map { (1, $0) })
     defer { catalog.remove() }
     let before = try retiredBefore("a", catalog.database)
 
-    try Database.migrate(catalog.database)
+    // Stopped here: the next migration merges two domains that differ only
+    // by a default port.
+    try Database.migrator.migrate(catalog.database, upTo: "v7_domain")
 
     #expect(try rows(catalog.database) == scenario.rows)
     #expect(
@@ -213,7 +216,9 @@ import Testing
     var tables = try #require(object["tables"] as? [String: Any])
     tables["domains"] = nil
     object["tables"] = tables
-    object["migrations"] = backup.migrations.filter { $0 != "v7_domain" }
+    object["migrations"] = backup.migrations.filter {
+      !["v7_domain", "v8_domain_default_port"].contains($0)
+    }
     let older = try CatalogBackups.decode(try JSONSerialization.data(withJSONObject: object))
     #expect(older.tables.domains == nil)
 

@@ -18,6 +18,24 @@ public enum CatalogDomains {
       sql: "SELECT * FROM domain ORDER BY backend_id, role <> 'current', old_order, id")
   }
 
+  /// What links are resolved against: `all`, then each backend's
+  /// `url_prefix` where it has no row of its own for it. A backend
+  /// registered with a domain that was already taken has none, and the
+  /// links Pinax writes for its images must still resolve to them.
+  static func resolving(in db: GRDB.Database) throws -> [CatalogDomain] {
+    var domains = try all(in: db)
+    for backend in try Backend.order(Column("id")).fetchAll(db) {
+      guard let backendID = backend.id, let key = DomainKey.make(backend.urlPrefix),
+        !domains.contains(where: { $0.backendID == backendID && $0.matchKey == key })
+      else { continue }
+      domains.append(
+        CatalogDomain(
+          backendID: backendID, urlPrefix: backend.urlPrefix, matchKey: key, role: .current,
+          addedAt: backend.createdAt))
+    }
+    return domains
+  }
+
   /// A backend's old domains, in the order they first became old ones.
   public static func oldPrefixes(backendID: Int64, in db: GRDB.Database) throws -> [String] {
     try String.fetchAll(

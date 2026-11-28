@@ -1,6 +1,8 @@
 import GRDB
 
 extension Database {
+  static let domainPortMigration = "v8_domain_default_port"
+
   static var migrator: DatabaseMigrator {
     var migrator = DatabaseMigrator()
     migrator.eraseDatabaseOnSchemaChange = false
@@ -44,6 +46,10 @@ extension Database {
     migrator.registerMigration("v7_domain") { database in
       try database.execute(sql: Self.domainSchema)
       try DomainBackfill.run(database)
+    }
+    // A domain's match key takes a scheme's default port as no port.
+    migrator.registerMigration(Self.domainPortMigration) { database in
+      try DomainPortRekey.run(database)
     }
     return migrator
   }
