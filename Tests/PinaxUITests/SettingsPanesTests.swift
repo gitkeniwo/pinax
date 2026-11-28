@@ -455,26 +455,16 @@ import Testing
             && values.contains(details.bucket), "\(values)")
       }
 
-      func diag(_ label: String) {
-        let found = clippedViews(in: host, width: pageWidth, formWidth: m.contentWidth)
-        let scrolls = scrollViews(in: host).map {
-          "frame \($0.frame.width) clip \($0.contentView.bounds.size) doc \($0.documentView?.frame.size ?? .zero) legacy \($0.scrollerStyle == .legacy) vscroller \($0.hasVerticalScroller && !($0.verticalScroller?.isHidden ?? true))"
-        }
-        print("DIAG \(name) \(label) clipped \(found.count) \(scrolls)")
+      // An always-shown scroller narrows the clip view first; SwiftUI
+      // narrows the content on a later pass, which a busy runner can take
+      // more than the wait above to reach. A page that stays wide still fails.
+      var clipped = clippedViews(in: host, width: pageWidth, formWidth: m.contentWidth)
+      let settleDeadline = Date().addingTimeInterval(5)
+      while !clipped.isEmpty, Date() < settleDeadline {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        clipped = clippedViews(in: host, width: pageWidth, formWidth: m.contentWidth)
       }
-      if name == "ProjectsSettingsPane" {
-        diag("t0.5")
-        for second in 1...4 {
-          RunLoop.main.run(until: Date().addingTimeInterval(1))
-          try? await Task.sleep(nanoseconds: 20_000_000)
-          diag("t+\(second)")
-        }
-        host.needsLayout = true
-        host.layoutSubtreeIfNeeded()
-        window.display()
-        diag("nudged")
-      }
-      let clipped = clippedViews(in: host, width: pageWidth, formWidth: m.contentWidth)
       #expect(clipped.isEmpty, "\(name): \(clipped.count) views, first \(clipped.prefix(3))")
     }
   }
