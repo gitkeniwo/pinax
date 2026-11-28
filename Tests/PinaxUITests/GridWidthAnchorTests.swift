@@ -141,8 +141,15 @@ import Testing
       rootView: AssetGridView(model: model, scrollerStyle: scroller.style, reducesMotion: false)
         .onPreferenceChange(RowFramesKey.self) { sink.frames = $0 })
     window.orderFront(nil)
+    // Ordering a window front can shrink it to fit the screen, and a hosted
+    // runner's screen is narrower than this; a `setFrame` afterwards is not
+    // limited, so ask again. Without it a round trip starts at one width and
+    // ends at another.
+    let size = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: width, height: 800)).size
+    window.setFrame(NSRect(origin: window.frame.origin, size: size), display: true)
     await spin(1.0)
     let content = try #require(window.contentView)
+    try #require(content.bounds.size == CGSize(width: width, height: 800))
     let scrollView = try #require(findScrollView(in: content))
     await spin(until: { scrollView.scrollerStyle == scroller.style })
     return Hosted(
@@ -200,17 +207,13 @@ import Testing
   func roundTripKeepsTheTopRow(_ grouped: Bool, _ scroller: GridScrollerCase) async throws {
     let hosted = try await host(grouped: grouped, scroller: scroller)
     defer { hosted.close() }
-    // Not one jump: the absolute offset only comes back if the rows above
-    // were laid out, so their heights are not estimates.
-    await scrollDown(hosted, to: hosted.maximum * 0.45)
+    hosted.scroll(to: hosted.maximum * 0.45)
+    await spin(0.6)
+    hosted.scroll(to: hosted.offset + 1)
+    await spin(0.6)
+    await hosted.settle()
     let start = try #require(hosted.topRow, "no row on the top edge")
     let startOffset = hosted.offset
-    func diag(_ label: String) {
-      let doc = hosted.scrollView.documentView?.frame.height ?? 0
-      let row = hosted.sink.frames[start.id]
-      print("DIAG \(grouped) \(scroller) \(label) scale \(hosted.window.backingScaleFactor) offset \(hosted.offset) doc \(doc) rowY \(row?.minY ?? -1) w \(row?.width ?? -1) clip \(hosted.clip.bounds.size) cols \(hosted.model.gridColumns)")
-    }
-    diag("start")
 
     var path = Self.steps
     path.append(contentsOf: Self.steps.reversed().dropFirst())
@@ -218,7 +221,6 @@ import Testing
       hosted.resize(to: width)
       await spin(0.12)
       await hosted.settle()
-      diag("w\(Int(width))")
       let result = drift(hosted, from: start)
       let tolerance: CGFloat = start.y >= 0 ? 1 : 0.01
       #expect(

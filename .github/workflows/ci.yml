@@ -47,7 +47,7 @@ jobs:
         with:
           path: .build
           key: spm-macos15-xcode26.3-${{ hashFiles('Package.resolved') }}
-      - run: swift test --no-parallel --filter 'GridWidthAnchorTests/roundTripKeepsTheTopRow'
+      - run: swift test --no-parallel --filter PinaxUITests --skip FocusSerial
 
   build-app:
     if: github.event_name == 'pull_request'
