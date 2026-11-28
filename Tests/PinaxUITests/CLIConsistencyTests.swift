@@ -40,8 +40,8 @@ import Testing
       (["project", "ls", "--format", "json"], .named("projects")),
       (["project", "show", "blog", "--format", "json"], .named("project")),
       (["backend", "ls", "--format", "json"], .named("backends")),
-      (["backend", "show", "--slug", "r2", "--format", "json"], .named("backend")),
-      (["backend", "old-domain", "ls", "--backend", "r2", "--format", "json"],
+      (["backend", "show", "r2", "--format", "json"], .named("backend")),
+      (["backend", "old-domain", "ls", "r2", "--format", "json"],
         .named("old-domains")),
       (["orphans", "--format", "json"], .named("orphans")),
       (["externals", "--format", "json"], .named("externals")),
@@ -247,7 +247,7 @@ import Testing
       let ambiguous = try CLIProcess.run(["show", prefix], in: directory)
       #expect(ambiguous.status == 64)
       #expect(
-        ambiguous.stderr.hasPrefix("Error: Identifier '\(prefix)' is ambiguous"),
+        ambiguous.stderr.hasPrefix("Error: Asset identifier '\(prefix)' is ambiguous"),
         "\(ambiguous.stderr)")
       #expect(!ambiguous.stderr.contains("Usage:"))
       let tag = try CLIProcess.run(["tag", "add", first, "  "], in: directory)

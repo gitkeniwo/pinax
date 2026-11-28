@@ -37,9 +37,11 @@ enum CommandLineMessages {
   /// A subcommand's help without its `--version` line, or nil for any other
   /// text. `--version` itself is still accepted after a subcommand.
   static func hidingVersion(inSubcommandHelp text: String) -> String? {
-    guard text.contains("\nUSAGE: pinax "), !text.contains("\nUSAGE: pinax <subcommand>\n")
-    else { return nil }
     let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+    // A command without an abstract has its usage on the first line.
+    guard let usage = lines.first(where: { $0.hasPrefix("USAGE: pinax ") }),
+      usage != "USAGE: pinax <subcommand>"
+    else { return nil }
     return lines.filter {
       $0.split(separator: " ") != ["--version", "Show", "the", "version."]
     }.joined(separator: "\n")
