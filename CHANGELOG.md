@@ -6,7 +6,7 @@ Entries marked **Upgrade note** need action before or after upgrading.
 
 ## Unreleased
 
-**Upgrade note:** `ls --project` and the project image counts now include more images; scripts that need the old list pass `--members-only`. A catalog that lists one domain both with and without its default port (`https://img.example.com` and `https://img.example.com:443`) does not open: the error names the two, and Pinax does not merge them. Before upgrading, remove one of the two with `pinax backend old-domain rm BACKEND URL`.
+**Upgrade note:** `ls --project` and the project image counts now include more images; scripts that need the old list pass `--members-only`. Domains of one backend that differ only by their default port (`https://img.example.com` and `https://img.example.com:443`) are merged on upgrade: the current domain is kept, otherwise the older entry in the list of old domains. If two backends have such a pair, the catalog does not open and the error names both; remove one of them before upgrading, with `pinax backend old-domain rm BACKEND URL`.
 
 ### Changed
 - A usage scan links a URL to its image whichever backend holds it, by any registered domain; when several domains match, the longest one wins. A project's backend now only decides where uploads go, and a project without one can be scanned. Links that stayed external before are linked by the next scan.

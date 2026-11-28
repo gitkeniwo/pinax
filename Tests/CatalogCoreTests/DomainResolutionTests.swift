@@ -327,30 +327,6 @@ import Testing
 
   private let keyMigration = "v8_domain_default_port"
 
-  /// A catalog stopped before the re-keying, with one backend and `old`
-  /// as old domains keyed the way they were written then.
-  private func catalogBeforeRekey(current: String, old: [String]) throws -> Catalog {
-    let catalog = try emptyCatalog(upTo: "v7_domain")
-    try catalog.database.write { db in
-      try db.execute(
-        sql: """
-          INSERT INTO backend (slug, kind, endpoint, bucket, url_prefix, keychain_ref,
-            created_at, updated_at)
-          VALUES ('one', 's3', 'https://s3.example.invalid', 'b', ?, '', 't', 't')
-          """,
-        arguments: [current])
-      for (index, prefix) in ([current] + old).enumerated() {
-        try db.execute(
-          sql: """
-            INSERT INTO domain (backend_id, url_prefix, match_key, role, added_at)
-            VALUES (1, ?, ?, ?, 't')
-            """,
-          arguments: [prefix, prefix, index == 0 ? "current" : "old"])
-      }
-    }
-    return catalog
-  }
-
   private func keys(_ catalog: Catalog) throws -> [String] {
     try catalog.database.read {
       try String.fetchAll($0, sql: "SELECT match_key FROM domain ORDER BY id")
@@ -358,8 +334,9 @@ import Testing
   }
 
   private static let ported = [
-    "http://b.invalid:80/site", "https://c.invalid:8443", "http://d.invalid:443",
-    "https://e.invalid/x:443",
+    Stored("https://a.invalid:443"), Stored("http://b.invalid:80/site", old: 1),
+    Stored("https://c.invalid:8443", old: 2), Stored("http://d.invalid:443", old: 3),
+    Stored("https://e.invalid/x:443", old: 4),
   ]
   private static let rekeyed = [
     "https://a.invalid", "http://b.invalid/site", "https://c.invalid:8443",
@@ -368,7 +345,7 @@ import Testing
 
   @Test("The migration drops default ports from stored keys and nothing else")
   func rekey() throws {
-    let catalog = try catalogBeforeRekey(current: "https://a.invalid:443", old: Self.ported)
+    let catalog = try catalogBeforeRekey(Self.ported)
     defer { catalog.remove() }
     try Database.migrate(catalog.database)
 
@@ -378,53 +355,187 @@ import Testing
         == "https://a.invalid:443")
   }
 
-  private let collision =
-    "These two domains are the same one, because a default port is the same as no port: "
-    + "domain row 2 (backend 'one', old, https://b.invalid) and "
-    + "domain row 3 (backend 'one', old, https://b.invalid:443). "
-    + "Pinax does not merge them; the catalog was left as it was."
+  /// A row of a catalog stopped before the re-keying.
+  private struct Stored {
+    let backend: Int64
+    let prefix: String
+    let order: Int64?
 
-  @Test("Two domains that become one stop the migration, which names both and changes nothing")
-  func collisionStopsTheMigration() throws {
-    let old = ["https://b.invalid", "https://b.invalid:443"]
-    let catalog = try catalogBeforeRekey(current: "https://a.invalid:443", old: old)
+    /// A current domain without `order`, an old one with it.
+    init(_ prefix: String, backend: Int64 = 1, old order: Int64? = nil) {
+      self.backend = backend
+      self.prefix = prefix
+      self.order = order
+    }
+  }
+
+  /// Backends `one` and `two` with `domains`, inserted in that order, each
+  /// old one also in the prefix history.
+  private func catalogBeforeRekey(_ domains: [Stored]) throws -> Catalog {
+    let catalog = try emptyCatalog(upTo: "v7_domain")
+    try catalog.database.write { db in
+      for (id, slug) in [(Int64(1), "one"), (2, "two")] {
+        let current = domains.first { $0.backend == id && $0.order == nil }
+        try db.execute(
+          sql: """
+            INSERT INTO backend (id, slug, kind, endpoint, bucket, url_prefix, keychain_ref,
+              created_at, updated_at)
+            VALUES (?, ?, 's3', 'https://s3.example.invalid', 'b', ?, '', 't', 't')
+            """,
+          arguments: [id, slug, current?.prefix ?? ""])
+      }
+      for domain in domains {
+        try db.execute(
+          sql: """
+            INSERT INTO domain (backend_id, url_prefix, match_key, role, added_at, old_order)
+            VALUES (?, ?, ?, ?, 't', ?)
+            """,
+          arguments: [
+            domain.backend, domain.prefix, domain.prefix,
+            domain.order == nil ? "current" : "old", domain.order,
+          ])
+        if domain.order != nil {
+          try db.execute(
+            sql: """
+              INSERT INTO backend_prefix_history (backend_id, url_prefix, retired_at)
+              VALUES (?, ?, 't')
+              """,
+            arguments: [domain.backend, domain.prefix])
+        }
+      }
+    }
+    return catalog
+  }
+
+  private func stored(_ catalog: Catalog) throws -> [String] {
+    try catalog.database.read { db in
+      try CatalogDomain.order(Column("id")).fetchAll(db).map {
+        "\($0.backendID) \($0.role.rawValue) \($0.urlPrefix) \($0.matchKey) "
+          + ($0.oldOrder.map(String.init) ?? "-")
+      }
+    }
+  }
+
+  private func history(_ catalog: Catalog) throws -> [String] {
+    try catalog.database.read {
+      try String.fetchAll($0, sql: "SELECT url_prefix FROM backend_prefix_history ORDER BY id")
+    }
+  }
+
+  struct Merge: Sendable, CustomTestStringConvertible {
+    let testDescription: String
+    /// `(prefix, old_order)`; nil is the current domain.
+    let domains: [(String, Int64?)]
+    let kept: [String]
+  }
+
+  static let merges: [Merge] = [
+    Merge(
+      testDescription: "the current domain stays over an old one",
+      domains: [("https://a.invalid", 1), ("https://a.invalid:443", nil)],
+      kept: ["1 current https://a.invalid:443 https://a.invalid -"]),
+    Merge(
+      testDescription: "of two old domains, the lower old_order stays",
+      domains: [
+        ("https://a.invalid", nil), ("https://b.invalid", 5), ("https://b.invalid:443", 2),
+      ],
+      kept: [
+        "1 current https://a.invalid https://a.invalid -",
+        "1 old https://b.invalid:443 https://b.invalid 2",
+      ]),
+  ]
+
+  private func domainHistory(_ catalog: Catalog) throws -> DoctorStatus? {
+    try CatalogDoctor.run(
+      database: catalog.database,
+      databaseURL: catalog.directory.appendingPathComponent("catalog.sqlite"),
+      credentialExists: { _ in true }
+    ).checks.first { $0.name == "domain-history" }?.status
+  }
+
+  @Test("One backend's domains that become one are merged, the history left alone",
+    arguments: merges)
+  func merge(scenario: Merge) throws {
+    let catalog = try catalogBeforeRekey(
+      scenario.domains.map { Stored($0.0, old: $0.1) })
     defer { catalog.remove() }
-    let before = try keys(catalog)
+    let before = try history(catalog)
+
+    try Database.migrate(catalog.database)
+
+    #expect(try stored(catalog) == scenario.kept)
+    #expect(try history(catalog) == before)
+    #expect(try domainHistory(catalog) == .pass)
+  }
+
+  private static let acrossBackends = [
+    Stored("https://a.invalid"), Stored("https://b.invalid", old: 1),
+    Stored("https://two.invalid", backend: 2),
+    Stored("https://b.invalid:443", backend: 2, old: 2),
+  ]
+  private let collision =
+    "These domains of two backends are the same one, because a default port is the same as "
+    + "no port: domain row 2 (backend 'one', old, https://b.invalid) and "
+    + "domain row 4 (backend 'two', old, https://b.invalid:443). "
+    + "Pinax does not merge domains of different backends; the catalog was left as it was."
+
+  @Test("Two backends' domains that become one stop the migration, which names both")
+  func collisionStopsTheMigration() throws {
+    // Backend `one` also has a pair of its own, which must survive the failure.
+    let catalog = try catalogBeforeRekey(
+      [Stored("https://a.invalid:443", old: 3)] + Self.acrossBackends)
+    defer { catalog.remove() }
+    let before = try stored(catalog)
 
     #expect {
       try Database.migrate(catalog.database)
     } throws: {
-      ($0 as? DomainKeyCollisionError)?.description == collision
+      ($0 as? DomainKeyCollisionError)?.description
+        == collision.replacingOccurrences(of: "row 4", with: "row 5")
+        .replacingOccurrences(of: "row 2", with: "row 3")
     }
 
-    #expect(try keys(catalog) == before)
+    #expect(try stored(catalog) == before)
     let applied = try catalog.database.read { try Database.migrator.appliedMigrations($0) }
     #expect(applied.last == "v7_domain")
   }
 
-  @Test("A backup from before the re-keying restores re-keyed, or not at all on a collision")
-  func restoreRekeys() throws {
-    let source = try catalogBeforeRekey(current: "https://a.invalid:443", old: Self.ported)
+  private func backup(_ domains: [Stored]) throws -> CatalogBackup {
+    let source = try catalogBeforeRekey(domains)
     defer { source.remove() }
     let backup = try CatalogBackups.create(from: source.database)
     #expect(!backup.migrations.contains(keyMigration))
+    return backup
+  }
+
+  @Test("Restoring a backup from before the re-keying re-keys and merges the same way",
+    arguments: merges)
+  func restoreMerges(scenario: Merge) throws {
+    let backup = try backup(scenario.domains.map { Stored($0.0, old: $0.1) })
     let target = try emptyCatalog()
     defer { target.remove() }
-    _ = try CatalogBackups.restore(backup, into: target.database)
-    #expect(try keys(target) == Self.rekeyed)
 
-    let colliding = try catalogBeforeRekey(
-      current: "https://a.invalid", old: ["https://b.invalid", "https://b.invalid:443"])
-    defer { colliding.remove() }
-    let bad = try CatalogBackups.create(from: colliding.database)
-    let untouched = try emptyCatalog()
-    defer { untouched.remove() }
+    let counts = try CatalogBackups.restore(backup, into: target.database)
+
+    #expect(counts.domains == scenario.kept.count)
+    #expect(try stored(target) == scenario.kept)
+    #expect(try history(target) == backup.tables.backendPrefixHistory.map(\.urlPrefix))
+    #expect(try domainHistory(target) == .pass)
+  }
+
+  @Test("A backup in which two backends' domains become one restores nothing")
+  func restoreCollision() throws {
+    let backup = try backup(Self.acrossBackends)
+    let target = try emptyCatalog()
+    defer { target.remove() }
+
     #expect {
-      _ = try CatalogBackups.restore(bad, into: untouched.database)
+      _ = try CatalogBackups.restore(backup, into: target.database)
     } throws: {
       ($0 as? DomainKeyCollisionError)?.description == collision
     }
-    #expect(try CatalogConfiguration.backends(in: untouched.database).isEmpty)
-    #expect(try keys(untouched).isEmpty)
+
+    #expect(try CatalogConfiguration.backends(in: target.database).isEmpty)
+    #expect(try keys(target).isEmpty)
   }
 }

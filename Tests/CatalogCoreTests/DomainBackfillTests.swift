@@ -113,7 +113,7 @@ import Testing
     defer { catalog.remove() }
     let before = try retiredBefore("a", catalog.database)
 
-    // Stopped here: the next migration refuses two domains that differ only
+    // Stopped here: the next migration merges two domains that differ only
     // by a default port.
     try Database.migrator.migrate(catalog.database, upTo: "v7_domain")
 
