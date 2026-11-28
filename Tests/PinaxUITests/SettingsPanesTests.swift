@@ -238,6 +238,30 @@ import Testing
     return found
   }
 
+  /// `found()`, once it is empty or 5 s have passed. An always-shown
+  /// scroller narrows a clip view first; SwiftUI narrows the content on a
+  /// later pass, which a busy runner can take a while to reach. Content that
+  /// stays wide is still returned.
+  private func settled(_ found: () -> [String]) async -> [String] {
+    var result = found()
+    let deadline = Date().addingTimeInterval(5)
+    while !result.isEmpty, Date() < deadline {
+      RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+      try? await Task.sleep(nanoseconds: 20_000_000)
+      result = found()
+    }
+    return result
+  }
+
+  /// The scroll views whose content is wider than what they show.
+  private func sidewaysScrolls(in view: NSView) -> [String] {
+    scrollViews(in: view).compactMap { scroll in
+      let document = scroll.documentView?.frame.width ?? 0
+      let shown = scroll.contentView.bounds.width
+      return document <= shown + 0.5 ? nil : "\(type(of: scroll)) document \(document) in \(shown)"
+    }
+  }
+
   @Test("Projects: the 210 pt list column beside the page; the list marks the project shown; Storage's note and the ambiguity subtitle")
   func projectsPage() async throws {
     let (database, directory) = try makeUITestDatabase()
@@ -261,12 +285,8 @@ import Testing
     window.orderFront(nil)
     defer { window.orderOut(nil) }
     RunLoop.main.run(until: Date().addingTimeInterval(0.5))
-    for scroll in scrollViews(in: host) {
-      let document = scroll.documentView?.frame.width ?? 0
-      #expect(
-        document <= scroll.contentView.bounds.width + 0.5,
-        "\(type(of: scroll)) document \(document) in \(scroll.contentView.bounds.width)")
-    }
+    let wide = await settled { sidewaysScrolls(in: host) }
+    #expect(wide.isEmpty, "\(wide)")
     // The island is 196 wide at first, 12 in; the page takes the rest.
     let widths = scrollViews(in: host).map(\.frame.width)
     #expect(widths.contains(DesignMetrics.settings.islandDefaultWidth), "\(widths)")
@@ -336,10 +356,8 @@ import Testing
 
     let widths = scrollViews(in: host).map(\.frame.width)
     #expect(widths.contains(DesignMetrics.settings.islandDefaultWidth), "\(widths)")
-    for scroll in scrollViews(in: host) {
-      let document = scroll.documentView?.frame.width ?? 0
-      #expect(document <= scroll.contentView.bounds.width + 0.5, "\(type(of: scroll))")
-    }
+    let wide = await settled { sidewaysScrolls(in: host) }
+    #expect(wide.isEmpty, "\(wide)")
 
     // The values stand alone — no "Label: value" strings — and each is
     // selectable text. The public URL lives in the Domains list, which
@@ -455,16 +473,7 @@ import Testing
             && values.contains(details.bucket), "\(values)")
       }
 
-      // An always-shown scroller narrows the clip view first; SwiftUI
-      // narrows the content on a later pass, which a busy runner can take
-      // more than the wait above to reach. A page that stays wide still fails.
-      var clipped = clippedViews(in: host, width: pageWidth, formWidth: m.contentWidth)
-      let settleDeadline = Date().addingTimeInterval(5)
-      while !clipped.isEmpty, Date() < settleDeadline {
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-        try? await Task.sleep(nanoseconds: 20_000_000)
-        clipped = clippedViews(in: host, width: pageWidth, formWidth: m.contentWidth)
-      }
+      let clipped = await settled { clippedViews(in: host, width: pageWidth, formWidth: m.contentWidth) }
       #expect(clipped.isEmpty, "\(name): \(clipped.count) views, first \(clipped.prefix(3))")
     }
   }
@@ -531,9 +540,7 @@ import Testing
       #expect(values.contains(DoctorCheckRow.title(check.name)), "\(check.name) in words")
     }
     #expect(values.contains("Database location"))
-    for scroll in scrollViews(in: host) {
-      let document = scroll.documentView?.frame.width ?? 0
-      #expect(document <= scroll.contentView.bounds.width + 0.5, "\(type(of: scroll))")
-    }
+    let wide = await settled { sidewaysScrolls(in: host) }
+    #expect(wide.isEmpty, "\(wide)")
   }
 }
