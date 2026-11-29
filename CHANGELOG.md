@@ -6,20 +6,34 @@ Entries marked **Upgrade note** need action before or after upgrading.
 
 ## Unreleased
 
-**Upgrade note:** `ls --project` and the project image counts now include more images; scripts that need the old list pass `--members-only`. Domains of one backend that differ only by their default port (`https://img.example.com` and `https://img.example.com:443`) are merged on upgrade: the current domain is kept, otherwise the older entry in the list of old domains. If two backends have such a pair, the catalog does not open and the error names both; remove one of them before upgrading, with `pinax backend old-domain rm BACKEND URL`.
+## 0.3.5 — 2026-11-29
+
+**Upgrade note:** adds catalog migrations `v6_asset_source_sha256`, `v7_domain` and `v8_domain_default_port`. Back up the catalog before upgrading (Settings › Maintenance › Backup); older versions cannot restore backups made after the upgrade. `ls --project` and the project image counts now include more images; scripts that need the old list pass `--members-only`. Domains of one backend that differ only by their default port (`https://img.example.com` and `https://img.example.com:443`) are merged on upgrade: the current domain is kept, otherwise the older entry in the list of old domains. If two backends have such a pair, the catalog does not open and the error names both; remove one of them before upgrading, with `pinax backend old-domain rm BACKEND URL`.
+
+### Added
+- Upload compression per project (format, quality percentage, maximum dimensions and metadata stripping) in Settings › Projects, on Drop Zone cards and as an option when migrating external images.
+- Drop Zone review before uploading, animated Drop Zone panel and a live preview with Replay in Settings › Drop Zone.
+- Automatic scans via folder watching, schedules and approved command sources, configurable in Settings › Projects and the CLI.
+- `pinax optimize` (with `--dry-run` and `--match GLOB`) to measure or recompress stored images in place.
+- CLI curation and inspection commands: `archive`, `unarchive`, `favorite`, `unfavorite`, `label`, `project link`/`unlink`/`move`, `delete --permanent` for archived assets, `asset show`, `tag ls`, `label ls`, `get`, `object head`/`get`, `usage used-in`/`stats`, copy templates, and gallery-style filters on `ls`.
+- `pinax ls --project P --members-only` lists the project's members only.
+- `--format json` across read commands and a unified CLI exit-status table.
 
 ### Changed
 - A usage scan links a URL to its image whichever backend holds it, by any registered domain; when several domains match, the longest one wins. A project's backend now only decides where uploads go, and a project without one can be scanned. Links that stayed external before are linked by the next scan.
 - A project's images are its members and the images its latest scan references. This applies to `ls --project`, the project views and the project image counts. Orphans, deletion, manifest export and statistics still go by members.
 - A default port counts as no port (`:443` on `https`, `:80` on `http`) when matching, counting and rewriting links and when comparing domains. The catalog is migrated, and restoring an older backup applies the same rule.
+- Protocol-relative image links (`//...`) are recognised and rewritten in scans and rewrites.
 - A project without a backend is given the backend when the catalog has only one, on opening, and when a second backend is added. `doctor` lists projects without a backend when there are several.
 - `project set --no-backend` is deprecated. It works as before, but with one backend the project gets that backend again the next time the catalog is opened.
 - Settings › Backends: Add Old Domain is now Add Domain. An old domain's menu has Make Current, which changes the domain new links use and rewrites no file. Switch Without Rewriting… is removed; to switch to a new domain without rewriting, add it, then make it current.
 - Settings › Projects: the Backend menu no longer offers Inherit / none, and the header shows the project's image count next to its references.
 - Inspector: Used In comes before Projects, and its rows show the line number, then the project and path. A project that references an image without having it as a member now reads “Referenced, not a member” with its switch off. The note about live usage under Projects is removed.
+- Favorites are kept out of orphans.
 
-### Added
-- `pinax ls --project P --members-only` lists the project's members only.
+### Fixed
+- The menu bar panel keeps a fixed height while turning between Home and Library.
+- Settings: brace groups in source patterns stay whole when split, and the compression quality slider draws as one continuous track.
 
 ## 0.3.4 — 2026-11-20
 
