@@ -75,6 +75,8 @@ public final class DropZoneModel: ObservableObject {
     /// The catalog row behind a card that Show Drop Zone brought up from the
     /// catalog; nil for a card dropped in this run.
     public let catalogItem: CatalogAssetItem?
+    /// The backend this card landed on, used to look up public link health.
+    public var backendSlug: String?
 
     init(fileURL: URL, projectSlug: String?) {
       self.id = UUID()
@@ -83,13 +85,14 @@ public final class DropZoneModel: ObservableObject {
       self.phase = .waiting
       self.projectSlug = projectSlug
       self.catalogItem = nil
+      self.backendSlug = nil
     }
 
     /// A card made up whole, phase and all: the settings preview's samples.
     init(
       filename: String, fileURL: URL, phase: Phase, thumbnail: CGImage?,
       landedAt: Date? = nil, projectSlug: String?, compression: CardCompression? = nil,
-      prepared: PreparedDrop? = nil
+      prepared: PreparedDrop? = nil, backendSlug: String? = nil
     ) {
       self.id = UUID()
       self.fileURL = fileURL
@@ -101,6 +104,7 @@ public final class DropZoneModel: ObservableObject {
       self.compression = compression
       self.prepared = prepared
       self.catalogItem = nil
+      self.backendSlug = backendSlug
     }
 
     /// A reviewed card's switch can be turned: it has a copy to choose.
@@ -120,12 +124,16 @@ public final class DropZoneModel: ObservableObject {
           dryRun: false))
       self.projectSlug = projectSlug
       self.catalogItem = item
+      self.backendSlug = item.backend.slug
     }
   }
 
   public let service: any DropZoneService
   public let thumbnails: ThumbnailCache
   public let quickLook: QuickLookController
+  public let linkHealth: PublicLinkHealthStore?
+  /// Opens Settings ▸ Backends on the given backend slug.
+  public var onOpenBackendSettings: ((String) -> Void)?
   @Published public private(set) var cards: [UploadCard] = [] {
     didSet { refreshUploadProgress() }
   }
@@ -254,21 +262,26 @@ public final class DropZoneModel: ObservableObject {
   public convenience init(
     service: any DropZoneService,
     thumbnails: ThumbnailCache,
-    quickLook: QuickLookController? = nil
+    quickLook: QuickLookController? = nil,
+    linkHealth: PublicLinkHealthStore? = nil
   ) {
-    self.init(service: service, thumbnails: thumbnails, quickLook: quickLook, isPreview: false)
+    self.init(
+      service: service, thumbnails: thumbnails, quickLook: quickLook,
+      linkHealth: linkHealth, isPreview: false)
   }
 
   init(
     service: any DropZoneService,
     thumbnails: ThumbnailCache,
     quickLook: QuickLookController?,
+    linkHealth: PublicLinkHealthStore? = nil,
     isPreview: Bool
   ) {
     self.isPreview = isPreview
     self.service = service
     self.thumbnails = thumbnails
     self.quickLook = quickLook ?? QuickLookController(thumbnails: thumbnails)
+    self.linkHealth = linkHealth
   }
 
   public func loadProjects() {
@@ -789,8 +802,11 @@ public final class DropZoneModel: ObservableObject {
     let batchSucceeded = batchHasSuccess
     // What was stored has the last word: a reused copy brings its sizes, a
     // reused original takes them away.
+    var resolvedBackend: DropZoneBackendInfo?
     if case .done(let outcome) = phase, let index = cards.firstIndex(where: { $0.id == id }) {
       cards[index].compression = CardCompression(outcome: outcome)
+      resolvedBackend = service.backendInfo(forProjectSlug: cards[index].projectSlug)
+      cards[index].backendSlug = resolvedBackend?.slug
     }
     setPhase(phase, for: id)
     if case .failed = phase { onUploadFailed?() }
@@ -801,6 +817,21 @@ public final class DropZoneModel: ObservableObject {
     }
     if case .done(let outcome) = phase, outcome.deduplicated {
       mergeDuplicate(id, outcome: outcome)
+    }
+    if case .done(let outcome) = phase,
+      let linkHealth,
+      let backend = resolvedBackend,
+      let publicURL = URL(string: outcome.url)
+    {
+      Task {
+        _ = await linkHealth.checkUploadedURL(
+          publicURL,
+          backendSlug: backend.slug,
+          bucket: backend.bucket,
+          urlPrefix: backend.urlPrefix,
+          key: outcome.key
+        )
+      }
     }
     endBatchIfSettled(succeeded: batchSucceeded)
   }
@@ -830,6 +861,7 @@ public final class DropZoneModel: ObservableObject {
     existing.phase = .done(outcome)
     existing.compression = dropped.compression
     existing.projectSlug = dropped.projectSlug
+    existing.backendSlug = dropped.backendSlug ?? existing.backendSlug
     existing.moveError = nil
     existing.landedAt = nil
     existing.thumbnail = existing.thumbnail ?? dropped.thumbnail

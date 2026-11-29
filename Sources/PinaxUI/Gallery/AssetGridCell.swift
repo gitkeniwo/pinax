@@ -163,7 +163,9 @@ struct ThumbnailView: View {
       defer { SwitchTiming.thumbnailFinished(timing) }
       let request = ThumbnailRequest(
         sha256: item.asset.sha256,
-        sourceURL: URL(string: item.url) ?? URL(fileURLWithPath: "/dev/null")
+        sourceURL: URL(string: item.url) ?? URL(fileURLWithPath: "/dev/null"),
+        backendSlug: item.backend.slug,
+        objectKey: item.asset.key
       )
       if let cached = await cache.cachedImage(for: request) {
         image = cached

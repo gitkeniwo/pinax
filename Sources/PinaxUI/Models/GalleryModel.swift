@@ -277,6 +277,7 @@ public final class GalleryModel: ObservableObject {
   public let catalog: ReadOnlyCatalog
   public let thumbnails: ThumbnailCache
   public let quickLook: QuickLookController
+  public let linkHealth: PublicLinkHealthStore?
   public let externals: ExternalsModel
   /// Externals' migration and the domain move
   /// share it.
@@ -1136,6 +1137,7 @@ public final class GalleryModel: ObservableObject {
     domainMigrator: DomainMigrating? = nil,
     manifestExport: ManifestExportModel? = nil,
     projectSettings: ProjectSettingsModel? = nil,
+    linkHealth: PublicLinkHealthStore? = nil,
     gridOverlays: GridOverlayOptions = GridOverlayOptions(),
     gridThumbnailSizing: GridThumbnailSizing = .fillGrid,
     gridColumns: Int = GridZoom.defaultColumns,
@@ -1171,6 +1173,7 @@ public final class GalleryModel: ObservableObject {
     }
     self.manifestExport = manifestExport
     self.projectSettings = projectSettings
+    self.linkHealth = linkHealth
     self.gridOverlays = gridOverlays
     self.gridThumbnailSizing = gridThumbnailSizing
     _gridColumns = Published(

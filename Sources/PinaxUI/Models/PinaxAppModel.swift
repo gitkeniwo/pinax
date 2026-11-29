@@ -52,6 +52,7 @@ public final class PinaxAppModel: ObservableObject {
   @Published public private(set) var backup: BackupModel?
   @Published public private(set) var usageSync: UsageSyncModel?
   @Published public private(set) var backends: BackendsModel?
+  @Published public private(set) var linkHealth: PublicLinkHealthStore?
   @Published public private(set) var openError: String?
   @Published public private(set) var recentUploads: [RecentUpload] = []
   /// The menu bar's statistics card and Library page: the
@@ -178,7 +179,42 @@ public final class PinaxAppModel: ObservableObject {
     guard gallery == nil, openError == nil else { return }
     do {
       let database = try databaseOpener()
-      let thumbnails = ThumbnailCache()
+      let healthStore = PublicLinkHealthStore(
+        sampleKeyProvider: { slug in
+          try? await Task.detached {
+            try CatalogConfiguration.latestAssetKey(backendSlug: slug, in: database)
+          }.value
+        },
+        backendInfoProvider: { slug in
+          try? await Task.detached {
+            let backend = try CatalogConfiguration.backend(slug: slug, in: database)
+            return (bucket: backend.bucket, urlPrefix: backend.urlPrefix)
+          }.value
+        }
+      )
+      linkHealth = healthStore
+      let thumbnails = ThumbnailCache(
+        signedFallback: Self.makeSignedThumbnailFallback(database: database),
+        onFallback: { request, result in
+          guard let slug = request.backendSlug, let key = request.objectKey else { return }
+          let outcome: PublicLinkHealthStore.SignedReadOutcome
+          switch result {
+          case .success:
+            outcome = .loadedWithAccessKey
+          case let .failure(error):
+            outcome = .failed(
+              PublicLinkHealthStore.SignedReadFailure.classify(error, backendSlug: slug))
+          }
+          Task { @MainActor in
+            healthStore.recordSignedFallback(
+              sha256: request.sha256,
+              backendSlug: slug,
+              objectKey: key,
+              outcome: outcome
+            )
+          }
+        }
+      )
       let quickLook = QuickLookController(thumbnails: thumbnails)
       let manifestExport = ManifestExportModel(
         exporter: CatalogManifestExporter(database: database),
@@ -200,6 +236,7 @@ public final class PinaxAppModel: ObservableObject {
           database: database, commands: commandApprovals.policy, runner: commandRunner),
         manifestExport: manifestExport,
         projectSettings: settings,
+        linkHealth: healthStore,
         gridOverlays: preferences.gridOverlays,
         gridThumbnailSizing: preferences.gridThumbnailSizing,
         gridColumns: preferences.gridColumns,
@@ -285,8 +322,12 @@ public final class PinaxAppModel: ObservableObject {
       let zoneModel = DropZoneModel(
         service: UploadCatalog(database: database),
         thumbnails: thumbnails,
-        quickLook: quickLook
+        quickLook: quickLook,
+        linkHealth: healthStore
       )
+      zoneModel.onOpenBackendSettings = { [weak self] slug in
+        self?.openBackendSettings(slug: slug)
+      }
       zoneModel.onUploadsSettled = { [weak galleryModel, weak self] in
         guard let galleryModel else { return }
         Task {
@@ -477,7 +518,8 @@ public final class PinaxAppModel: ObservableObject {
         reindexer: CatalogReindexRunner(database: database),
         picGoImporter: CatalogPicGoGalleryImporter(database: database),
         bucketImporter: CatalogBucketImporter(database: database),
-        missingObjectsChecker: CatalogMissingObjectsChecker(database: database))
+        missingObjectsChecker: CatalogMissingObjectsChecker(database: database),
+        linkHealth: healthStore)
       backends?.onBackendsChanged = { [weak self, weak galleryModel, weak settings] in
         settings?.load()
         await galleryModel?.refreshDomainBackends()
@@ -729,6 +771,50 @@ public final class PinaxAppModel: ObservableObject {
   public func showBackendSettings(slug: String) {
     settingsTab = .backends
     if let backends { Task { await backends.select(slug) } }
+  }
+
+  /// Selects Settings ▸ Backends on `slug` and opens or brings forward the
+  /// Settings window (used by surfaces outside SwiftUI's `openSettings`
+  /// environment, such as the floating Drop Zone panel).
+  public func openBackendSettings(slug: String) {
+    showBackendSettings(slug: slug)
+    NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+    NSApp.activate(ignoringOtherApps: true)
+  }
+
+  /// Builds the signed S3 GET fallback used by `ThumbnailCache` when an
+  /// asset's public URL fails to load.
+  nonisolated private static func makeSignedThumbnailFallback(
+    database: DatabasePool
+  ) -> @Sendable (_ backendSlug: String, _ objectKey: String) async throws -> Data {
+    { backendSlug, objectKey in
+      let backend: Backend
+      do {
+        backend = try await Task.detached {
+          try CatalogConfiguration.backend(slug: backendSlug, in: database)
+        }.value
+      } catch CatalogConfigurationError.backendNotFound {
+        throw SignedThumbnailFallbackError.backendNotFound(backendSlug)
+      }
+      guard !backend.keychainRef.isEmpty,
+        let credentials = try Keychain().load(for: backend.keychainRef)
+      else {
+        throw SignedThumbnailFallbackError.noCredentials(backendSlug: backendSlug)
+      }
+      let inventory = S3ObjectInventory(backend: backend, credentials: credentials)
+      do {
+        let stored = try await inventory.getObject(key: objectKey)
+        return stored.data
+      } catch ObjectReadError.notFound {
+        throw SignedThumbnailFallbackError.missingObject
+      } catch let S3UploaderError.http(statusCode, _) where statusCode == 403 {
+        throw SignedThumbnailFallbackError.rejected403
+      } catch let S3UploaderError.http(statusCode, _) where statusCode == 404 {
+        throw SignedThumbnailFallbackError.missingObject
+      } catch {
+        throw SignedThumbnailFallbackError.other(error.localizedDescription)
+      }
+    }
   }
 
   /// Catalog Restored ▸ Locate…: Settings ▸ Projects on that project.

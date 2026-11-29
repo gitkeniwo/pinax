@@ -368,6 +368,8 @@ public final class BackendsModel: ObservableObject {
   public let unreferenced: UnreferencedObjectsModel
   /// Missing objects under Unreferenced Objects.
   public let missingObjects: MissingObjectsModel
+  /// Shared public link health store; nil in isolated tests.
+  public let linkHealth: PublicLinkHealthStore?
 
   private let reader: BackendsReading
   private let writer: BackendsWriting?
@@ -387,6 +389,7 @@ public final class BackendsModel: ObservableObject {
     oldDomainsWriter: BackendOldDomainsWriting? = nil,
     bucketImporter: BucketImporting? = nil,
     missingObjectsChecker: (any MissingObjectsChecking)? = nil,
+    linkHealth: PublicLinkHealthStore? = nil,
     picGoSourceURL: URL = PicGoGalleryOpenPanel.defaultSource,
     choosePicGoSource: @escaping @MainActor (URL) -> URL? = PicGoGalleryOpenPanel.choose
   ) {
@@ -397,6 +400,7 @@ public final class BackendsModel: ObservableObject {
     self.credentialsWriter = credentialsWriter ?? reader as? BackendCredentialsWriting
     self.oldDomainsWriter = oldDomainsWriter ?? reader as? BackendOldDomainsWriting
     self.domainLinksReader = reader as? BackendDomainLinksReading
+    self.linkHealth = linkHealth
     self.picGoSourceURL = picGoSourceURL
     self.choosePicGoSource = choosePicGoSource
     unreferenced = UnreferencedObjectsModel(importer: bucketImporter)
@@ -625,6 +629,8 @@ public final class BackendsModel: ObservableObject {
     do {
       let result = try await writer.setURLPrefix(urlPrefix, slug: slug)
       details = result.details
+      linkHealth?.syncBackendPrefix(
+        slug: result.details.slug, bucket: result.details.bucket, urlPrefix: result.details.urlPrefix)
       rows = try await reader.backends()
       loadError = nil
       operationMessage = result.retiredOldPrefix
@@ -738,6 +744,8 @@ public final class BackendsModel: ObservableObject {
       let updated = try await writer.makeCurrent(row.prefix, slug: slug)
       guard selectedSlug == slug else { return }
       details = updated
+      linkHealth?.syncBackendPrefix(
+        slug: updated.slug, bucket: updated.bucket, urlPrefix: updated.urlPrefix)
       rows = try await reader.backends()
       oldDomainError = nil
       await loadDomainLinks()
