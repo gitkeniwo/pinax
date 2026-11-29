@@ -51,8 +51,25 @@ struct TagAddCommand: ParsableCommand {
   @Argument
   var tag: String
 
+  @Option(name: .long)
+  var format: OutputFormat = .table
+
   mutating func run() throws {
-    try CatalogAssets.addTag(tag, to: identifier, in: openCatalogDatabase())
+    let database = try openCatalogDatabase()
+    try CatalogAssets.addTag(tag, to: identifier, in: database)
+    if format == .json {
+      let details = try CatalogAssets.details(identifier, in: database)
+      let normalized = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+      print(
+        try encodedJSON(
+          TagMutationDocument(
+            action: "add",
+            sha256: details.item.asset.sha256,
+            key: details.item.asset.key,
+            tag: normalized,
+            tags: details.tags
+          )))
+    }
   }
 }
 
@@ -65,8 +82,25 @@ struct TagRemoveCommand: ParsableCommand {
   @Argument
   var tag: String
 
+  @Option(name: .long)
+  var format: OutputFormat = .table
+
   mutating func run() throws {
-    try CatalogAssets.removeTag(tag, from: identifier, in: openCatalogDatabase())
+    let database = try openCatalogDatabase()
+    try CatalogAssets.removeTag(tag, from: identifier, in: database)
+    if format == .json {
+      let details = try CatalogAssets.details(identifier, in: database)
+      let normalized = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+      print(
+        try encodedJSON(
+          TagMutationDocument(
+            action: "rm",
+            sha256: details.item.asset.sha256,
+            key: details.item.asset.key,
+            tag: normalized,
+            tags: details.tags
+          )))
+    }
   }
 }
 

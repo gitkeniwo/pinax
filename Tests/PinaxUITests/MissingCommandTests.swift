@@ -75,8 +75,12 @@ import Testing
         == ["blog/gone-active.png", "blog/gone-archived.png", "blog/stuck-pending.png"]
     )
     #expect(
+      removable.map { $0["kind"] as? String }
+        == ["asset", "asset", "pending-deletion"]
+    )
+    #expect(
       removable.map { $0["status"] as? String }
-        == ["active", "archived", "unfinished_deletion"]
+        == ["active", "archived", "unfinished-deletion"]
     )
 
     let skippedUsed = try #require(root["skipped_used"] as? [[String: Any]])

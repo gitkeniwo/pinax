@@ -19,13 +19,27 @@ struct GetCommand: AsyncParsableCommand {
   @Option(name: [.short, .long], help: "The folder to save into; created if missing.")
   var output: String
 
+  @Option(name: .long)
+  var format: OutputFormat = .table
+
   mutating func run() async throws {
+    let folder = URL(
+      fileURLWithPath: (output as NSString).expandingTildeInPath, isDirectory: true
+    ).standardizedFileURL
+    let database = try openCatalogDatabase()
+    if format == .json {
+      let (document, result) = try await GetCommandOperations.downloadJSON(
+        identifiers, to: folder, in: database, with: OriginalDownloader())
+      print(try encodedJSON(document))
+      if result != 0 {
+        throw ExitCode(result)
+      }
+      return
+    }
     let result = try await GetCommandOperations.download(
       identifiers,
-      to: URL(
-        fileURLWithPath: (output as NSString).expandingTildeInPath, isDirectory: true
-      ).standardizedFileURL,
-      in: openCatalogDatabase(), with: OriginalDownloader(),
+      to: folder,
+      in: database, with: OriginalDownloader(),
       saved: { print($0.path) },
       failed: { FileHandle.standardError.write(Data("\($0)\n".utf8)) })
     if result != 0 {
@@ -61,5 +75,48 @@ enum GetCommandOperations {
       }
     }
     return failures.isEmpty ? 0 : CLIExit.code(forAll: failures)
+  }
+
+  /// Same download flow as `download`, collecting per-item results into a
+  /// `GetDocument` (`pinax.get.v1`) instead of streaming text output.
+  static func downloadJSON(
+    _ identifiers: [String], to folder: URL, in database: CatalogDatabasePool,
+    with downloader: OriginalDownloader
+  ) async throws -> (document: GetDocument, status: Int32) {
+    let items = try CatalogAssets.resolveAll(identifiers, in: database)
+    var failures: [Error] = []
+    var results: [GetItemJSON] = []
+    for item in items {
+      do {
+        guard let source = URL(string: item.url) else {
+          throw OriginalDownloadError.invalidURL
+        }
+        let name = OriginalDownloader.downloadFilename(
+          CopyFields(item: item, projects: []).filename, key: item.asset.key)
+        let savedURL = try await downloader.download(
+          DownloadRequest(sha256: item.asset.sha256, sourceURL: source, filename: name),
+          to: folder)
+        results.append(
+          GetItemJSON(
+            sha256: item.asset.sha256,
+            key: item.asset.key,
+            path: savedURL.path,
+            bytes: item.asset.byteSize,
+            error: nil
+          ))
+      } catch {
+        failures.append(error)
+        results.append(
+          GetItemJSON(
+            sha256: item.asset.sha256,
+            key: item.asset.key,
+            path: nil,
+            bytes: nil,
+            error: error.localizedDescription
+          ))
+      }
+    }
+    let status: Int32 = failures.isEmpty ? 0 : CLIExit.code(forAll: failures)
+    return (GetDocument(outputDir: folder.path, items: results), status)
   }
 }

@@ -27,6 +27,9 @@ struct UsageSyncCommand: ParsableCommand {
   @Flag(name: .long, help: "Accept an empty scan after a nonempty scan.")
   var allowEmpty = false
 
+  @Option(name: .long)
+  var format: OutputFormat = .table
+
   mutating func run() throws {
     let data: Data
     if let file {
@@ -42,6 +45,12 @@ struct UsageSyncCommand: ParsableCommand {
       allowEmpty: allowEmpty,
       recordRun: true
     )
+    if format == .json {
+      print(
+        try encodedJSON(
+          UsageSyncDocument(project: project, scanID: result.scanID, found: result.foundCount)))
+      return
+    }
     print("scan \(result.scanID): \(result.foundCount) refs")
   }
 }
@@ -64,12 +73,22 @@ struct UsageScanCommand: ParsableCommand {
   @Flag(name: .long, help: "Accept an empty scan after a nonempty scan.")
   var allowEmpty = false
 
+  @Option(name: .long)
+  var format: OutputFormat?
+
+  func validate() throws {
+    if dryRun, format == .table {
+      throw ValidationError("--dry-run always prints JSON; leave out --format table.")
+    }
+  }
+
   mutating func run() throws {
     print(try output(in: openCatalogDatabase()))
   }
 
   /// `--dry-run`: the document as JSON, nothing written. Otherwise the
-  /// `usage sync` line, then `F files, S skipped`.
+  /// `usage sync` line, then `F files, S skipped` (or `pinax.usage.scan.v1`
+  /// when `--format json`).
   func output(in database: CatalogDatabasePool) throws -> String {
     let policy: CommandSourcePolicy = runCommands ? .allow : .deny
     if dryRun {
@@ -94,6 +113,17 @@ struct UsageScanCommand: ParsableCommand {
     } catch let error as CommandSourceError {
       guard case let .commandNotAllowed(label) = error else { throw error }
       throw RunCommandsRequired(label: label)
+    }
+    if format == .json {
+      return try encodedJSON(
+        UsageScanDocument(
+          project: project,
+          scanID: outcome.sync.scanID,
+          found: outcome.sync.foundCount,
+          files: outcome.scan.files,
+          skipped: outcome.scan.skipped
+        )
+      )
     }
     return
       "scan \(outcome.sync.scanID): \(outcome.sync.foundCount) refs\n\(outcome.scan.files) files, \(outcome.scan.skipped) skipped"

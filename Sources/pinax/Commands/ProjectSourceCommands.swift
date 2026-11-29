@@ -71,6 +71,8 @@ struct ProjectSourceAdd: ParsableCommand {
   @Option var label: String?
   @Option var include: [String] = []
   @Option var exclude: [String] = []
+  @Option(name: .long)
+  var format: OutputFormat = .table
 
   func validate() throws {
     guard (path == nil) != (command == nil) else {
@@ -88,7 +90,7 @@ struct ProjectSourceAdd: ParsableCommand {
     print(try output(in: openCatalogDatabase()))
   }
 
-  /// Appends the source and returns its label.
+  /// Appends the source and returns its label (or `pinax.project.source.v1` JSON).
   func output(in database: CatalogDatabasePool) throws -> String {
     let standardized = normalizedFolder(workingDirectory ?? path ?? "")
     var sources = try CatalogConfiguration.projectSettings(slug: slug, in: database).sources
@@ -99,7 +101,12 @@ struct ProjectSourceAdd: ParsableCommand {
       command.map {
         ProjectSource(label: label, command: $0, workingDirectory: standardized)
       } ?? ProjectSource(label: label, path: standardized, include: include, exclude: exclude))
-    try CatalogConfiguration.setProjectSources(slug: slug, sources, in: database)
+    let settings = try CatalogConfiguration.setProjectSources(slug: slug, sources, in: database)
+    if format == .json {
+      let stored = settings.sources.first(where: { $0.label == label })
+      return try encodedJSON(
+        ProjectSourceDocument(action: "add", project: slug, label: label, source: stored))
+    }
     return label
   }
 }
@@ -126,6 +133,8 @@ struct ProjectSourceSet: ParsableCommand {
   var command: String?
   @Option(name: .customLong("in"), help: "The folder a command source runs in; ~ is expanded.")
   var workingDirectory: String?
+  @Option(name: .long)
+  var format: OutputFormat = .table
 
   private var changesFolder: Bool {
     path != nil || !include.isEmpty || !exclude.isEmpty || clearInclude || clearExclude
@@ -151,8 +160,8 @@ struct ProjectSourceSet: ParsableCommand {
     print(try output(in: openCatalogDatabase()))
   }
 
-  /// Changes the source and returns its label. Which options apply depends
-  /// on the source's kind, so a wrong one is refused here.
+  /// Changes the source and returns its label (or `pinax.project.source.v1` JSON).
+  /// Which options apply depends on the source's kind, so a wrong one is refused here.
   func output(in database: CatalogDatabasePool) throws -> String {
     var sources = try CatalogConfiguration.projectSettings(slug: slug, in: database).sources
     guard let index = sources.firstIndex(where: { $0.label == label }) else {
@@ -184,7 +193,12 @@ struct ProjectSourceSet: ParsableCommand {
       if let workingDirectory { source.workingDirectory = normalizedFolder(workingDirectory) }
     }
     sources[index] = source
-    try CatalogConfiguration.setProjectSources(slug: slug, sources, in: database)
+    let settings = try CatalogConfiguration.setProjectSources(slug: slug, sources, in: database)
+    if format == .json {
+      let stored = settings.sources.first(where: { $0.label == label })
+      return try encodedJSON(
+        ProjectSourceDocument(action: "set", project: slug, label: label, source: stored))
+    }
     return label
   }
 
@@ -198,12 +212,14 @@ struct ProjectSourceRemove: ParsableCommand {
 
   @Argument var slug: String
   @Argument var label: String
+  @Option(name: .long)
+  var format: OutputFormat = .table
 
   mutating func run() throws {
     print(try output(in: openCatalogDatabase()))
   }
 
-  /// Removes the source and returns its label.
+  /// Removes the source and returns its label (or `pinax.project.source.v1` JSON).
   func output(in database: CatalogDatabasePool) throws -> String {
     var sources = try CatalogConfiguration.projectSettings(slug: slug, in: database).sources
     guard let index = sources.firstIndex(where: { $0.label == label }) else {
@@ -211,6 +227,10 @@ struct ProjectSourceRemove: ParsableCommand {
     }
     sources.remove(at: index)
     try CatalogConfiguration.setProjectSources(slug: slug, sources, in: database)
+    if format == .json {
+      return try encodedJSON(
+        ProjectSourceDocument(action: "rm", project: slug, label: label, source: nil))
+    }
     return label
   }
 }
