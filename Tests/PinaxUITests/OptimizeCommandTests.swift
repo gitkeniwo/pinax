@@ -72,6 +72,55 @@ import Testing
     #expect(sized.sample.count == 7 && sized.options.longestEdge == 900)
   }
 
+  @Test("--match repeats and is kept as written")
+  func match() throws {
+    #expect(try parse(["--backend", "r2", "--dry-run"]).match == [])
+    let command = try parse([
+      "--backend", "r2", "--dry-run", "--match", "status/originals/**/*.jpg", "--match",
+      "p/[!a-c]?\\*.jpg",
+    ])
+    #expect(command.match == ["status/originals/**/*.jpg", "p/[!a-c]?\\*.jpg"])
+  }
+
+  @Test("--match narrows the run and shows in the table and the JSON")
+  func matchOutput() async throws {
+    let (database, directory, backend, store) = try catalog()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    func output(_ arguments: [String]) async throws -> String {
+      try await parse(["--backend", "r2", "--dry-run"] + arguments)
+        .perform(backend: backend, reader: store, database: database).stdout
+    }
+    func json(_ arguments: [String]) async throws -> [String: Any] {
+      let text = try await output(arguments + ["--format", "json"])
+      return try #require(
+        try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+    }
+
+    let table = try await output(["--match", "p/f*", "--match", "q/**"])
+    #expect(table.contains("match: p/f*, q/**\n"))
+    #expect(table.contains("selected: 1 JPEG, "))
+    #expect(try await !output([]).contains("match:"))
+
+    let narrowed = try await json(["--match", "**/sq.jpg"])
+    #expect(narrowed["matches"] as? [String] == ["**/sq.jpg"])
+    #expect((narrowed["selection"] as? [String: Int])?["images"] == 1)
+    #expect(try await json([])["matches"] as? [String] == [])
+  }
+
+  @Test("A bad pattern is rejected while the command line is parsed")
+  func badPattern() {
+    for pattern in ["", "p/[a", "p/\\", "[]", "[^a]", "[z-a]"] {
+      do {
+        _ = try Pinax.parseAsRoot(
+          ["optimize", "--backend", "r2", "--dry-run", "--match", "p/**", "--match", pattern])
+        Issue.record("parsed \(pattern)")
+      } catch {
+        #expect(Pinax.exitCode(for: error) == .validationFailure, "\(pattern)")
+        #expect(Pinax.message(for: error).hasPrefix("--match: Bad pattern"), "\(pattern)")
+      }
+    }
+  }
+
   @Test("Without --dry-run, and with a bad value, the command line is rejected")
   func badArguments() {
     for arguments in [
@@ -107,8 +156,9 @@ import Testing
       try JSONSerialization.jsonObject(with: Data(output.stdout.utf8)) as? [String: Any])
     #expect(
       Set(document.keys) == [
-        "schema", "mode", "run_id", "backend", "prefix", "names", "options", "seed", "selection",
-        "sample", "skipped", "hash_mismatch", "read_failures", "estimate", "untouched", "by_name",
+        "schema", "mode", "run_id", "backend", "prefix", "names", "matches", "options", "seed",
+        "selection", "sample", "skipped", "hash_mismatch", "read_failures", "estimate",
+        "untouched", "by_name",
       ])
     #expect(document["schema"] as? String == "pinax.optimize.v1")
     #expect(document["mode"] as? String == "dry_run")
@@ -180,6 +230,20 @@ import Testing
       CLIExit.code(for: OptimizeError.noImages(backend: "r2", prefix: "", names: [])) == 66)
     #expect(
       CLIExit.code(for: OptimizeError.nothingRead(runID: 1, sampled: 2, firstFailure: "x")) == 69)
+  }
+
+  @Test("The binary: a bad pattern is 64 before any catalog is opened")
+  func binaryBadPattern() throws {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("pinax-optimize-glob-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let result = try CLIProcess.run(
+      ["optimize", "--backend", "r2", "--dry-run", "--match", "p/[a"], in: directory)
+    #expect(result.status == 64)
+    #expect(result.stderr.contains("--match: Bad pattern \"p/[a\""))
+    #expect(
+      !FileManager.default.fileExists(atPath: directory.appendingPathComponent("catalog.sqlite").path))
   }
 
   @Test("The binary: 64 without --dry-run, 66 for an unknown backend or no rows, 78 without credentials")
