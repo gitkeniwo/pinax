@@ -174,7 +174,7 @@ import Testing
       "https://a.example/c", "https://a.example/d", "http://a.example/e",
     ])
     #expect(UsageScanner.urls(in: "https://a.example/q?a=1&amp;b=2;:!?,") == ["https://a.example/q?a=1&b=2"])
-    #expect(UsageScanner.urls(in: "//cdn.example/x.png and ftp://a/x.png") == [])
+    #expect(UsageScanner.urls(in: "//cdn.example/x.png and ftp://a.example/x.png") == ["//cdn.example/x.png"])
   }
 
   /// A destination written `<…>` (CommonMark) runs to

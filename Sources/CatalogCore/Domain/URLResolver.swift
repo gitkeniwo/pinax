@@ -12,6 +12,18 @@ public enum URLResolver {
     return "\(prefix)/\(percentEncodedPath(key[...]))"
   }
 
+  /// `rawURL` as something that can be fetched or opened: a
+  /// protocol-relative `//host/…` gets `https:`, anything else is read as
+  /// written. Every request made for a URL found on a page goes through here.
+  public static func fetchURL(_ rawURL: String) -> URL? {
+    URL(string: isProtocolRelative(rawURL) ? "https:" + rawURL : rawURL)
+  }
+
+  /// Whether `url` is written without a scheme, as `//host/…`.
+  static func isProtocolRelative(_ url: some StringProtocol) -> Bool {
+    url.hasPrefix("//")
+  }
+
   public static func key(
     from rawURL: String,
     backend: Backend,
@@ -57,7 +69,8 @@ public enum URLResolver {
   }
 
   private static func absoluteURL(_ rawURL: String) -> URLComponents? {
-    guard let raw = URLComponents(string: rawURL), raw.scheme != nil, raw.host != nil
+    guard let raw = URLComponents(string: rawURL),
+      raw.scheme != nil || isProtocolRelative(rawURL), raw.host?.isEmpty == false
     else { return nil }
     return raw
   }
@@ -94,10 +107,22 @@ public enum URLResolver {
     return String(decoding: encoded, as: UTF8.self)
   }
 
-  private static func sameOrigin(_ lhs: URLComponents, _ rhs: URLComponents) -> Bool {
-    lhs.scheme?.lowercased() == rhs.scheme?.lowercased()
-      && lhs.host?.lowercased() == rhs.host?.lowercased()
-      && effectivePort(lhs) == effectivePort(rhs)
+  /// A link without a scheme is on the origin of any scheme: only the host
+  /// and the port count, a default port as no port (the link's default being
+  /// https's).
+  private static func sameOrigin(_ link: URLComponents, _ prefix: URLComponents) -> Bool {
+    guard link.host?.lowercased() == prefix.host?.lowercased() else { return false }
+    guard let scheme = link.scheme else {
+      return namedPort(link, scheme: "https") == namedPort(prefix, scheme: prefix.scheme)
+    }
+    return scheme.lowercased() == prefix.scheme?.lowercased()
+      && effectivePort(link) == effectivePort(prefix)
+  }
+
+  /// The port, or nil when it is the default of `scheme`.
+  private static func namedPort(_ components: URLComponents, scheme: String?) -> Int? {
+    let standard = scheme.flatMap { DomainKey.defaultPort($0.lowercased()) }
+    return components.port == standard ? nil : components.port
   }
 
   private static func effectivePort(_ components: URLComponents) -> Int? {

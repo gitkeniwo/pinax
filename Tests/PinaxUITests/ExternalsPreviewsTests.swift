@@ -183,6 +183,19 @@ import Testing
     #expect(gate.urls.count == 1)
   }
 
+  @Test("A protocol-relative reference is previewed and opened over https")
+  func protocolRelative() async throws {
+    let gate = Gate()
+    gate.setOpen()
+    let model = await makeModel(gate: gate)
+    let row = Self.row("posts/a.md#L1", "//one.example.org/relative.png")
+    #expect(ExternalsModel.webURL(row)?.absoluteString == "https://one.example.org/relative.png")
+    model.loadPreview(row)
+    await until { isLoaded(model.thumbnail(row)) }
+    #expect(gate.urls.map(\.absoluteString) == ["https://one.example.org/relative.png"])
+    #expect(isLoaded(model.thumbnail(row)))
+  }
+
   // MARK: - Capsule, group headers
 
   @Test("The capsule reads N of M with Load All, then All M alone; none on Your Domains")

@@ -218,7 +218,7 @@ private func types(_ events: [RunEventRecord]) -> [String] { events.map(\.event.
   func preview() async throws {
     let fixture = try Fixture()
     defer { fixture.remove() }
-    try fixture.write("site", "a.md", "![](\(old)/2024/a.png) [x](\(old)/2024/b.png).\n//img.old.com/c.png\n")
+    try fixture.write("site", "a.md", "![](\(old)/2024/a.png) [x](\(old)/2024/b.png).\n1x,//img.old.com/c.png\n")
     try fixture.write("site", "b.md", "nothing here\n")
     fixture.git.set(.notGit, for: fixture.source("notes"))
     let result = try await RewriteRuns.preview(

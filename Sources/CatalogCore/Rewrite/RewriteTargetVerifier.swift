@@ -21,7 +21,7 @@ public struct PublicTargetVerifier: RewriteTargetVerifying {
   }
 
   public func verify(_ url: String, expectedSHA256: String?) async -> TargetVerification {
-    guard let target = URL(string: url) else { return .unreachable(reason: "Not a URL: \(url)") }
+    guard let target = URLResolver.fetchURL(url) else { return .unreachable(reason: "Not a URL: \(url)") }
     do {
       let sha = Hashing.sha256(of: try await fetcher.fetch(target).data)
       if let expectedSHA256, expectedSHA256 != sha {

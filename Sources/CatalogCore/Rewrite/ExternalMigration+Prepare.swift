@@ -77,7 +77,7 @@ extension ExternalMigration {
         func startNext() -> Bool {
           guard !cancellation.isCancelled, let (index, url) = pending.next() else { return false }
           group.addTask {
-            guard let target = URL(string: url) else {
+            guard let target = URLResolver.fetchURL(url) else {
               return (index, url, .failure(PublicObjectFetchError.failed(URL(fileURLWithPath: "/"), detail: "not a URL")))
             }
             do { return (index, url, .success(try await guarded.fetchObject(target))) } catch {
