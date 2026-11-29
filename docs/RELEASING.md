@@ -9,16 +9,16 @@ Releases and nightly builds are built and published by GitHub Actions in this re
 | Source, CI, release assets | `gitkeniwo/pinax` |
 | Cask and formula | `Casks/pinax.rb` and `Formula/pinax.rb` in `gitkeniwo/homebrew-pinax` |
 | Templates for the cask, formula and tap README | `Packaging/homebrew-pinax/` |
-| Workflows | `.github/workflows/ci.yml` (tests, PR app build, nightly), `.github/workflows/release.yml` |
+| Workflows | `.github/workflows/ci.yml` (tests, PR app build, nightly), `.github/workflows/release.yml` (run by hand) |
 | Build scripts | `Scripts/build-dist.sh`, `Scripts/render-tap.sh`, `Scripts/release-notes.sh` |
 
 Users install the app with `brew install --cask gitkeniwo/pinax/pinax` and the CLI with `brew install gitkeniwo/pinax/pinax`.
 
 ## Workflows
 
-- **CI** runs the core and CLI tests on every pull request and every push to `main`. The UI tests run serially in a separate `ui-tests` job that never blocks, since their timing waits are not reliable on hosted runners. Pull requests also build the app unsigned.
+- **CI** runs the core and CLI tests on macOS 26 on every pull request and every push to `main`. The UI tests run serially in a separate `ui-tests` job on macOS 15, because they assert layout as macOS 15 draws it; layout on macOS 26 is not covered. Pull requests also build the app unsigned. The FocusSerial tests need a focused window, so CI skips them and releases do not wait for them.
 - **Nightly**: after the tests pass on `main`, CI builds the app and CLI, moves the `nightly` tag to that commit, and replaces the assets of the `nightly` prerelease (`Pinax-nightly.zip`, `pinax-cli-nightly.zip`, `SHA256SUMS`).
-- **Release**: pushing a `vX.Y.Z` tag checks the version and changelog, runs the core and CLI tests, builds and signs both products, creates the GitHub release with the changelog section as notes, then renders the cask and formula and pushes them to the tap.
+- **Release** is started by hand with a version. It checks the version and changelog, requires that CI's `test` and `ui-tests` jobs succeeded on the same commit (waiting for a run still in progress), builds and signs both products, creates the GitHub release and its `vX.Y.Z` tag with the changelog section as notes, then renders the cask and formula and pushes them to the tap. It runs no tests of its own, and nothing is tagged or published unless every step before succeeds.
 
 Both builds are universal (arm64 and x86_64) and use the dependency versions in `Package.resolved`.
 
@@ -38,25 +38,25 @@ The release job runs in the `release` environment, so a required reviewer can be
 
 ## Procedure
 
+All tests run in CI; nothing needs to be run locally.
+
 1. **Bump the version** in one commit on `main`:
    - set `PinaxVersion.current` in `Sources/CatalogCore/CatalogCore.swift`, which is what `pinax --version` prints;
    - in `CHANGELOG.md`, turn the Unreleased entries into a `## <version> — <YYYY-MM-DD>` section (see "Changelog" below).
-2. **Run the UI and focus tests locally**, since the release job runs only the core and CLI tests:
+2. **Wait for CI to pass on that commit.** If it fails, fix the problem in a new commit and wait again; nothing needs undoing, since no tag exists yet. A failure that is not caused by the code (a runner outage, a timeout) can be re-run without a new commit:
 
    ```bash
-   swift test --skip FocusSerial
-   ```
-   ```bash
-   swift test --no-parallel --filter FocusSerial
+   gh run rerun <run-id> --failed
    ```
 
-3. **Tag and push:**
+3. **Start the release** from `main`:
 
    ```bash
-   git tag v<version> && git push origin v<version>
+   gh workflow run release.yml -f version=<version>
    ```
 
-4. **Verify:** the release has both zips and `SHA256SUMS`; the tap's `Casks/pinax.rb` names the new version; then on a real machine:
+   If it fails, fix the cause and start it again. No tag, release or tap commit exists until the step that publishes them.
+4. **Verify:** the release has both zips and `SHA256SUMS`; the tap's `Casks/pinax.rb` names the new version; the app is signed by "Pinax Release Signing" (`codesign -dv Pinax.app`). On a real machine:
 
    ```bash
    brew upgrade --cask gitkeniwo/pinax/pinax && brew upgrade gitkeniwo/pinax/pinax
@@ -64,9 +64,26 @@ The release job runs in the `release` environment, so a required reviewer can be
 
    The app is not notarized, so the first launch of each new version is blocked; open it with "Open Anyway" in System Settings › Privacy & Security. `pinax --version` prints the new version.
 
-If the release job fails before creating the release, fix the problem, delete the tag (`git push --delete origin v<version>` and `git tag -d v<version>`), and tag again.
+To ship a subset of `main`, create a `release/<version>` branch, cherry-pick onto it, bump there, and push it. CI does not run on that branch by itself, so start it, then start the release from the branch:
 
-To ship a subset of `main`, create a `release/<version>` branch, cherry-pick onto it, bump there, and tag that branch's tip. Afterwards bring the version bump and changelog section back to `main`.
+```bash
+gh workflow run ci.yml --ref release/<version>
+```
+```bash
+gh workflow run release.yml --ref release/<version> -f version=<version>
+```
+
+Afterwards bring the version bump and changelog section back to `main`.
+
+### Prompt for an agent
+
+```text
+Release Pinax <version> following docs/RELEASING.md: bump the version and
+CHANGELOG on main, push, and watch CI. Once it is green, run the Release
+workflow with version=<version> and watch it until the release and the
+Homebrew tap are published. If CI fails, fix it and retry; a failure not
+caused by the code may be re-run once.
+```
 
 ## Local dry run
 
@@ -76,7 +93,7 @@ Scripts/build-dist.sh <version> <version> .build/dist
 Scripts/render-tap.sh <version> .build/dist
 ```
 
-This builds, ad-hoc signs, zips and renders the tap without publishing anything. Set `PINAX_SIGN_IDENTITY` to sign with a certificate from your keychain.
+For debugging the build or signing: this builds, ad-hoc signs, zips and renders the tap without publishing anything. It is not part of a release. Set `PINAX_SIGN_IDENTITY` to sign with a certificate from your keychain.
 
 ## Changelog
 
