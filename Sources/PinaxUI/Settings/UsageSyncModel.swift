@@ -21,6 +21,13 @@ extension UsageSyncing {
   public func testCommand(project: String, source: ProjectSource) async throws -> Int {
     throw CommandSourceError.commandNotAllowed(label: source.label)
   }
+
+  public func scan(
+    project: String, allowEmpty: Bool, trigger: ScanTrigger,
+    progress: @escaping @Sendable (Int) -> Void
+  ) async throws -> UsageScanOutcome {
+    try await scan(project: project, allowEmpty: allowEmpty, progress: progress)
+  }
 }
 
 /// One Scan Now's result: the sync's, plus the files the scanner read and
@@ -29,11 +36,13 @@ public struct UsageScanOutcome: Equatable, Sendable {
   public let sync: UsageSyncResult
   public let files: Int
   public let skipped: Int
+  public let runID: Int64?
 
-  public init(sync: UsageSyncResult, files: Int, skipped: Int) {
+  public init(sync: UsageSyncResult, files: Int, skipped: Int, runID: Int64? = nil) {
     self.sync = sync
     self.files = files
     self.skipped = skipped
+    self.runID = runID
   }
 }
 
@@ -238,7 +247,7 @@ public struct CatalogUsageSynchronizer: UsageSyncing {
     return try await Task.detached {
       let document = try JSONDecoder().decode(UsageDocument.self, from: Data(contentsOf: source))
       return try CatalogUsage.sync(
-        document, project: project, in: database, allowEmpty: allowEmpty)
+        document, project: project, in: database, allowEmpty: allowEmpty, recordRun: true)
     }.value
   }
 
@@ -247,14 +256,21 @@ public struct CatalogUsageSynchronizer: UsageSyncing {
     let policy = approvals?.policy ?? .deny
     let runner = runner
     return try await Task.detached {
-      try UsageScanner.scan(
-        project: project, in: database, only: source, commands: policy, runner: runner
-      ).document.refs.count
+      try UsageScanner.testCommand(
+        project: project, source: source, in: database, commands: policy, runner: runner
+      )
     }.value
   }
 
   public func scan(
     project: String, allowEmpty: Bool, progress: @escaping @Sendable (Int) -> Void
+  ) async throws -> UsageScanOutcome {
+    try await scan(project: project, allowEmpty: allowEmpty, trigger: .manual, progress: progress)
+  }
+
+  public func scan(
+    project: String, allowEmpty: Bool, trigger: ScanTrigger,
+    progress: @escaping @Sendable (Int) -> Void
   ) async throws -> UsageScanOutcome {
     let database = database
     let approvals = approvals
@@ -268,10 +284,11 @@ public struct CatalogUsageSynchronizer: UsageSyncing {
         if !allowed { refused.source = source }
         return allowed
       })
-      let scan: UsageScanResult
+      let outcome: UsageScanSyncResult
       do {
-        scan = try UsageScanner.scan(
-          project: project, in: database, commands: policy, runner: runner, progress: progress)
+        outcome = try UsageScanner.scanAndSync(
+          project: project, in: database, allowEmpty: allowEmpty, trigger: trigger,
+          commands: policy, runner: runner, progress: progress)
       } catch CommandSourceError.commandNotAllowed(let label) {
         guard let source = refused.source else {
           throw CommandSourceError.commandNotAllowed(label: label)
@@ -281,9 +298,9 @@ public struct CatalogUsageSynchronizer: UsageSyncing {
             project: project, label: source.label, command: source.command,
             workingDirectory: source.workingDirectory))
       }
-      let sync = try CatalogUsage.sync(
-        scan.document, project: project, in: database, allowEmpty: allowEmpty)
-      return UsageScanOutcome(sync: sync, files: scan.files, skipped: scan.skipped)
+      return UsageScanOutcome(
+        sync: outcome.sync, files: outcome.scan.files, skipped: outcome.scan.skipped,
+        runID: outcome.runID)
     }.value
   }
 }
@@ -547,7 +564,7 @@ public final class UsageSyncModel: ObservableObject {
 
   private func automaticScan(_ project: String) async {
     do {
-      let outcome = try await runScan(project, allowEmpty: false)
+      let outcome = try await runScan(project, allowEmpty: false, trigger: .automatic)
       scanMarks?.record(project: project, scanID: outcome.sync.scanID)
       scanActivity = .finished(project: project, references: outcome.sync.foundCount)
       await onScanCompleted?()
@@ -563,7 +580,7 @@ public final class UsageSyncModel: ObservableObject {
   private func scan(_ project: String, allowEmpty: Bool, presenter: UsageSyncPresenter) async {
     emptyScanPresenter = presenter
     do {
-      let outcome = try await runScan(project, allowEmpty: allowEmpty)
+      let outcome = try await runScan(project, allowEmpty: allowEmpty, trigger: .manual)
       record(outcome)
       scanActivity = .finished(project: project, references: outcome.sync.foundCount)
       await onScanCompleted?()
@@ -587,7 +604,7 @@ public final class UsageSyncModel: ObservableObject {
     var failures: [UsageScanFailure] = []
     for project in projects {
       do {
-        record(try await runScan(project, allowEmpty: false))
+        record(try await runScan(project, allowEmpty: false, trigger: .manual))
       } catch let UsageCatalogError.emptyScanRejected(previousFoundCount) {
         failures.append(UsageScanFailure(
           project: project,
@@ -601,10 +618,12 @@ public final class UsageSyncModel: ObservableObject {
   }
 
   /// One project's scan and ingest, with the running count on the status bar.
-  private func runScan(_ project: String, allowEmpty: Bool) async throws -> UsageScanOutcome {
+  private func runScan(
+    _ project: String, allowEmpty: Bool, trigger: ScanTrigger
+  ) async throws -> UsageScanOutcome {
     scanActivity = .running(project: project, files: 0)
     return try await synchronizer.scan(
-      project: project, allowEmpty: allowEmpty,
+      project: project, allowEmpty: allowEmpty, trigger: trigger,
       progress: { files in
         Task { @MainActor [weak self] in
           guard case .running(project, let shown)? = self?.scanActivity, shown < files

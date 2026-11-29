@@ -166,6 +166,7 @@ public final class DropZoneModel: ObservableObject {
   /// Cards Upload already sent on while they were still preparing: each
   /// goes the moment it is ready.
   private var sendsWhenPrepared: Set<UUID> = []
+  private var reviewUploadBatch: ActiveReviewUploadBatch?
   /// The zone and the results list are one surface: the window shows
   /// while a qualifying drag is live, and from a drop (or Show Drop Zone)
   /// until the countdown, × or `disable()` ends the presentation.
@@ -504,9 +505,19 @@ public final class DropZoneModel: ObservableObject {
     guard !isPreview, !reviewBatch.isEmpty else { return }
     let batch = reviewCards
     reviewBatch = []
-    sendsWhenPrepared.formUnion(batch.filter { $0.phase == .compressing }.map(\.id))
+    let compressing = batch.filter { $0.phase == .compressing }
+    let ready = batch.filter(\.phase.isReview)
+    sendsWhenPrepared.formUnion(compressing.map(\.id))
+    let total = ready.count + compressing.count
+    if total >= 2 {
+      let projectSlug = (ready.first ?? compressing.first)?.projectSlug
+      if let runID = service.beginUploadBatch(projectSlug: projectSlug, fileCount: total) {
+        reviewUploadBatch = ActiveReviewUploadBatch(
+          runID: runID, remaining: Set(ready.map(\.id) + compressing.map(\.id)))
+      }
+    }
     // A failed card leaves the batch and stays failed; its Retry uploads.
-    send(batch.filter(\.phase.isReview))
+    send(ready)
   }
 
   /// The bottom bar's numbers.
@@ -587,18 +598,40 @@ public final class DropZoneModel: ObservableObject {
   private func enqueueUploads(for targets: [UploadCard]) {
     let service = self.service
     let items = targets.map { (id: $0.id, fileURL: $0.fileURL, projectSlug: $0.projectSlug) }
+    let batchRunID =
+      items.count >= 2
+      ? service.beginUploadBatch(projectSlug: items.first?.projectSlug, fileCount: items.count)
+      : nil
     Task { [weak self] in
+      let counter = UploadBatchCounter()
       await boundedForEach(items) { item in
         await MainActor.run { self?.setPhase(.compressing, for: item.id) }
-        let phase: UploadCard.Phase
+        let result: Result<UploadOutcome, Error>
         do {
           let prepared = try await service.prepare(item.fileURL, projectSlug: item.projectSlug)
           await MainActor.run { self?.beginUploading(prepared.compression, for: item.id) }
-          phase = .done(try await service.upload(prepared, useOriginal: false))
+          result = .success(try await service.upload(prepared, useOriginal: false))
         } catch {
-          phase = .failed(Self.failureMessage(error))
+          result = .failure(error)
+        }
+        if let batchRunID {
+          service.recordBatchUploadItem(runID: batchRunID, fileURL: item.fileURL, result: result)
+          await counter.record(result)
+        } else if items.count == 1 {
+          service.recordSingleUpload(
+            projectSlug: item.projectSlug, fileURL: item.fileURL, result: result)
+        }
+        let phase: UploadCard.Phase
+        switch result {
+        case let .success(outcome): phase = .done(outcome)
+        case let .failure(error): phase = .failed(Self.failureMessage(error))
         }
         await MainActor.run { self?.settle(phase, for: item.id) }
+      }
+      if let batchRunID {
+        let counts = await counter.counts()
+        service.finishUploadBatch(
+          runID: batchRunID, uploaded: counts.uploaded, reused: counts.reused, failed: counts.failed)
       }
     }
   }
@@ -617,7 +650,11 @@ public final class DropZoneModel: ObservableObject {
           await MainActor.run { self?.holdForReview(prepared, for: item.id) }
         } catch {
           let phase = UploadCard.Phase.failed(Self.failureMessage(error))
-          await MainActor.run { self?.settle(phase, for: item.id) }
+          await MainActor.run {
+            self?.recordPreparedReviewFailure(
+              for: item.id, fileURL: item.fileURL, projectSlug: item.projectSlug, error: error)
+            self?.settle(phase, for: item.id)
+          }
         }
       }
     }
@@ -643,11 +680,12 @@ public final class DropZoneModel: ObservableObject {
   /// Sends reviewed cards as they are set: the copy, or the original.
   private func send(_ reviewed: [UploadCard]) {
     let service = self.service
-    let items = reviewed.compactMap { card -> (id: UUID, prepared: PreparedDrop, useOriginal: Bool)? in
+    let items = reviewed.compactMap {
+      card -> (id: UUID, fileURL: URL, projectSlug: String?, prepared: PreparedDrop, useOriginal: Bool)? in
       guard case .review(let useOriginal) = card.phase, let prepared = card.prepared else {
         return nil
       }
-      return (card.id, prepared, useOriginal)
+      return (card.id, card.fileURL, card.projectSlug, prepared, useOriginal)
     }
     guard !items.isEmpty else { return }
     uploadBatchSize += items.count
@@ -657,15 +695,56 @@ public final class DropZoneModel: ObservableObject {
     restartCountdown()
     Task { [weak self] in
       await boundedForEach(items) { item in
-        let phase: UploadCard.Phase
+        let result: Result<UploadOutcome, Error>
         do {
-          phase = .done(try await service.upload(item.prepared, useOriginal: item.useOriginal))
+          result = .success(
+            try await service.upload(item.prepared, useOriginal: item.useOriginal))
         } catch {
-          phase = .failed(Self.failureMessage(error))
+          result = .failure(error)
         }
-        await MainActor.run { self?.settle(phase, for: item.id) }
+        let phase: UploadCard.Phase
+        switch result {
+        case let .success(outcome): phase = .done(outcome)
+        case let .failure(error): phase = .failed(Self.failureMessage(error))
+        }
+        await MainActor.run {
+          self?.recordReviewedSendResult(
+            id: item.id, fileURL: item.fileURL, projectSlug: item.projectSlug, result: result)
+          self?.settle(phase, for: item.id)
+        }
       }
     }
+  }
+
+  private func recordPreparedReviewFailure(
+    for id: UUID, fileURL: URL, projectSlug: String?, error: Error
+  ) {
+    guard sendsWhenPrepared.remove(id) != nil else { return }
+    recordReviewedSendResult(
+      id: id, fileURL: fileURL, projectSlug: projectSlug, result: .failure(error))
+  }
+
+  private func recordReviewedSendResult(
+    id: UUID, fileURL: URL, projectSlug: String?, result: Result<UploadOutcome, Error>
+  ) {
+    if var batch = reviewUploadBatch, batch.remaining.remove(id) != nil {
+      service.recordBatchUploadItem(runID: batch.runID, fileURL: fileURL, result: result)
+      switch result {
+      case let .success(outcome):
+        if outcome.deduplicated { batch.reused += 1 } else { batch.uploaded += 1 }
+      case .failure:
+        batch.failed += 1
+      }
+      if batch.remaining.isEmpty {
+        service.finishUploadBatch(
+          runID: batch.runID, uploaded: batch.uploaded, reused: batch.reused, failed: batch.failed)
+        reviewUploadBatch = nil
+      } else {
+        reviewUploadBatch = batch
+      }
+      return
+    }
+    service.recordSingleUpload(projectSlug: projectSlug, fileURL: fileURL, result: result)
   }
 
   /// Uploads only: a card being prepared for review is not on its way yet.
@@ -946,4 +1025,31 @@ public struct ReviewSummary: Equatable {
 
   /// "4 images", the bar's leading words.
   public var countText: String { count == 1 ? "1 image" : "\(count) images" }
+}
+
+private struct ActiveReviewUploadBatch {
+  let runID: Int64
+  var remaining: Set<UUID>
+  var uploaded = 0
+  var reused = 0
+  var failed = 0
+}
+
+private actor UploadBatchCounter {
+  private var uploaded = 0
+  private var reused = 0
+  private var failed = 0
+
+  func record(_ result: Result<UploadOutcome, Error>) {
+    switch result {
+    case let .success(outcome):
+      if outcome.deduplicated { reused += 1 } else { uploaded += 1 }
+    case .failure:
+      failed += 1
+    }
+  }
+
+  func counts() -> (uploaded: Int, reused: Int, failed: Int) {
+    (uploaded, reused, failed)
+  }
 }

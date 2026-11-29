@@ -133,15 +133,67 @@ enum DeleteCommandOperations {
     // credentials refuse the batch instead of leaving it owed. Building one
     // sends nothing.
     let remotes = try await makeRemotes(for: batch.remoteBackendSlugs, in: database, remote: remote)
-    let owed = try CatalogDeletion.stage(
-      deleting: batch.deleting, keeping: batch.keeping, in: database, includeUsed: includeUsed)
-    let purged =
-      owed.isEmpty
-      ? []
-      : try await CatalogDeletion.purge(owed, in: database, remote: { backend in
-        guard let built = remotes[backend.slug] else { return try remote(backend) }
-        return built
-      })
+    let purged: [PurgeResult]
+    if !batch.deleting.isEmpty && !batch.keeping.isEmpty {
+      let staged = try CatalogDeletion.stage(
+        batch.deleting, in: database, includeUsed: includeUsed)
+      let keptCandidates = try CatalogDeletion.removeFromCatalogOnly(
+        batch.keeping, in: database, includeUsed: includeUsed, recordRun: false)
+      let wanted = Set(staged.map { "\($0.backendSlug)\u{0}\($0.key)" })
+      let owed = try CatalogDeletion.pending(in: database)
+        .filter { !$0.keepRemote && wanted.contains("\($0.backendSlug)\u{0}\($0.key)") }
+        .map(\.id)
+      let all = staged + keptCandidates
+      let singleBackendID: Int64?
+      if Set(all.map(\.backendSlug)).count == 1, let slug = all.first?.backendSlug {
+        singleBackendID = try? CatalogConfiguration.backend(slug: slug, in: database).id
+      } else {
+        singleBackendID = nil
+      }
+      let combinedRunID = DeletionRunLog.start(
+        backendSlugs: all.map(\.backendSlug),
+        backendID: singleBackendID,
+        buckets: all.map(\.bucket),
+        count: all.count,
+        totalBytes: all.reduce(0) { $0 + $1.byteSize },
+        in: database)
+      purged =
+        owed.isEmpty
+        ? []
+        : try await CatalogDeletion.purge(
+          owed, in: database,
+          remote: { backend in
+            guard let built = remotes[backend.slug] else { return try remote(backend) }
+            return built
+          },
+          recordRun: false)
+      if let combinedRunID {
+        let bytesByKey = Dictionary(
+          staged.map { ($0.key, $0.byteSize) }, uniquingKeysWith: { a, _ in a })
+        let items = purged.map {
+          DeletionRunLog.ItemOutcome(
+            key: $0.key, outcome: $0.outcome, byteSize: bytesByKey[$0.key] ?? 0)
+        }
+        for item in items {
+          DeletionRunLog.recordRemoteOutcome(runID: combinedRunID, item: item, in: database)
+        }
+        DeletionRunLog.finish(
+          runID: combinedRunID,
+          purgedItems: items,
+          keptKeys: keptCandidates.map(\.key),
+          in: database)
+      }
+    } else {
+      let owed = try CatalogDeletion.stage(
+        deleting: batch.deleting, keeping: batch.keeping, in: database, includeUsed: includeUsed)
+      purged =
+        owed.isEmpty
+        ? []
+        : try await CatalogDeletion.purge(owed, in: database, remote: { backend in
+          guard let built = remotes[backend.slug] else { return try remote(backend) }
+          return built
+        })
+    }
     let kept = batch.entries.filter { !$0.deletesRemote }.map {
       DeleteResultJSON(key: $0.key, outcome: "removed_from_catalog", error: nil)
     }

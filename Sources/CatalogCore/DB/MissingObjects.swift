@@ -310,6 +310,8 @@ public enum CatalogMissingObjects {
     checker: any ObjectHeadChecking,
     in database: CatalogDatabasePool,
     maxConcurrency: Int = 8,
+    now: Date = Date(),
+    recordRun: Bool = true,
     progress: (@Sendable (MissingObjectsProgress) -> Void)? = nil
   ) async throws -> MissingObjectsReport {
     if Task.isCancelled {
@@ -324,7 +326,7 @@ public enum CatalogMissingObjects {
       )
     }
 
-    let targets = try await database.read { db -> [CheckTarget] in
+    let (resolvedBackendID, targets) = try await database.read { db -> (Int64?, [CheckTarget]) in
       let backendID: Int64?
       if let id = backend.id {
         backendID = id
@@ -332,7 +334,7 @@ public enum CatalogMissingObjects {
         backendID = try Int64.fetchOne(
           db, sql: "SELECT id FROM backend WHERE slug = ?", arguments: [backend.slug])
       }
-      guard let backendID else { return [] }
+      guard let backendID else { return (nil, []) }
 
       let assetRows = try Row.fetchAll(
         db,
@@ -379,10 +381,49 @@ public enum CatalogMissingObjects {
             byteSize: row["byte_size"]
           ))
       }
-      return items
+      return (backendID, items)
+    }
+
+    let runID: Int64?
+    if recordRun {
+      let id = try RunLog.start(
+        kind: .missing,
+        backendID: resolvedBackendID,
+        dryRun: false,
+        params: ActivityRunParams(subject: backend.slug, subtitle: backend.bucket, backend: backend.slug),
+        in: database,
+        now: now
+      )
+      try RunLog.append(
+        .activityStarted(ActivityStartedEvent(subject: backend.slug, detail: backend.bucket)),
+        to: id,
+        in: database,
+        now: now
+      )
+      runID = id
+    } else {
+      runID = nil
     }
 
     if targets.isEmpty {
+      if let runID {
+        let cancelled = Task.isCancelled
+        let finishNow = Date()
+        _ = try? RunLog.append(
+          .activityFinished(
+            ActivityFinishedEvent(detail: cancelled ? "cancelled" : "0 checked", hasIssues: cancelled)),
+          to: runID,
+          in: database,
+          now: finishNow
+        )
+        try? RunLog.finish(
+          runID,
+          state: cancelled ? .cancelled : .finished,
+          summary: MissingRunSummary(),
+          in: database,
+          now: finishNow
+        )
+      }
       return MissingObjectsReport(
         backendSlug: backend.slug,
         bucket: backend.bucket,
@@ -463,6 +504,30 @@ public enum CatalogMissingObjects {
 
     if wasCancelled || Task.isCancelled {
       unverified.sort { ($0.key, $0.id) < ($1.key, $1.id) }
+      if let runID {
+        let finishNow = Date()
+        for item in unverified {
+          _ = try? RunLog.append(
+            .missingUnverified(MissingUnverifiedEvent(key: item.key, error: item.errorSummary)),
+            to: runID,
+            in: database,
+            now: finishNow
+          )
+        }
+        _ = try? RunLog.append(
+          .activityFinished(ActivityFinishedEvent(detail: "cancelled", hasIssues: true)),
+          to: runID,
+          in: database,
+          now: finishNow
+        )
+        try? RunLog.finish(
+          runID,
+          state: .cancelled,
+          summary: MissingRunSummary(checked: completed, unverified: unverified.count),
+          in: database,
+          now: finishNow
+        )
+      }
       return MissingObjectsReport(
         backendSlug: backend.slug,
         bucket: backend.bucket,
@@ -483,8 +548,23 @@ public enum CatalogMissingObjects {
     if missingAssetIDs.isEmpty {
       referencesByAssetID = [:]
     } else {
-      referencesByAssetID = try await database.read { db in
-        try fetchLiveReferences(for: missingAssetIDs, in: db)
+      do {
+        referencesByAssetID = try await database.read { db in
+          try fetchLiveReferences(for: missingAssetIDs, in: db)
+        }
+      } catch {
+        if let runID {
+          let finishNow = Date()
+          _ = try? RunLog.append(
+            .activityFinished(
+              ActivityFinishedEvent(detail: errorSummary(for: error), failed: true)),
+            to: runID,
+            in: database,
+            now: finishNow
+          )
+          RunLog.fail(runID, in: database, now: finishNow)
+        }
+        throw error
       }
     }
 
@@ -527,7 +607,7 @@ public enum CatalogMissingObjects {
     skippedUsed.sort { ($0.key, $0.assetID) < ($1.key, $1.assetID) }
     unverified.sort { ($0.key, $0.id) < ($1.key, $1.id) }
 
-    return MissingObjectsReport(
+    let report = MissingObjectsReport(
       backendSlug: backend.slug,
       bucket: backend.bucket,
       checkedCount: completed,
@@ -536,6 +616,89 @@ public enum CatalogMissingObjects {
       unverified: unverified,
       cancelled: wasCancelled
     )
+
+    if let runID {
+      let finishNow = Date()
+      for record in removable {
+        let statusDetail: String
+        switch record.kind {
+        case .asset(_, .archived):
+          statusDetail = "Archived (404)"
+        case .asset(_, .active):
+          statusDetail = "Active (404)"
+        case .pendingDeletion:
+          statusDetail = "Unfinished deletion (404)"
+        }
+        try RunLog.append(
+          .missingFound(MissingFoundEvent(key: record.key, statusDetail: statusDetail, inUse: false)),
+          to: runID,
+          in: database,
+          now: finishNow
+        )
+      }
+      for record in skippedUsed {
+        let docCount = record.fileCount
+        let docNoun = docCount == 1 ? "doc" : "docs"
+        try RunLog.append(
+          .missingFound(
+            MissingFoundEvent(
+              key: record.key,
+              statusDetail: "In use in \(docCount) \(docNoun) (404)",
+              inUse: true
+            )),
+          to: runID,
+          in: database,
+          now: finishNow
+        )
+      }
+      for item in unverified {
+        try RunLog.append(
+          .missingUnverified(MissingUnverifiedEvent(key: item.key, error: item.errorSummary)),
+          to: runID,
+          in: database,
+          now: finishNow
+        )
+      }
+
+      let finishDetail: String
+      if !report.hasFindings {
+        finishDetail = "All \(completed) present"
+      } else {
+        var parts: [String] = []
+        if report.missingCount > 0 {
+          parts.append("\(report.missingCount) missing")
+        }
+        if !skippedUsed.isEmpty {
+          parts.append("\(skippedUsed.count) in use")
+        }
+        if !unverified.isEmpty {
+          parts.append("\(unverified.count) unverified")
+        }
+        finishDetail = parts.joined(separator: ", ")
+      }
+      try RunLog.append(
+        .activityFinished(
+          ActivityFinishedEvent(detail: finishDetail, hasIssues: report.hasFindings)),
+        to: runID,
+        in: database,
+        now: finishNow
+      )
+      try RunLog.finish(
+        runID,
+        state: .finished,
+        summary: MissingRunSummary(
+          checked: completed,
+          missing: report.missingCount,
+          inUse: skippedUsed.count,
+          unverified: unverified.count,
+          removed: 0
+        ),
+        in: database,
+        now: finishNow
+      )
+    }
+
+    return report
   }
 
   /// Removes confirmed-missing records from the local database in a single
@@ -543,7 +706,9 @@ public enum CatalogMissingObjects {
   /// `pending_deletion` tombstones.
   public static func remove(
     _ records: [MissingRemovableRecord],
-    in database: CatalogDatabasePool
+    in database: CatalogDatabasePool,
+    now: Date = Date(),
+    recordRun: Bool = true
   ) async throws -> MissingRemovalResult {
     guard !records.isEmpty else {
       return MissingRemovalResult(
@@ -558,12 +723,15 @@ public enum CatalogMissingObjects {
     var seen = Set<String>()
     let uniqueRecords = records.filter { seen.insert($0.id).inserted }
 
-    return try await database.write { db in
+    let (result, backendInfo, removedEvents) = try await database.write {
+      db -> (MissingRemovalResult, (id: Int64, slug: String, bucket: String)?, [(key: String, detail: String)]) in
       var removedCatalogCount = 0
       var removedPendingCount = 0
       var removedSha256s = Set<String>()
       var skippedNewlyUsedCount = 0
       var removedRecordIDs = Set<String>()
+      var removedItems: [(key: String, detail: String)] = []
+      var resolvedBackend: (id: Int64, slug: String, bucket: String)?
 
       for record in uniqueRecords {
         switch record.kind {
@@ -579,13 +747,22 @@ public enum CatalogMissingObjects {
             continue
           }
           guard
-            let sha256 = try String.fetchOne(
+            let row = try Row.fetchOne(
               db,
-              sql: "SELECT sha256 FROM asset WHERE id = ?",
+              sql: """
+                SELECT a.sha256, b.id AS backend_id, b.slug AS backend_slug, b.bucket AS backend_bucket
+                FROM asset a
+                JOIN backend b ON b.id = a.backend_id
+                WHERE a.id = ?
+                """,
               arguments: [id]
             )
           else {
             continue
+          }
+          let sha256: String = row["sha256"]
+          if resolvedBackend == nil {
+            resolvedBackend = (row["backend_id"], row["backend_slug"], row["backend_bucket"])
           }
           let tagIDs = try Int64.fetchAll(
             db,
@@ -605,16 +782,26 @@ public enum CatalogMissingObjects {
           removedCatalogCount += 1
           removedSha256s.insert(sha256)
           removedRecordIDs.insert(record.id)
+          removedItems.append((key: record.key, detail: "record + thumbnail"))
 
         case let .pendingDeletion(id):
           guard
-            let sha256 = try String.fetchOne(
+            let row = try Row.fetchOne(
               db,
-              sql: "SELECT sha256 FROM pending_deletion WHERE id = ? AND keep_remote = 0",
+              sql: """
+                SELECT pd.sha256, b.id AS backend_id, b.slug AS backend_slug, b.bucket AS backend_bucket
+                FROM pending_deletion pd
+                JOIN backend b ON b.id = pd.backend_id
+                WHERE pd.id = ? AND pd.keep_remote = 0
+                """,
               arguments: [id]
             )
           else {
             continue
+          }
+          let sha256: String = row["sha256"]
+          if resolvedBackend == nil {
+            resolvedBackend = (row["backend_id"], row["backend_slug"], row["backend_bucket"])
           }
           try db.execute(
             sql: "DELETE FROM pending_deletion WHERE id = ? AND keep_remote = 0",
@@ -624,18 +811,73 @@ public enum CatalogMissingObjects {
             removedPendingCount += 1
             removedSha256s.insert(sha256)
             removedRecordIDs.insert(record.id)
+            removedItems.append((key: record.key, detail: "unfinished deletion"))
           }
         }
       }
 
-      return MissingRemovalResult(
-        removedCatalogCount: removedCatalogCount,
-        removedPendingCount: removedPendingCount,
-        removedSha256s: removedSha256s,
-        skippedNewlyUsedCount: skippedNewlyUsedCount,
-        removedRecordIDs: removedRecordIDs
+      return (
+        MissingRemovalResult(
+          removedCatalogCount: removedCatalogCount,
+          removedPendingCount: removedPendingCount,
+          removedSha256s: removedSha256s,
+          skippedNewlyUsedCount: skippedNewlyUsedCount,
+          removedRecordIDs: removedRecordIDs
+        ),
+        resolvedBackend,
+        removedItems
       )
     }
+
+    if recordRun {
+      let runID = try RunLog.start(
+        kind: .missing,
+        backendID: backendInfo?.id,
+        dryRun: false,
+        params: ActivityRunParams(
+          subject: backendInfo?.slug,
+          subtitle: backendInfo?.bucket,
+          backend: backendInfo?.slug
+        ),
+        in: database,
+        now: now
+      )
+      try RunLog.append(
+        .activityStarted(
+          ActivityStartedEvent(subject: backendInfo?.slug, detail: backendInfo?.bucket)),
+        to: runID,
+        in: database,
+        now: now
+      )
+      for item in removedEvents {
+        try RunLog.append(
+          .missingRecordRemoved(MissingRecordRemovedEvent(key: item.key, detail: item.detail)),
+          to: runID,
+          in: database,
+          now: now
+        )
+      }
+      let noun = result.totalRemoved == 1 ? "record" : "records"
+      try RunLog.append(
+        .activityFinished(
+          ActivityFinishedEvent(
+            detail: "Removed \(result.totalRemoved) \(noun)",
+            hasIssues: result.skippedNewlyUsedCount > 0
+          )),
+        to: runID,
+        in: database,
+        now: now
+      )
+      try RunLog.finish(
+        runID,
+        state: .finished,
+        summary: MissingRunSummary(removed: result.totalRemoved),
+        in: database,
+        now: now
+      )
+    }
+
+    return result
   }
 
   // MARK: - Helpers

@@ -69,105 +69,207 @@ public enum CatalogReindex {
     inventory: any ObjectInventory,
     database: CatalogDatabasePool,
     dryRun: Bool = false,
-    now: Date = Date()
+    now: Date = Date(),
+    recordRun: Bool = true
   ) async throws -> ReindexResult {
     guard dryRun || backend.id != nil else {
       throw ReindexError.backendNotPersisted(backend.slug)
     }
     let backendID = backend.id ?? -1
-    let summaries = try await inventory.listObjects()
-    var candidates: [ReindexCandidate] = []
-    candidates.reserveCapacity(summaries.count)
-    var missingMetadata: [ReindexMissingMetadata] = []
-    // A tombstoned key was deleted from the catalog on purpose:
-    // bringing it back would undo the deletion.
-    let tombstoned = try await database.read { db in
-      try Set(
-        String.fetchAll(
-          db,
-          sql: """
-            SELECT d.key FROM pending_deletion d JOIN backend b ON b.id = d.backend_id
-            WHERE rtrim(lower(b.endpoint), '/') = rtrim(lower(?), '/') AND b.bucket = ?
-            """, arguments: [backend.endpoint, backend.bucket]))
-    }
-    var skipped = 0
-
-    for summary in summaries {
-      if tombstoned.contains(summary.key) {
-        skipped += 1
-        continue
-      }
-      let head = try await inventory.headObject(key: summary.key)
-      switch try candidate(from: head, summary: summary) {
-      case let .valid(candidate):
-        candidates.append(candidate)
-      case let .missing(fields):
-        missingMetadata.append(ReindexMissingMetadata(key: summary.key, missing: fields))
-      }
+    let runID: Int64?
+    if recordRun, (try? await database.read { try $0.tableExists("run") }) == true {
+      let id = try RunLog.start(
+        kind: .reindex,
+        backendID: backend.id,
+        dryRun: dryRun,
+        params: ActivityRunParams(subject: backend.slug, subtitle: backend.bucket, backend: backend.slug),
+        in: database,
+        now: now
+      )
+      try RunLog.append(
+        .activityStarted(ActivityStartedEvent(subject: backend.slug, detail: backend.bucket)),
+        to: id, in: database, now: now
+      )
+      runID = id
+    } else {
+      runID = nil
     }
 
-    let timestamp = ISO8601DateFormatter().string(from: now)
-    let validCandidates = candidates
-    let counts = try await database.write { db -> (reconstructed: Int, existing: Int) in
-      let rows = try Row.fetchAll(
-        db,
-        sql: "SELECT sha256, key FROM asset WHERE backend_id = ?",
-        arguments: [backendID]
-      )
-      var knownHashes = Set(rows.map { (row: Row) -> String in row["sha256"] })
-      var knownKeys = Dictionary(
-        uniqueKeysWithValues: rows.map { (row: Row) -> (String, String) in
-          (row["key"], row["sha256"])
-        }
-      )
-      var reconstructed = 0
-      var existing = 0
-      for candidate in validCandidates {
-        if knownHashes.contains(candidate.sha256) {
-          existing += 1
-          // A compressed copy's original hash fills a row that lacks it.
-          if !dryRun, let sourceSHA256 = candidate.sourceSHA256 {
-            try db.execute(
-              sql: """
-                UPDATE asset SET source_sha256 = ?
-                WHERE backend_id = ? AND sha256 = ? AND source_sha256 IS NULL
-                """, arguments: [sourceSHA256, backendID, candidate.sha256])
-          }
+    do {
+      let summaries = try await inventory.listObjects()
+      var candidates: [ReindexCandidate] = []
+      candidates.reserveCapacity(summaries.count)
+      var missingMetadata: [ReindexMissingMetadata] = []
+      // A tombstoned key was deleted from the catalog on purpose:
+      // bringing it back would undo the deletion.
+      let tombstoned = try await database.read { db in
+        try Set(
+          String.fetchAll(
+            db,
+            sql: """
+              SELECT d.key FROM pending_deletion d JOIN backend b ON b.id = d.backend_id
+              WHERE rtrim(lower(b.endpoint), '/') = rtrim(lower(?), '/') AND b.bucket = ?
+              """, arguments: [backend.endpoint, backend.bucket]))
+      }
+      var skipped = 0
+
+      for summary in summaries {
+        if tombstoned.contains(summary.key) {
+          skipped += 1
           continue
         }
-        if knownKeys[candidate.key] != nil {
-          throw ReindexError.keyConflict(candidate.key)
+        let head = try await inventory.headObject(key: summary.key)
+        switch try candidate(from: head, summary: summary) {
+        case let .valid(candidate):
+          candidates.append(candidate)
+        case let .missing(fields):
+          missingMetadata.append(ReindexMissingMetadata(key: summary.key, missing: fields))
         }
-        reconstructed += 1
-        knownHashes.insert(candidate.sha256)
-        knownKeys[candidate.key] = candidate.sha256
-        guard !dryRun else { continue }
-        var asset = Asset(
-          sha256: candidate.sha256,
-          backendID: backendID,
-          key: candidate.key,
-          byteSize: candidate.byteSize,
-          width: candidate.width,
-          height: candidate.height,
-          mime: candidate.mime,
-          originalFilename: candidate.originalFilename,
-          uploadedAt: candidate.uploadedAt ?? timestamp,
-          createdAt: timestamp,
-          updatedAt: timestamp,
-          sourceSHA256: candidate.sourceSHA256
-        )
-        try asset.insert(db)
       }
-      return (reconstructed, existing)
+
+      let timestamp = ISO8601DateFormatter().string(from: now)
+      let validCandidates = candidates
+      let counts = try await database.write { db -> (reconstructed: Int, existing: Int) in
+        let rows = try Row.fetchAll(
+          db,
+          sql: "SELECT sha256, key FROM asset WHERE backend_id = ?",
+          arguments: [backendID]
+        )
+        var knownHashes = Set(rows.map { (row: Row) -> String in row["sha256"] })
+        var knownKeys = Dictionary(
+          uniqueKeysWithValues: rows.map { (row: Row) -> (String, String) in
+            (row["key"], row["sha256"])
+          }
+        )
+        var reconstructed = 0
+        var existing = 0
+        for candidate in validCandidates {
+          if knownHashes.contains(candidate.sha256) {
+            existing += 1
+            // A compressed copy's original hash fills a row that lacks it.
+            if !dryRun, let sourceSHA256 = candidate.sourceSHA256 {
+              try db.execute(
+                sql: """
+                  UPDATE asset SET source_sha256 = ?
+                  WHERE backend_id = ? AND sha256 = ? AND source_sha256 IS NULL
+                  """, arguments: [sourceSHA256, backendID, candidate.sha256])
+            }
+            continue
+          }
+          if knownKeys[candidate.key] != nil {
+            throw ReindexError.keyConflict(candidate.key)
+          }
+          reconstructed += 1
+          knownHashes.insert(candidate.sha256)
+          knownKeys[candidate.key] = candidate.sha256
+          guard !dryRun else { continue }
+          var asset = Asset(
+            sha256: candidate.sha256,
+            backendID: backendID,
+            key: candidate.key,
+            byteSize: candidate.byteSize,
+            width: candidate.width,
+            height: candidate.height,
+            mime: candidate.mime,
+            originalFilename: candidate.originalFilename,
+            uploadedAt: candidate.uploadedAt ?? timestamp,
+            createdAt: timestamp,
+            updatedAt: timestamp,
+            sourceSHA256: candidate.sourceSHA256
+          )
+          try asset.insert(db)
+        }
+        return (reconstructed, existing)
+      }
+
+      if let runID {
+        let finishNow = Date()
+        if counts.reconstructed > 0 {
+          let verb = dryRun ? "Would reconstruct" : "Reconstructed"
+          let noun = counts.reconstructed == 1 ? "asset" : "assets"
+          try RunLog.append(
+            .maintenanceItem(
+              MaintenanceItemEvent(
+                verb: verb, object: backend.slug,
+                detail: "\(counts.reconstructed) \(noun)", level: .info)),
+            to: runID, in: database, now: finishNow
+          )
+        }
+        if skipped > 0 {
+          let noun = skipped == 1 ? "pending deletion" : "pending deletions"
+          try RunLog.append(
+            .maintenanceItem(
+              MaintenanceItemEvent(
+                verb: "Skipped", object: backend.slug,
+                detail: "\(skipped) \(noun)", level: .info)),
+            to: runID, in: database, now: finishNow
+          )
+        }
+        for item in missingMetadata {
+          try RunLog.append(
+            .maintenanceItem(
+              MaintenanceItemEvent(
+                verb: "Missing metadata", object: item.key,
+                detail: item.missing.joined(separator: ", "), level: .warning)),
+            to: runID, in: database, now: finishNow
+          )
+        }
+        var detail =
+          "\(summaries.count) scanned, \(counts.reconstructed) reconstructed, \(counts.existing) existing"
+        if !missingMetadata.isEmpty {
+          detail += ", \(missingMetadata.count) missing metadata"
+        }
+        try RunLog.append(
+          .activityFinished(
+            ActivityFinishedEvent(detail: detail, hasIssues: !missingMetadata.isEmpty)),
+          to: runID, in: database, now: finishNow
+        )
+        try RunLog.finish(
+          runID,
+          state: .finished,
+          summary: MaintenanceRunSummary(
+            ok: counts.reconstructed + counts.existing,
+            warnings: missingMetadata.count,
+            errors: 0,
+            detail: detail
+          ),
+          in: database,
+          now: finishNow
+        )
+      }
+
+      return ReindexResult(
+        scanned: summaries.count,
+        reconstructed: counts.reconstructed,
+        existing: counts.existing,
+        missingMetadata: missingMetadata,
+        dryRun: dryRun,
+        skippedPendingDeletion: skipped > 0 ? skipped : nil
+      )
+    } catch {
+      if let runID {
+        let finishNow = Date()
+        let message = String(describing: error)
+        _ = try? RunLog.append(
+          .maintenanceItem(
+            MaintenanceItemEvent(
+              verb: "Failed", object: backend.slug, detail: message, level: .error)),
+          to: runID, in: database, now: finishNow
+        )
+        _ = try? RunLog.append(
+          .activityFinished(ActivityFinishedEvent(detail: message, failed: true)),
+          to: runID, in: database, now: finishNow
+        )
+        try? RunLog.finish(
+          runID,
+          state: .failed,
+          summary: MaintenanceRunSummary(errors: 1, detail: message),
+          in: database,
+          now: finishNow
+        )
+      }
+      throw error
     }
-    return ReindexResult(
-      scanned: summaries.count,
-      reconstructed: counts.reconstructed,
-      existing: counts.existing,
-      missingMetadata: missingMetadata,
-      dryRun: dryRun,
-      skippedPendingDeletion: skipped > 0 ? skipped : nil
-    )
   }
 
   private static func candidate(

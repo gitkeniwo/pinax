@@ -39,7 +39,8 @@ struct UsageSyncCommand: ParsableCommand {
       document,
       project: project,
       in: openCatalogDatabase(),
-      allowEmpty: allowEmpty
+      allowEmpty: allowEmpty,
+      recordRun: true
     )
     print("scan \(result.scanID): \(result.foundCount) refs")
   }
@@ -70,18 +71,32 @@ struct UsageScanCommand: ParsableCommand {
   /// `--dry-run`: the document as JSON, nothing written. Otherwise the
   /// `usage sync` line, then `F files, S skipped`.
   func output(in database: CatalogDatabasePool) throws -> String {
-    let scan: UsageScanResult
+    let policy: CommandSourcePolicy = runCommands ? .allow : .deny
+    if dryRun {
+      let scan: UsageScanResult
+      do {
+        scan = try UsageScanner.scan(project: project, in: database, commands: policy)
+      } catch let error as CommandSourceError {
+        guard case let .commandNotAllowed(label) = error else { throw error }
+        throw RunCommandsRequired(label: label)
+      }
+      return try encodedJSON(scan.document)
+    }
+    let outcome: UsageScanSyncResult
     do {
-      scan = try UsageScanner.scan(
-        project: project, in: database, commands: runCommands ? .allow : .deny)
+      outcome = try UsageScanner.scanAndSync(
+        project: project,
+        in: database,
+        allowEmpty: allowEmpty,
+        trigger: .manual,
+        commands: policy
+      )
     } catch let error as CommandSourceError {
       guard case let .commandNotAllowed(label) = error else { throw error }
       throw RunCommandsRequired(label: label)
     }
-    if dryRun { return try encodedJSON(scan.document) }
-    let result = try CatalogUsage.sync(
-      scan.document, project: project, in: database, allowEmpty: allowEmpty)
-    return "scan \(result.scanID): \(result.foundCount) refs\n\(scan.files) files, \(scan.skipped) skipped"
+    return
+      "scan \(outcome.sync.scanID): \(outcome.sync.foundCount) refs\n\(outcome.scan.files) files, \(outcome.scan.skipped) skipped"
   }
 }
 

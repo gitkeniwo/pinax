@@ -421,10 +421,14 @@ private struct ApplyJSON: Encodable {
 
 // MARK: - pinax runs
 
+extension RunCategory: ExpressibleByArgument {}
+extension RunKind: ExpressibleByArgument {}
+extension RunState: ExpressibleByArgument {}
+
 struct RunsCommand: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     commandName: "runs",
-    abstract: "List rewrite runs and show their logs.",
+    abstract: "List activity runs and show their logs.",
     subcommands: [RunsListCommand.self, RunsShowCommand.self],
     defaultSubcommand: RunsListCommand.self
   )
@@ -432,6 +436,21 @@ struct RunsCommand: AsyncParsableCommand {
 
 struct RunsListCommand: AsyncParsableCommand {
   static let configuration = CommandConfiguration(commandName: "ls", abstract: "List runs, newest first.")
+
+  @Option(help: "Filter by category (migrations, maintenance, library).")
+  var category: RunCategory?
+
+  @Option(name: .long, help: "Filter by run kind (repeatable).")
+  var kind: [RunKind] = []
+
+  @Option(help: "Filter by run state (running, finished, failed, interrupted, cancelled).")
+  var state: RunState?
+
+  @Flag(name: .long, help: "Show only runs with warnings or errors.")
+  var warningsOnly = false
+
+  @Flag(name: .long, help: "Hide preview / dry-run runs.")
+  var noPreviews = false
 
   @Option(help: "How many runs to list.")
   var limit = 20
@@ -451,7 +470,15 @@ struct RunsListCommand: AsyncParsableCommand {
   func perform(
     in database: CatalogDatabasePool, processExists: (Int32) -> Bool = RunLog.processExists
   ) throws -> RewriteCommandOutput {
-    let runs = try RunLog.runs(limit: limit, in: database, processExists: processExists)
+    let query = RunQuery(
+      category: category,
+      kinds: kind.isEmpty ? nil : kind,
+      state: state,
+      warningsOnly: warningsOnly,
+      includePreviews: !noPreviews,
+      limit: limit
+    )
+    let runs = try RunLog.runs(query: query, in: database, processExists: processExists)
     if format == .json {
       return RewriteCommandOutput(stdout: try encodedJSON(RunsJSON(runs: runs.map(RunJSON.init))))
     }
@@ -470,6 +497,9 @@ struct RunsShowCommand: AsyncParsableCommand {
   @Argument(help: "The run number.")
   var id: Int64
 
+  @Flag(name: .long, help: "Show only warning and error events.")
+  var warningsOnly = false
+
   @Option
   var format: RunLogOutputFormat = .table
 
@@ -484,7 +514,8 @@ struct RunsShowCommand: AsyncParsableCommand {
     guard let run = try RunLog.run(id, in: database, processExists: processExists) else {
       throw RewriteRunError.runNotFound(id)
     }
-    let events = try RunLog.events(of: id, in: database)
+    let allEvents = try RunLog.events(of: id, in: database)
+    let events = warningsOnly ? allEvents.filter { $0.level >= .warning } : allEvents
     switch format {
     case .json:
       return RewriteCommandOutput(
@@ -546,7 +577,7 @@ private struct RunJSON: Encodable {
   let backendID: Int64?
   let startedAt: String
   let finishedAt: String?
-  let summary: RewriteRunSummary?
+  let summary: JSONValue?
 
   init(_ run: RunRecord) {
     id = run.id
@@ -558,7 +589,7 @@ private struct RunJSON: Encodable {
     startedAt = run.startedAt
     finishedAt = run.finishedAt
     summary = run.summary.flatMap {
-      try? JSONDecoder().decode(RewriteRunSummary.self, from: Data($0.utf8))
+      try? JSONDecoder().decode(JSONValue.self, from: Data($0.utf8))
     }
   }
 

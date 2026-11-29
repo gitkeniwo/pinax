@@ -31,6 +31,22 @@ public enum RunEvent: Equatable, Sendable {
   // Optimizing objects in place
   case optimizeSelected(OptimizeSelectedEvent)
   case objectMeasured(ObjectMeasuredEvent)
+  // Activity (generic, uploads, missing, delete, scan, maintenance)
+  case activityStarted(ActivityStartedEvent)
+  case activityFinished(ActivityFinishedEvent)
+  case assetUploaded(AssetUploadedEvent)
+  case assetUploadReused(AssetUploadReusedEvent)
+  case assetUploadFailed(AssetUploadFailedEvent)
+  case missingFound(MissingFoundEvent)
+  case missingUnverified(MissingUnverifiedEvent)
+  case missingRecordRemoved(MissingRecordRemovedEvent)
+  case objectDeleted(ObjectDeletedEvent)
+  case objectDeleteFailed(ObjectDeleteFailedEvent)
+  case recordRemoved(RecordRemovedEvent)
+  case scanSourceFinished(ScanSourceFinishedEvent)
+  case scanWarning(ScanWarningEvent)
+  case scanFailed(ScanFailedEvent)
+  case maintenanceItem(MaintenanceItemEvent)
 
   public var type: String {
     switch self {
@@ -59,6 +75,21 @@ public enum RunEvent: Equatable, Sendable {
     case .migrationStopped: return "migration_stopped"
     case .optimizeSelected: return "optimize_selected"
     case .objectMeasured: return "object_measured"
+    case .activityStarted: return "activity_started"
+    case .activityFinished: return "activity_finished"
+    case .assetUploaded: return "asset_uploaded"
+    case .assetUploadReused: return "asset_upload_reused"
+    case .assetUploadFailed: return "asset_upload_failed"
+    case .missingFound: return "missing_found"
+    case .missingUnverified: return "missing_unverified"
+    case .missingRecordRemoved: return "missing_record_removed"
+    case .objectDeleted: return "object_deleted"
+    case .objectDeleteFailed: return "object_delete_failed"
+    case .recordRemoved: return "record_removed"
+    case .scanSourceFinished: return "scan_source_finished"
+    case .scanWarning: return "scan_warning"
+    case .scanFailed: return "scan_failed"
+    case .maintenanceItem: return "maintenance_item"
     }
   }
 
@@ -66,13 +97,20 @@ public enum RunEvent: Equatable, Sendable {
     switch self {
     case .runStarted, .filePlanned, .prefixChanged, .fileWritten, .rescanFinished,
       .migrationStarted, .downloadFinished, .migrationPlanned, .uploadFinished, .assetReused,
-      .optimizeSelected:
+      .optimizeSelected,
+      .activityStarted, .assetUploaded, .assetUploadReused, .missingUnverified,
+      .missingRecordRemoved, .objectDeleted, .recordRemoved, .scanSourceFinished:
       return .info
     case let .objectMeasured(event):
       return event.outcome.level
-    case .downloadFailed, .keyChanged, .migrationStopped:
+    case let .activityFinished(event):
+      if event.failed { return .error }
+      return event.hasIssues ? .warning : .info
+    case let .maintenanceItem(event):
+      return event.level
+    case .downloadFailed, .keyChanged, .migrationStopped, .missingFound, .scanWarning:
       return .warning
-    case .uploadFailed, .verifyFailed:
+    case .uploadFailed, .verifyFailed, .assetUploadFailed, .objectDeleteFailed, .scanFailed:
       return .error
     case let .sourceStatus(event):
       return event.status == .clean ? .info : .warning
@@ -251,6 +289,47 @@ public enum RunEvent: Equatable, Sendable {
       }
       if summary.errors > 0 { parts.detail = (parts.detail ?? "") + " · \(plural(summary.errors, "error"))" }
       return parts
+    case let .activityStarted(event):
+      return Parts(verb: "Started", object: event.subject, detail: event.detail, detailSeparator: " ")
+    case let .activityFinished(event):
+      return Parts(verb: "Finished", detail: event.detail, detailSeparator: " ")
+    case let .assetUploaded(event):
+      let detail: String
+      if let before = event.originalBytes, before != event.bytes {
+        detail = "\(byteText(before)) → \(byteText(event.bytes))"
+      } else {
+        detail = byteText(event.bytes)
+      }
+      return Parts(verb: "Uploaded", object: event.filename, detail: detail, detailSeparator: " ")
+    case let .assetUploadReused(event):
+      return Parts(
+        verb: "Reused", object: event.filename, detail: "same as \(event.existingKey)",
+        detailSeparator: " ")
+    case let .assetUploadFailed(event):
+      return Parts(verb: "Failed", object: event.filename, detail: event.reason, detailSeparator: " ")
+    case let .missingFound(event):
+      return Parts(verb: "Missing", object: event.key, detail: event.statusDetail, detailSeparator: " ")
+    case let .missingUnverified(event):
+      return Parts(verb: "Unverified", object: event.key, detail: event.error, detailSeparator: " ")
+    case let .missingRecordRemoved(event):
+      return Parts(verb: "Removed", object: event.key, detail: event.detail, detailSeparator: " ")
+    case let .objectDeleted(event):
+      return Parts(verb: "Deleted", object: event.key, detail: byteText(event.bytes), detailSeparator: " ")
+    case let .objectDeleteFailed(event):
+      return Parts(verb: "Failed", object: event.key, detail: event.reason, detailSeparator: " ")
+    case let .recordRemoved(event):
+      return Parts(verb: "Removed", object: event.key, detail: event.detail, detailSeparator: " ")
+    case let .scanSourceFinished(event):
+      return Parts(
+        verb: "Scanned", object: event.source,
+        detail: "\(plural(event.files, "file")), \(plural(event.refs, "ref"))",
+        detailSeparator: " ")
+    case let .scanWarning(event):
+      return Parts(verb: "Warning", object: event.source, detail: event.message, detailSeparator: " ")
+    case let .scanFailed(event):
+      return Parts(verb: "Failed", object: event.source, detail: event.error, detailSeparator: " ")
+    case let .maintenanceItem(event):
+      return Parts(verb: event.verb, object: event.object, detail: event.detail, detailSeparator: " ")
     }
   }
 
@@ -290,6 +369,21 @@ public enum RunEvent: Equatable, Sendable {
     case "migration_stopped": self = .migrationStopped(try decode(MigrationStoppedEvent.self))
     case "optimize_selected": self = .optimizeSelected(try decode(OptimizeSelectedEvent.self))
     case "object_measured": self = .objectMeasured(try decode(ObjectMeasuredEvent.self))
+    case "activity_started": self = .activityStarted(try decode(ActivityStartedEvent.self))
+    case "activity_finished": self = .activityFinished(try decode(ActivityFinishedEvent.self))
+    case "asset_uploaded": self = .assetUploaded(try decode(AssetUploadedEvent.self))
+    case "asset_upload_reused": self = .assetUploadReused(try decode(AssetUploadReusedEvent.self))
+    case "asset_upload_failed": self = .assetUploadFailed(try decode(AssetUploadFailedEvent.self))
+    case "missing_found": self = .missingFound(try decode(MissingFoundEvent.self))
+    case "missing_unverified": self = .missingUnverified(try decode(MissingUnverifiedEvent.self))
+    case "missing_record_removed": self = .missingRecordRemoved(try decode(MissingRecordRemovedEvent.self))
+    case "object_deleted": self = .objectDeleted(try decode(ObjectDeletedEvent.self))
+    case "object_delete_failed": self = .objectDeleteFailed(try decode(ObjectDeleteFailedEvent.self))
+    case "record_removed": self = .recordRemoved(try decode(RecordRemovedEvent.self))
+    case "scan_source_finished": self = .scanSourceFinished(try decode(ScanSourceFinishedEvent.self))
+    case "scan_warning": self = .scanWarning(try decode(ScanWarningEvent.self))
+    case "scan_failed": self = .scanFailed(try decode(ScanFailedEvent.self))
+    case "maintenance_item": self = .maintenanceItem(try decode(MaintenanceItemEvent.self))
     default: throw RunLogError.unknownEventType(type)
     }
   }
@@ -332,6 +426,21 @@ public enum RunEvent: Equatable, Sendable {
       case let .migrationStopped(value): try value.encode(to: encoder)
       case let .optimizeSelected(value): try value.encode(to: encoder)
       case let .objectMeasured(value): try value.encode(to: encoder)
+      case let .activityStarted(value): try value.encode(to: encoder)
+      case let .activityFinished(value): try value.encode(to: encoder)
+      case let .assetUploaded(value): try value.encode(to: encoder)
+      case let .assetUploadReused(value): try value.encode(to: encoder)
+      case let .assetUploadFailed(value): try value.encode(to: encoder)
+      case let .missingFound(value): try value.encode(to: encoder)
+      case let .missingUnverified(value): try value.encode(to: encoder)
+      case let .missingRecordRemoved(value): try value.encode(to: encoder)
+      case let .objectDeleted(value): try value.encode(to: encoder)
+      case let .objectDeleteFailed(value): try value.encode(to: encoder)
+      case let .recordRemoved(value): try value.encode(to: encoder)
+      case let .scanSourceFinished(value): try value.encode(to: encoder)
+      case let .scanWarning(value): try value.encode(to: encoder)
+      case let .scanFailed(value): try value.encode(to: encoder)
+      case let .maintenanceItem(value): try value.encode(to: encoder)
       }
     }
   }
@@ -353,11 +462,11 @@ extension RunEvent: Codable {
   }
 }
 
-/// Any JSON, kept so `RunEvent`'s decoder can hand `data` on as text.
-private enum JSONValue: Codable {
+/// Any JSON value, used for dynamic run summaries and `RunEvent` decoding.
+public enum JSONValue: Codable, Equatable, Sendable {
   case null, bool(Bool), number(Double), string(String), array([JSONValue]), object([String: JSONValue])
 
-  init(from decoder: Decoder) throws {
+  public init(from decoder: Decoder) throws {
     let container = try decoder.singleValueContainer()
     if container.decodeNil() {
       self = .null
@@ -374,7 +483,7 @@ private enum JSONValue: Codable {
     }
   }
 
-  func encode(to encoder: Encoder) throws {
+  public func encode(to encoder: Encoder) throws {
     var container = encoder.singleValueContainer()
     switch self {
     case .null: try container.encodeNil()

@@ -165,120 +165,198 @@ public enum PicGoGalleryImporter {
     fetcher: any PublicObjectFetching,
     now: Date = Date(),
     dryRun: Bool = false,
-    maxConcurrentFetches: Int = 8
+    maxConcurrentFetches: Int = 8,
+    recordRun: Bool = true
   ) async throws -> PicGoImportResult {
     guard let backendID = backend.id else {
       throw CatalogConfigurationError.backendNotFound(backend.slug)
     }
-    let retiredPrefixes = try await database.read { db in
-      try CatalogDomains.oldPrefixes(backendID: backendID, in: db)
-    }
-
-    // Resolve keys. A URL matching no prefix is skipped, never guessed at;
-    // a retired-prefix match is legitimate and reported separately.
-    var skipped: [PicGoImportSkipped] = []
-    var resolved: [Resolved] = []
-    var duplicateSourceRecords = 0
-    var seenKeys = Set<String>()
-    for record in records {
-      guard let (key, viaRetiredPrefix) = resolveKey(
-        of: record.url, backend: backend, retiredPrefixes: retiredPrefixes)
-      else {
-        skipped.append(
-          PicGoImportSkipped(
-            url: record.url, reason: PicGoSkipReason.prefixMismatch,
-            detail: "no current or retired backend prefix matches"))
-        continue
+    let recordNoun = records.count == 1 ? "record" : "records"
+    let runID =
+      recordRun
+      ? await ImportRunLog.start(
+        subject: backend.slug,
+        subtitle: "PicGo",
+        backend: backend.slug,
+        backendID: backendID,
+        project: nil,
+        dryRun: dryRun,
+        startedDetail: "PicGo (\(records.count) \(recordNoun))",
+        in: database,
+        now: now)
+      : nil
+    do {
+      let retiredPrefixes = try await database.read { db in
+        try CatalogDomains.oldPrefixes(backendID: backendID, in: db)
       }
-      guard seenKeys.insert(key).inserted else {
-        duplicateSourceRecords += 1
-        continue
+
+      // Resolve keys. A URL matching no prefix is skipped, never guessed at;
+      // a retired-prefix match is legitimate and reported separately.
+      var skipped: [PicGoImportSkipped] = []
+      var resolved: [Resolved] = []
+      var duplicateSourceRecords = 0
+      var seenKeys = Set<String>()
+      for record in records {
+        guard let (key, viaRetiredPrefix) = resolveKey(
+          of: record.url, backend: backend, retiredPrefixes: retiredPrefixes)
+        else {
+          skipped.append(
+            PicGoImportSkipped(
+              url: record.url, reason: PicGoSkipReason.prefixMismatch,
+              detail: "no current or retired backend prefix matches"))
+          continue
+        }
+        guard seenKeys.insert(key).inserted else {
+          duplicateSourceRecords += 1
+          continue
+        }
+        resolved.append(Resolved(record: record, key: key, viaRetiredPrefix: viaRetiredPrefix))
       }
-      resolved.append(Resolved(record: record, key: key, viaRetiredPrefix: viaRetiredPrefix))
-    }
 
-    let (knownKeys, knownHashes) = try await database.read { db in
-      let rows = try Row.fetchAll(
-        db, sql: "SELECT key, sha256 FROM asset WHERE backend_id = ?", arguments: [backendID])
-      let keys = Set(rows.map { $0["key"] as String })
-      let hashes = Dictionary(
-        rows.map { ($0["sha256"] as String, $0["key"] as String) }, uniquingKeysWith: { a, _ in a })
-      return (keys, hashes)
-    }
+      let (knownKeys, knownHashes) = try await database.read { db in
+        let rows = try Row.fetchAll(
+          db, sql: "SELECT key, sha256 FROM asset WHERE backend_id = ?", arguments: [backendID])
+        let keys = Set(rows.map { $0["key"] as String })
+        let hashes = Dictionary(
+          rows.map { ($0["sha256"] as String, $0["key"] as String) }, uniquingKeysWith: { a, _ in a })
+        return (keys, hashes)
+      }
 
-    var alreadyPresent = resolved.filter { knownKeys.contains($0.key) }.count
-    let pending = resolved.filter { !knownKeys.contains($0.key) }
+      var alreadyPresent = resolved.filter { knownKeys.contains($0.key) }.count
+      let pending = resolved.filter { !knownKeys.contains($0.key) }
 
-    // Fetch and hash off the shared gate; outcomes map onto the original
-    // order so the result is deterministic regardless of completion order.
-    let gate = ImportSlotGate(capacity: maxConcurrentFetches)
-    let outcomes = try await withThrowingTaskGroup(
-      of: (String, ObjectClaimOutcome).self
-    ) { group in
+      // Fetch and hash off the shared gate; outcomes map onto the original
+      // order so the result is deterministic regardless of completion order.
+      let gate = ImportSlotGate(capacity: maxConcurrentFetches)
+      let outcomes = try await withThrowingTaskGroup(
+        of: (String, ObjectClaimOutcome).self
+      ) { group in
+        for entry in pending {
+          group.addTask {
+            let outcome = try await ObjectClaim.prepare(
+              candidate(for: entry), backendID: backendID, knownHashes: knownHashes, now: now,
+              uploadedAtFallback: .now, fetcher: fetcher, gate: gate)
+            return (entry.key, outcome)
+          }
+        }
+        var collected: [String: ObjectClaimOutcome] = [:]
+        for try await (key, outcome) in group {
+          collected[key] = outcome
+        }
+        return collected
+      }
+
+      // Batch-level sha dedup, in the ordered collection loop. `knownHashes` is
+      // a pre-import snapshot and knows nothing about this batch: the source's
+      // key template (`…-{md5}-{unixtime}`) makes two different keys carrying
+      // identical bytes routine, and two such inserts in one transaction hit
+      // ux_asset_sha and roll back the entire import. Counting them here (not
+      // in ObjectClaim.prepare) keeps the result independent of completion order.
+      var prepared: [Asset] = []
+      var batchHashes = Set(knownHashes.keys)
       for entry in pending {
-        group.addTask {
-          let outcome = try await ObjectClaim.prepare(
-            candidate(for: entry), backendID: backendID, knownHashes: knownHashes, now: now,
-            uploadedAtFallback: .now, fetcher: fetcher, gate: gate)
-          return (entry.key, outcome)
-        }
-      }
-      var collected: [String: ObjectClaimOutcome] = [:]
-      for try await (key, outcome) in group {
-        collected[key] = outcome
-      }
-      return collected
-    }
-
-    // Batch-level sha dedup, in the ordered collection loop. `knownHashes` is
-    // a pre-import snapshot and knows nothing about this batch: the source's
-    // key template (`…-{md5}-{unixtime}`) makes two different keys carrying
-    // identical bytes routine, and two such inserts in one transaction hit
-    // ux_asset_sha and roll back the entire import. Counting them here (not
-    // in ObjectClaim.prepare) keeps the result independent of completion order.
-    var prepared: [Asset] = []
-    var batchHashes = Set(knownHashes.keys)
-    for entry in pending {
-      switch outcomes[entry.key] {
-      case let .prepared(asset):
-        if batchHashes.insert(asset.sha256).inserted {
-          prepared.append(asset)
-        } else {
+        switch outcomes[entry.key] {
+        case let .prepared(asset):
+          if batchHashes.insert(asset.sha256).inserted {
+            prepared.append(asset)
+          } else {
+            alreadyPresent += 1
+          }
+        case let .skipped(skip):
+          skipped.append(skip)
+        case .contentDuplicate:
           alreadyPresent += 1
-        }
-      case let .skipped(skip):
-        skipped.append(skip)
-      case .contentDuplicate:
-        alreadyPresent += 1
-      case nil:
-        // Unreachable: every pending entry produced an outcome.
-        skipped.append(
-          PicGoImportSkipped(
-            url: entry.record.url, reason: PicGoSkipReason.fetchFailed,
-            detail: "no outcome recorded"))
-      }
-    }
-
-    if !dryRun {
-      // A let snapshot keeps the write closure's capture immutable.
-      let toInsert = prepared
-      try await database.write { db in
-        for var asset in toInsert {
-          try asset.insert(db)
+        case nil:
+          // Unreachable: every pending entry produced an outcome.
+          skipped.append(
+            PicGoImportSkipped(
+              url: entry.record.url, reason: PicGoSkipReason.fetchFailed,
+              detail: "no outcome recorded"))
         }
       }
-    }
 
-    return PicGoImportResult(
-      recordsRead: records.count,
-      distinctKeys: resolved.count,
-      imported: prepared.count,
-      alreadyPresent: alreadyPresent,
-      skipped: skipped,
-      duplicateSourceRecords: duplicateSourceRecords,
-      importedViaRetiredPrefix: resolved.filter(\.viaRetiredPrefix).count,
-      dryRun: dryRun
-    )
+      if !dryRun {
+        // A let snapshot keeps the write closure's capture immutable.
+        let toInsert = prepared
+        try await database.write { db in
+          for var asset in toInsert {
+            try asset.insert(db)
+          }
+        }
+      }
+
+      if let runID {
+        let finishNow = Date()
+        let verb = dryRun ? "Would import" : "Imported"
+        for asset in prepared {
+          _ = try? RunLog.append(
+            .maintenanceItem(
+              MaintenanceItemEvent(
+                verb: verb,
+                object: asset.key,
+                detail: ImportRunLog.byteText(asset.byteSize),
+                level: .info)),
+            to: runID,
+            in: database,
+            now: finishNow)
+        }
+        if alreadyPresent > 0 {
+          let noun = alreadyPresent == 1 ? "asset" : "assets"
+          _ = try? RunLog.append(
+            .maintenanceItem(
+              MaintenanceItemEvent(
+                verb: "Already in library",
+                object: backend.slug,
+                detail: "\(alreadyPresent) \(noun)",
+                level: .info)),
+            to: runID,
+            in: database,
+            now: finishNow)
+        }
+        for skip in skipped {
+          _ = try? RunLog.append(
+            .maintenanceItem(
+              MaintenanceItemEvent(
+                verb: "Skipped",
+                object: skip.url,
+                detail: skip.detail ?? skip.reason,
+                level: .warning)),
+            to: runID,
+            in: database,
+            now: finishNow)
+        }
+        var parts = [dryRun ? "\(prepared.count) would import" : "\(prepared.count) imported"]
+        if !skipped.isEmpty { parts.append("\(skipped.count) skipped") }
+        let detail = parts.joined(separator: ", ")
+        _ = try? RunLog.append(
+          .activityFinished(
+            ActivityFinishedEvent(detail: detail, hasIssues: !skipped.isEmpty)),
+          to: runID,
+          in: database,
+          now: finishNow)
+        try? RunLog.finish(
+          runID,
+          state: .finished,
+          summary: MaintenanceRunSummary(
+            ok: prepared.count, warnings: skipped.count, errors: 0, detail: detail),
+          in: database,
+          now: finishNow)
+      }
+
+      return PicGoImportResult(
+        recordsRead: records.count,
+        distinctKeys: resolved.count,
+        imported: prepared.count,
+        alreadyPresent: alreadyPresent,
+        skipped: skipped,
+        duplicateSourceRecords: duplicateSourceRecords,
+        importedViaRetiredPrefix: resolved.filter(\.viaRetiredPrefix).count,
+        dryRun: dryRun
+      )
+    } catch {
+      ImportRunLog.finishFailure(runID: runID, subject: backend.slug, error: error, in: database)
+      throw error
+    }
   }
 
   private static let provenanceMeta = "{\"imported_from\":\"picgo\"}"

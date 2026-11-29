@@ -165,13 +165,14 @@ public enum BucketClaim {
     backend: Backend, inventory: any ObjectInventory, in database: CatalogDatabasePool,
     fetcher: any PublicObjectFetching, now: Date = Date(), dryRun: Bool = false,
     maxConcurrentFetches: Int = 8, cancellation: ExternalsClaimCancellation? = nil,
-    progress: (@Sendable (ExternalsClaimProgress) -> Void)? = nil
+    progress: (@Sendable (ExternalsClaimProgress) -> Void)? = nil,
+    recordRun: Bool = true
   ) async throws -> BucketClaimResult {
     let found = try await find(backend: backend, inventory: inventory, in: database)
     return try await run(
       found, backend: backend, in: database, fetcher: fetcher, now: now, dryRun: dryRun,
       maxConcurrentFetches: maxConcurrentFetches, cancellation: cancellation,
-      progress: progress)
+      progress: progress, recordRun: recordRun)
   }
 
   /// Imports what an earlier `find` listed, re-filtered against the catalog
@@ -180,7 +181,8 @@ public enum BucketClaim {
     _ found: UnreferencedObjects, backend: Backend, in database: CatalogDatabasePool,
     fetcher: any PublicObjectFetching, now: Date = Date(), dryRun: Bool = false,
     maxConcurrentFetches: Int = 8, cancellation: ExternalsClaimCancellation? = nil,
-    progress: (@Sendable (ExternalsClaimProgress) -> Void)? = nil
+    progress: (@Sendable (ExternalsClaimProgress) -> Void)? = nil,
+    recordRun: Bool = true
   ) async throws -> BucketClaimResult {
     guard let backendID = backend.id else {
       throw ReindexError.backendNotPersisted(backend.slug)
@@ -219,10 +221,42 @@ public enum BucketClaim {
       pending: pending, skipped: skipped, distinctKeys: current.objects.count,
       alreadyInCatalog: current.alreadyInCatalog,
       targetBackends: pending.isEmpty ? [] : [backend], knownHashes: [backendID: hashes])
-    let result = try await ExternalsClaim.execute(
-      plan, references: current.objects.count, in: database, fetcher: fetcher, now: now,
-      dryRun: dryRun, maxConcurrentFetches: maxConcurrentFetches, batchSize: 20,
-      sampleSize: 12, relink: false, cancellation: cancellation, progress: progress)
+    let candidateNoun = pending.count == 1 ? "candidate" : "candidates"
+    let runID =
+      recordRun
+      ? await ImportRunLog.start(
+        subject: backend.slug,
+        subtitle: "Bucket",
+        backend: backend.slug,
+        backendID: backend.id,
+        project: nil,
+        dryRun: dryRun,
+        startedDetail: "\(pending.count) \(candidateNoun)",
+        in: database,
+        now: now)
+      : nil
+    let result: ExternalsClaimResult
+    do {
+      result = try await ExternalsClaim.execute(
+        plan, references: current.objects.count, in: database, fetcher: fetcher, now: now,
+        dryRun: dryRun, maxConcurrentFetches: maxConcurrentFetches, batchSize: 20,
+        sampleSize: 12, relink: false, cancellation: cancellation, progress: progress)
+    } catch {
+      ImportRunLog.finishFailure(runID: runID, subject: backend.slug, error: error, in: database)
+      throw error
+    }
+    ImportRunLog.finishClaim(
+      runID: runID,
+      subject: backend.slug,
+      dryRun: dryRun,
+      claimed: result.claimed,
+      skipped: result.skipped,
+      alreadyInCatalog: current.alreadyInCatalog,
+      refused: result.refused,
+      cdnCheck: result.cdnCheck,
+      cancelled: result.cancelled,
+      remaining: result.remaining,
+      in: database)
     return BucketClaimResult(
       dryRun: dryRun, backend: backend.slug, listed: current.objects.count,
       alreadyInCatalog: current.alreadyInCatalog, referenced: current.referenced,

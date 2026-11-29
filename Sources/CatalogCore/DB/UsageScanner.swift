@@ -18,12 +18,31 @@ public enum UsageScanError: Error, Equatable, CustomStringConvertible {
   }
 }
 
+/// How a usage scan was initiated.
+public enum ScanTrigger: Equatable, Sendable {
+  case manual
+  case automatic
+}
+
 /// What one scan produced: the usage document, plus how many files it read
 /// and how many it skipped (too large, or binary).
 public struct UsageScanResult: Equatable, Sendable {
   public let document: UsageDocument
   public let files: Int
   public let skipped: Int
+}
+
+/// Combined result of scanning sources and syncing the usage document.
+public struct UsageScanSyncResult: Equatable, Sendable {
+  public let scan: UsageScanResult
+  public let sync: UsageSyncResult
+  public let runID: Int64?
+
+  public init(scan: UsageScanResult, sync: UsageSyncResult, runID: Int64? = nil) {
+    self.scan = scan
+    self.sync = sync
+    self.runID = runID
+  }
 }
 
 /// The prefixes a scanned URL is resolved against: one backend's current
@@ -51,6 +70,366 @@ public enum UsageScanner {
   static let imageExtensions: Set<String> = [
     "png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "heic", "heif", "bmp", "tif", "tiff", "ico",
   ]
+
+  private struct SourceScanStat: Sendable {
+    let label: String
+    let files: Int
+    let refs: Int
+  }
+
+  /// Scans and ingests a project's sources, recording a `.scan` run when
+  /// appropriate (`manual` always records; `automatic` suppresses runs that
+  /// have 0 changes and 0 warnings/errors).
+  public static func scanAndSync(
+    project slug: String,
+    in database: CatalogDatabasePool,
+    allowEmpty: Bool = false,
+    trigger: ScanTrigger = .manual,
+    commands: CommandSourcePolicy = .deny,
+    runner: CommandSourceRunning = ShellCommandRunner(),
+    now: Date = Date(),
+    recordRun: Bool = true,
+    progress: (@Sendable (Int) -> Void)? = nil
+  ) throws -> UsageScanSyncResult {
+    let (settings, backends, previousScanID, previousIdentities) = try database.read { db in
+      guard let project = try Project.filter(Column("slug") == slug).fetchOne(db),
+        let projectID = project.id
+      else {
+        throw CatalogConfigurationError.projectNotFound(slug)
+      }
+      let backends = try Backend.order(Column("id")).fetchAll(db).map { backend in
+        UsageScanBackend(
+          backend: backend,
+          retiredPrefixes: try CatalogDomains.oldPrefixes(backendID: backend.id ?? -1, in: db))
+      }
+      let prevID = project.lastScanID
+      var prevSet = Set<UsageReference.Identity>()
+      if let prevID {
+        let rows = try Row.fetchAll(
+          db,
+          sql: "SELECT source_ref, raw_url, kind FROM usage WHERE project_id = ? AND last_scan_id = ?",
+          arguments: [projectID, prevID])
+        for row in rows {
+          prevSet.insert(
+            UsageReference.Identity(
+              sourceReference: row["source_ref"],
+              rawURL: row["raw_url"],
+              kind: row["kind"]))
+        }
+      }
+      return (ProjectSettings(meta: project.meta), backends, prevID, prevSet)
+    }
+
+    var sourceStats: [SourceScanStat] = []
+    var failingSource: String?
+    let scanResult: UsageScanResult
+    do {
+      let detailed = try scanWithStats(
+        project: slug,
+        sources: settings.sources,
+        backends: backends,
+        commands: commands,
+        runner: runner,
+        progress: progress,
+        onSourceCompleted: { sourceStats.append($0) },
+        onSourceFailed: { failingSource = $0 }
+      )
+      scanResult = detailed
+    } catch let error as CommandSourceError {
+      if case let .commandNotAllowed(label) = error {
+        if recordRun, trigger == .automatic {
+          _ = try? recordScanWarning(
+            project: slug,
+            source: "\(slug)/\(label)",
+            message: "command needs approval",
+            files: 0,
+            stats: sourceStats,
+            in: database,
+            now: now
+          )
+        }
+        throw error
+      }
+      if recordRun {
+        _ = try? recordScanFailure(
+          project: slug,
+          failingSource: failingSource.map { "\(slug)/\($0)" } ?? slug,
+          error: error.description,
+          files: sourceStats.reduce(0) { $0 + $1.files },
+          stats: sourceStats,
+          in: database,
+          now: now
+        )
+      }
+      throw error
+    } catch {
+      if recordRun {
+        _ = try? recordScanFailure(
+          project: slug,
+          failingSource: failingSource.map { "\(slug)/\($0)" } ?? slug,
+          error: String(describing: error),
+          files: sourceStats.reduce(0) { $0 + $1.files },
+          stats: sourceStats,
+          in: database,
+          now: now
+        )
+      }
+      throw error
+    }
+
+    let syncResult: UsageSyncResult
+    do {
+      syncResult = try CatalogUsage.sync(
+        scanResult.document,
+        project: slug,
+        in: database,
+        now: now,
+        allowEmpty: allowEmpty,
+        recordRun: false
+      )
+    } catch let UsageCatalogError.emptyScanRejected(previousFoundCount) {
+      if recordRun {
+        _ = try? recordScanWarning(
+          project: slug,
+          source: slug,
+          message: "found nothing where previous scan found \(previousFoundCount) refs",
+          files: scanResult.files,
+          stats: sourceStats,
+          in: database,
+          now: now
+        )
+      }
+      throw UsageCatalogError.emptyScanRejected(previousFoundCount: previousFoundCount)
+    } catch {
+      if recordRun {
+        _ = try? recordScanFailure(
+          project: slug,
+          failingSource: slug,
+          error: String(describing: error),
+          files: scanResult.files,
+          stats: sourceStats,
+          in: database,
+          now: now
+        )
+      }
+      throw error
+    }
+
+    guard recordRun else {
+      return UsageScanSyncResult(scan: scanResult, sync: syncResult, runID: nil)
+    }
+
+    let newIdentities = Set(
+      scanResult.document.refs.map {
+        UsageReference.Identity(
+          sourceReference: $0.sourceReference, rawURL: $0.rawURL, kind: $0.kind)
+      })
+    let hasChanges = (previousScanID == nil) || (previousIdentities != newIdentities)
+    if trigger == .automatic && !hasChanges {
+      return UsageScanSyncResult(scan: scanResult, sync: syncResult, runID: nil)
+    }
+
+    let runID = try RunLog.start(
+      kind: .scan,
+      dryRun: false,
+      params: ActivityRunParams(subject: slug),
+      in: database,
+      now: now
+    )
+    try RunLog.append(.activityStarted(ActivityStartedEvent(subject: slug)), to: runID, in: database, now: now)
+    for stat in sourceStats {
+      try RunLog.append(
+        .scanSourceFinished(
+          ScanSourceFinishedEvent(source: "\(slug)/\(stat.label)", files: stat.files, refs: stat.refs)),
+        to: runID,
+        in: database,
+        now: now
+      )
+    }
+    let detail =
+      "\(scanCountLabel(scanResult.files, "file")), \(scanCountLabel(syncResult.foundCount, "ref"))"
+    try RunLog.append(.activityFinished(ActivityFinishedEvent(detail: detail)), to: runID, in: database, now: now)
+    try RunLog.finish(
+      runID,
+      state: .finished,
+      summary: ScanRunSummary(files: scanResult.files, refs: syncResult.foundCount, warnings: 0, errors: 0),
+      in: database,
+      now: now
+    )
+    return UsageScanSyncResult(scan: scanResult, sync: syncResult, runID: runID)
+  }
+
+  /// Runs a single command source as a Test Run without writing usage,
+  /// recording a `.commandTest` run.
+  public static func testCommand(
+    project slug: String,
+    source: ProjectSource,
+    in database: CatalogDatabasePool,
+    commands: CommandSourcePolicy = .deny,
+    runner: CommandSourceRunning = ShellCommandRunner(),
+    now: Date = Date(),
+    recordRun: Bool = true
+  ) throws -> Int {
+    let sourceName = "\(slug)/\(source.label)"
+    let runID: Int64? =
+      recordRun
+      ? try RunLog.start(
+        kind: .commandTest,
+        dryRun: false,
+        params: ActivityRunParams(subject: sourceName, project: slug),
+        in: database,
+        now: now
+      )
+      : nil
+    if let runID {
+      try RunLog.append(
+        .activityStarted(ActivityStartedEvent(subject: sourceName)), to: runID, in: database, now: now)
+    }
+    do {
+      let result = try scan(
+        project: slug, in: database, only: source, commands: commands, runner: runner)
+      let refs = result.document.refs.count
+      if let runID {
+        try RunLog.append(
+          .scanSourceFinished(
+            ScanSourceFinishedEvent(source: sourceName, files: result.files, refs: refs)),
+          to: runID,
+          in: database,
+          now: now
+        )
+        try RunLog.append(
+          .activityFinished(ActivityFinishedEvent(detail: scanCountLabel(refs, "ref"))),
+          to: runID,
+          in: database,
+          now: now
+        )
+        try RunLog.finish(
+          runID,
+          state: .finished,
+          summary: ScanRunSummary(files: result.files, refs: refs, warnings: 0, errors: 0),
+          in: database,
+          now: now
+        )
+      }
+      return refs
+    } catch {
+      if let runID {
+        let message = String(describing: error)
+        _ = try? RunLog.append(
+          .scanFailed(ScanFailedEvent(source: sourceName, error: message)),
+          to: runID,
+          in: database,
+          now: now
+        )
+        _ = try? RunLog.append(
+          .activityFinished(ActivityFinishedEvent(detail: message, failed: true)),
+          to: runID,
+          in: database,
+          now: now
+        )
+        try? RunLog.finish(
+          runID,
+          state: .failed,
+          summary: ScanRunSummary(errors: 1),
+          in: database,
+          now: now
+        )
+      }
+      throw error
+    }
+  }
+
+  private static func recordScanWarning(
+    project slug: String,
+    source: String,
+    message: String,
+    files: Int,
+    stats: [SourceScanStat],
+    in database: CatalogDatabasePool,
+    now: Date
+  ) throws -> Int64 {
+    let runID = try RunLog.start(
+      kind: .scan, dryRun: false, params: ActivityRunParams(subject: slug), in: database, now: now)
+    try RunLog.append(
+      .activityStarted(ActivityStartedEvent(subject: slug)), to: runID, in: database, now: now)
+    for stat in stats {
+      try RunLog.append(
+        .scanSourceFinished(
+          ScanSourceFinishedEvent(source: "\(slug)/\(stat.label)", files: stat.files, refs: stat.refs)),
+        to: runID,
+        in: database,
+        now: now
+      )
+    }
+    try RunLog.append(
+      .scanWarning(ScanWarningEvent(source: source, message: message)),
+      to: runID,
+      in: database,
+      now: now
+    )
+    try RunLog.append(
+      .activityFinished(ActivityFinishedEvent(detail: message, hasIssues: true)),
+      to: runID,
+      in: database,
+      now: now
+    )
+    try RunLog.finish(
+      runID,
+      state: .finished,
+      summary: ScanRunSummary(files: files, refs: 0, warnings: 1, errors: 0),
+      in: database,
+      now: now
+    )
+    return runID
+  }
+
+  private static func recordScanFailure(
+    project slug: String,
+    failingSource: String,
+    error: String,
+    files: Int,
+    stats: [SourceScanStat],
+    in database: CatalogDatabasePool,
+    now: Date
+  ) throws -> Int64 {
+    let runID = try RunLog.start(
+      kind: .scan, dryRun: false, params: ActivityRunParams(subject: slug), in: database, now: now)
+    try RunLog.append(
+      .activityStarted(ActivityStartedEvent(subject: slug)), to: runID, in: database, now: now)
+    for stat in stats {
+      try RunLog.append(
+        .scanSourceFinished(
+          ScanSourceFinishedEvent(source: "\(slug)/\(stat.label)", files: stat.files, refs: stat.refs)),
+        to: runID,
+        in: database,
+        now: now
+      )
+    }
+    try RunLog.append(
+      .scanFailed(ScanFailedEvent(source: failingSource, error: error)),
+      to: runID,
+      in: database,
+      now: now
+    )
+    try RunLog.append(
+      .activityFinished(ActivityFinishedEvent(detail: error, failed: true)),
+      to: runID,
+      in: database,
+      now: now
+    )
+    try RunLog.finish(
+      runID,
+      state: .failed,
+      summary: ScanRunSummary(files: files, refs: 0, warnings: 0, errors: 1),
+      in: database,
+      now: now
+    )
+    return runID
+  }
+
+  private static func scanCountLabel(_ count: Int, _ noun: String) -> String {
+    "\(count) \(noun)\(count == 1 ? "" : "s")"
+  }
 
   /// Scans the project's sources against every backend's current and
   /// retired prefixes.
@@ -92,10 +471,31 @@ public enum UsageScanner {
     runner: CommandSourceRunning = ShellCommandRunner(),
     progress: (@Sendable (Int) -> Void)? = nil
   ) throws -> UsageScanResult {
+    try scanWithStats(
+      project: slug,
+      sources: sources,
+      backends: backends,
+      commands: commands,
+      runner: runner,
+      progress: progress
+    )
+  }
+
+  private static func scanWithStats(
+    project slug: String,
+    sources: [ProjectSource],
+    backends: [UsageScanBackend],
+    commands: CommandSourcePolicy,
+    runner: CommandSourceRunning,
+    progress: (@Sendable (Int) -> Void)?,
+    onSourceCompleted: ((SourceScanStat) -> Void)? = nil,
+    onSourceFailed: ((String) -> Void)? = nil
+  ) throws -> UsageScanResult {
     guard !sources.isEmpty else { throw UsageScanError.noSources(slug) }
     // Asked before anything is read or run, so one command that is not
     // allowed keeps the others from running too.
     for source in sources where source.kind == .command && !commands.allows(source, in: slug) {
+      onSourceFailed?(source.label)
       throw CommandSourceError.commandNotAllowed(label: source.label)
     }
     var references = Set<UsageReference.Identity>()
@@ -104,18 +504,27 @@ public enum UsageScanner {
     var revisions: [String] = []
     for source in sources {
       if source.kind == .command {
-        let output = try commandOutput(
-          of: source, project: slug, backends: backends, runner: runner)
+        let output: CommandSourceOutput
+        do {
+          output = try commandOutput(
+            of: source, project: slug, backends: backends, runner: runner)
+        } catch {
+          onSourceFailed?(source.label)
+          throw error
+        }
         let prefix = source.label + "/"
+        var sourceRefs = Set<UsageReference.Identity>()
         for item in output.references where keeps(item.rawURL, backends: backends) {
-          references.insert(
-            UsageReference.Identity(
-              sourceReference: prefix + item.sourceReference.precomposedStringWithCanonicalMapping,
-              rawURL: item.rawURL, kind: item.kind))
+          let identity = UsageReference.Identity(
+            sourceReference: prefix + item.sourceReference.precomposedStringWithCanonicalMapping,
+            rawURL: item.rawURL, kind: item.kind)
+          references.insert(identity)
+          sourceRefs.insert(identity)
         }
         if let revision = output.sourceRevision {
           revisions.append("\(source.label):\(revision)")
         }
+        onSourceCompleted?(SourceScanStat(label: source.label, files: 0, refs: sourceRefs.count))
         continue
       }
       let root = URL(fileURLWithPath: source.path, isDirectory: true)
@@ -123,30 +532,41 @@ public enum UsageScanner {
       guard FileManager.default.fileExists(atPath: root.path, isDirectory: &isDirectory),
         isDirectory.boolValue
       else {
+        onSourceFailed?(source.label)
         throw UsageScanError.sourceNotFound(label: source.label, path: source.path)
       }
-      for relativePath in try walk(root, source: source) {
-        let fileURL = root.appendingPathComponent(relativePath)
-        guard let text = try readText(fileURL) else {
-          skipped += 1
-          continue
-        }
-        files += 1
-        progress?(files)
-        let kind = kind(forPath: relativePath)
-        let reference =
-          "\(source.label)/\(relativePath.precomposedStringWithCanonicalMapping)#L"
-        for (index, line) in lines(of: text).enumerated() {
-          for url in urls(in: line) where keeps(url, backends: backends) {
-            references.insert(
-              UsageReference.Identity(
-                sourceReference: reference + String(index + 1), rawURL: url, kind: kind))
+      var sourceFiles = 0
+      var sourceRefs = Set<UsageReference.Identity>()
+      do {
+        for relativePath in try walk(root, source: source) {
+          let fileURL = root.appendingPathComponent(relativePath)
+          guard let text = try readText(fileURL) else {
+            skipped += 1
+            continue
+          }
+          files += 1
+          sourceFiles += 1
+          progress?(files)
+          let kind = kind(forPath: relativePath)
+          let reference =
+            "\(source.label)/\(relativePath.precomposedStringWithCanonicalMapping)#L"
+          for (index, line) in lines(of: text).enumerated() {
+            for url in urls(in: line) where keeps(url, backends: backends) {
+              let identity = UsageReference.Identity(
+                sourceReference: reference + String(index + 1), rawURL: url, kind: kind)
+              references.insert(identity)
+              sourceRefs.insert(identity)
+            }
           }
         }
+      } catch {
+        onSourceFailed?(source.label)
+        throw error
       }
       if let revision = gitRevision(root) {
         revisions.append("\(source.label):\(revision)")
       }
+      onSourceCompleted?(SourceScanStat(label: source.label, files: sourceFiles, refs: sourceRefs.count))
     }
     let refs = references.sorted {
       ($0.sourceReference, $0.rawURL, $0.kind) < ($1.sourceReference, $1.rawURL, $1.kind)

@@ -123,8 +123,41 @@ struct UploadCommand: AsyncParsableCommand {
       backend: selectedBackend,
       project: selectedProject
     )
+    let batchRunID: Int64?
+    if !dryRun, inputs.urls.count >= 2 {
+      batchRunID = UploadRunLog.beginBatch(
+        backend: selectedBackend,
+        project: selectedProject,
+        fileCount: inputs.urls.count,
+        in: database
+      )
+    } else {
+      batchRunID = nil
+    }
     let attempts = await uploadAll(
       inputs.urls, with: pipeline, compression: compressionOptions(for: selectedProject))
+    if !dryRun {
+      if let batchRunID {
+        var uploaded = 0
+        var reused = 0
+        var failed = 0
+        for attempt in attempts {
+          UploadRunLog.recordBatchItem(
+            runID: batchRunID, fileURL: attempt.url, result: attempt.result, in: database)
+          switch attempt.result {
+          case let .success(outcome):
+            if outcome.deduplicated { reused += 1 } else { uploaded += 1 }
+          case .failure:
+            failed += 1
+          }
+        }
+        UploadRunLog.finishBatch(
+          runID: batchRunID, uploaded: uploaded, reused: reused, failed: failed, in: database)
+      } else if inputs.urls.count == 1, let attempt = attempts.first {
+        UploadRunLog.recordSingle(
+          backend: selectedBackend, fileURL: attempt.url, result: attempt.result, in: database)
+      }
+    }
     let outcomes = attempts.compactMap { attempt -> UploadOutcome? in
       guard case let .success(outcome) = attempt.result else { return nil }
       return outcome

@@ -88,8 +88,16 @@ enum RestoreCommandOperations {
     credentialExists: (String) throws -> Bool,
     folderExists: (String) -> Bool = CatalogBackups.directoryExists
   ) throws -> String {
-    let backup = try CatalogBackups.decode(try Data(contentsOf: file))
-    let counts = try CatalogBackups.restore(backup, into: database)
+    let counts: CatalogTableCounts
+    do {
+      let backup = try CatalogBackups.decode(try Data(contentsOf: file))
+      counts = try CatalogBackups.restore(
+        backup, into: database, sourceName: file.lastPathComponent, recordRun: true)
+    } catch {
+      CatalogBackups.recordRestoreFailure(
+        sourceName: file.lastPathComponent, error: error, in: database)
+      throw error
+    }
     let followUps = try CatalogBackups.followUps(
       in: database, credentialExists: credentialExists, folderExists: folderExists)
     if format == .json {

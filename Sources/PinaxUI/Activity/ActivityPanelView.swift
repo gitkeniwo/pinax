@@ -1,5 +1,5 @@
-import CatalogCore
 import AppKit
+import CatalogCore
 import SwiftUI
 
 /// The activity panel: Xcode's
@@ -38,7 +38,7 @@ struct ActivityPanelView: View {
           .frame(maxWidth: .infinity)
       }
       .frame(maxHeight: .infinity)
-      ActivityPanelBar(model: model)
+      ActivityPanelBar(model: model, runListWidth: shownRunListWidth, panelWidth: panelWidth)
     }
     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { panelWidth = $0 }
     .overlay(alignment: .top) { Divider() }
@@ -110,46 +110,86 @@ struct ActivityPanelResizeHandle: View {
   }
 }
 
-/// The runs, grouped by day.
+/// The runs, grouped by day, or a filtered empty state when active filters hide all runs.
 private struct ActivityRunList: View {
   @ObservedObject var model: ActivityPanelModel
+  @State private var contextMenuRunID: Int64?
 
   var body: some View {
-    ScrollView {
-      LazyVStack(alignment: .leading, spacing: 0) {
-        ForEach(model.groups, id: \.title) { group in
-          Text(group.title)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 14)
-            .padding(.top, 6)
-            .padding(.bottom, 3)
-          ForEach(group.rows) { row in
-            runRow(row)
+    if model.runs.isEmpty && model.hasActiveRunFilters && model.hasAnyRuns {
+      VStack(spacing: 6) {
+        Image(systemName: "line.3.horizontal.decrease.circle")
+          .font(.system(size: 28))
+          .foregroundStyle(.quaternary)
+          .padding(.bottom, 2)
+        Text("No Matching Runs")
+          .font(.system(size: 13, weight: .semibold))
+          .foregroundStyle(.secondary)
+        Text(model.emptyFilteredRunsMessage)
+          .font(.system(size: 11))
+          .foregroundStyle(.tertiary)
+          .multilineTextAlignment(.center)
+        Button("Clear Filters") {
+          model.clearRunFilters()
+        }
+        .controlSize(.small)
+        .padding(.top, 4)
+      }
+      .padding(.horizontal, 16)
+      .padding(.bottom, 24)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+    } else {
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 0) {
+          ForEach(model.groups, id: \.title) { group in
+            Text(group.title)
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(.secondary)
+              .padding(.horizontal, 14)
+              .padding(.top, 6)
+              .padding(.bottom, 3)
+            ForEach(group.rows) { row in
+              runRow(row)
+            }
           }
         }
+        .padding(.vertical, 6)
       }
-      .padding(.vertical, 6)
     }
   }
 
   private func runRow(_ row: ActivityRunRow) -> some View {
     let selected = row.id == model.selectedRunID
-    return HStack(spacing: 7) {
+    let contextTargeted = contextMenuRunID == row.id && !selected
+    return HStack(spacing: 6) {
       ActivityRunGlyph(row: row)
         .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(ActivityRunGlyph.color(row)))
-      // The action primary, the rest secondary.
-      (Text(row.action)
-        + Text(row.subject.map { " \($0)" } ?? "")
-        .foregroundColor(selected ? .white.opacity(0.75) : .secondary))
-        .lineLimit(1)
-        .truncationMode(.tail)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .help(row.name)
+      HStack(spacing: 4) {
+        // The action primary, the subject secondary; title truncates before pills or time.
+        (Text(row.action)
+          + Text(row.subject.map { " \($0)" } ?? "")
+            .foregroundColor(selected ? .white.opacity(0.75) : .secondary))
+          .lineLimit(1)
+          .truncationMode(.tail)
+        if let count = row.countBadge {
+          countCapsule(count, selected: selected)
+            .fixedSize()
+        }
+        if row.isPreview {
+          statusPill("Preview", selected: selected)
+            .fixedSize()
+        } else if row.isCancelled {
+          statusPill("Cancelled", selected: selected)
+            .fixedSize()
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .help(row.name)
       Text(row.time)
         .font(.caption)
         .monospacedDigit()
         .foregroundStyle(selected ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(.secondary))
+        .fixedSize()
     }
     .font(.callout)
     .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
@@ -158,11 +198,124 @@ private struct ActivityRunList: View {
     .background(
       RoundedRectangle(cornerRadius: 5).fill(selected ? AnyShapeStyle(PinaxPalette.accentFill) : AnyShapeStyle(.clear))
     )
+    .overlay {
+      if contextTargeted {
+        RoundedRectangle(cornerRadius: 5)
+          .strokeBorder(PinaxPalette.accentFill, lineWidth: 2)
+      }
+    }
+    .overlay {
+      RunRowContextMenuBridge(
+        onSelect: { model.selectedRunID = row.id },
+        onCopyLog: { Task { await model.copyLog(ofRun: row.id) } },
+        onExportLog: { Task { await model.exportLog(ofRun: row.id) } },
+        onMenuVisibilityChange: { open in
+          contextMenuRunID = open ? row.id : (contextMenuRunID == row.id ? nil : contextMenuRunID)
+        }
+      )
+    }
     .contentShape(Rectangle())
     .padding(.horizontal, 6)
-    .onTapGesture { model.selectedRunID = row.id }
-    .contextMenu {
-      Button("Copy Log") { Task { await model.copyLog(ofRun: row.id) } }
+  }
+
+  private func countCapsule(_ count: Int, selected: Bool) -> some View {
+    Text(count.formatted())
+      .font(.system(size: 10, weight: .semibold))
+      .monospacedDigit()
+      .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
+      .padding(.horizontal, 5)
+      .frame(height: 14)
+      .background(
+        RoundedRectangle(cornerRadius: 7)
+          .fill(selected ? Color.white.opacity(DesignMetrics.countCapsule.onAccentOpacity) : PinaxPalette.count)
+      )
+  }
+
+  private func statusPill(_ title: String, selected: Bool) -> some View {
+    Text(title)
+      .font(.system(size: 10, weight: .medium))
+      .foregroundStyle(selected ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(.tertiary))
+      .padding(.horizontal, 4)
+      .frame(height: 14)
+      .overlay(
+        RoundedRectangle(cornerRadius: 4)
+          .strokeBorder(
+            selected ? AnyShapeStyle(.white.opacity(0.5)) : AnyShapeStyle(.quaternary),
+            lineWidth: 0.5)
+      )
+  }
+}
+
+/// Transparent AppKit overlay for a run row: handles left-click selection and a native
+/// right-click `NSMenu` (`Copy Log`, `Export Log…`) with open/close callbacks so the
+/// row draws a 2 pt `accentFill` target ring without changing selection.
+private struct RunRowContextMenuBridge: NSViewRepresentable {
+  let onSelect: () -> Void
+  let onCopyLog: () -> Void
+  let onExportLog: () -> Void
+  let onMenuVisibilityChange: (Bool) -> Void
+
+  func makeCoordinator() -> Coordinator { Coordinator() }
+
+  func makeNSView(context: Context) -> BridgeView {
+    let view = BridgeView()
+    view.coordinator = context.coordinator
+    updateCoordinator(context.coordinator)
+    return view
+  }
+
+  func updateNSView(_ nsView: BridgeView, context: Context) {
+    nsView.coordinator = context.coordinator
+    updateCoordinator(context.coordinator)
+  }
+
+  private func updateCoordinator(_ coordinator: Coordinator) {
+    coordinator.onSelect = onSelect
+    coordinator.onCopyLog = onCopyLog
+    coordinator.onExportLog = onExportLog
+    coordinator.onMenuVisibilityChange = onMenuVisibilityChange
+  }
+
+  final class BridgeView: NSView {
+    weak var coordinator: Coordinator?
+
+    override func mouseDown(with event: NSEvent) {
+      if event.modifierFlags.contains(.control) {
+        super.mouseDown(with: event)
+        return
+      }
+      coordinator?.onSelect()
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+      guard let coordinator else { return nil }
+      let menu = NSMenu()
+      menu.delegate = coordinator
+      let copyItem = NSMenuItem(title: "Copy Log", action: #selector(Coordinator.copyLog), keyEquivalent: "")
+      copyItem.target = coordinator
+      menu.addItem(copyItem)
+      let exportItem = NSMenuItem(title: "Export Log…", action: #selector(Coordinator.exportLog), keyEquivalent: "")
+      exportItem.target = coordinator
+      menu.addItem(exportItem)
+      return menu
+    }
+  }
+
+  final class Coordinator: NSObject, NSMenuDelegate {
+    var onSelect: () -> Void = {}
+    var onCopyLog: () -> Void = {}
+    var onExportLog: () -> Void = {}
+    var onMenuVisibilityChange: (Bool) -> Void = { _ in }
+
+    @objc func copyLog() { onCopyLog() }
+    @objc func exportLog() { onExportLog() }
+
+    func menuWillOpen(_ menu: NSMenu) {
+      onMenuVisibilityChange(true)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+      onMenuVisibilityChange(false)
     }
   }
 }
@@ -201,60 +354,112 @@ private struct ActivityLog: View {
   @FocusState private var logFocused: Bool
 
   var body: some View {
-    if model.runs.isEmpty {
-      Text("No activity yet")
-        .foregroundStyle(.secondary)
+    if model.selectedRun == nil {
+      Text(model.hasAnyRuns ? "No Run Selected" : "No activity yet")
+        .font(.system(size: 13))
+        .foregroundStyle(.tertiary)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     } else {
       VStack(spacing: 0) {
         header
         Divider()
-        switch model.logView {
-        case .events: events
-        case .raw: raw
+        if isFilteredEmpty {
+          filteredEmptyState
+        } else {
+          switch model.logView {
+          case .events: events
+          case .raw: raw
+          }
         }
       }
     }
   }
 
+  private var isFilteredEmpty: Bool {
+    guard !model.events.isEmpty else { return false }
+    switch model.logView {
+    case .events: return model.visibleEvents.isEmpty
+    case .raw: return model.rawRows.isEmpty
+    }
+  }
+
+  private var filteredEmptyState: some View {
+    VStack(spacing: 8) {
+      Text("No Matching Lines")
+        .font(.system(size: 12, weight: .semibold))
+        .foregroundStyle(.secondary)
+      Button("Clear Filter") {
+        model.clearLogFilter()
+      }
+      .controlSize(.small)
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+
   private var header: some View {
-    HStack(spacing: 14) {
-      Text(model.title ?? "")
-        .font(.callout.weight(.semibold))
-        .lineLimit(1)
-        .truncationMode(.tail)
+    HStack(spacing: 12) {
+      if let headerTitle = model.headerTitle {
+        HStack(spacing: 0) {
+          Text(headerTitle.action)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.primary)
+            .fixedSize()
+          if let subject = headerTitle.subject, !subject.isEmpty {
+            Text(subject)
+              .font(.system(size: 12))
+              .foregroundStyle(.secondary)
+              .padding(.leading, 4)
+              .lineLimit(1)
+              .truncationMode(.tail)
+          }
+          if let subtitle = headerTitle.subtitle, !subtitle.isEmpty {
+            Text(subtitle)
+              .font(.system(size: 12))
+              .foregroundStyle(.tertiary)
+              .padding(.leading, 10)
+              .lineLimit(1)
+              .truncationMode(.tail)
+          }
+        }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .help(model.title ?? "")
+        .help(headerTitle.fullText)
+      }
       ForEach(model.tallies, id: \.kind) { tally in
         HStack(spacing: 4) {
           Image(systemName: ActivityEventStyle.tallySymbol(tally.kind))
+            .font(.system(size: 14))
             .foregroundStyle(ActivityEventStyle.tallyColor(tally.kind))
           Text(tally.count.formatted())
+            .font(.system(size: 12, weight: .semibold))
             .monospacedDigit()
         }
-        .font(.callout.weight(.semibold))
+        .fixedSize()
         .help(tally.kind.help)
       }
     }
     .padding(.horizontal, 14)
-    .frame(height: 36)
+    .frame(height: 28)
   }
 
   /// Rows select like a list — click, ⇧ range, ⌘ add or remove —
   /// and ⌘C or the row's Copy copies them.
   private var events: some View {
-    ScrollView {
+    let sections = model.eventSections
+    return ScrollView {
       LazyVStack(spacing: 0) {
-        ForEach(model.eventSections, id: \.records.first?.seq) { section in
+        ForEach(Array(sections.enumerated()), id: \.element.records.first?.seq) { sectionIndex, section in
           if let title = section.title {
-            ActivityLogHeading(title: title)
+            ActivityLogHeading(title: title, isFirst: sectionIndex == 0)
           }
-          ForEach(section.records, id: \.seq) { record in
+          let sectionSeqs = section.records.map(\.seq)
+          ForEach(Array(section.records.enumerated()), id: \.element.seq) { rowIndex, record in
             let selected = model.selectedLines.contains(record.seq)
+            let corners = ActivityPanelModel.selectionCorners(
+              at: rowIndex, in: sectionSeqs, selected: model.selectedLines)
             ActivityLogRow(record: record, selected: selected)
               .padding(.horizontal, 8)
               .frame(height: 22)
-              .background(selectionPlate(selected))
+              .background(selectionPlate(selected, corners: corners))
               .padding(.horizontal, 6)
               .modifier(LogRowSelecting(model: model, seq: record.seq, focus: $logFocused))
           }
@@ -269,12 +474,15 @@ private struct ActivityLog: View {
   /// as wide as the longest, so a selected row's plate spans the line.
   private var raw: some View {
     let rows = model.rawRows
+    let rowSeqs = rows.map(\.seq)
     return GeometryReader { proxy in
       let width = max(proxy.size.width, Self.rawWidth(rows.map(\.line)) + 2 * 14)
       ScrollView([.vertical, .horizontal]) {
         LazyVStack(alignment: .leading, spacing: 0) {
-          ForEach(rows, id: \.seq) { row in
+          ForEach(Array(rows.enumerated()), id: \.element.seq) { rowIndex, row in
             let selected = model.selectedLines.contains(row.seq)
+            let corners = ActivityPanelModel.selectionCorners(
+              at: rowIndex, in: rowSeqs, selected: model.selectedLines)
             Text(row.line)
               .font(Self.rawFont)
               .lineLimit(1)
@@ -282,7 +490,7 @@ private struct ActivityLog: View {
               .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
               .padding(.horizontal, 8)
               .frame(width: width - 12, height: 18, alignment: .leading)
-              .background(selectionPlate(selected))
+              .background(selectionPlate(selected, corners: corners))
               .padding(.horizontal, 6)
               .modifier(LogRowSelecting(model: model, seq: row.seq, focus: $logFocused))
           }
@@ -304,36 +512,40 @@ private struct ActivityLog: View {
       .max() ?? 0
   }
 
-  private func selectionPlate(_ selected: Bool) -> some View {
-    RoundedRectangle(cornerRadius: 5).fill(selected ? AnyShapeStyle(PinaxPalette.accentFill) : AnyShapeStyle(.clear))
+  private func selectionPlate(_ selected: Bool, corners: SelectionCorners) -> some View {
+    UnevenRoundedRectangle(
+      topLeadingRadius: corners.top,
+      bottomLeadingRadius: corners.bottom,
+      bottomTrailingRadius: corners.bottom,
+      topTrailingRadius: corners.top
+    )
+    .fill(selected ? AnyShapeStyle(PinaxPalette.accentFill) : AnyShapeStyle(.clear))
   }
 }
 
-/// A heading that says what was done, then a hairline.
+/// A plain-text section heading; +6 pt top padding from the 2nd section onward.
 private struct ActivityLogHeading: View {
   let title: String
+  let isFirst: Bool
 
   var body: some View {
-    HStack(spacing: 8) {
-      Text(title)
-        .font(.caption.weight(.semibold))
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
-        .fixedSize()
-      Rectangle()
-        .fill(.separator)
-        .frame(height: 1)
-    }
-    .padding(.horizontal, 14)
-    .frame(height: 22)
+    Text(title)
+      .font(.system(size: 11, weight: .semibold))
+      .foregroundStyle(.secondary)
+      .lineLimit(1)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.horizontal, 14)
+      .frame(height: 22)
+      .padding(.top, isFirst ? 0 : 6)
   }
 }
 
 /// One event on one line, in four layers — the verb (label),
 /// the object (monospaced, a size down, secondary; truncated first), the
-/// detail (tertiary, whole; a large size orange) and the time (monospaced,
-/// quaternary). A planned step is a level down; the summary's verb is
-/// the only bold one. Selected, the layers are white at falling opacity.
+/// detail (tertiary, whole; a large size orange, a failed reason red) and
+/// the time (monospaced, tertiary). A planned step is a level down; the
+/// summary's verb is the only bold one. Selected, the layers are white at
+/// falling opacity.
 private struct ActivityLogRow: View {
   let record: RunEventRecord
   let selected: Bool
@@ -363,7 +575,7 @@ private struct ActivityLogRow: View {
       }
       Text(ActivityPanelModel.eventTime(record.at))
         .font(.system(.caption2, design: .monospaced))
-        .foregroundStyle(layer(0.6, .quaternary))
+        .foregroundStyle(layer(0.6, .tertiary))
         .fixedSize()
     }
     .font(.callout)
@@ -388,6 +600,7 @@ private struct ActivityLogRow: View {
   }
 
   private var detailStyle: AnyShapeStyle {
+    if ActivityPanelModel.hasErrorDetail(record.event), !selected { return AnyShapeStyle(Color.red) }
     if ActivityPanelModel.hasLargeDetail(record.event), !selected { return AnyShapeStyle(PinaxPalette.orange) }
     return layer(0.75, .tertiary)
   }
@@ -444,106 +657,214 @@ private struct LogCopying: ViewModifier {
   }
 }
 
-/// View, warnings only, Filter, three icon buttons, the run list.
+/// Run list filter (left segment), then View, warnings only, Filter Log,
+/// Changed Files, Reveal, Copy Log, Export Log, and the run list toggle.
 private struct ActivityPanelBar: View {
   @ObservedObject var model: ActivityPanelModel
+  let runListWidth: CGFloat
+  let panelWidth: CGFloat
+
+  private var rightWidth: CGFloat {
+    guard panelWidth > 0 else { return 600 }
+    return max(0, panelWidth - (model.showsRunList ? runListWidth + 0.5 : 0))
+  }
+
+  private var isCompact: Bool { rightWidth < 290 }
+  private var showsLogFilter: Bool { rightWidth >= 245 }
+  private var itemSpacing: CGFloat { isCompact ? 4 : DesignMetrics.spacing.s }
+  private var rightPadding: CGFloat { isCompact ? 6 : ChromeMetrics.horizontalPadding }
 
   var body: some View {
-    HStack(spacing: DesignMetrics.spacing.s) {
-      Menu {
-        Picker("Log", selection: $model.logView) {
-          ForEach(ActivityLogView.allCases, id: \.self) { view in
-            Text(view.title).tag(view)
+    HStack(spacing: 0) {
+      if model.showsRunList {
+        runListFilterSegment
+          .padding(.leading, ChromeMetrics.horizontalPadding)
+          .padding(.trailing, DesignMetrics.spacing.s)
+          .frame(width: max(0, runListWidth))
+        Rectangle()
+          .fill(.separator)
+          .frame(width: 0.5, height: ChromeMetrics.barHeight)
+      }
+
+      HStack(spacing: itemSpacing) {
+        Menu {
+          Picker("Log", selection: $model.logView) {
+            ForEach(ActivityLogView.allCases, id: \.self) { view in
+              Text(view.title).tag(view)
+            }
           }
+          .pickerStyle(.inline)
+          .labelsHidden()
+        } label: {
+          HStack(spacing: 4) {
+            Text(model.logView.title)
+            Image(systemName: "chevron.up.chevron.down")
+              .imageScale(.small)
+          }
+          .font(.caption)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+
+        barDivider
+
+        Button {
+          model.warningsOnly.toggle()
+        } label: {
+          Image(systemName: "exclamationmark.triangle.fill")
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(model.warningsOnly ? AnyShapeStyle(PinaxPalette.accent) : AnyShapeStyle(.secondary))
+        .help("Show only warnings and errors in this log")
+
+        Spacer(minLength: 0)
+
+        if showsLogFilter {
+          TextField("Filter Log", text: $model.filter)
+            .textFieldStyle(.roundedBorder)
+            .controlSize(.small)
+            // 240 when there is room, shrinking smoothly in a narrow column.
+            .frame(minWidth: isCompact ? 40 : ActivityPanelView.filterMinWidth,
+              idealWidth: ActivityPanelView.filterWidth,
+              maxWidth: ActivityPanelView.filterWidth)
+            .layoutPriority(-1)
+
+          barDivider
+        }
+
+        Button {
+          model.showsChangedFiles = true
+        } label: {
+          Image(systemName: "doc.text.fill")
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(.secondary)
+        .help(
+          model.isPreviewSelected
+            ? "Files this preview would change" : "Files this run changed")
+        .disabled(model.changedFiles.isEmpty)
+        .popover(isPresented: $model.showsChangedFiles, arrowEdge: .top) {
+          ActivityChangedFiles(model: model)
+        }
+
+        Button {
+          model.revealChangedFiles()
+        } label: {
+          Image(systemName: "folder.fill")
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(.secondary)
+        .help("Reveal the changed files in Finder")
+        .disabled(model.changedFileURLs.isEmpty)
+
+        Button {
+          model.copyLog()
+        } label: {
+          Image(systemName: "doc.on.doc.fill")
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(.secondary)
+        .help(model.logView == .events ? "Copy the log as shown" : "Copy the JSONL as shown")
+        .disabled(model.selectedRun == nil)
+
+        Menu {
+          Button("Export as Text (.log)…") {
+            Task { await model.exportLog(format: .text) }
+          }
+          Button("Export as JSONL (.jsonl)…") {
+            Task { await model.exportLog(format: .jsonl) }
+          }
+        } label: {
+          Image(systemName: "square.and.arrow.up")
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .foregroundStyle(.secondary)
+        .help("Export Log")
+        .disabled(model.selectedRun == nil)
+
+        barDivider
+
+        Button {
+          withAnimation(ActivityPanelView.animation) { model.showsRunList.toggle() }
+        } label: {
+          Image(systemName: "rectangle.leftthird.inset.filled")
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(model.showsRunList ? AnyShapeStyle(PinaxPalette.accent) : AnyShapeStyle(.secondary))
+        .help(model.showsRunList ? "Hide the run list" : "Show the run list")
+      }
+      .padding(.horizontal, rightPadding)
+      .frame(minWidth: 0, maxWidth: .infinity)
+    }
+    .frame(height: ChromeMetrics.barHeight)
+    .background(.bar)
+    .overlay(alignment: .top) { Divider() }
+  }
+
+  private var runListFilterSegment: some View {
+    HStack(spacing: 4) {
+      Menu {
+        Picker("Category", selection: $model.runCategory) {
+          Text("All Runs").tag(RunCategory?.none)
+          Text("Migrations").tag(RunCategory?.some(.migrations))
+          Text("Maintenance").tag(RunCategory?.some(.maintenance))
+          Text("Library").tag(RunCategory?.some(.library))
         }
         .pickerStyle(.inline)
         .labelsHidden()
-      } label: {
-        HStack(spacing: 4) {
-          Text(model.logView.title)
-          Image(systemName: "chevron.up.chevron.down")
-            .imageScale(.small)
+        Divider()
+        Toggle("Warnings & Errors Only", isOn: $model.runWarningsOnly)
+        Toggle("Show Previews", isOn: $model.showPreviews)
+        Divider()
+        Button("Clear Filters") {
+          model.clearRunFilters()
         }
-        .font(.caption)
+        .disabled(!model.hasActiveRunFilters)
+      } label: {
+        HStack(spacing: 3) {
+          Image(
+            systemName: model.hasActiveRunFilters
+              ? "line.3.horizontal.decrease.circle.fill"
+              : "line.3.horizontal.decrease.circle"
+          )
+          .font(.system(size: 14))
+          if let label = model.runFilterLabel {
+            Text(label)
+              .font(.system(size: 11, weight: .semibold))
+              .lineLimit(1)
+              .truncationMode(.tail)
+          }
+          Image(systemName: "chevron.down")
+            .font(.system(size: 7, weight: .semibold))
+        }
+        .foregroundStyle(
+          model.hasActiveRunFilters ? AnyShapeStyle(PinaxPalette.accent) : AnyShapeStyle(.secondary)
+        )
       }
       .menuStyle(.button)
       .buttonStyle(.plain)
       .menuIndicator(.hidden)
-      .fixedSize()
-
-      barDivider
-
-      Button {
-        model.warningsOnly.toggle()
-      } label: {
-        Image(systemName: "exclamationmark.triangle.fill")
-      }
-      .buttonStyle(.borderless)
-      .foregroundStyle(model.warningsOnly ? AnyShapeStyle(PinaxPalette.accent) : AnyShapeStyle(.secondary))
-      .help("Warnings and errors only")
+      .help(model.runFilterHelp)
 
       Spacer(minLength: 0)
 
-      TextField("Filter", text: $model.filter)
-        .textFieldStyle(.roundedBorder)
-        .controlSize(.small)
-        // 240 when there is room, down to 80 in a narrow column.
-        .frame(minWidth: ActivityPanelView.filterMinWidth, idealWidth: ActivityPanelView.filterWidth,
-          maxWidth: ActivityPanelView.filterWidth)
-        .layoutPriority(-1)
-
-      barDivider
-
-      Button {
-        model.showsChangedFiles = true
-      } label: {
-        Image(systemName: "doc.text.fill")
+      if model.hasActiveRunFilters {
+        Button {
+          model.clearRunFilters()
+        } label: {
+          Image(systemName: "xmark.circle.fill")
+            .font(.system(size: 14))
+            .foregroundStyle(.tertiary)
+        }
+        .buttonStyle(.plain)
+        .help("Clear Filters")
       }
-      .buttonStyle(.borderless)
-      .foregroundStyle(.secondary)
-      .help(
-        model.isPreviewSelected
-          ? "Files this preview would change" : "Files this run changed")
-      .disabled(model.changedFiles.isEmpty)
-      .popover(isPresented: $model.showsChangedFiles, arrowEdge: .top) {
-        ActivityChangedFiles(model: model)
-      }
-
-      Button {
-        model.revealChangedFiles()
-      } label: {
-        Image(systemName: "folder.fill")
-      }
-      .buttonStyle(.borderless)
-      .foregroundStyle(.secondary)
-      .help("Reveal the changed files in Finder")
-      .disabled(model.changedFileURLs.isEmpty)
-
-      Button {
-        model.copyLog()
-      } label: {
-        Image(systemName: "doc.on.doc.fill")
-      }
-      .buttonStyle(.borderless)
-      .foregroundStyle(.secondary)
-      .help(model.logView == .events ? "Copy the log as shown" : "Copy the JSONL as shown")
-      .disabled(model.selectedRun == nil)
-
-      barDivider
-
-      Button {
-        withAnimation(ActivityPanelView.animation) { model.showsRunList.toggle() }
-      } label: {
-        Image(systemName: "rectangle.leftthird.inset.filled")
-      }
-      .buttonStyle(.borderless)
-      .foregroundStyle(model.showsRunList ? AnyShapeStyle(PinaxPalette.accent) : AnyShapeStyle(.secondary))
-      .help(model.showsRunList ? "Hide the run list" : "Show the run list")
     }
-    .padding(.horizontal, ChromeMetrics.horizontalPadding)
-    .frame(height: ChromeMetrics.barHeight)
-    .background(.bar)
-    .overlay(alignment: .top) { Divider() }
   }
 
   private var barDivider: some View {
@@ -632,15 +953,32 @@ struct ActivityEventStyle {
       break
     }
     switch record.event {
-    case .runStarted, .migrationStarted: (symbol, color) = ("play.circle.fill", PinaxPalette.accent)
-    case .downloadFinished: (symbol, color) = ("arrow.down.circle.fill", PinaxPalette.accent)
-    case .uploadFinished: (symbol, color) = ("arrow.up.circle.fill", PinaxPalette.accent)
-    case .assetReused: (symbol, color) = ("equal.circle.fill", PinaxPalette.aqua)
-    case .fileWritten: (symbol, color) = ("pencil.circle.fill", .purple)
-    case .rescanFinished: (symbol, color) = ("arrow.clockwise.circle.fill", .green)
-    case .runFinished, .targetVerified: (symbol, color) = ("checkmark.circle.fill", .green)
-    case .prefixChanged, .keyChanged: (symbol, color) = ("arrow.left.arrow.right.circle.fill", PinaxPalette.blue)
-    default: (symbol, color) = ("info.circle.fill", .secondary)
+    case .runStarted, .migrationStarted, .activityStarted:
+      (symbol, color) = ("play.circle.fill", PinaxPalette.accent)
+    case .downloadFinished:
+      (symbol, color) = ("arrow.down.circle.fill", PinaxPalette.accent)
+    case .uploadFinished, .assetUploaded:
+      (symbol, color) = ("arrow.up.circle.fill", PinaxPalette.accent)
+    case .assetReused, .assetUploadReused:
+      (symbol, color) = ("equal.circle.fill", PinaxPalette.aqua)
+    case .fileWritten:
+      (symbol, color) = ("pencil.circle.fill", .purple)
+    case .rescanFinished:
+      (symbol, color) = ("arrow.clockwise.circle.fill", .green)
+    case .runFinished, .targetVerified, .activityFinished:
+      (symbol, color) = ("checkmark.circle.fill", .green)
+    case .prefixChanged, .keyChanged:
+      (symbol, color) = ("arrow.left.arrow.right.circle.fill", PinaxPalette.blue)
+    case .missingUnverified:
+      (symbol, color) = ("questionmark.circle.fill", PinaxPalette.gray)
+    case .objectDeleted:
+      (symbol, color) = ("trash.circle.fill", PinaxPalette.accent)
+    case .recordRemoved, .missingRecordRemoved:
+      (symbol, color) = ("minus.circle.fill", PinaxPalette.gray)
+    case .scanSourceFinished:
+      (symbol, color) = ("doc.circle.fill", PinaxPalette.gray)
+    default:
+      (symbol, color) = ("info.circle.fill", .secondary)
     }
   }
 
@@ -651,6 +989,14 @@ struct ActivityEventStyle {
     case .skipped: return "exclamationmark.circle.fill"
     case .filesChanged: return "pencil.circle.fill"
     case .failed: return "xmark.circle.fill"
+    case .checked: return "magnifyingglass.circle.fill"
+    case .missing: return "exclamationmark.circle.fill"
+    case .inUse: return "link.circle.fill"
+    case .unverified: return "questionmark.circle.fill"
+    case .deleted: return "trash.circle.fill"
+    case .files: return "doc.circle.fill"
+    case .refs: return "link.circle.fill"
+    case .warnings: return "exclamationmark.circle.fill"
     }
   }
 
@@ -661,6 +1007,14 @@ struct ActivityEventStyle {
     case .skipped: return .orange
     case .filesChanged: return .purple
     case .failed: return .red
+    case .checked: return PinaxPalette.gray
+    case .missing: return .orange
+    case .inUse: return PinaxPalette.blue
+    case .unverified: return PinaxPalette.gray
+    case .deleted: return PinaxPalette.accent
+    case .files: return PinaxPalette.gray
+    case .refs: return PinaxPalette.blue
+    case .warnings: return .orange
     }
   }
 }
