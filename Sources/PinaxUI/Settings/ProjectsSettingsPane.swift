@@ -316,11 +316,11 @@ struct ProjectCompressionSection: View {
   }
 }
 
-/// The Quality row's control: a slider over 40–100 in steps of 1, with tick
-/// marks where the three named steps of earlier versions sat, and the value
-/// as "85%" after it. A drag moves only the knob and the number; the value
-/// is written once, when the knob is let go. A keyboard or accessibility
-/// step writes at once.
+/// The Quality row's control: a continuous slider over 40–100, and the
+/// value as "85%" after it. A drag holds whole percentages, settling on 60,
+/// 75 or 85 when it comes within 1 of one, and moves only the knob and the
+/// number; the value is written once, when the knob is let go. A keyboard or
+/// accessibility step is only rounded, and writes at once.
 struct SettingsQualitySlider: View {
   let title: String
   @Binding var quality: CompressionQuality
@@ -336,17 +336,22 @@ struct SettingsQualitySlider: View {
 
   static let bounds = Double(CompressionQuality.range.lowerBound)...Double(CompressionQuality.range.upperBound)
 
-  /// Where a tick for `percent` sits along a track `width` wide, measured
-  /// from the slider's leading edge.
-  static func tickOffset(_ percent: Int, width: CGFloat) -> CGFloat {
-    let travel = width - 2 * Metrics.qualityTickInset
-    let fraction = (Double(percent) - bounds.lowerBound) / (bounds.upperBound - bounds.lowerBound)
-    return Metrics.qualityTickInset + travel * fraction
-  }
+  /// How near, in percent, a drag has to come to settle on one of
+  /// `CompressionQuality.ticks`.
+  static let snapDistance = 1
 
   /// The quality a slider value stands for: rounded to a whole percent.
   static func quality(forSliderValue value: Double) -> CompressionQuality {
     CompressionQuality(Int(value.rounded()))
+  }
+
+  /// The quality a dragged knob stands for: the rounded value, or the common
+  /// setting within `snapDistance` of it. Steps are left unsnapped, so one
+  /// that lands next to a common setting is not pulled back onto it.
+  static func quality(forDragValue value: Double) -> CompressionQuality {
+    let rounded = quality(forSliderValue: value)
+    let near = CompressionQuality.ticks.first { abs($0 - rounded.percent) <= snapDistance }
+    return near.map { CompressionQuality($0) } ?? rounded
   }
 
   private var shown: CompressionQuality {
@@ -358,7 +363,7 @@ struct SettingsQualitySlider: View {
       get: { dragValue ?? Double(quality.percent) },
       set: { value in
         if isDragging {
-          dragValue = value
+          dragValue = Double(Self.quality(forDragValue: value).percent)
         } else {
           commit(value)
         }
@@ -372,7 +377,7 @@ struct SettingsQualitySlider: View {
 
   var body: some View {
     HStack(spacing: Metrics.qualityValueSpacing) {
-      Slider(value: sliderValue, in: Self.bounds, step: 1) { editing in
+      Slider(value: sliderValue, in: Self.bounds) { editing in
         isDragging = editing
         if !editing, let dragValue {
           self.dragValue = nil
@@ -383,21 +388,6 @@ struct SettingsQualitySlider: View {
       .tint(PinaxPalette.accentFill)
       .controlSize(.small)
       .frame(width: Metrics.qualitySliderWidth)
-      .overlay(alignment: .bottomLeading) {
-        ZStack(alignment: .leading) {
-          ForEach(CompressionQuality.ticks, id: \.self) { percent in
-            Rectangle()
-              .fill(.tertiary)
-              .frame(width: Metrics.qualityTickWidth, height: Metrics.qualityTickHeight)
-              .offset(
-                x: Self.tickOffset(percent, width: Metrics.qualitySliderWidth)
-                  - Metrics.qualityTickWidth / 2)
-          }
-        }
-        .offset(y: Metrics.qualityTickHeight)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-      }
       .accessibilityLabel(title)
       .accessibilityValue(shown.description)
       Text(shown.description)

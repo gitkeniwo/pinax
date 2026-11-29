@@ -145,18 +145,15 @@ import Testing
     #expect(store.writes.last?.options == expected.options)
   }
 
-  @Test("The quality slider spans 40 to 100, ticks the old steps and rounds to a whole percent")
+  @Test("The quality slider spans 40 to 100 and rounds to a whole percent")
   func qualitySlider() throws {
     #expect(SettingsQualitySlider.bounds == 40...100)
     #expect(SettingsQualitySlider.quality(forSliderValue: 72.4) == 72)
     #expect(SettingsQualitySlider.quality(forSliderValue: 72.6) == 73)
-    #expect(SettingsQualitySlider.quality(forSliderValue: 12) == 40)
-    let width = DesignMetrics.settings.qualitySliderWidth
-    let inset = DesignMetrics.settings.qualityTickInset
-    #expect(SettingsQualitySlider.tickOffset(40, width: width) == inset)
-    #expect(SettingsQualitySlider.tickOffset(100, width: width) == width - inset)
-    let offsets = CompressionQuality.ticks.map { SettingsQualitySlider.tickOffset($0, width: width) }
-    #expect(offsets == offsets.sorted() && Set(offsets).count == 3)
+    // A step that lands next to a common setting stays where it is.
+    #expect([59, 61, 84, 86].map { SettingsQualitySlider.quality(forSliderValue: $0).percent } == [59, 61, 84, 86])
+    #expect([39.6, 40, 12].map { SettingsQualitySlider.quality(forSliderValue: $0).percent } == [40, 40, 40])
+    #expect([99.6, 100, 130].map { SettingsQualitySlider.quality(forSliderValue: $0).percent } == [100, 100, 100])
 
     // The row's slider writes through the section's binding.
     let store = MemoryStore(compression: ProjectCompression(isEnabled: true))
@@ -164,6 +161,19 @@ import Testing
     try make().quality.wrappedValue = 72
     #expect(store.writes.last?.options.quality == 72)
     #expect(try make().quality.wrappedValue == 72)
+  }
+
+  @Test("A drag settles on 60, 75 or 85 from within 1 of it")
+  func qualityDragSnaps() {
+    func dragged(_ values: [Double]) -> [Int] {
+      values.map { SettingsQualitySlider.quality(forDragValue: $0).percent }
+    }
+    #expect(dragged([59, 60, 61, 62]) == [60, 60, 60, 62])
+    #expect(dragged([73, 74, 75, 76, 77]) == [73, 75, 75, 75, 77])
+    #expect(dragged([83, 84, 85, 86, 87]) == [83, 85, 85, 85, 87])
+    // Rounded first, then snapped.
+    #expect(dragged([58.4, 58.6, 61.4, 61.6]) == [58, 60, 60, 62])
+    #expect(dragged([40, 41, 99, 100, 12, 130]) == [40, 41, 99, 100, 40, 100])
   }
 
   @Test("A longest edge set elsewhere is offered and marked in the menu")
