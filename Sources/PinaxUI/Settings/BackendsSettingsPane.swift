@@ -440,9 +440,9 @@ private struct ReindexResultView: View {
 
 /// The Domains card in place of
 /// Public URL — the Current first, each Old domain under it with its links
-/// or Unused, ⋯ menus, Add Old Domain at the foot (inline), and Switch
-/// Without Rewriting… in a small sheet. The two Move buttons only hand
-/// over to the main window.
+/// or Unused, ⋯ menus and Add Domain at the foot (inline). An Old row's
+/// menu can make it the Current, after an alert. The two Move buttons only
+/// hand over to the main window.
 struct BackendDomainsSection: View {
   let details: BackendDetails
   @ObservedObject var model: BackendsModel
@@ -450,12 +450,31 @@ struct BackendDomainsSection: View {
   @State private var removing: BackendDomainRow?
 
   static let title = "Domains"
+  static let addTitle = "Add Domain"
   static let addNote = "Only to recognize links. Files stay as they are."
-  /// The sheet keeps one sentence; the rest is the
-  /// ⓘ popover and the menu item's tooltip.
-  static let switchNote = "The current domain joins Old domains."
-  static let switchHelp =
-    "Pinax only changes which domain it uses for new links. Your files keep their links; to rewrite them, use Move to New Domain…"
+  static let makeCurrentNote = "New links will use it. Existing links stay as they are."
+
+  static func makeCurrentTitle(_ host: String) -> String { "Make \(host) current?" }
+
+  /// A row's ⋯ menu, top to bottom.
+  enum MenuItem: Hashable {
+    case copyURL
+    case makeCurrent
+    /// `asks`: a domain with links is removed only after a confirmation.
+    case remove(asks: Bool)
+
+    var title: String {
+      switch self {
+      case .copyURL: return "Copy URL"
+      case .makeCurrent: return "Make Current"
+      case let .remove(asks): return asks ? "Remove…" : "Remove"
+      }
+    }
+  }
+
+  static func menuItems(for row: BackendDomainRow) -> [MenuItem] {
+    row.isCurrent ? [.copyURL] : [.makeCurrent, .remove(asks: !row.isUnused)]
+  }
 
   var body: some View {
     SettingsSection(Self.title) {
@@ -481,12 +500,18 @@ struct BackendDomainsSection: View {
     } message: {
       Text("Links on it will no longer count as your images.")
     }
-    .sheet(
+    .alert(
+      Self.makeCurrentTitle(model.pendingMakeCurrent?.host ?? ""),
       isPresented: Binding(
-        get: { model.switchDraft != nil },
-        set: { if !$0 { model.cancelSwitch() } })
-    ) {
-      BackendSwitchSheet(details: details, model: model)
+        get: { model.pendingMakeCurrent != nil },
+        set: { if !$0 { model.cancelMakeCurrent() } }),
+      presenting: model.pendingMakeCurrent
+    ) { row in
+      Button(MenuItem.makeCurrent.title) { Task { await model.confirmMakeCurrent(row) } }
+        .keyboardShortcut(.defaultAction)
+      Button("Cancel", role: .cancel) { model.cancelMakeCurrent() }
+    } message: { _ in
+      Text(Self.makeCurrentNote)
     }
   }
 
@@ -534,20 +559,9 @@ struct BackendDomainsSection: View {
 
   private func menu(_ row: BackendDomainRow) -> some View {
     Menu {
-      if row.isCurrent {
-        Button("Switch Without Rewriting…") { model.beginSwitch() }
-          .disabled(model.isMigrationBusy)
-          .help(BackendDomainsSection.switchHelp)
-        Button("Copy URL") {
-          NSPasteboard.general.clearContents()
-          NSPasteboard.general.setString(row.prefix, forType: .string)
-        }
-      } else if row.isUnused {
-        Button("Remove") { Task { await model.removeOldDomain(row.prefix) } }
-          .disabled(model.isMigrationBusy || !model.canEditOldDomains)
-      } else {
-        Button("Remove…") { removing = row }
-          .disabled(model.isMigrationBusy || !model.canEditOldDomains)
+      ForEach(Self.menuItems(for: row), id: \.self) { item in
+        menuButton(item, row)
+        if item == .makeCurrent { Divider() }
       }
     } label: {
       Image(systemName: "ellipsis")
@@ -556,6 +570,31 @@ struct BackendDomainsSection: View {
     .fixedSize()
     .accessibilityLabel("More for \(row.host)")
     .help("More")
+  }
+
+  @ViewBuilder
+  private func menuButton(_ item: MenuItem, _ row: BackendDomainRow) -> some View {
+    let cannotEdit = model.isMigrationBusy || !model.canEditOldDomains
+    switch item {
+    case .copyURL:
+      Button(item.title) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(row.prefix, forType: .string)
+      }
+    case .makeCurrent:
+      Button(item.title) { model.requestMakeCurrent(row) }
+        .disabled(cannotEdit)
+        .help(model.isMigrationBusy ? MigrationLock.busyHelp : "")
+    case let .remove(asks):
+      Button(item.title) {
+        if asks {
+          removing = row
+        } else {
+          Task { await model.removeOldDomain(row.prefix) }
+        }
+      }
+      .disabled(cannotEdit)
+    }
   }
 
   @ViewBuilder
@@ -587,79 +626,13 @@ struct BackendDomainsSection: View {
       .settingsRowInsets()
     } else {
       HStack {
-        Button("Add Old Domain") { model.beginOldDomainAddition() }
+        Button(Self.addTitle) { model.beginOldDomainAddition() }
           .disabled(!model.canEditOldDomains || model.isMigrationBusy)
           .help(model.isMigrationBusy ? MigrationLock.busyHelp : "")
         Spacer()
       }
       .settingsRowInsets()
     }
-  }
-}
-
-/// Switch Without Rewriting: From, To, one sentence, Cancel and Switch. A Old
-/// domain can be typed to switch back.
-struct BackendSwitchSheet: View {
-  let details: BackendDetails
-  @ObservedObject var model: BackendsModel
-  @State private var showsInfo = false
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: DesignMetrics.spacing.m) {
-      HStack(spacing: DesignMetrics.spacing.xs) {
-        Text("Switch Without Rewriting")
-          .pinaxTitle()
-        // What Switch leaves alone, on demand.
-        Button { showsInfo.toggle() } label: {
-          Image(systemName: "info.circle")
-        }
-        .buttonStyle(.borderless)
-        .foregroundStyle(.secondary)
-        .help("About Switch Without Rewriting")
-        .popover(isPresented: $showsInfo, arrowEdge: .bottom) {
-          Text(BackendDomainsSection.switchHelp)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(width: 260, alignment: .leading)
-            .padding(DesignMetrics.spacing.m)
-        }
-      }
-      Grid(alignment: .leadingFirstTextBaseline, verticalSpacing: DesignMetrics.spacing.s) {
-        GridRow {
-          Text("From:").gridColumnAlignment(.trailing)
-          Text(DomainHost.host(details.urlPrefix))
-            .help(details.urlPrefix)
-        }
-        GridRow {
-          Text("To:")
-          VStack(alignment: .leading, spacing: DesignMetrics.spacing.xs) {
-            TextField(
-              "To", text: Binding(get: { model.switchDraft ?? "" }, set: { model.updateSwitchDraft($0) }),
-              prompt: Text(DomainCopy.toPlaceholder))
-              .labelsHidden()
-              .textFieldStyle(.roundedBorder)
-              .onSubmit { Task { await model.submitSwitch() } }
-            if let error = model.switchError {
-              Text(error)
-                .pinaxSettingsRowSubtitle()
-                .pinaxError()
-            }
-          }
-        }
-      }
-      Text(BackendDomainsSection.switchNote)
-        .pinaxSettingsRowSubtitle()
-        .fixedSize(horizontal: false, vertical: true)
-      HStack {
-        Spacer()
-        Button("Cancel") { model.cancelSwitch() }
-          .keyboardShortcut(.cancelAction)
-        Button("Switch") { Task { await model.submitSwitch() } }
-          .keyboardShortcut(.defaultAction)
-          .disabled(!model.canSubmitSwitch)
-      }
-    }
-    .padding(DesignMetrics.spacing.xl)
-    .frame(width: 440)
   }
 }
 

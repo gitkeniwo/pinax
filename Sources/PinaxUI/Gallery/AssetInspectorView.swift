@@ -13,7 +13,7 @@ import SwiftUI
 ///
 /// Flat groups split by dividers, the way Photos' ⌘I
 /// panel and Finder's Get Info are — preview, title block, Link, Note, Tags,
-/// Projects, Identity. With nothing selected the column shows only "No
+/// Used In, Projects, Identity. With nothing selected the column shows only "No
 /// Selection"; the sections stay mounted underneath it, hidden and
 /// taking no height, so the next selection fills them in instead of building
 /// them. Live usage is per-asset and framed as a lower bound — `0 live`
@@ -162,7 +162,7 @@ struct AssetInspectorView: View {
   /// remembers per window whether it is open. Identity starts closed, as
   /// its disclosure group did.
   enum Band: String, CaseIterable {
-    case sourceLink, note, tagsLabels, projects, usedIn, identity
+    case sourceLink, note, tagsLabels, usedIn, projects, identity
 
     var title: String {
       switch self {
@@ -179,11 +179,12 @@ struct AssetInspectorView: View {
     var expandedByDefault: Bool { self != .identity }
   }
 
-  /// The bands top to bottom: Usage leads with Used In;
-  /// every other page keeps the standard order.
+  /// The bands top to bottom: Usage leads with Used In; every other page
+  /// has it just above Projects.
   static func bandOrder(on surface: SidebarSelection) -> [Band] {
-    let rest: [Band] = [.sourceLink, .note, .tagsLabels, .projects, .identity]
-    return surface == .usage ? [.usedIn] + rest : [.sourceLink, .note, .tagsLabels, .projects, .usedIn, .identity]
+    surface == .usage
+      ? [.usedIn, .sourceLink, .note, .tagsLabels, .projects, .identity]
+      : [.sourceLink, .note, .tagsLabels, .usedIn, .projects, .identity]
   }
 
   private var sections: some View {
@@ -200,8 +201,8 @@ struct AssetInspectorView: View {
       band(.sourceLink) { sourceLinkFields }
       band(.note) { noteField }
       band(.tagsLabels) { tagsLabelsFields }
-      band(.projects) { projectsRows }
       if !leadsWithUsedIn { usedInBand }
+      band(.projects) { projectsRows }
       identityGroup
     }
     // A click on the column's empty space ends an edit; the controls above
@@ -215,7 +216,7 @@ struct AssetInspectorView: View {
   }
 
   /// Usage shows the file over "project › directory" and the line's
-  /// capsule; the library keeps its one-line rows.
+  /// capsule; the library's rows are one line behind the capsule.
   private var usedInBand: some View {
     band(.usedIn, count: usedInCount) {
       UsedInGroup(
@@ -657,20 +658,39 @@ struct AssetInspectorView: View {
     name.first.map { String($0).uppercased() } ?? "—"
   }
 
+  /// What one project's row says about the shown asset: its live
+  /// references there, and whether it is a member. The two are separate: a
+  /// project can reference an image it does not have as a member.
+  struct ProjectRowFacts: Equatable {
+    let live: Int
+    let isMember: Bool
+
+    static let referencedOnlyNote = "Referenced, not a member"
+
+    /// The line under the name, only while the project references an asset
+    /// that is not its member.
+    var note: String? { !isMember && live > 0 ? Self.referencedOnlyNote : nil }
+  }
+
+  /// One selection only: a set of rows has neither figure.
+  func projectRowFacts(_ slug: String) -> ProjectRowFacts {
+    ProjectRowFacts(
+      live: details?.projects.first { $0.slug == slug }?.liveUsageCount ?? 0,
+      isMember: details?.memberSlugs.contains(slug) ?? false)
+  }
+
   /// Membership and per-asset live counts share one band. The counts come
   /// only from `details.projects`; `model.projects` carries project-wide
   /// usage, which is exactly the bug `d27b939` fixed and must not return.
   private var projectsRows: some View {
-    let memberSlugs = Set(details?.projects.map(\.slug) ?? [])
-    let liveForThisAsset = Dictionary(
-      uniqueKeysWithValues: (details?.projects ?? []).map { ($0.slug, $0.liveUsageCount) })
-    return VStack(alignment: .leading, spacing: DesignMetrics.inspector.rowSpacing) {
+    VStack(alignment: .leading, spacing: DesignMetrics.inspector.rowSpacing) {
       if model.projects.isEmpty {
         if let projects = details?.projects, !projects.isEmpty {
           ForEach(projects, id: \.slug) { project in
-            projectRow(project.name) {
-              liveCount(project.liveUsageCount)
-              membershipMark(true)
+            let facts = projectRowFacts(project.slug)
+            projectRow(project.name, note: facts.note) {
+              liveCount(facts.live)
+              membershipMark(facts.isMember)
             }
           }
         } else {
@@ -678,8 +698,8 @@ struct AssetInspectorView: View {
         }
       } else {
         ForEach(model.projects, id: \.slug) { project in
-          let live = liveForThisAsset[project.slug] ?? 0
-          projectRow(project.name) {
+          let facts = projectRowFacts(project.slug)
+          projectRow(project.name, note: multiCount == nil ? facts.note : nil) {
             if multiCount != nil {
               // Mixed membership reads "—"; per-asset live counts do not
               // add up across a selection, so none is shown.
@@ -687,7 +707,7 @@ struct AssetInspectorView: View {
                 .pinaxSecondary()
                 .foregroundStyle(.tertiary)
             } else {
-              liveCount(live)
+              liveCount(facts.live)
             }
             if editable, multiCount != nil {
               membershipSwitch(project.name, isOn: Binding(
@@ -700,11 +720,11 @@ struct AssetInspectorView: View {
               membershipSwitch(project.name, isOn: Binding(
                 get: { switchIsOn(project.slug) },
                 set: { member in
-                  if !member, live > 0 {
+                  if !member, facts.live > 0 {
                     pendingUnlink = PendingUnlink(
                       slug: project.slug,
                       name: project.name,
-                      liveCount: live
+                      liveCount: facts.live
                     )
                   } else {
                     Task { await model.setProjectMembership(member, slug: project.slug) }
@@ -712,29 +732,32 @@ struct AssetInspectorView: View {
                 }
               ))
             } else {
-              membershipMark(memberSlugs.contains(project.slug))
+              membershipMark(facts.isMember)
             }
           }
         }
       }
-      Text("Live usage is a lower bound found by scanning; 0 means “none seen”, not “none exist”.")
-        .pinaxFootnote()
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.top, DesignMetrics.inspectorProjects.footnoteSpacing)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
   }
 
   private func projectRow<Trailing: View>(
-    _ name: String, @ViewBuilder trailing: () -> Trailing
+    _ name: String, note: String?, @ViewBuilder trailing: () -> Trailing
   ) -> some View {
     HStack(spacing: DesignMetrics.inspectorProjects.spacing) {
       ColorSquare(
         size: .folder, color: SidebarIconTint.project.color,
         content: .letters(Self.projectLetter(name)))
-      Text(name)
-        .pinaxRowTitle()
-        .lineLimit(1)
+      VStack(alignment: .leading, spacing: DesignMetrics.spacing.none) {
+        Text(name)
+          .pinaxRowTitle()
+          .lineLimit(1)
+        if let note {
+          Text(note)
+            .pinaxCaption()
+            .lineLimit(1)
+        }
+      }
       Spacer(minLength: 0)
       trailing()
     }
@@ -744,7 +767,7 @@ struct AssetInspectorView: View {
   /// asset — is in the project; a mixed selection reads off.
   func switchIsOn(_ slug: String) -> Bool {
     if multiCount != nil { return model.selectionMembership(ofProject: slug) == true }
-    return details?.projects.contains { $0.slug == slug } ?? false
+    return projectRowFacts(slug).isMember
   }
 
   private func membershipSwitch(_ name: String, isOn: Binding<Bool>) -> some View {

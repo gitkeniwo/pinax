@@ -35,12 +35,6 @@ extension View {
     font(.subheadline)
   }
 
-  /// A footnote under a band's rows (canvas 10.5, tertiary grey).
-  public func pinaxFootnote() -> some View {
-    font(.caption)
-      .foregroundStyle(.tertiary)
-  }
-
   /// "+ Add tag…" (canvas 11.5: subheadline, within 1 pt).
   public func pinaxTagField() -> some View {
     font(.subheadline)

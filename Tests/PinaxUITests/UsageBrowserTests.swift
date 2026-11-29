@@ -312,11 +312,13 @@ import Testing
 
       let group = try #require(collectViews(AssetInspectorView(model: model), as: UsedInGroup.self).first)
       // The notes source label comes off; ordered by project, file, line.
+      // The line is in the row's capsule, not in its text.
       #expect(
         group.rowTexts == [
-          "blog · posts/a.md:3", "blog · posts/a.md:9", "blog · posts/b.md:1",
-          "notes · m.md:1", "notes · m.md:2",
+          "blog · posts/a.md", "blog · posts/a.md", "blog · posts/b.md",
+          "notes · m.md", "notes · m.md",
         ])
+      #expect(group.referenceRows.map(\.line) == [3, 9, 1, 1, 2])
       #expect(group.showAllTitle == "Show All (7)")
 
       group.showAll()

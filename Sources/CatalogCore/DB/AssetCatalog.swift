@@ -98,18 +98,24 @@ public struct ProjectUsageCount: Codable, Equatable, Sendable {
 public struct CatalogAssetDetails: Codable, Sendable {
   public let item: CatalogAssetItem
   public let tags: [String]
+  /// Every project the asset is a member of or has live references in, with
+  /// its live references there.
   public let projects: [ProjectUsageCount]
+  /// The slugs of the projects the asset is a member of. A project in
+  /// `projects` and not here only references it.
+  public let memberSlugs: Set<String>
   public let favorite: Bool
   /// In Finder's order.
   public let labels: [AssetLabel]
 
   public init(
     item: CatalogAssetItem, tags: [String], projects: [ProjectUsageCount],
-    favorite: Bool = false, labels: [AssetLabel] = []
+    favorite: Bool = false, labels: [AssetLabel] = [], memberSlugs: Set<String> = []
   ) {
     self.item = item
     self.tags = tags
     self.projects = projects
+    self.memberSlugs = memberSlugs
     self.favorite = favorite
     self.labels = labels
   }
@@ -270,7 +276,8 @@ public enum CatalogAssets {
       return CatalogAssetDetails(
         item: item, tags: tags, projects: projects,
         favorite: try favoriteIDs(among: [item.asset], in: db).contains(assetID),
-        labels: try labelsByAssetID(for: [item.asset], in: db)[assetID] ?? [])
+        labels: try labelsByAssetID(for: [item.asset], in: db)[assetID] ?? [],
+        memberSlugs: try projectMemberships(assetIDs: [assetID], in: db)[assetID] ?? [])
   }
 
   public static func addTag(

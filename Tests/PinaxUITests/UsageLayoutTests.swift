@@ -201,12 +201,12 @@ import Testing
       for surface: SidebarSelection in [.all, .favorites, .externals] {
         #expect(
           AssetInspectorView.bandOrder(on: surface)
-            == [.sourceLink, .note, .tagsLabels, .projects, .usedIn, .identity],
+            == [.sourceLink, .note, .tagsLabels, .usedIn, .projects, .identity],
           "\(surface)")
       }
       #expect(
         AssetInspectorView.Band.allCases.map(\.title)
-          == ["Source & Link", "Note", "Tags & Labels", "Projects", "Used In", "Identity"])
+          == ["Source & Link", "Note", "Tags & Labels", "Used In", "Projects", "Identity"])
 
       // One asset selected on Usage: Used In first, in the detailed form.
       let row = try #require(model.rows.first { $0.usage?.mapUses == 3 })

@@ -266,6 +266,7 @@ import Testing
   func projectsPage() async throws {
     let (database, directory) = try makeUITestDatabase()
     defer { try? FileManager.default.removeItem(at: directory) }
+    try seedAsset(database, index: 0, uploadedAt: "2026-08-02T00:00:00Z")
     let defaults = try #require(UserDefaults(suiteName: "pinaxui-settings-\(UUID().uuidString)"))
     let app = PinaxAppModel(dockIcon: inertDockIcon, defaults: defaults, databaseOpener: { database })
     await app.start()
@@ -314,10 +315,21 @@ import Testing
     #expect(
       ProjectEditorView(row: orphan, backendSlugs: ["r2", "b2"], model: model).backendSubtitle
         == ProjectEditorView.ambiguousBackendWarning)
-    #expect(
+    func subtitle(images: Int, references: Int) -> String {
       ProjectEditorView.headerSubtitle(
-        ProjectSettingsRow(id: 0, slug: "astro", name: "astro", keyPrefix: "", backendSlug: nil, referenceCount: 318))
-        == "Slug astro · 318 references")
+        ProjectSettingsRow(
+          id: 0, slug: "astro", name: "astro", keyPrefix: "", backendSlug: nil,
+          referenceCount: references, imageCount: images))
+    }
+    #expect(subtitle(images: 79, references: 318) == "Slug astro · 79 images · 318 references")
+    #expect(subtitle(images: 1, references: 1) == "Slug astro · 1 image · 1 reference")
+    #expect(subtitle(images: 0, references: 0) == "Slug astro · 0 images · 0 references")
+    // The sidebar's count, from the same read.
+    let summaries = try await ReadOnlyCatalog(database: database).projectSummaries()
+    for row in snapshot.rows {
+      #expect(row.imageCount == summaries.first { $0.slug == row.slug }?.assetCount, "\(row.slug)")
+    }
+    #expect(blog.imageCount == 1)
   }
 
   // MARK: - Backends

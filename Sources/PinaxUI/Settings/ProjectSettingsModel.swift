@@ -4,7 +4,7 @@ import Foundation
 import GRDB
 
 /// One project as the settings pane shows it: the identity columns plus the
-/// backend slug resolved from `backend_id` (`nil` = inherit / none).
+/// backend slug resolved from `backend_id` (`nil` = none set).
 public struct ProjectSettingsRow: Identifiable, Equatable, Sendable {
   public let id: Int64
   public let slug: String
@@ -19,6 +19,9 @@ public struct ProjectSettingsRow: Identifiable, Equatable, Sendable {
   /// found; nil before the first scan.
   public let lastScanAt: String?
   public let referenceCount: Int
+  /// The project's images, as the sidebar counts them: its members and the
+  /// images its latest scan references.
+  public let imageCount: Int
   /// `meta.usageTracking`.
   public let usageTracking: UsageTracking
   /// `meta.autoScan`.
@@ -33,7 +36,7 @@ public struct ProjectSettingsRow: Identifiable, Equatable, Sendable {
     sources: [ProjectSource] = [], lastScanAt: String? = nil, referenceCount: Int = 0,
     usageTracking: UsageTracking = .tracked, keyTemplate: String? = nil,
     autoScan: ProjectAutoScan = .off, lastScanID: Int64? = nil,
-    compression: ProjectCompression = ProjectCompression()
+    compression: ProjectCompression = ProjectCompression(), imageCount: Int = 0
   ) {
     self.id = id
     self.slug = slug
@@ -44,6 +47,7 @@ public struct ProjectSettingsRow: Identifiable, Equatable, Sendable {
     self.sources = sources
     self.lastScanAt = lastScanAt
     self.referenceCount = referenceCount
+    self.imageCount = imageCount
     self.usageTracking = usageTracking
     self.autoScan = autoScan
     self.lastScanID = lastScanID
@@ -102,8 +106,8 @@ public struct ProjectSettingsSnapshot: Equatable, Sendable {
     return slug.flatMap { backendPrefixes[$0] }
   }
 
-  /// What a Switch or an added Old domain on
-  /// `backend` scans — the projects with sources that upload to it.
+  /// What an added Old domain on `backend`
+  /// scans — the projects with sources that upload to it.
   public func scanTargets(uploadingTo backend: String) -> [String] {
     rows.filter { row in
       !row.sources.isEmpty && (row.backendSlug ?? (backendSlugs.count == 1 ? backendSlugs.first : nil)) == backend
@@ -147,8 +151,8 @@ public protocol ProjectSettingsStore: Sendable {
 
 /// Production store. Every write goes through `CatalogConfiguration` — the
 /// same functions the CLI uses; the pane adds no SQL of its own. `setBackend`
-/// with `nil` is the picker's "inherit / none" choice and takes the explicit
-/// clear path, because `setProject`'s `nil` backendSlug means "unchanged".
+/// with `nil` takes the explicit clear path, because `setProject`'s `nil`
+/// backendSlug means "unchanged"; the pane's menu offers no such choice.
 public struct CatalogProjectSettingsStore: ProjectSettingsStore {
   private let database: DatabasePool
 
@@ -182,7 +186,8 @@ public struct CatalogProjectSettingsStore: ProjectSettingsStore {
         keyTemplate: project.keyTemplate,
         autoScan: settings.autoScan,
         lastScanID: project.lastScanID,
-        compression: settings.compression
+        compression: settings.compression,
+        imageCount: summary?.assetCount ?? 0
       )
     }
     return ProjectSettingsSnapshot(

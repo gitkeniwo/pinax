@@ -501,7 +501,7 @@ public final class PinaxAppModel: ObservableObject {
 
   /// Settings' two Move buttons hand over to the main
   /// window's sheet; the Domains list greys on the shared lock; a move, a
-  /// Switch or an Old domain edit makes every reader of the domains read
+  /// new Current or an Old domain edit makes every reader of the domains read
   /// again; a finished scan refreshes the link counts.
   private func wireDomains(gallery: GalleryModel, settings: ProjectSettingsModel) {
     guard let backends else { return }

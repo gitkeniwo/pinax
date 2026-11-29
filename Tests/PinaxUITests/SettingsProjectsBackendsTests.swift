@@ -114,7 +114,7 @@ import Testing
     #expect(shown.allSatisfy(drawn.contains) && !drawn.contains(hidden), "\(drawn)")
   }
 
-  @Test("Storage's Backend menu and Usage's switch write the project, Inherit / none included")
+  @Test("Storage's Backend menu offers the backends only; it and Usage's switch write the project")
   func projectControlsWrite() async throws {
     let (app, database, directory) = try await makeApp()
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -124,16 +124,29 @@ import Testing
     let editor = ProjectEditorView(row: blog, backendSlugs: ["r2"], model: model)
 
     // The menu keeps its picker as a value; its binding is the commit.
+    let picker = try #require(firstView(in: editor.body, typePrefix: "Picker<Text, Optional<String>"))
+    // One row per backend and nothing else: no static item beside them.
+    #expect(
+      String(describing: type(of: picker)).hasPrefix("Picker<Text, Optional<String>, ForEach<Array<String>, String,"),
+      "\(type(of: picker))")
+
+    // A project without a backend (the CLI can still leave one so).
+    try CatalogConfiguration.clearProjectBackend(slug: "blog", in: database)
+    model.load()
+    let unset = try #require(model.snapshot?.rows.first { $0.slug == "blog" })
+    #expect(unset.backendSlug == nil)
+    #expect(ProjectEditorView.unsetBackendTitle == "Not set")
+    let unsetEditor = ProjectEditorView(row: unset, backendSlugs: ["r2"], model: model)
     let selection = try #require(
-      firstView(in: editor.body, typePrefix: "Picker<Text, Optional<String>")
+      firstView(in: unsetEditor.body, typePrefix: "Picker<Text, Optional<String>")
         .flatMap { Mirror(reflecting: $0).descendant("selection", 0) as? Binding<String?> })
-    #expect(selection.wrappedValue == "r2")
-    selection.wrappedValue = nil
+    #expect(selection.wrappedValue == nil)
+    selection.wrappedValue = "r2"
     let stored = try await database.read { db in
       try Int64.fetchOne(db, sql: "SELECT backend_id FROM project WHERE slug = 'blog'")
     }
-    #expect(stored == nil)
-    #expect(model.snapshot?.rows.first { $0.slug == "blog" }?.backendSlug == nil)
+    #expect(stored == 1)
+    #expect(model.snapshot?.rows.first { $0.slug == "blog" }?.backendSlug == "r2")
 
     let usage = try #require(
       collectViews(editor.body, as: ProjectUsageTrackingSection.self).first)
