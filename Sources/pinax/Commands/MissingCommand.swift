@@ -266,9 +266,9 @@ private struct MissingRemovableJSON: Encodable {
       id = assetID
       status = state.rawValue
     case let .pendingDeletion(pendingID):
-      kind = "pending_deletion"
+      kind = "pending-deletion"
       id = pendingID
-      status = "unfinished_deletion"
+      status = "unfinished-deletion"
     }
     key = record.key
     sha256 = record.sha256
@@ -329,7 +329,7 @@ private struct MissingUnverifiedJSON: Encodable {
     case .asset:
       kind = "asset"
     case .pendingDeletion:
-      kind = "pending_deletion"
+      kind = "pending-deletion"
     }
     key = record.key
     error = record.errorSummary

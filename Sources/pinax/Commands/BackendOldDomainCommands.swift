@@ -55,13 +55,21 @@ struct BackendOldDomainAdd: ParsableCommand {
   @Argument var backend: String
   @Argument var prefix: String
 
+  @Option(name: .long)
+  var format: OutputFormat = .table
+
   mutating func run() throws {
     print(try output(in: openCatalogDatabase()))
   }
 
-  /// Registers the prefix and returns it as stored.
+  /// Registers the prefix and returns it as stored (or `pinax.old-domain.v1` JSON).
   func output(in database: CatalogDatabasePool) throws -> String {
-    try CatalogConfiguration.addOldDomain(prefix, backendSlug: backend, in: database)
+    let stored = try CatalogConfiguration.addOldDomain(prefix, backendSlug: backend, in: database)
+    if format == .json {
+      return try encodedJSON(
+        OldDomainMutationDocument(action: "add", backend: backend, prefix: stored))
+    }
+    return stored
   }
 }
 
@@ -71,12 +79,20 @@ struct BackendOldDomainRemove: ParsableCommand {
   @Argument var backend: String
   @Argument var prefix: String
 
+  @Option(name: .long)
+  var format: OutputFormat = .table
+
   mutating func run() throws {
     print(try output(in: openCatalogDatabase()))
   }
 
-  /// Removes the registration and returns the prefix as stored.
+  /// Removes the registration and returns the prefix as stored (or `pinax.old-domain.v1` JSON).
   func output(in database: CatalogDatabasePool) throws -> String {
-    try CatalogConfiguration.removeOldDomain(prefix, backendSlug: backend, in: database)
+    let stored = try CatalogConfiguration.removeOldDomain(prefix, backendSlug: backend, in: database)
+    if format == .json {
+      return try encodedJSON(
+        OldDomainMutationDocument(action: "rm", backend: backend, prefix: stored))
+    }
+    return stored
   }
 }

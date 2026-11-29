@@ -8,28 +8,39 @@ Checked against `pinax --help` of the current `main`. Every command takes `-h, -
 
 ## Output
 
-`--format table` is the default. `--format json` prints one document on stdout; notes and warnings go to stderr. `reindex`, `backup`, `export`, `rewrite-map` and `usage scan --dry-run` have no `--format` (passing it exits 64): they always print JSON.
+`--format table` is the default. `--format json` prints one document on stdout; notes and warnings go to stderr. `reindex`, `backup`, `export` and `rewrite-map` have no `--format` (passing it exits 64): they always print JSON. `usage scan --dry-run` always prints JSON (passing `--format table` exits 64).
 
 | `schema` | Command |
 |---|---|
 | `pinax.asset.v1` | `show` |
+| `pinax.urls.v1` | `url` |
+| `pinax.get.v1` | `get` |
 | `pinax.curation.v1` | `archive`, `unarchive`, `favorite add\|rm`, `label add\|rm`, `project link\|unlink\|move` |
 | `pinax.delete.v1` | `delete` |
 | `pinax.pending-deletions.v1` | `delete --pending` |
+| `pinax.usage.scan.v1` | `usage scan` |
+| `pinax.usage.sync.v1` | `usage sync` |
 | `pinax.used-in.v1` | `used-in` |
 | `pinax.orphans.v1` | `orphans` |
 | `pinax.externals.v1` | `externals list` |
 | `pinax.stats.v1` | `stats` |
+| `pinax.tag.v1` | `tag add\|rm` |
 | `pinax.tags.v1` | `tag ls` |
 | `pinax.labels.v1` | `label ls` |
-| `pinax.project.v1` | `project show` |
+| `pinax.project.v1` | `project add\|show\|set` |
 | `pinax.projects.v1` | `project ls` |
-| `pinax.backend.v1` | `backend show` |
+| `pinax.project.source.v1` | `project source add\|set\|rm` |
+| `pinax.backend.v1` | `backend add\|show\|set-prefix\|import-picgo` |
 | `pinax.backends.v1` | `backend ls` |
+| `pinax.backend.credentials.v1` | `backend set-credentials` |
+| `pinax.old-domain.v1` | `backend old-domain add\|rm` |
 | `pinax.old-domains.v1` | `backend old-domain ls` |
-| `pinax.note.v1` | `note show` |
+| `pinax.note.v1` | `note set\|show\|clear` |
 | `pinax.object.v1` | `object head` |
+| `pinax.object.get.v1` | `object get` |
 | `pinax.optimize.v1` | `optimize` |
+| `pinax.missing.v1` | `missing` |
+| `pinax.database.v1` | `init`, `migrate` |
 | `pinax.restore.v1` | `restore` |
 | `pinax.rewrite.v1` | `rewrite`, `backend migrate-domain` |
 | `pinax.externals.migrate.v1` | `externals migrate` |
@@ -69,10 +80,10 @@ A command naming one asset exits 64 for a malformed or ambiguous identifier (66 
 | `upload [FILE...]` | Upload and catalog images | `--project` `--backend` `--format url\|markdown\|html\|json` `--template` `--copy` `--clipboard` `--dry-run` `--force` `--compress/--no-compress` |
 | `ls` | List assets | see below |
 | `show ID` | Full record, tags, per-project live usage | `--format` |
-| `url ID...` | One link per asset | `--format url\|markdown\|html` `--template` |
-| `get ID... -o DIR` | Download originals, SHA-256 checked; never overwrites | |
-| `note set ID TEXT` · `note show ID` · `note clear ID` | Asset note | `show --format` |
-| `tag add ID TAG` · `tag rm ID TAG` · `tag ls` | Tags; `ls` counts active assets | `ls --format` |
+| `url ID...` | One link per asset | `--format url\|markdown\|html\|json` `--template` |
+| `get ID... -o DIR` | Download originals, SHA-256 checked; never overwrites | `--format` |
+| `note set ID TEXT` · `note show ID` · `note clear ID` | Asset note | `--format` |
+| `tag add ID TAG` · `tag rm ID TAG` · `tag ls` | Tags; `ls` counts active assets | `--format` |
 | `label add COLOR ID...` · `label rm COLOR ID...` · `label ls` | Color labels: `red orange yellow green blue purple gray` | `--dry-run` `--format` |
 | `favorite add ID...` · `favorite rm ID...` | Favorites | `--dry-run` `--format` |
 | `archive ID...` · `unarchive ID...` | Catalog state only; objects stay | `--dry-run` `--format` |
@@ -125,30 +136,30 @@ Refused (77) unless every asset is archived, at most 100 per call, and unused (o
 
 | Command | Does | Flags |
 |---|---|---|
-| `project add` | New project | `--slug` `--name` `--key-prefix` `--backend` `--key-template` |
+| `project add` | New project | `--slug` `--name` `--key-prefix` `--backend` `--key-template` `--format` |
 | `project ls` · `project show SLUG` | Read | `--format` |
-| `project set --slug S` | Change settings | `--name` `--key-prefix` `--backend` `--no-backend` (deprecated) `--usage-tracking tracked\|not-tracked` `--key-template` `--reset-key-template` `--compress/--no-compress` `--longest-edge` `--quality high\|medium\|small` `--remove-metadata/--keep-metadata` `--watch on\|off` `--schedule off\|hourly\|daily` |
+| `project set --slug S` | Change settings | `--name` `--key-prefix` `--backend` `--no-backend` (deprecated) `--usage-tracking tracked\|not-tracked` `--key-template` `--reset-key-template` `--compress/--no-compress` `--longest-edge` `--quality high\|medium\|small` `--remove-metadata/--keep-metadata` `--watch on\|off` `--schedule off\|hourly\|daily` `--format` |
 | `project source ls SLUG` | Usage-scan sources | `--format` |
-| `project source add SLUG [PATH]` | Folder or command source | `--command` `--in` `--label` `--include` `--exclude` |
-| `project source set SLUG LABEL` | Change one source | `--path` `--include` `--exclude` `--clear-include` `--clear-exclude` `--command` `--in` |
-| `project source rm SLUG LABEL` | Remove a source | |
+| `project source add SLUG [PATH]` | Folder or command source | `--command` `--in` `--label` `--include` `--exclude` `--format` |
+| `project source set SLUG LABEL` | Change one source | `--path` `--include` `--exclude` `--clear-include` `--clear-exclude` `--command` `--in` `--format` |
+| `project source rm SLUG LABEL` | Remove a source | `--format` |
 | `project link P ID...` | Add assets to a project | `--dry-run` `--format` |
 | `project unlink P ID...` | Remove assets from a project | `--confirm` (needed if still referenced, else 77) `--dry-run` `--format` |
 | `project move ID... --from P --to Q` | Move between projects | `--confirm` `--dry-run` `--format` |
-| `backend add` | New backend | `--slug` `--endpoint` `--bucket` `--url-prefix` `--region` (default `auto`) `--no-credentials` |
+| `backend add` | New backend | `--slug` `--endpoint` `--bucket` `--url-prefix` `--region` (default `auto`) `--no-credentials` `--format` |
 | `backend ls` · `backend show SLUG` | Read; credentials redacted | `--format` |
-| `backend set-credentials --slug S` | Store credentials (prompted) | |
-| `backend set-prefix SLUG URL` | Change the URL prefix; old one is kept | |
-| `backend old-domain ls\|add\|rm B [PREFIX]` | Old URL prefixes | `ls --format` |
+| `backend set-credentials --slug S` | Store credentials (prompted) | `--format` |
+| `backend set-prefix SLUG URL` | Change the URL prefix; old one is kept | `--format` |
+| `backend old-domain ls\|add\|rm B [PREFIX]` | Old URL prefixes | `--format` |
 | `backend migrate-domain` | Preview, then `--apply --from-run ID` | `--backend` `--to` `--from` `--project` `--keep-old-domains` `--diff` `--allow-source` `--format` |
-| `backend import-picgo` | Import PicGo's S3 settings | `--path` `--no-credentials` |
+| `backend import-picgo` | Import PicGo's S3 settings | `--path` `--no-credentials` `--format` |
 
 ## Usage scans and reports
 
 | Command | Does | Flags |
 |---|---|---|
-| `usage scan --project P` | Scan sources and ingest | `--dry-run` `--run-commands` `--allow-empty` |
-| `usage sync --project P` | Ingest a usage document ([format](FORMATS.md#usage-scan)) | `-f FILE` `--allow-empty` |
+| `usage scan --project P` | Scan sources and ingest | `--dry-run` `--run-commands` `--allow-empty` `--format` |
+| `usage sync --project P` | Ingest a usage document ([format](FORMATS.md#usage-scan)) | `-f FILE` `--allow-empty` `--format` |
 | `usage report --project P` | Live references | `--old-domains` `--source REF` `--format` |
 | `used-in ID` | References to one asset | `--project` `--format` |
 | `orphans` | Active, unpinned, unused, non-favorite assets | `--project` `--min-scans` (default 2) `--format` |
@@ -163,16 +174,17 @@ Refused (77) unless every asset is archived, at most 100 per call, and unused (o
 |---|---|---|
 | `rewrite --project P` | Preview URL rewrites in sources; `--apply --from-run ID` writes it | `--map FILE` `--from-prefix` `--to-prefix` `--verify` `--diff` `--allow-source` `--run-commands` `--format` |
 | `rewrite-map --backend B` | Current and retired prefixes as JSON | |
-| `runs ls` · `runs show ID` | Run history and logs | `ls --limit` (default 20) `--format`; `show --format table\|json\|jsonl` |
+| `runs ls` · `runs show ID` | Run history and logs | `ls --category migrations\|maintenance\|library` `--kind` (repeatable) `--state running\|finished\|failed\|interrupted\|cancelled` `--warnings-only` `--no-previews` `--limit` (default 20) `--format`; `show --warnings-only` `--format table\|json\|jsonl` |
 
 ## Objects and maintenance
 
 | Command | Does | Flags |
 |---|---|---|
 | `object head --backend B KEY` | Object headers | `--format` |
-| `object get --backend B KEY -o FILE` | Save object bytes; never overwrites | |
+| `object get --backend B KEY -o FILE` | Save object bytes; never overwrites | `--format` |
 | `optimize --backend B --dry-run` | Measure JPEG recompression savings; changes nothing | `--prefix` `--name` `--match GLOB` `--sample` `--longest-edge` `--quality` `--keep-metadata` `--seed` `--format` |
-| `init` · `migrate` | Create / migrate the database | |
+| `missing` | Check catalog records against the bucket; `--apply` removes confirmed-missing unused records | `--backend` `--apply` `--format` |
+| `init` · `migrate` | Create / migrate the database | `--format` |
 | `doctor` | Integrity and location checks | `--format` |
 | `backup` | Whole database as JSON | `-o FILE` |
 | `restore FILE` | Into an empty catalog | `--format` |

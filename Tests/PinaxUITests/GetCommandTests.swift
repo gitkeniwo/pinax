@@ -184,4 +184,62 @@ import Testing
       #expect(noFolder.status == 64, "\(noFolder.stderr)")
     }
   }
+
+  @Test("get --format json outputs pinax.get.v1 with path/bytes on success and error on failure")
+  func jsonOutput() async throws {
+    try await withFixture { database, directory, folder in
+      StoreStub.reset(["/\(keys[0])": bytes(0), "/\(keys[1])": Data("corrupt".utf8)])
+
+      let configuration = URLSessionConfiguration.ephemeral
+      configuration.protocolClasses = [StoreStub.self]
+      let session = URLSession(configuration: configuration)
+      defer { session.invalidateAndCancel() }
+
+      let (document, status) = try await GetCommandOperations.downloadJSON(
+        [keys[0], keys[1], keys[2]], to: folder, in: database,
+        with: OriginalDownloader(fetcher: URLSessionPublicObjectFetcher(session: session)))
+      #expect(status == 69)
+
+      let json = try encodedJSON(document)
+      let parsed = try #require(
+        JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+      #expect(parsed["schema"] as? String == "pinax.get.v1")
+      #expect(parsed["output_dir"] as? String == folder.path)
+      let items = try #require(parsed["items"] as? [[String: Any]])
+      #expect(items.count == 3)
+
+      #expect(items[0]["sha256"] as? String == Hashing.sha256(of: bytes(0)))
+      #expect(items[0]["key"] as? String == keys[0])
+      #expect(items[0]["path"] as? String == folder.appendingPathComponent("asset-0.png").path)
+      #expect(items[0]["bytes"] as? Int == 1000)
+      #expect(items[0]["error"] is NSNull)
+
+      #expect(items[1]["key"] as? String == keys[1])
+      #expect(items[1]["path"] is NSNull)
+      #expect(items[1]["bytes"] is NSNull)
+      #expect((items[1]["error"] as? String)?.contains("SHA-256") == true)
+
+      #expect(items[2]["key"] as? String == keys[2])
+      #expect(items[2]["path"] is NSNull)
+      #expect(items[2]["bytes"] is NSNull)
+      #expect((items[2]["error"] as? String)?.contains("404") == true)
+
+      // Binary in --format json mode: prints JSON to stdout, keeps stderr empty, still exits 69.
+      try await database.write { db in
+        try db.execute(sql: "UPDATE backend SET url_prefix = 'http://127.0.0.1:9'")
+      }
+      let cli = try CLIProcess.run(
+        ["get", keys[0], "-o", folder.path, "--format", "json"], in: directory)
+      #expect(cli.status == 69, "\(cli.stderr)")
+      #expect(cli.stderr.isEmpty)
+      let cliDoc = try #require(
+        JSONSerialization.jsonObject(with: Data(cli.stdout.utf8)) as? [String: Any])
+      #expect(cliDoc["schema"] as? String == "pinax.get.v1")
+      let cliItems = try #require(cliDoc["items"] as? [[String: Any]])
+      #expect(cliItems.count == 1)
+      #expect(cliItems[0]["path"] is NSNull)
+      #expect(cliItems[0]["bytes"] is NSNull)
+      #expect(cliItems[0]["error"] is String)
+    }
+  }
 }

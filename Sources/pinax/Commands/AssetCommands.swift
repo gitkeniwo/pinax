@@ -342,6 +342,7 @@ enum AssetURLFormat: String, ExpressibleByArgument, CaseIterable {
   case url
   case markdown
   case html
+  case json
 
   var coreFormat: UploadOutputFormat {
     UploadOutputFormat(rawValue: rawValue)!
@@ -377,8 +378,12 @@ struct AssetURLCommand: ParsableCommand {
     if let template = copy.template {
       return try templateLines(template, for: items, in: database).joined(separator: "\n")
     }
+    let selected = format ?? .url
+    if selected == .json {
+      return try encodedJSON(AssetURLListDocument(items: items.map(AssetURLItemJSON.init)))
+    }
     return try UploadOutput.format(
-      items.map(UploadOutcome.init(catalogued:)), as: (format ?? .url).coreFormat)
+      items.map(UploadOutcome.init(catalogued:)), as: selected.coreFormat)
   }
 }
 
@@ -467,8 +472,16 @@ struct NoteSetCommand: ParsableCommand {
   @Argument
   var text: String
 
+  @Option(name: .long)
+  var format: OutputFormat = .table
+
   mutating func run() throws {
-    try NoteCommandOperations.set(text, for: identifier, in: openCatalogDatabase())
+    let database = try openCatalogDatabase()
+    try NoteCommandOperations.set(text, for: identifier, in: database)
+    if format == .json {
+      let asset = try CatalogAssets.resolve(identifier, in: database).asset
+      print(try encodedJSON(NoteDocument(asset)))
+    }
   }
 }
 
@@ -498,8 +511,16 @@ struct NoteClearCommand: ParsableCommand {
   @Argument(help: "An exact asset key or an unambiguous SHA-256 prefix.")
   var identifier: String
 
+  @Option(name: .long)
+  var format: OutputFormat = .table
+
   mutating func run() throws {
-    try NoteCommandOperations.clear(for: identifier, in: openCatalogDatabase())
+    let database = try openCatalogDatabase()
+    try NoteCommandOperations.clear(for: identifier, in: database)
+    if format == .json {
+      let asset = try CatalogAssets.resolve(identifier, in: database).asset
+      print(try encodedJSON(NoteDocument(asset)))
+    }
   }
 }
 

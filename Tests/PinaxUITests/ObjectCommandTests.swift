@@ -53,6 +53,8 @@ import Testing
     #expect(try parseHead(["--backend", "r2", "k", "--format", "json"]).format == .json)
     let get = try parseGet(["--backend", "r2", "k", "-o", "out.bin"])
     #expect(get.output == "out.bin")
+    #expect(get.format == .table)
+    #expect(try parseGet(["--backend", "r2", "k", "--output", "o", "--format", "json"]).format == .json)
     #expect(try parseGet(["--backend", "r2", "k", "--output", "o"]).output == "o")
   }
 
@@ -131,6 +133,27 @@ import Testing
     await #expect(throws: CLIError.self) {
       _ = try await command.save(from: FakeStore(body: Data("other".utf8)))
     }
+    #expect(try Data(contentsOf: file) == Data("abc".utf8))
+  }
+
+  @Test("get --format json outputs pinax.object.get.v1")
+  func saveJSON() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appendingPathComponent("out.bin")
+    let command = try parseGet(["--backend", "r2", "k", "-o", file.path, "--format", "json"])
+    let output = try await command.save(from: FakeStore())
+    let document = try #require(
+      JSONSerialization.jsonObject(with: Data(output.utf8)) as? NSDictionary)
+    #expect(
+      document == [
+        "schema": "pinax.object.get.v1",
+        "backend": "r2",
+        "key": "k",
+        "path": file.path,
+        "sha256": Self.abcHash,
+        "bytes": 3,
+      ] as NSDictionary)
     #expect(try Data(contentsOf: file) == Data("abc".utf8))
   }
 

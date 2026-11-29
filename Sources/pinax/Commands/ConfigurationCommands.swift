@@ -30,6 +30,8 @@ struct BackendAdd: ParsableCommand {
   @Option var region = "auto"
   @Flag(name: .long, help: "Register without credentials (read-only); add them later with set-credentials.")
   var noCredentials = false
+  @Option(name: .long)
+  var format: OutputFormat = .table
 
   mutating func run() throws {
     try addBackend(
@@ -38,7 +40,8 @@ struct BackendAdd: ParsableCommand {
       bucket: bucket,
       urlPrefix: urlPrefix,
       region: region,
-      noCredentials: noCredentials
+      noCredentials: noCredentials,
+      format: format
     )
   }
 }
@@ -94,14 +97,21 @@ struct BackendSetPrefix: ParsableCommand {
 
   @Argument var slug: String
   @Argument var newURLPrefix: String
+  @Option(name: .long)
+  var format: OutputFormat = .table
 
   mutating func run() throws {
     try validateHTTPURL(newURLPrefix, name: "URL prefix")
+    let database = try openCatalogDatabase()
     let backend = try CatalogConfiguration.setBackendURLPrefix(
       slug: slug,
       urlPrefix: newURLPrefix,
-      in: openCatalogDatabase()
+      in: database
     )
+    if format == .json {
+      print(try backendDocumentJSON(backend, in: database))
+      return
+    }
     print(backend.urlPrefix)
   }
 }
@@ -113,9 +123,21 @@ struct BackendSetCredentials: ParsableCommand {
   )
 
   @Option var slug: String
+  @Option(name: .long)
+  var format: OutputFormat = .table
 
   mutating func run() throws {
     let database = try openCatalogDatabase()
+    print(try perform(in: database))
+  }
+
+  func perform(
+    in database: CatalogDatabasePool,
+    readCredentials: () throws -> BackendCredentials = readCredentials,
+    storeCredentials: (BackendCredentials, String) throws -> Void = {
+      try Keychain().store($0, for: $1)
+    }
+  ) throws -> String {
     guard let backend = try CatalogConfiguration.backends(in: database).first(where: {
       $0.slug == slug
     }) else {
@@ -123,12 +145,15 @@ struct BackendSetCredentials: ParsableCommand {
     }
     let credentials = try readCredentials()
     let reference = backend.keychainRef.isEmpty ? "backend.\(slug)" : backend.keychainRef
-    try Keychain().store(credentials, for: reference)
+    try storeCredentials(credentials, reference)
     if backend.keychainRef.isEmpty {
       _ = try CatalogConfiguration.attachKeychainReference(
         slug: slug, reference: reference, in: database)
     }
-    print(slug)
+    if format == .json {
+      return try encodedJSON(BackendCredentialsDocument(backend: slug, stored: true))
+    }
+    return slug
   }
 }
 
@@ -155,6 +180,8 @@ struct BackendImportPicGo: ParsableCommand {
   @Option var path = "~/.picgo/config.json"
   @Flag(name: .long, help: "Register without credentials (read-only); add them later with set-credentials.")
   var noCredentials = false
+  @Option(name: .long)
+  var format: OutputFormat = .table
 
   mutating func run() throws {
     let fileURL = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
@@ -166,7 +193,8 @@ struct BackendImportPicGo: ParsableCommand {
       urlPrefix: config.urlPrefix,
       region: config.region,
       meta: config.backendMeta,
-      noCredentials: noCredentials
+      noCredentials: noCredentials,
+      format: format
     )
   }
 }
@@ -192,6 +220,8 @@ struct ProjectAdd: ParsableCommand {
   @Option(help: "Object key template; the default is \(KeyTemplate.defaultTemplate).")
   var keyTemplate: String?
   @Option var backend: String
+  @Option(name: .long)
+  var format: OutputFormat = .table
 
   func validate() throws {
     try validateSlug(slug)
@@ -204,7 +234,8 @@ struct ProjectAdd: ParsableCommand {
     print(result.output)
   }
 
-  /// What `run` prints: the slug on stdout, key template warnings for stderr.
+  /// What `run` prints: the slug (or `pinax.project.v1` JSON) on stdout, key
+  /// template warnings for stderr.
   func perform(in database: CatalogDatabasePool) throws -> (output: String, warnings: [String]) {
     let project = try CatalogConfiguration.addProject(
       slug: slug,
@@ -214,7 +245,11 @@ struct ProjectAdd: ParsableCommand {
       backendSlug: backend,
       to: database
     )
-    return (project.slug, keyTemplateWarnings(for: project))
+    let warnings = keyTemplateWarnings(for: project)
+    if format == .json {
+      return (try projectDocumentJSON(slug: project.slug, in: database), warnings)
+    }
+    return (project.slug, warnings)
   }
 }
 
@@ -347,6 +382,8 @@ struct ProjectSet: ParsableCommand {
   var watch: WatchArgument?
   @Option(help: "Rescan on a schedule while the app is open: off, hourly or daily.")
   var schedule: ScheduleArgument?
+  @Option(name: .long)
+  var format: OutputFormat = .table
 
   func validate() throws {
     if keyTemplate != nil, resetKeyTemplate {
@@ -413,6 +450,9 @@ struct ProjectSet: ParsableCommand {
       if let watch { autoScan.watch = watch == .on }
       if let schedule { autoScan.schedule = schedule.value }
       try CatalogConfiguration.setAutoScan(slug: slug, autoScan, in: database)
+    }
+    if format == .json {
+      return (try projectDocumentJSON(slug: slug, in: database), warnings)
     }
     return (slug, warnings)
   }
@@ -520,6 +560,29 @@ func credentialMissingMessage(for backend: Backend) -> String {
     + "Re-store them with: pinax backend set-credentials --slug \(backend.slug)"
 }
 
+private func backendDocumentJSON(_ backend: Backend, in database: CatalogDatabasePool) throws
+  -> String
+{
+  let links = try CatalogConfiguration.domainLinkCounts(backendSlug: backend.slug, in: database)
+    .current.links
+  return try encodedJSON(BackendDocument(backend: BackendJSON(backend), urlPrefixLinks: links))
+}
+
+private func projectDocumentJSON(slug: String, in database: CatalogDatabasePool) throws -> String {
+  guard
+    let project = try CatalogConfiguration.projects(in: database).first(where: {
+      $0.slug == slug
+    })
+  else { throw CatalogConfigurationError.projectNotFound(slug) }
+  let backendSlugs = Dictionary(
+    uniqueKeysWithValues: try CatalogConfiguration.backends(in: database).compactMap { backend in
+      backend.id.map { ($0, backend.slug) }
+    }
+  )
+  let record = try projectRecords([project], backendSlugs: backendSlugs, in: database)[0]
+  return try encodedJSON(ProjectDocument(project: record))
+}
+
 private func addBackend(
   slug: String,
   endpoint: String,
@@ -527,7 +590,8 @@ private func addBackend(
   urlPrefix: String,
   region: String,
   meta: String = "{}",
-  noCredentials: Bool = false
+  noCredentials: Bool = false,
+  format: OutputFormat = .table
 ) throws {
   try validateSlug(slug)
   try validateHTTPURL(endpoint, name: "Endpoint")
@@ -553,7 +617,11 @@ private func addBackend(
       meta: meta,
       to: database
     )
-    print(backend.slug)
+    if format == .json {
+      print(try backendDocumentJSON(backend, in: database))
+    } else {
+      print(backend.slug)
+    }
     return
   }
 
@@ -572,7 +640,11 @@ private func addBackend(
       meta: meta,
       to: database
     )
-    print(backend.slug)
+    if format == .json {
+      print(try backendDocumentJSON(backend, in: database))
+    } else {
+      print(backend.slug)
+    }
   } catch {
     try? keychain.delete(for: reference)
     throw error

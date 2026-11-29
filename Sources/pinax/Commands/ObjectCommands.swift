@@ -86,6 +86,9 @@ struct ObjectGetCommand: AsyncParsableCommand {
   @Option(name: [.short, .long], help: "File to create. An existing file is never replaced.")
   var output: String
 
+  @Option(name: .long)
+  var format: OutputFormat = .table
+
   mutating func run() async throws {
     // Before credentials are read or anything is requested.
     try refuseExistingOutput()
@@ -93,16 +96,29 @@ struct ObjectGetCommand: AsyncParsableCommand {
   }
 
   /// Writes the object to `output` and returns the SHA-256 of what was
-  /// written.
+  /// written (or `pinax.object.get.v1` JSON when `--format json`).
   func save(from reader: any ObjectReading) async throws -> String {
     try refuseExistingOutput()
     let object = try await reader.getObject(key: location.key)
+    let destination = URL(fileURLWithPath: output)
     do {
-      try object.data.write(to: URL(fileURLWithPath: output), options: .withoutOverwriting)
+      try object.data.write(to: destination, options: .withoutOverwriting)
     } catch CocoaError.fileWriteFileExists {
       throw outputExists
     }
-    return SHA256.hash(data: object.data).map { String(format: "%02x", $0) }.joined()
+    let sha256 = SHA256.hash(data: object.data).map { String(format: "%02x", $0) }.joined()
+    if format == .json {
+      return try encodedJSON(
+        ObjectGetDocument(
+          backend: location.backend,
+          key: location.key,
+          path: destination.path,
+          sha256: sha256,
+          bytes: object.data.count
+        )
+      )
+    }
+    return sha256
   }
 
   private func refuseExistingOutput() throws {

@@ -11,7 +11,7 @@ import Foundation
 // commands read them: those with an integer `schema` (docs/CLI.md lists them)
 // and the bare array of `project source ls`.
 
-enum OutputFormat: String, ExpressibleByArgument {
+enum OutputFormat: String, ExpressibleByArgument, CaseIterable {
   case table
   case json
 }
@@ -573,4 +573,132 @@ struct PendingDeletionJSON: Encodable {
     case requestedAt = "requested_at"
     case updatedAt = "updated_at"
   }
+}
+
+// MARK: - pinax usage scan, sync
+
+struct UsageScanDocument: Encodable {
+  let schema = "pinax.usage.scan.v1"
+  let project: String
+  let scanID: Int64
+  let found: Int
+  let files: Int
+  let skipped: Int
+
+  enum CodingKeys: String, CodingKey {
+    case schema, project, found, files, skipped
+    case scanID = "scan_id"
+  }
+}
+
+struct UsageSyncDocument: Encodable {
+  let schema = "pinax.usage.sync.v1"
+  let project: String
+  let scanID: Int64
+  let found: Int
+
+  enum CodingKeys: String, CodingKey {
+    case schema, project, found
+    case scanID = "scan_id"
+  }
+}
+
+// MARK: - pinax get
+
+struct GetDocument: Encodable {
+  let schema = "pinax.get.v1"
+  let outputDir: String
+  let items: [GetItemJSON]
+
+  enum CodingKeys: String, CodingKey {
+    case schema, items
+    case outputDir = "output_dir"
+  }
+}
+
+struct GetItemJSON: Encodable {
+  let sha256: String
+  let key: String
+  @ExplicitNull var path: String?
+  @ExplicitNull var bytes: Int64?
+  @ExplicitNull var error: String?
+}
+
+// MARK: - pinax object get
+
+struct ObjectGetDocument: Encodable {
+  let schema = "pinax.object.get.v1"
+  let backend: String
+  let key: String
+  let path: String
+  let sha256: String
+  let bytes: Int
+}
+
+// MARK: - pinax url
+
+struct AssetURLListDocument: Encodable {
+  let schema = "pinax.urls.v1"
+  let items: [AssetURLItemJSON]
+}
+
+struct AssetURLItemJSON: Encodable {
+  let sha256: String
+  let key: String
+  let url: String
+  let filename: String
+
+  init(_ item: CatalogAssetItem) {
+    let asset = PublicAsset(asset: item.asset, backend: item.backend)
+    sha256 = asset.sha256
+    key = asset.key
+    url = asset.url
+    filename = asset.filename
+  }
+}
+
+// MARK: - pinax init, migrate
+
+struct DatabaseDocument: Encodable {
+  let schema = "pinax.database.v1"
+  let action: String
+  let path: String
+}
+
+// MARK: - pinax backend set-credentials
+
+struct BackendCredentialsDocument: Encodable {
+  let schema = "pinax.backend.credentials.v1"
+  let backend: String
+  let stored: Bool
+}
+
+// MARK: - pinax backend old-domain add, rm
+
+struct OldDomainMutationDocument: Encodable {
+  let schema = "pinax.old-domain.v1"
+  let action: String
+  let backend: String
+  let prefix: String
+}
+
+// MARK: - pinax project source add, set, rm
+
+struct ProjectSourceDocument: Encodable {
+  let schema = "pinax.project.source.v1"
+  let action: String
+  let project: String
+  let label: String
+  @ExplicitNull var source: ProjectSource?
+}
+
+// MARK: - pinax tag add, rm
+
+struct TagMutationDocument: Encodable {
+  let schema = "pinax.tag.v1"
+  let action: String
+  let sha256: String
+  let key: String
+  let tag: String
+  let tags: [String]
 }

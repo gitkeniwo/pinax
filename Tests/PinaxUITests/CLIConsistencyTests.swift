@@ -30,25 +30,41 @@ import Testing
       (["ls", "--format", "json"], .integer),
       (["usage", "report", "--project", "blog", "--format", "json"], .integer),
       (["usage", "scan", "--project", "blog", "--dry-run"], .integer),
+      (["usage", "scan", "--project", "blog", "--dry-run", "--format", "json"], .integer),
+      (["usage", "scan", "--project", "blog", "--format", "json"], .named("usage.scan")),
       (["export", "--project", "blog"], .integer),
       (["backup"], .integer),
       (["rewrite-map", "--backend", "r2"], .integer),
       (["externals", "import", "--project", "notes", "--all", "--dry-run", "--format", "json"],
         .integer),
       (["show", first, "--format", "json"], .named("asset")),
+      (["url", first, "--format", "json"], .named("urls")),
       (["note", "show", first, "--format", "json"], .named("note")),
+      (["note", "set", first, "updated", "--format", "json"], .named("note")),
+      (["note", "clear", first, "--format", "json"], .named("note")),
       (["project", "ls", "--format", "json"], .named("projects")),
       (["project", "show", "blog", "--format", "json"], .named("project")),
+      (["project", "set", "--slug", "blog", "--name", "Blog", "--format", "json"], .named("project")),
+      (["project", "source", "set", "blog", "site", "--clear-exclude", "--format", "json"],
+        .named("project.source")),
       (["backend", "ls", "--format", "json"], .named("backends")),
       (["backend", "show", "r2", "--format", "json"], .named("backend")),
       (["backend", "old-domain", "ls", "r2", "--format", "json"],
         .named("old-domains")),
+      (["backend", "old-domain", "add", "r2", "https://retired.example.com", "--format", "json"],
+        .named("old-domain")),
+      (["backend", "old-domain", "rm", "r2", "https://retired.example.com", "--format", "json"],
+        .named("old-domain")),
       (["orphans", "--format", "json"], .named("orphans")),
       (["externals", "--format", "json"], .named("externals")),
       (["used-in", first, "--format", "json"], .named("used-in")),
       (["stats", "--format", "json"], .named("stats")),
       (["tag", "ls", "--format", "json"], .named("tags")),
+      (["tag", "add", first, "hero", "--format", "json"], .named("tag")),
+      (["tag", "rm", first, "hero", "--format", "json"], .named("tag")),
       (["label", "ls", "--format", "json"], .named("labels")),
+      (["init", "--format", "json"], .named("database")),
+      (["migrate", "--format", "json"], .named("database")),
       (["doctor", "--format", "json"], .named("doctor")),
       (["archive", second, "--dry-run", "--format", "json"], .named("curation")),
       (["archive", second, "--format", "json"], .named("curation")),
@@ -62,8 +78,11 @@ import Testing
   }
 
   /// Printed only after talking to a store or a web server, or after a
-  /// preparation that does.
-  private let networkDocuments = ["object", "optimize", "externals.migrate", "missing"]
+  /// preparation that does (or writing to Keychain).
+  private let networkDocuments = [
+    "object", "object.get", "get", "optimize", "externals.migrate", "missing",
+    "backend.credentials",
+  ]
 
   @Test("Each JSON document has the schema listed for it")
   func schemas() throws {
@@ -88,6 +107,14 @@ import Testing
         ["restore", backup, "--format", "json"], in: directory,
         environment: ["PINAX_DB": restored.path])
       #expect(Schema.named("restore").matches(try object(restore.stdout)["schema"]))
+      let dryScan = try CLIProcess.run(
+        ["usage", "scan", "--project", "blog", "--dry-run"], in: directory)
+      let scanFile = directory.appendingPathComponent("scan.json")
+      try Data(dryScan.stdout.utf8).write(to: scanFile)
+      let sync = try CLIProcess.run(
+        ["usage", "sync", "--project", "blog", "-f", scanFile.path, "--format", "json"],
+        in: directory)
+      #expect(Schema.named("usage.sync").matches(try object(sync.stdout)["schema"]), "\(sync.stderr)")
     }
   }
 
@@ -124,7 +151,7 @@ import Testing
     }
     var listed = Set(
       documents.compactMap { if case let .named(name) = $0.schema { name } else { nil } })
-    listed.formUnion(networkDocuments + ["restore"])
+    listed.formUnion(networkDocuments + ["restore", "usage.sync"])
     #expect(found == listed)
   }
 
@@ -180,7 +207,7 @@ import Testing
     "--format help lists every value",
     arguments: [
       ("ls", "(values: table, json, url)"),
-      ("url", "(values: url, markdown, html)"),
+      ("url", "(values: url, markdown, html, json)"),
       ("upload", "(values: url, markdown, html, json)"),
       ("runs show", "(values: table, json, jsonl;"),
     ])

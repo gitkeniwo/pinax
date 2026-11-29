@@ -78,7 +78,26 @@ import Testing
       try expectOutput(
         ["url", first, "--format", "html"],
         [#"<img src="\#(firstURL)" alt="a ]&quot;b" width="8" height="6">"#], in: directory)
-      try expectFailure(["url", first, "--format", "json"], status: 64, [], in: directory)
+
+      let jsonResult = try CLIProcess.run(["url", first, second, "--format", "json"], in: directory)
+      #expect(jsonResult.status == 0, "\(jsonResult.stderr)")
+      #expect(jsonResult.stderr.isEmpty)
+      let doc = try #require(
+        JSONSerialization.jsonObject(with: Data(jsonResult.stdout.utf8)) as? NSDictionary)
+      #expect(
+        doc == [
+          "schema": "pinax.urls.v1",
+          "items": [
+            [
+              "sha256": String(format: "%064x", 1), "key": first, "url": firstURL,
+              "filename": "a ]\"b.png",
+            ],
+            [
+              "sha256": String(format: "%064x", 2), "key": second, "url": secondURL,
+              "filename": second,
+            ],
+          ],
+        ] as NSDictionary)
     }
   }
 
