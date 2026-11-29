@@ -134,6 +134,12 @@ public struct ReadOnlyCatalog: Sendable, ExternalUsageReading {
     try RunLog.listedRuns(limit: limit, in: database)
   }
 
+  /// The activity panel's runs matching `query`, newest activity first;
+  /// a dead `running` run reads as interrupted, nothing is written.
+  public func runs(query: RunQuery) async throws -> [RunRecord] {
+    try RunLog.listedRuns(query: query, in: database)
+  }
+
   /// A run's events after `seq` (0: all of them).
   public func runEvents(of runID: Int64, after seq: Int) async throws -> [RunEventRecord] {
     try RunLog.events(of: runID, after: seq, in: database)

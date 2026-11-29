@@ -139,9 +139,34 @@ public enum CatalogDeletion {
   @discardableResult
   public static func removeFromCatalogOnly(
     _ identifiers: [String], in database: DatabasePool, includeUsed: Bool = false,
-    now: Date = Date()
+    now: Date = Date(), recordRun: Bool = true
   ) throws -> [DeletionCandidate] {
-    try write(identifiers, in: database, includeUsed: includeUsed, keepRemote: true, now: now)
+    let candidates = try write(
+      identifiers, in: database, includeUsed: includeUsed, keepRemote: true, now: now)
+    if recordRun, !candidates.isEmpty {
+      let backendID = try? database.read { db in
+        Set(candidates.map(\.backendSlug)).count == 1
+          ? try Backend.filter(Column("slug") == candidates[0].backendSlug).fetchOne(db)?.id
+          : nil
+      }
+      if let runID = DeletionRunLog.start(
+        backendSlugs: candidates.map(\.backendSlug),
+        backendID: backendID,
+        buckets: candidates.map(\.bucket),
+        count: candidates.count,
+        totalBytes: candidates.reduce(0) { $0 + $1.byteSize },
+        in: database,
+        now: now)
+      {
+        DeletionRunLog.finish(
+          runID: runID,
+          purgedItems: [],
+          keptKeys: candidates.map(\.key),
+          in: database,
+          now: now)
+      }
+    }
+    return candidates
   }
 
   public static func pending(in database: DatabasePool) throws -> [PendingDeletion] {
@@ -153,7 +178,7 @@ public enum CatalogDeletion {
   /// alone; a failure keeps its tombstone with the error for the next run.
   public static func purge(
     _ ids: [Int64]? = nil, in database: DatabasePool, remote: DeletionRemote,
-    now: Date = Date()
+    now: Date = Date(), recordRun: Bool = true
   ) async throws -> [PurgeResult] {
     let wanted = ids.map(Set.init)
     let rows = try await database.read { db in
@@ -162,8 +187,22 @@ public enum CatalogDeletion {
     let backends = try await database.read { db in
       try Dictionary(uniqueKeysWithValues: Backend.fetchAll(db).map { ($0.id ?? -1, $0) })
     }
+    let runID: Int64?
+    if recordRun, !rows.isEmpty {
+      runID = DeletionRunLog.start(
+        backendSlugs: rows.map(\.backendSlug),
+        backendID: rows.first?.backendID,
+        buckets: rows.map { backends[$0.backendID]?.bucket ?? $0.backendSlug },
+        count: rows.count,
+        totalBytes: rows.reduce(0) { $0 + $1.byteSize },
+        in: database,
+        now: now)
+    } else {
+      runID = nil
+    }
     var deleters: [Int64: Result<any ObjectDeleting, Error>] = [:]
     var results: [PurgeResult] = []
+    var loggedItems: [DeletionRunLog.ItemOutcome] = []
     for row in rows {
       let outcome: PurgeOutcome
       if try await database.read({ try isNamedByRow(row, db: $0) }) {
@@ -183,16 +222,24 @@ public enum CatalogDeletion {
         }
       }
       try await record(outcome, for: row, in: database, now: now)
+      let item = DeletionRunLog.ItemOutcome(key: row.key, outcome: outcome, byteSize: row.byteSize)
+      loggedItems.append(item)
+      if let runID {
+        DeletionRunLog.recordRemoteOutcome(runID: runID, item: item, in: database, now: now)
+      }
       results.append(PurgeResult(id: row.id, backendSlug: row.backendSlug, key: row.key, outcome: outcome))
+    }
+    if let runID {
+      DeletionRunLog.finish(runID: runID, purgedItems: loggedItems, in: database)
     }
     return results
   }
 
   /// Carries on every owed delete (after a failure, a quit or no network).
   public static func resume(
-    in database: DatabasePool, remote: DeletionRemote, now: Date = Date()
+    in database: DatabasePool, remote: DeletionRemote, now: Date = Date(), recordRun: Bool = true
   ) async throws -> [PurgeResult] {
-    try await purge(nil, in: database, remote: remote, now: now)
+    try await purge(nil, in: database, remote: remote, now: now, recordRun: recordRun)
   }
 
   /// Puts a tombstone's row back (with its projects, tags, labels and
@@ -525,5 +572,177 @@ public enum CatalogDeletion {
       throw CatalogDeletionError.restoreConflict(key)
     }
     return restored
+  }
+}
+
+/// Shared `RunLog` recording for permanent deletion runs (`RunKind.delete`).
+public enum DeletionRunLog {
+  public struct ItemOutcome: Sendable {
+    public let key: String
+    public let outcome: PurgeOutcome
+    public let byteSize: Int64
+
+    public init(key: String, outcome: PurgeOutcome, byteSize: Int64) {
+      self.key = key
+      self.outcome = outcome
+      self.byteSize = byteSize
+    }
+  }
+
+  public static func start(
+    backendSlugs: [String],
+    backendID: Int64?,
+    buckets: [String],
+    count: Int,
+    totalBytes: Int64,
+    in database: CatalogDatabasePool,
+    now: Date = Date()
+  ) -> Int64? {
+    guard (try? database.read { try $0.tableExists("run") }) == true else { return nil }
+    let uniqueSlugs = uniqueOrdered(backendSlugs)
+    let uniqueBuckets = uniqueOrdered(buckets)
+    let subject = uniqueSlugs.isEmpty ? nil : uniqueSlugs.joined(separator: ", ")
+    let subtitle =
+      uniqueBuckets.count == 1
+      ? uniqueBuckets[0]
+      : (uniqueBuckets.isEmpty ? nil : uniqueBuckets.joined(separator: ", "))
+    let singleBackend = uniqueSlugs.count == 1 ? uniqueSlugs[0] : nil
+    guard
+      let runID = try? RunLog.start(
+        kind: .delete,
+        backendID: uniqueSlugs.count == 1 ? backendID : nil,
+        dryRun: false,
+        params: ActivityRunParams(subject: subject, subtitle: subtitle, backend: singleBackend),
+        in: database,
+        now: now)
+    else { return nil }
+    let noun = count == 1 ? "asset" : "assets"
+    _ = try? RunLog.append(
+      .activityStarted(
+        ActivityStartedEvent(detail: "\(count) \(noun), \(byteText(totalBytes))")),
+      to: runID,
+      in: database,
+      now: now)
+    return runID
+  }
+
+  public static func recordRemoteOutcome(
+    runID: Int64,
+    item: ItemOutcome,
+    in database: CatalogDatabasePool,
+    now: Date = Date()
+  ) {
+    switch item.outcome {
+    case .deleted:
+      _ = try? RunLog.append(
+        .objectDeleted(ObjectDeletedEvent(key: item.key, bytes: item.byteSize)),
+        to: runID,
+        in: database,
+        now: now)
+    case .alreadyGone, .superseded:
+      break
+    case let .refusedMismatch(found):
+      let reason =
+        found == nil
+        ? "kept in bucket (missing sha256 metadata)"
+        : "kept in bucket (sha256 mismatch)"
+      _ = try? RunLog.append(
+        .objectDeleteFailed(ObjectDeleteFailedEvent(key: item.key, reason: reason)),
+        to: runID,
+        in: database,
+        now: now)
+    case let .failed(message):
+      _ = try? RunLog.append(
+        .objectDeleteFailed(
+          ObjectDeleteFailedEvent(key: item.key, reason: failureReason(from: message))),
+        to: runID,
+        in: database,
+        now: now)
+    }
+  }
+
+  public static func finish(
+    runID: Int64,
+    purgedItems: [ItemOutcome],
+    keptKeys: [String] = [],
+    in database: CatalogDatabasePool,
+    now: Date = Date()
+  ) {
+    var deleted = 0
+    var removed = 0
+    var failed = 0
+    var removedKeys: [String] = []
+    for item in purgedItems {
+      switch item.outcome {
+      case .deleted:
+        deleted += 1
+        removed += 1
+        removedKeys.append(item.key)
+      case .alreadyGone, .superseded:
+        removed += 1
+        removedKeys.append(item.key)
+      case .refusedMismatch, .failed:
+        failed += 1
+      }
+    }
+    for key in keptKeys {
+      removed += 1
+      removedKeys.append(key)
+    }
+    for key in removedKeys {
+      _ = try? RunLog.append(
+        .recordRemoved(RecordRemovedEvent(key: key)),
+        to: runID,
+        in: database,
+        now: now)
+    }
+    var parts: [String] = []
+    if deleted > 0 { parts.append("\(deleted) deleted") }
+    if !keptKeys.isEmpty || (removed > deleted && deleted == 0) {
+      parts.append("\(removed) removed from library")
+    }
+    if failed > 0 { parts.append("\(failed) failed") }
+    let detail = parts.isEmpty ? "0 deleted" : parts.joined(separator: ", ")
+    let allFailed = deleted == 0 && removed == 0 && failed > 0
+    _ = try? RunLog.append(
+      .activityFinished(
+        ActivityFinishedEvent(detail: detail, hasIssues: failed > 0, failed: allFailed)),
+      to: runID,
+      in: database,
+      now: now)
+    try? RunLog.finish(
+      runID,
+      state: allFailed ? .failed : .finished,
+      summary: DeleteRunSummary(deleted: deleted, removed: removed, failed: failed),
+      in: database,
+      now: now)
+  }
+
+  public static func failureReason(from message: String) -> String {
+    if let range = message.range(of: #"HTTP \d{3}"#, options: .regularExpression) {
+      return "kept in library (\(message[range]))"
+    }
+    if message.contains("has no permission") {
+      return "kept in library (HTTP 403)"
+    }
+    if message.contains("No credentials for backend") {
+      return "kept in library (missing credentials)"
+    }
+    let firstLine = message.split(whereSeparator: \.isNewline).first.map(String.init) ?? message
+    let trimmed = firstLine.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty { return "kept in library (delete failed)" }
+    let clipped = trimmed.count > 80 ? String(trimmed.prefix(77)) + "…" : trimmed
+    return "kept in library (\(clipped))"
+  }
+
+  private static func byteText(_ bytes: Int64) -> String {
+    if bytes < 1000 { return "\(bytes) bytes" }
+    if bytes < 1_000_000 { return "\(Int((Double(bytes) / 1000).rounded())) KB" }
+    return String(format: "%.1f MB", Double(bytes) / 1_000_000)
+  }
+
+  private static func uniqueOrdered(_ values: [String]) -> [String] {
+    var seen = Set<String>()
+    return values.filter { !$0.isEmpty && seen.insert($0).inserted }
   }
 }

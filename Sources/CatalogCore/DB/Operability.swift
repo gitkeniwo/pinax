@@ -103,7 +103,9 @@ public enum CatalogDoctor {
   public static func run(
     database: CatalogDatabasePool,
     databaseURL: URL,
-    credentialExists: (String) throws -> Bool
+    credentialExists: (String) throws -> Bool,
+    now: Date = Date(),
+    recordRun: Bool = true
   ) throws -> DoctorReport {
     var checks: [DoctorCheck] = []
     if let problem = DatabasePathSafety.problem(at: databaseURL) {
@@ -117,165 +119,249 @@ public enum CatalogDoctor {
         ))
     }
 
-    try database.read { db in
-      let integrity = try String.fetchAll(db, sql: "PRAGMA integrity_check").joined(separator: "; ")
-      checks.append(
-        DoctorCheck(
-          name: "integrity-check",
-          status: integrity == "ok" ? .pass : .failure,
-          detail: integrity
-        ))
-      let journalMode = (try String.fetchOne(db, sql: "PRAGMA journal_mode") ?? "unknown")
-        .lowercased()
-      checks.append(
-        DoctorCheck(
-          name: "journal-mode",
-          status: journalMode == "wal" ? .pass : .failure,
-          detail: journalMode
-        ))
-
-      let projectCount = try Project.fetchCount(db)
-      let assetCount = projectCount == 0 ? try Asset.fetchCount(db) : 0
-      let unscanned = try String.fetchAll(
-        db,
-        sql: "SELECT slug FROM project WHERE last_scan_id IS NULL ORDER BY slug"
-      )
-      let usageScanStatus: DoctorStatus
-      let usageScanDetail: String
-      if projectCount == 0, assetCount > 0 {
-        let assetLabel = assetCount == 1 ? "1 asset" : "\(assetCount) assets"
-        usageScanStatus = .warning
-        usageScanDetail =
-          "\(assetLabel), 0 projects. Reindex does not restore projects, tags, or usage history."
-      } else if projectCount == 0 {
-        usageScanStatus = .pass
-        usageScanDetail = "No projects exist."
-      } else if unscanned.isEmpty {
-        usageScanStatus = .pass
-        usageScanDetail = "All projects have completed scans."
-      } else {
-        usageScanStatus = .warning
-        usageScanDetail = unscanned.joined(separator: ", ")
-      }
-      checks.append(
-        DoctorCheck(
-          name: "usage-scans",
-          status: usageScanStatus,
-          detail: usageScanDetail
-        ))
-
-      let orphansByProject = try Row.fetchAll(
-        db,
-        sql: """
-          SELECT p.slug AS slug, COUNT(*) AS n
-          FROM usage u
-          JOIN project p ON p.id = u.project_id
-          WHERE u.asset_id IS NOT NULL
-            AND NOT EXISTS (
-              SELECT 1 FROM asset_project ap
-              WHERE ap.asset_id = u.asset_id AND ap.project_id = u.project_id
-            )
-          GROUP BY p.slug
-          ORDER BY p.slug
-          """
-      )
-      if orphansByProject.isEmpty {
+    do {
+      try database.read { db in
+        let integrity = try String.fetchAll(db, sql: "PRAGMA integrity_check").joined(separator: "; ")
         checks.append(
           DoctorCheck(
-            name: "usage-membership",
-            status: .pass,
-            detail: "Every referenced asset is a member of its referencing project."
+            name: "integrity-check",
+            status: integrity == "ok" ? .pass : .failure,
+            detail: integrity
           ))
-      } else {
-        let detail = orphansByProject.map { row in
-          "\(row["slug"] as String): \(row["n"] as Int)"
-        }.joined(separator: ", ")
+        let journalMode = (try String.fetchOne(db, sql: "PRAGMA journal_mode") ?? "unknown")
+          .lowercased()
         checks.append(
           DoctorCheck(
-            name: "usage-membership",
-            status: .warning,
-            detail:
-              "Projects reference assets that are not members of the project; their manifests "
-                + "omit these images while the site still uses them: \(detail). "
-                + "Re-add membership to repair."
+            name: "journal-mode",
+            status: journalMode == "wal" ? .pass : .failure,
+            detail: journalMode
           ))
-      }
 
-      let backends = try Backend.order(Column("slug")).fetchAll(db)
-      var missingCredentials: [String] = []
-      var credentialLess: [String] = []
-      for backend in backends {
-        if backend.keychainRef.isEmpty {
-          // Registered with --no-credentials: read-only is a legitimate
-          // state, not a fault.
-          credentialLess.append(backend.slug)
-        } else if try !credentialExists(backend.keychainRef) {
-          missingCredentials.append(backend.slug)
-        }
-      }
-      var detail = ""
-      var status = DoctorStatus.pass
-      if missingCredentials.isEmpty && credentialLess.isEmpty {
-        detail = "All backend credentials are available."
-      } else {
-        var parts: [String] = []
-        if !missingCredentials.isEmpty {
-          status = .warning
-          parts.append("missing credentials: " + missingCredentials.joined(separator: ", "))
+        let projectCount = try Project.fetchCount(db)
+        let assetCount = projectCount == 0 ? try Asset.fetchCount(db) : 0
+        let unscanned = try String.fetchAll(
+          db,
+          sql: "SELECT slug FROM project WHERE last_scan_id IS NULL ORDER BY slug"
+        )
+        let usageScanStatus: DoctorStatus
+        let usageScanDetail: String
+        if projectCount == 0, assetCount > 0 {
+          let assetLabel = assetCount == 1 ? "1 asset" : "\(assetCount) assets"
+          usageScanStatus = .warning
+          usageScanDetail =
+            "\(assetLabel), 0 projects. Reindex does not restore projects, tags, or usage history."
+        } else if projectCount == 0 {
+          usageScanStatus = .pass
+          usageScanDetail = "No projects exist."
+        } else if unscanned.isEmpty {
+          usageScanStatus = .pass
+          usageScanDetail = "All projects have completed scans."
         } else {
-          status = .info
+          usageScanStatus = .warning
+          usageScanDetail = unscanned.joined(separator: ", ")
         }
-        if !credentialLess.isEmpty {
-          parts.append(
-            "registered without credentials (read-only): "
-              + credentialLess.joined(separator: ", "))
-        }
-        detail = parts.joined(separator: "; ")
-      }
-      checks.append(
-        DoctorCheck(
-          name: "backend-credentials",
-          status: status,
-          detail: detail
-        ))
+        checks.append(
+          DoctorCheck(
+            name: "usage-scans",
+            status: usageScanStatus,
+            detail: usageScanDetail
+          ))
 
-      // Absent when there is nothing to report, so the report is unchanged.
-      if backends.count > 1 {
-        let slugs = try String.fetchAll(
-          db, sql: "SELECT slug FROM project WHERE backend_id IS NULL ORDER BY slug")
-        if !slugs.isEmpty {
+        let orphansByProject = try Row.fetchAll(
+          db,
+          sql: """
+            SELECT p.slug AS slug, COUNT(*) AS n
+            FROM usage u
+            JOIN project p ON p.id = u.project_id
+            WHERE u.asset_id IS NOT NULL
+              AND NOT EXISTS (
+                SELECT 1 FROM asset_project ap
+                WHERE ap.asset_id = u.asset_id AND ap.project_id = u.project_id
+              )
+            GROUP BY p.slug
+            ORDER BY p.slug
+            """
+        )
+        if orphansByProject.isEmpty {
           checks.append(
             DoctorCheck(
-              name: "project-backend", status: .warning,
+              name: "usage-membership",
+              status: .pass,
+              detail: "Every referenced asset is a member of its referencing project."
+            ))
+        } else {
+          let detail = orphansByProject.map { row in
+            "\(row["slug"] as String): \(row["n"] as Int)"
+          }.joined(separator: ", ")
+          checks.append(
+            DoctorCheck(
+              name: "usage-membership",
+              status: .warning,
               detail:
-                "Projects without a backend, so an upload has to name one. Set one with "
-                + "pinax project set --slug SLUG --backend BACKEND: "
-                + slugs.joined(separator: ", ")))
+                "Projects reference assets that are not members of the project; their manifests "
+                  + "omit these images while the site still uses them: \(detail). "
+                  + "Re-add membership to repair."
+            ))
         }
-      }
 
-      checks.append(try domainCurrentCheck(db))
-      checks.append(try domainHistoryCheck(db))
-
-      // Deletes still owed to the bucket. Absent when there are none,
-      // so the report is unchanged; rows removed with keep_remote are not
-      // owed anything.
-      let owed = try CatalogDeletion.pending(db).filter { !$0.keepRemote }
-      if let oldest = owed.map(\.requestedAt).min() {
-        let items = owed.map { item in
-          "\(item.backendSlug):\(item.key) (\(item.lastError ?? "not tried yet"))"
+        let backends = try Backend.order(Column("slug")).fetchAll(db)
+        var missingCredentials: [String] = []
+        var credentialLess: [String] = []
+        for backend in backends {
+          if backend.keychainRef.isEmpty {
+            // Registered with --no-credentials: read-only is a legitimate
+            // state, not a fault.
+            credentialLess.append(backend.slug)
+          } else if try !credentialExists(backend.keychainRef) {
+            missingCredentials.append(backend.slug)
+          }
+        }
+        var detail = ""
+        var status = DoctorStatus.pass
+        if missingCredentials.isEmpty && credentialLess.isEmpty {
+          detail = "All backend credentials are available."
+        } else {
+          var parts: [String] = []
+          if !missingCredentials.isEmpty {
+            status = .warning
+            parts.append("missing credentials: " + missingCredentials.joined(separator: ", "))
+          } else {
+            status = .info
+          }
+          if !credentialLess.isEmpty {
+            parts.append(
+              "registered without credentials (read-only): "
+                + credentialLess.joined(separator: ", "))
+          }
+          detail = parts.joined(separator: "; ")
         }
         checks.append(
           DoctorCheck(
-            name: "pending-deletions",
-            status: .warning,
-            detail:
-              "\(owed.count) removed from the catalog, not yet deleted from the bucket "
-              + "(oldest \(oldest)): \(items.joined(separator: "; "))"
+            name: "backend-credentials",
+            status: status,
+            detail: detail
           ))
+
+        // Absent when there is nothing to report, so the report is unchanged.
+        if backends.count > 1 {
+          let slugs = try String.fetchAll(
+            db, sql: "SELECT slug FROM project WHERE backend_id IS NULL ORDER BY slug")
+          if !slugs.isEmpty {
+            checks.append(
+              DoctorCheck(
+                name: "project-backend", status: .warning,
+                detail:
+                  "Projects without a backend, so an upload has to name one. Set one with "
+                  + "pinax project set --slug SLUG --backend BACKEND: "
+                  + slugs.joined(separator: ", ")))
+          }
+        }
+
+        checks.append(try domainCurrentCheck(db))
+        checks.append(try domainHistoryCheck(db))
+
+        // Deletes still owed to the bucket. Absent when there are none,
+        // so the report is unchanged; rows removed with keep_remote are not
+        // owed anything.
+        let owed = try CatalogDeletion.pending(db).filter { !$0.keepRemote }
+        if let oldest = owed.map(\.requestedAt).min() {
+          let items = owed.map { item in
+            "\(item.backendSlug):\(item.key) (\(item.lastError ?? "not tried yet"))"
+          }
+          checks.append(
+            DoctorCheck(
+              name: "pending-deletions",
+              status: .warning,
+              detail:
+                "\(owed.count) removed from the catalog, not yet deleted from the bucket "
+                + "(oldest \(oldest)): \(items.joined(separator: "; "))"
+            ))
+        }
       }
+    } catch {
+      if recordRun, (try? database.read { try $0.tableExists("run") }) == true {
+        if let runID = try? RunLog.start(
+          kind: .doctor, dryRun: false, params: ActivityRunParams(), in: database, now: now)
+        {
+          let message = String(describing: error)
+          _ = try? RunLog.append(
+            .activityStarted(ActivityStartedEvent(subject: "catalog")),
+            to: runID, in: database, now: now)
+          _ = try? RunLog.append(
+            .maintenanceItem(
+              MaintenanceItemEvent(verb: "Failed", object: "doctor", detail: message, level: .error)),
+            to: runID, in: database, now: now)
+          _ = try? RunLog.append(
+            .activityFinished(ActivityFinishedEvent(detail: message, failed: true)),
+            to: runID, in: database, now: now)
+          try? RunLog.finish(
+            runID, state: .failed,
+            summary: MaintenanceRunSummary(errors: 1, detail: message),
+            in: database, now: now)
+        }
+      }
+      throw error
     }
-    return DoctorReport(checks: checks)
+
+    let report = DoctorReport(checks: checks)
+    if recordRun, (try? database.read { try $0.tableExists("run") }) == true {
+      let runID = try RunLog.start(
+        kind: .doctor, dryRun: false, params: ActivityRunParams(), in: database, now: now)
+      try RunLog.append(
+        .activityStarted(ActivityStartedEvent(subject: "catalog")),
+        to: runID, in: database, now: now)
+      var okCount = 0
+      var warningCount = 0
+      var errorCount = 0
+      for check in checks {
+        let verb: String
+        let level: RunLevel
+        switch check.status {
+        case .pass:
+          verb = "Passed"
+          level = .info
+          okCount += 1
+        case .info:
+          verb = "Checked"
+          level = .info
+          okCount += 1
+        case .warning:
+          verb = "Warning"
+          level = .warning
+          warningCount += 1
+        case .failure:
+          verb = "Failed"
+          level = .error
+          errorCount += 1
+        }
+        try RunLog.append(
+          .maintenanceItem(
+            MaintenanceItemEvent(verb: verb, object: check.name, detail: check.detail, level: level)),
+          to: runID, in: database, now: now)
+      }
+      var summaryParts: [String] = []
+      if okCount > 0 { summaryParts.append("\(okCount) passed") }
+      if warningCount > 0 {
+        summaryParts.append("\(warningCount) \(warningCount == 1 ? "warning" : "warnings")")
+      }
+      if errorCount > 0 {
+        summaryParts.append("\(errorCount) \(errorCount == 1 ? "failure" : "failures")")
+      }
+      let detail = summaryParts.isEmpty ? "0 checks" : summaryParts.joined(separator: ", ")
+      try RunLog.append(
+        .activityFinished(
+          ActivityFinishedEvent(
+            detail: detail, hasIssues: warningCount > 0, failed: errorCount > 0)),
+        to: runID, in: database, now: now)
+      try RunLog.finish(
+        runID,
+        state: errorCount > 0 ? .failed : .finished,
+        summary: MaintenanceRunSummary(
+          ok: okCount, warnings: warningCount, errors: errorCount, detail: detail),
+        in: database,
+        now: now)
+    }
+    return report
   }
 
   /// `backend.url_prefix` is a copy of the backend's current domain.
@@ -423,35 +509,203 @@ public struct CatalogBackup: Codable, Sendable {
 public enum CatalogBackups {
   public static func create(
     from database: CatalogDatabasePool,
-    now: Date = Date()
+    now: Date = Date(),
+    recordRun: Bool = true
   ) throws -> CatalogBackup {
-    try database.read { db in
-      let migrations = try String.fetchAll(
-        db,
-        sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid"
-      )
-      return CatalogBackup(
-        generatedAt: ISO8601DateFormatter().string(from: now),
-        migrations: migrations,
-        tables: CatalogBackupTables(
-          backends: try Backend.order(Column("id")).fetchAll(db),
-          backendPrefixHistory: try BackendPrefixHistory.order(Column("id")).fetchAll(db),
-          domains: try CatalogDomain.order(Column("id")).fetchAll(db),
-          assets: try Asset.order(Column("id")).fetchAll(db),
-          projects: try Project.order(Column("id")).fetchAll(db),
-          assetProjects: try AssetProject.order(Column("asset_id"), Column("project_id")).fetchAll(
-            db),
-          tags: try Tag.order(Column("id")).fetchAll(db),
-          assetTags: try AssetTag.order(Column("asset_id"), Column("tag_id")).fetchAll(db),
-          scans: try Scan.order(Column("id")).fetchAll(db),
-          usages: try Usage.order(Column("id")).fetchAll(db),
-          assetFavorites: try Int64.fetchAll(
-            db, sql: "SELECT id FROM asset WHERE favorite = 1 ORDER BY id"),
-          assetLabels: try Row.fetchAll(
-            db, sql: "SELECT asset_id, label FROM asset_label ORDER BY asset_id, label"
-          ).map { AssetLabelRow(assetID: $0["asset_id"], label: $0["label"]) }
+    let backup: CatalogBackup
+    do {
+      backup = try database.read { db in
+        let migrations = try String.fetchAll(
+          db,
+          sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid"
         )
-      )
+        return CatalogBackup(
+          generatedAt: ISO8601DateFormatter().string(from: now),
+          migrations: migrations,
+          tables: CatalogBackupTables(
+            backends: try Backend.order(Column("id")).fetchAll(db),
+            backendPrefixHistory: try BackendPrefixHistory.order(Column("id")).fetchAll(db),
+            domains: try CatalogDomain.order(Column("id")).fetchAll(db),
+            assets: try Asset.order(Column("id")).fetchAll(db),
+            projects: try Project.order(Column("id")).fetchAll(db),
+            assetProjects: try AssetProject.order(Column("asset_id"), Column("project_id")).fetchAll(
+              db),
+            tags: try Tag.order(Column("id")).fetchAll(db),
+            assetTags: try AssetTag.order(Column("asset_id"), Column("tag_id")).fetchAll(db),
+            scans: try Scan.order(Column("id")).fetchAll(db),
+            usages: try Usage.order(Column("id")).fetchAll(db),
+            assetFavorites: try Int64.fetchAll(
+              db, sql: "SELECT id FROM asset WHERE favorite = 1 ORDER BY id"),
+            assetLabels: try Row.fetchAll(
+              db, sql: "SELECT asset_id, label FROM asset_label ORDER BY asset_id, label"
+            ).map { AssetLabelRow(assetID: $0["asset_id"], label: $0["label"]) }
+          )
+        )
+      }
+    } catch {
+      if recordRun, (try? database.read { try $0.tableExists("run") }) == true {
+        if let runID = try? RunLog.start(
+          kind: .backup, dryRun: false, params: ActivityRunParams(), in: database, now: now)
+        {
+          let message = String(describing: error)
+          _ = try? RunLog.append(
+            .activityStarted(ActivityStartedEvent(subject: "catalog")),
+            to: runID, in: database, now: now)
+          _ = try? RunLog.append(
+            .maintenanceItem(
+              MaintenanceItemEvent(verb: "Failed", object: "backup", detail: message, level: .error)),
+            to: runID, in: database, now: now)
+          _ = try? RunLog.append(
+            .activityFinished(ActivityFinishedEvent(detail: message, failed: true)),
+            to: runID, in: database, now: now)
+          try? RunLog.finish(
+            runID, state: .failed,
+            summary: MaintenanceRunSummary(errors: 1, detail: message),
+            in: database, now: now)
+        }
+      }
+      throw error
     }
+
+    if recordRun, (try? database.read { try $0.tableExists("run") }) == true {
+      let detail =
+        "\(backup.tables.assets.count) assets, \(backup.tables.projects.count) projects, \(backup.tables.backends.count) backends"
+      let runID = try RunLog.start(
+        kind: .backup, dryRun: false, params: ActivityRunParams(subtitle: detail), in: database, now: now)
+      try RunLog.append(
+        .activityStarted(ActivityStartedEvent(subject: "catalog")),
+        to: runID, in: database, now: now)
+      try RunLog.append(
+        .maintenanceItem(
+          MaintenanceItemEvent(verb: "Exported", object: "backup", detail: detail, level: .info)),
+        to: runID, in: database, now: now)
+      try RunLog.append(
+        .activityFinished(ActivityFinishedEvent(detail: detail)),
+        to: runID, in: database, now: now)
+      try RunLog.finish(
+        runID, state: .finished,
+        summary: MaintenanceRunSummary(ok: 1, detail: detail),
+        in: database, now: now)
+    }
+    return backup
+  }
+
+  /// Restores a backup into an empty catalog and records a `.restore` run if
+  /// `recordRun` is true and the `run` table exists.
+  @discardableResult
+  public static func restore(
+    _ backup: CatalogBackup,
+    into database: CatalogDatabasePool,
+    sourceName: String? = nil,
+    recordRun: Bool,
+    now: Date = Date()
+  ) throws -> CatalogTableCounts {
+    do {
+      let counts = try restore(backup, into: database)
+      if recordRun {
+        try recordRestoreSuccess(counts: counts, sourceName: sourceName, in: database, now: now)
+      }
+      return counts
+    } catch {
+      if recordRun {
+        recordRestoreFailure(sourceName: sourceName, error: error, in: database, now: now)
+      }
+      throw error
+    }
+  }
+
+  /// Replaces an existing catalog with a backup and records a `.restore` run
+  /// if `recordRun` is true and the `run` table exists.
+  @discardableResult
+  public static func replace(
+    _ backup: CatalogBackup,
+    into database: CatalogDatabasePool,
+    confirmed: CatalogTableCounts,
+    sourceName: String? = nil,
+    recordRun: Bool,
+    now: Date = Date()
+  ) throws -> CatalogTableCounts {
+    do {
+      let counts = try replace(backup, into: database, confirmed: confirmed)
+      if recordRun {
+        try recordRestoreSuccess(counts: counts, sourceName: sourceName, in: database, now: now)
+      }
+      return counts
+    } catch {
+      if recordRun {
+        recordRestoreFailure(sourceName: sourceName, error: error, in: database, now: now)
+      }
+      throw error
+    }
+  }
+
+  private static func recordRestoreSuccess(
+    counts: CatalogTableCounts,
+    sourceName: String?,
+    in database: CatalogDatabasePool,
+    now: Date
+  ) throws {
+    guard (try? database.read { try $0.tableExists("run") }) == true else { return }
+    let detail = "\(counts.assets) assets, \(counts.projects) projects, \(counts.backends) backends"
+    let runID = try RunLog.start(
+      kind: .restore,
+      dryRun: false,
+      params: ActivityRunParams(subject: sourceName, subtitle: detail),
+      in: database,
+      now: now
+    )
+    try RunLog.append(
+      .activityStarted(ActivityStartedEvent(subject: sourceName ?? "catalog")),
+      to: runID, in: database, now: now)
+    try RunLog.append(
+      .maintenanceItem(
+        MaintenanceItemEvent(
+          verb: "Restored", object: sourceName ?? "catalog", detail: detail, level: .info)),
+      to: runID, in: database, now: now)
+    try RunLog.append(
+      .activityFinished(ActivityFinishedEvent(detail: detail)),
+      to: runID, in: database, now: now)
+    try RunLog.finish(
+      runID,
+      state: .finished,
+      summary: MaintenanceRunSummary(ok: 1, detail: detail),
+      in: database,
+      now: now
+    )
+  }
+
+  public static func recordRestoreFailure(
+    sourceName: String?,
+    error: Error,
+    in database: CatalogDatabasePool,
+    now: Date = Date()
+  ) {
+    guard (try? database.read { try $0.tableExists("run") }) == true else { return }
+    guard let runID = try? RunLog.start(
+      kind: .restore,
+      dryRun: false,
+      params: ActivityRunParams(subject: sourceName),
+      in: database,
+      now: now
+    ) else { return }
+    let message = String(describing: error)
+    _ = try? RunLog.append(
+      .activityStarted(ActivityStartedEvent(subject: sourceName ?? "catalog")),
+      to: runID, in: database, now: now)
+    _ = try? RunLog.append(
+      .maintenanceItem(
+        MaintenanceItemEvent(
+          verb: "Failed", object: sourceName ?? "restore", detail: message, level: .error)),
+      to: runID, in: database, now: now)
+    _ = try? RunLog.append(
+      .activityFinished(ActivityFinishedEvent(detail: message, failed: true)),
+      to: runID, in: database, now: now)
+    try? RunLog.finish(
+      runID,
+      state: .failed,
+      summary: MaintenanceRunSummary(errors: 1, detail: message),
+      in: database,
+      now: now
+    )
   }
 }

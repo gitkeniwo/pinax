@@ -39,8 +39,59 @@ public enum Database {
     guard unknown.isEmpty else {
       throw NewerCatalogError(unknownMigrations: unknown.sorted())
     }
+    let beforeVersion = schemaVersion(for: applied, in: migrator.migrations)
     try migrator.migrate(database)
     try CatalogConfiguration.fillMissingProjectBackends(in: database)
+    let (afterApplied, hasRunTable) = try database.read { db in
+      (try migrator.appliedIdentifiers(db), try db.tableExists("run"))
+    }
+    let afterVersion = schemaVersion(for: afterApplied, in: migrator.migrations)
+    if beforeVersion > 0 && afterVersion > beforeVersion && hasRunTable {
+      let appliedNow = migrator.migrations.filter { !applied.contains($0) && afterApplied.contains($0) }
+      let subject = "v\(beforeVersion) → v\(afterVersion)"
+      let now = Date()
+      let runID = try RunLog.start(
+        kind: .dbUpgrade,
+        dryRun: false,
+        params: ActivityRunParams(subject: subject),
+        in: database,
+        now: now
+      )
+      try RunLog.append(
+        .activityStarted(ActivityStartedEvent(subject: "schema", detail: subject)),
+        to: runID,
+        in: database,
+        now: now
+      )
+      for identifier in appliedNow {
+        try RunLog.append(
+          .maintenanceItem(MaintenanceItemEvent(verb: "Applied", object: identifier, level: .info)),
+          to: runID,
+          in: database,
+          now: now
+        )
+      }
+      try RunLog.append(
+        .activityFinished(ActivityFinishedEvent(detail: subject)),
+        to: runID,
+        in: database,
+        now: now
+      )
+      try RunLog.finish(
+        runID,
+        state: .finished,
+        summary: MaintenanceRunSummary(ok: appliedNow.count, detail: subject),
+        in: database,
+        now: now
+      )
+    }
+  }
+
+  private static func schemaVersion(for applied: Set<String>, in migrations: [String]) -> Int {
+    guard let index = migrations.lastIndex(where: { applied.contains($0) }) else {
+      return 0
+    }
+    return index + 1
   }
 }
 

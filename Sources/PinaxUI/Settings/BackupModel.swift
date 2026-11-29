@@ -134,9 +134,13 @@ public struct CatalogRestorer: CatalogRestoring {
     return try await Task.detached {
       let counts =
         if let confirmed = prepared.preview.replacing {
-          try CatalogBackups.replace(prepared.backup, into: database, confirmed: confirmed)
+          try CatalogBackups.replace(
+            prepared.backup, into: database, confirmed: confirmed,
+            sourceName: prepared.preview.fileName, recordRun: true)
         } else {
-          try CatalogBackups.restore(prepared.backup, into: database)
+          try CatalogBackups.restore(
+            prepared.backup, into: database,
+            sourceName: prepared.preview.fileName, recordRun: true)
         }
       let followUps = try CatalogBackups.followUps(
         in: database, credentialExists: credentialExists, folderExists: folderExists)

@@ -71,6 +71,10 @@ public struct GalleryView: View {
     Double(ActivityPanelModel.defaultHeight)
   @SceneStorage("activityRunListWidth") private var storedActivityRunListWidth =
     Double(ActivityPanelModel.defaultRunListWidth)
+  // The activity panel's run-list filter state, per window.
+  @SceneStorage("activityRunCategory") private var storedActivityRunCategory = ""
+  @SceneStorage("activityRunWarningsOnly") private var storedActivityRunWarningsOnly = false
+  @SceneStorage("activityRunShowPreviews") private var storedActivityRunShowPreviews = true
   @State private var centerColumnHeight: CGFloat = 0
   private let inspectorPresentationIdentityProbe: ((UUID) -> Void)?
 
@@ -252,8 +256,23 @@ public struct GalleryView: View {
     }
     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { centerColumnHeight = $0 }
     .animation(ActivityPanelView.animation, value: model.isActivityPanelOpen)
-    .onAppear { model.isActivityPanelOpen = storedActivityPanelOpen }
+    .onAppear {
+      model.isActivityPanelOpen = storedActivityPanelOpen
+      model.activityPanel.applyStoredRunFilters(
+        category: RunCategory(rawValue: storedActivityRunCategory),
+        warningsOnly: storedActivityRunWarningsOnly,
+        showPreviews: storedActivityRunShowPreviews)
+    }
     .onChange(of: model.isActivityPanelOpen) { _, open in storedActivityPanelOpen = open }
+    .onChange(of: model.activityPanel.runCategory) { _, category in
+      storedActivityRunCategory = category?.rawValue ?? ""
+    }
+    .onChange(of: model.activityPanel.runWarningsOnly) { _, warningsOnly in
+      storedActivityRunWarningsOnly = warningsOnly
+    }
+    .onChange(of: model.activityPanel.showPreviews) { _, showPreviews in
+      storedActivityRunShowPreviews = showPreviews
+    }
     .navigationTitle(windowTitle.title)
     // The current project, never empty (AppKit draws an empty
     // subtitle as one centred line and the title jumps).

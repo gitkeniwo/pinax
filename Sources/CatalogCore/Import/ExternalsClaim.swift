@@ -267,17 +267,56 @@ public enum ExternalsClaim {
     batchSize: Int = 20,
     sampleSize: Int = 12,
     cancellation: ExternalsClaimCancellation? = nil,
-    progress: (@Sendable (ExternalsClaimProgress) -> Void)? = nil
+    progress: (@Sendable (ExternalsClaimProgress) -> Void)? = nil,
+    recordRun: Bool = true
   ) async throws -> ExternalsClaimResult {
     let references = try await CatalogUsage.externalReferences(project: project, in: database)
       .references.filter { $0.domain == .yours }
     let plan = try await database.read { db in
       try Plan(references: references, urls: urls, db: db)
     }
-    return try await execute(
-      plan, references: references.count, in: database, fetcher: fetcher, now: now,
-      dryRun: dryRun, maxConcurrentFetches: maxConcurrentFetches, batchSize: batchSize,
-      sampleSize: sampleSize, relink: true, cancellation: cancellation, progress: progress)
+    let backendSlug = plan.targetBackends.count == 1 ? plan.targetBackends[0].slug : nil
+    let backendID = plan.targetBackends.count == 1 ? plan.targetBackends[0].id : nil
+    let subject =
+      project
+      ?? backendSlug
+      ?? (plan.projectSlugs.isEmpty ? "Externals" : plan.projectSlugs.joined(separator: ", "))
+    let keyNoun = plan.distinctKeys == 1 ? "key" : "keys"
+    let runID =
+      recordRun
+      ? await ImportRunLog.start(
+        subject: subject,
+        subtitle: "Externals",
+        backend: backendSlug,
+        backendID: backendID,
+        project: project,
+        dryRun: dryRun,
+        startedDetail: "\(plan.distinctKeys) \(keyNoun)",
+        in: database,
+        now: now)
+      : nil
+    do {
+      let result = try await execute(
+        plan, references: references.count, in: database, fetcher: fetcher, now: now,
+        dryRun: dryRun, maxConcurrentFetches: maxConcurrentFetches, batchSize: batchSize,
+        sampleSize: sampleSize, relink: true, cancellation: cancellation, progress: progress)
+      ImportRunLog.finishClaim(
+        runID: runID,
+        subject: subject,
+        dryRun: dryRun,
+        claimed: result.claimed,
+        skipped: result.skipped,
+        alreadyInCatalog: result.alreadyInCatalog,
+        refused: result.refused,
+        cdnCheck: result.cdnCheck,
+        cancelled: result.cancelled,
+        remaining: result.remaining,
+        in: database)
+      return result
+    } catch {
+      ImportRunLog.finishFailure(runID: runID, subject: subject, error: error, in: database)
+      throw error
+    }
   }
 
   /// The claim itself, shared by the Externals import and the bucket import:
@@ -720,5 +759,206 @@ public enum ExternalsClaim {
           .map { "\($0.backendID)\u{0}\($0.candidate.key)" })
       return linkableNow + unmatched.count { $0.contains(where: claimedKeys.contains) }
     }
+  }
+}
+
+enum ImportRunLog {
+  static func byteText(_ bytes: Int64) -> String {
+    if bytes < 1000 { return "\(bytes) bytes" }
+    if bytes < 1_000_000 { return "\(Int((Double(bytes) / 1000).rounded())) KB" }
+    return String(format: "%.1f MB", Double(bytes) / 1_000_000)
+  }
+
+  static func hasRunTable(in database: CatalogDatabasePool) async -> Bool {
+    (try? await database.read { try $0.tableExists("run") }) == true
+  }
+
+  static func start(
+    subject: String?,
+    subtitle: String?,
+    backend: String?,
+    backendID: Int64?,
+    project: String?,
+    dryRun: Bool,
+    startedDetail: String,
+    in database: CatalogDatabasePool,
+    now: Date
+  ) async -> Int64? {
+    guard await hasRunTable(in: database) else { return nil }
+    guard
+      let runID = try? RunLog.start(
+        kind: .import,
+        backendID: backendID,
+        dryRun: dryRun,
+        params: ActivityRunParams(
+          subject: subject,
+          subtitle: subtitle,
+          backend: backend,
+          project: project),
+        in: database,
+        now: now)
+    else { return nil }
+    _ = try? RunLog.append(
+      .activityStarted(ActivityStartedEvent(subject: subject, detail: startedDetail)),
+      to: runID,
+      in: database,
+      now: now)
+    return runID
+  }
+
+  static func finishFailure(
+    runID: Int64?,
+    subject: String,
+    error: Error,
+    in database: CatalogDatabasePool,
+    now: Date = Date()
+  ) {
+    guard let runID else { return }
+    let message = String(describing: error)
+    _ = try? RunLog.append(
+      .maintenanceItem(
+        MaintenanceItemEvent(verb: "Failed", object: subject, detail: message, level: .error)),
+      to: runID,
+      in: database,
+      now: now)
+    _ = try? RunLog.append(
+      .activityFinished(ActivityFinishedEvent(detail: message, failed: true)),
+      to: runID,
+      in: database,
+      now: now)
+    try? RunLog.finish(
+      runID,
+      state: .failed,
+      summary: MaintenanceRunSummary(errors: 1, detail: message),
+      in: database,
+      now: now)
+  }
+
+  static func finishClaim(
+    runID: Int64?,
+    subject: String,
+    dryRun: Bool,
+    claimed: [ExternalsClaimedItem],
+    skipped: [ExternalsClaimSkip],
+    alreadyInCatalog: Int,
+    refused: Bool,
+    cdnCheck: [CDNByteCheck],
+    cancelled: Bool,
+    remaining: Int,
+    in database: CatalogDatabasePool,
+    now: Date = Date()
+  ) {
+    guard let runID else { return }
+    let importedVerb = dryRun ? "Would import" : "Imported"
+    for item in claimed {
+      _ = try? RunLog.append(
+        .maintenanceItem(
+          MaintenanceItemEvent(
+            verb: importedVerb,
+            object: item.key,
+            detail: byteText(item.byteSize),
+            level: .info)),
+        to: runID,
+        in: database,
+        now: now)
+    }
+    if alreadyInCatalog > 0 {
+      let noun = alreadyInCatalog == 1 ? "asset" : "assets"
+      _ = try? RunLog.append(
+        .maintenanceItem(
+          MaintenanceItemEvent(
+            verb: "Already in library",
+            object: subject,
+            detail: "\(alreadyInCatalog) \(noun)",
+            level: .info)),
+        to: runID,
+        in: database,
+        now: now)
+    }
+    var warnings = 0
+    var errors = 0
+    if refused {
+      for check in cdnCheck where check.status == .rewritesBytes {
+        errors += 1
+        _ = try? RunLog.append(
+          .maintenanceItem(
+            MaintenanceItemEvent(
+              verb: "Refused",
+              object: check.backend,
+              detail: "CDN changed \(check.mismatched.count) of \(check.sampled) samples",
+              level: .error)),
+          to: runID,
+          in: database,
+          now: now)
+      }
+      if errors == 0 {
+        errors = 1
+        _ = try? RunLog.append(
+          .maintenanceItem(
+            MaintenanceItemEvent(
+              verb: "Refused", object: subject, detail: "CDN rewrites bytes", level: .error)),
+          to: runID,
+          in: database,
+          now: now)
+      }
+    }
+    for skip in skipped {
+      let isFailure = ExternalsClaimSkipReason.failures.contains(skip.reason)
+      let level: RunLevel
+      if isFailure {
+        level = .error
+        errors += 1
+      } else if skip.reason == ExternalsClaimSkipReason.sameContent {
+        level = .info
+      } else {
+        level = .warning
+        warnings += 1
+      }
+      let verb = skip.reason == ExternalsClaimSkipReason.sameContent ? "Reused" : "Skipped"
+      _ = try? RunLog.append(
+        .maintenanceItem(
+          MaintenanceItemEvent(
+            verb: verb,
+            object: skip.key ?? skip.url,
+            detail: skip.detail ?? skip.reason,
+            level: level)),
+        to: runID,
+        in: database,
+        now: now)
+    }
+
+    var parts: [String] = []
+    if !refused {
+      parts.append(dryRun ? "\(claimed.count) would import" : "\(claimed.count) imported")
+    }
+    if warnings > 0 { parts.append("\(warnings) skipped") }
+    if errors > 0 { parts.append("\(errors) failed") }
+    if cancelled { parts.append("cancelled (\(remaining) remaining)") }
+    let detail = parts.joined(separator: ", ")
+
+    let state: RunState
+    if refused {
+      state = .failed
+    } else if cancelled {
+      state = .cancelled
+    } else {
+      state = .finished
+    }
+    _ = try? RunLog.append(
+      .activityFinished(
+        ActivityFinishedEvent(
+          detail: detail,
+          hasIssues: warnings > 0 || errors > 0 || cancelled,
+          failed: refused)),
+      to: runID,
+      in: database,
+      now: now)
+    try? RunLog.finish(
+      runID,
+      state: state,
+      summary: MaintenanceRunSummary(
+        ok: claimed.count, warnings: warnings, errors: errors, detail: detail),
+      in: database,
+      now: now)
   }
 }

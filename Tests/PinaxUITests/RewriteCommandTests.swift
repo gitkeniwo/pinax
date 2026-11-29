@@ -346,6 +346,95 @@ import Testing
       try await RewriteExit.finish { RewriteCommandOutput(stdout: "") }
     }
   }
+
+  @Test("pinax runs ls filters by category, kind, state, warnings-only, no-previews, and decodes non-rewrite summaries")
+  func runsListFiltersAndSummaryJSON() throws {
+    let (database, directory, _) = try setUp()
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    // 1. Rewrite preview (migrations, dry_run = true, no warnings)
+    let previewID = try RunLog.start(
+      kind: .rewrite, dryRun: true, params: RewriteRunParams(targets: []), in: database,
+      now: Date(timeIntervalSince1970: 1_700_000_000))
+    try RunLog.finish(
+      previewID, state: .finished, summary: RewriteRunSummary(files: 1, edits: 2), in: database,
+      now: Date(timeIntervalSince1970: 1_700_000_010))
+
+    // 2. Missing check (maintenance, warning event, MissingRunSummary)
+    let missingID = try RunLog.start(
+      kind: .missing, dryRun: false, params: ActivityRunParams(subject: "r2"), in: database,
+      now: Date(timeIntervalSince1970: 1_700_000_100))
+    try RunLog.append(
+      .activityStarted(ActivityStartedEvent(subject: "r2")), to: missingID, in: database,
+      now: Date(timeIntervalSince1970: 1_700_000_101))
+    try RunLog.append(
+      .missingFound(MissingFoundEvent(key: "2026/gone.png", statusDetail: "Archived (404)")),
+      to: missingID, in: database, now: Date(timeIntervalSince1970: 1_700_000_102))
+    try RunLog.finish(
+      missingID, state: .finished,
+      summary: MissingRunSummary(checked: 10, missing: 1, inUse: 0, unverified: 0, removed: 0),
+      in: database, now: Date(timeIntervalSince1970: 1_700_000_105))
+
+    // 3. Daily upload (library, clean)
+    let upload = try RunLog.appendDailyUpload(
+      backend: "r2", bucket: "images",
+      event: .assetUploaded(AssetUploadedEvent(filename: "a.png", key: "2026/a.png", bytes: 4000)),
+      in: database, now: Date(timeIntervalSince1970: 1_700_000_200))
+
+    // --category maintenance
+    let maintOut = try parse(["runs", "ls", "--category", "maintenance", "--format", "json"], as: RunsListCommand.self)
+      .perform(in: database)
+    let maintJSON = try #require(try JSONSerialization.jsonObject(with: Data(maintOut.stdout.utf8)) as? [String: Any])
+    #expect(maintJSON["schema"] as? String == "pinax.runs.v1")
+    let maintRuns = try #require(maintJSON["runs"] as? [[String: Any]])
+    #expect(maintRuns.count == 1)
+    #expect((maintRuns[0]["id"] as? Int64 ?? Int64(maintRuns[0]["id"] as! Int)) == missingID)
+    let missingSummary = try #require(maintRuns[0]["summary"] as? [String: Any])
+    #expect(missingSummary["checked"] as? Int == 10)
+    #expect(missingSummary["missing"] as? Int == 1)
+
+    // --category library --format json decodes DailyUploadRunSummary
+    let libOut = try parse(["runs", "ls", "--category", "library", "--format", "json"], as: RunsListCommand.self)
+      .perform(in: database)
+    let libJSON = try #require(try JSONSerialization.jsonObject(with: Data(libOut.stdout.utf8)) as? [String: Any])
+    let libRuns = try #require(libJSON["runs"] as? [[String: Any]])
+    #expect(libRuns.count == 1)
+    let uploadSummary = try #require(libRuns[0]["summary"] as? [String: Any])
+    #expect(uploadSummary["uploaded"] as? Int == 1)
+
+    // --warnings-only
+    let warnOut = try parse(["runs", "ls", "--warnings-only"], as: RunsListCommand.self).perform(in: database)
+    let warnLines = warnOut.stdout.components(separatedBy: "\n")
+    #expect(warnLines.count == 2)
+    #expect(warnLines[1].hasPrefix("\(missingID)\tmissing\t"))
+
+    // --no-previews hides previewID
+    let noPrevOut = try parse(["runs", "ls", "--no-previews"], as: RunsListCommand.self).perform(in: database)
+    #expect(!noPrevOut.stdout.contains("\tpreview\t"))
+    #expect(noPrevOut.stdout.contains("\(upload.runID)\tupload_daily\t"))
+
+    // --kind missing --kind upload_daily
+    let kindsOut = try parse(
+      ["runs", "ls", "--kind", "missing", "--kind", "upload_daily"], as: RunsListCommand.self
+    ).perform(in: database)
+    #expect(kindsOut.stdout.components(separatedBy: "\n").count == 3)
+
+    // runs show <ID> --warnings-only (table & jsonl)
+    let showAll = try parse(["runs", "show", "\(missingID)"], as: RunsShowCommand.self).perform(in: database)
+    #expect(showAll.stdout.contains("Started r2"))
+    #expect(showAll.stdout.contains("Missing 2026/gone.png Archived (404)"))
+
+    let showWarn = try parse(["runs", "show", "\(missingID)", "--warnings-only"], as: RunsShowCommand.self)
+      .perform(in: database)
+    #expect(!showWarn.stdout.contains("Started r2"))
+    #expect(showWarn.stdout.contains("Missing 2026/gone.png Archived (404)"))
+
+    let showWarnJSONL = try parse(
+      ["runs", "show", "\(missingID)", "--warnings-only", "--format", "jsonl"], as: RunsShowCommand.self
+    ).perform(in: database)
+    #expect(showWarnJSONL.stdout.components(separatedBy: "\n").count == 1)
+    #expect(showWarnJSONL.stdout.contains("\"type\":\"missing_found\""))
+  }
 }
 
 final class StubRewriteGit: GitStatusProviding, @unchecked Sendable {

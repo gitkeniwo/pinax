@@ -598,3 +598,131 @@ private actor UploadWorkCoordinator {
     entries[key] = nil
   }
 }
+
+/// Shared `RunLog` recording for user-initiated uploads (CLI and Drop Zone).
+/// External migrations record their own `.externalMigrate` runs instead of
+/// calling these helpers.
+public enum UploadRunLog {
+  public static func event(
+    for fileURL: URL,
+    result: Result<UploadOutcome, Error>
+  ) -> RunEvent {
+    let fallbackName = fileURL.lastPathComponent
+    switch result {
+    case let .success(outcome):
+      let name = outcome.originalFilename.isEmpty || outcome.originalFilename == outcome.key
+        ? fallbackName
+        : outcome.originalFilename
+      if outcome.deduplicated {
+        return .assetUploadReused(
+          AssetUploadReusedEvent(filename: name, existingKey: outcome.key))
+      }
+      return .assetUploaded(
+        AssetUploadedEvent(
+          filename: name,
+          key: outcome.key,
+          bytes: outcome.byteSize,
+          originalBytes: outcome.compression?.sourceByteSize))
+    case let .failure(error):
+      return .assetUploadFailed(
+        AssetUploadFailedEvent(filename: fallbackName, reason: failureReason(error)))
+    }
+  }
+
+  public static func failureReason(_ error: Error) -> String {
+    if case let S3UploaderError.http(statusCode, _) = error {
+      return "not uploaded (HTTP \(statusCode))"
+    }
+    return String(describing: error)
+  }
+
+  public static func recordSingle(
+    backend: Backend,
+    fileURL: URL,
+    result: Result<UploadOutcome, Error>,
+    in database: CatalogDatabasePool,
+    now: Date = Date()
+  ) {
+    guard hasRunTable(in: database) else { return }
+    _ = try? RunLog.appendDailyUpload(
+      backend: backend.slug,
+      backendID: backend.id,
+      bucket: backend.bucket,
+      event: event(for: fileURL, result: result),
+      in: database,
+      now: now)
+  }
+
+  public static func beginBatch(
+    backend: Backend,
+    project: Project?,
+    fileCount: Int,
+    in database: CatalogDatabasePool,
+    now: Date = Date()
+  ) -> Int64? {
+    guard hasRunTable(in: database) else { return nil }
+    let subject = project?.slug ?? backend.slug
+    let subtitle = project != nil ? backend.slug : nil
+    guard
+      let runID = try? RunLog.start(
+        kind: .upload,
+        backendID: backend.id,
+        dryRun: false,
+        params: ActivityRunParams(
+          subject: subject,
+          subtitle: subtitle,
+          backend: backend.slug,
+          project: project?.slug),
+        in: database,
+        now: now)
+    else { return nil }
+    let noun = fileCount == 1 ? "file" : "files"
+    _ = try? RunLog.append(
+      .activityStarted(ActivityStartedEvent(subject: subject, detail: "\(fileCount) \(noun)")),
+      to: runID,
+      in: database,
+      now: now)
+    return runID
+  }
+
+  public static func recordBatchItem(
+    runID: Int64,
+    fileURL: URL,
+    result: Result<UploadOutcome, Error>,
+    in database: CatalogDatabasePool,
+    now: Date = Date()
+  ) {
+    _ = try? RunLog.append(event(for: fileURL, result: result), to: runID, in: database, now: now)
+  }
+
+  public static func finishBatch(
+    runID: Int64,
+    uploaded: Int,
+    reused: Int,
+    failed: Int,
+    in database: CatalogDatabasePool,
+    now: Date = Date()
+  ) {
+    var parts: [String] = []
+    if uploaded > 0 { parts.append("\(uploaded) uploaded") }
+    if reused > 0 { parts.append("\(reused) reused") }
+    if failed > 0 { parts.append("\(failed) failed") }
+    let detail = parts.isEmpty ? "0 files" : parts.joined(separator: ", ")
+    let allFailed = uploaded == 0 && reused == 0 && failed > 0
+    _ = try? RunLog.append(
+      .activityFinished(ActivityFinishedEvent(detail: detail, hasIssues: failed > 0, failed: allFailed)),
+      to: runID,
+      in: database,
+      now: now)
+    try? RunLog.finish(
+      runID,
+      state: allFailed ? .failed : .finished,
+      summary: UploadBatchSummary(uploaded: uploaded, reused: reused, failed: failed),
+      in: database,
+      now: now)
+  }
+
+  private static func hasRunTable(in database: CatalogDatabasePool) -> Bool {
+    (try? database.read { try $0.tableExists("run") }) == true
+  }
+}

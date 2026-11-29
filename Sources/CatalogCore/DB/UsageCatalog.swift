@@ -232,7 +232,83 @@ public enum CatalogUsage {
     project expectedProject: String,
     in database: CatalogDatabasePool,
     now: Date = Date(),
-    allowEmpty: Bool = false
+    allowEmpty: Bool = false,
+    recordRun: Bool = false
+  ) throws -> UsageSyncResult {
+    let runID: Int64?
+    if recordRun {
+      let id = try RunLog.start(
+        kind: .usageSync,
+        dryRun: false,
+        params: ActivityRunParams(subject: expectedProject),
+        in: database,
+        now: now
+      )
+      try RunLog.append(
+        .activityStarted(ActivityStartedEvent(subject: expectedProject)),
+        to: id, in: database, now: now
+      )
+      runID = id
+    } else {
+      runID = nil
+    }
+
+    do {
+      let result = try performSync(
+        document, project: expectedProject, in: database, now: now, allowEmpty: allowEmpty)
+      if let runID {
+        let distinctFiles = Set(
+          document.refs.map { MissingDocumentReference.parse(sourceReference: $0.sourceReference).relativePath }
+        ).count
+        try RunLog.append(
+          .scanSourceFinished(
+            ScanSourceFinishedEvent(source: expectedProject, files: distinctFiles, refs: result.foundCount)),
+          to: runID, in: database, now: now
+        )
+        let filesLabel = "\(distinctFiles) \(distinctFiles == 1 ? "file" : "files")"
+        let refsLabel = "\(result.foundCount) \(result.foundCount == 1 ? "ref" : "refs")"
+        try RunLog.append(
+          .activityFinished(ActivityFinishedEvent(detail: "\(filesLabel), \(refsLabel)")),
+          to: runID, in: database, now: now
+        )
+        try RunLog.finish(
+          runID,
+          state: .finished,
+          summary: ScanRunSummary(files: distinctFiles, refs: result.foundCount, warnings: 0, errors: 0),
+          in: database,
+          now: now
+        )
+      }
+      return result
+    } catch {
+      if let runID {
+        let message = String(describing: error)
+        _ = try? RunLog.append(
+          .scanFailed(ScanFailedEvent(source: expectedProject, error: message)),
+          to: runID, in: database, now: now
+        )
+        _ = try? RunLog.append(
+          .activityFinished(ActivityFinishedEvent(detail: message, failed: true)),
+          to: runID, in: database, now: now
+        )
+        try? RunLog.finish(
+          runID,
+          state: .failed,
+          summary: ScanRunSummary(errors: 1),
+          in: database,
+          now: now
+        )
+      }
+      throw error
+    }
+  }
+
+  private static func performSync(
+    _ document: UsageDocument,
+    project expectedProject: String,
+    in database: CatalogDatabasePool,
+    now: Date,
+    allowEmpty: Bool
   ) throws -> UsageSyncResult {
     guard document.schema == 1 else {
       throw UsageCatalogError.unsupportedSchema(document.schema)

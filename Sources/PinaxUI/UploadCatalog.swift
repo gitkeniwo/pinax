@@ -118,6 +118,14 @@ public protocol DropZoneService: Sendable {
   func moveAsset(
     sha256: String, fromProject: String?, toProject: String?, confirmed: Bool
   ) async throws
+  func recordSingleUpload(
+    projectSlug: String?, fileURL: URL, result: Result<UploadOutcome, Error>
+  )
+  func beginUploadBatch(projectSlug: String?, fileCount: Int) -> Int64?
+  func recordBatchUploadItem(
+    runID: Int64, fileURL: URL, result: Result<UploadOutcome, Error>
+  )
+  func finishUploadBatch(runID: Int64, uploaded: Int, reused: Int, failed: Int)
 }
 
 extension DropZoneService {
@@ -125,6 +133,18 @@ extension DropZoneService {
   public func prepareForReview(_ fileURL: URL, projectSlug: String?) async throws -> PreparedDrop {
     try await prepare(fileURL, projectSlug: projectSlug)
   }
+
+  public func recordSingleUpload(
+    projectSlug: String?, fileURL: URL, result: Result<UploadOutcome, Error>
+  ) {}
+
+  public func beginUploadBatch(projectSlug: String?, fileCount: Int) -> Int64? { nil }
+
+  public func recordBatchUploadItem(
+    runID: Int64, fileURL: URL, result: Result<UploadOutcome, Error>
+  ) {}
+
+  public func finishUploadBatch(runID: Int64, uploaded: Int, reused: Int, failed: Int) {}
 }
 
 /// The upload write path. The drop zone reaches uploading through this type alone;
@@ -155,7 +175,14 @@ public struct UploadCatalog: DropZoneService {
 
   /// Both steps in one go.
   public func upload(_ fileURL: URL, projectSlug: String?) async throws -> UploadOutcome {
-    try await upload(prepare(fileURL, projectSlug: projectSlug), useOriginal: false)
+    do {
+      let outcome = try await upload(prepare(fileURL, projectSlug: projectSlug), useOriginal: false)
+      recordSingleUpload(projectSlug: projectSlug, fileURL: fileURL, result: .success(outcome))
+      return outcome
+    } catch {
+      recordSingleUpload(projectSlug: projectSlug, fileURL: fileURL, result: .failure(error))
+      throw error
+    }
   }
 
   /// Compression follows the project's switch; No Project is never
@@ -189,16 +216,7 @@ public struct UploadCatalog: DropZoneService {
   }
 
   private func makePipeline(projectSlug: String?) throws -> (UploadPipeline, Project?) {
-    let projects = try CatalogConfiguration.projects(in: database)
-    var project: Project?
-    if let projectSlug {
-      guard let match = projects.first(where: { $0.slug == projectSlug }) else {
-        throw CatalogConfigurationError.projectNotFound(projectSlug)
-      }
-      project = match
-    }
-    let backends = try CatalogConfiguration.backends(in: database)
-    let backend = try resolveBackend(backends: backends, project: project)
+    let (backend, project) = try resolveDestination(projectSlug: projectSlug)
     guard let credentials = try credentialsLoader(backend) else {
       throw UploadCatalogError.missingCredentials(backend.slug)
     }
@@ -209,6 +227,46 @@ public struct UploadCatalog: DropZoneService {
       project: project
     )
     return (pipeline, project)
+  }
+
+  private func resolveDestination(projectSlug: String?) throws -> (backend: Backend, project: Project?) {
+    let projects = try CatalogConfiguration.projects(in: database)
+    var project: Project?
+    if let projectSlug {
+      guard let match = projects.first(where: { $0.slug == projectSlug }) else {
+        throw CatalogConfigurationError.projectNotFound(projectSlug)
+      }
+      project = match
+    }
+    let backends = try CatalogConfiguration.backends(in: database)
+    let backend = try resolveBackend(backends: backends, project: project)
+    return (backend, project)
+  }
+
+  public func recordSingleUpload(
+    projectSlug: String?, fileURL: URL, result: Result<UploadOutcome, Error>
+  ) {
+    guard let (backend, _) = try? resolveDestination(projectSlug: projectSlug) else { return }
+    UploadRunLog.recordSingle(backend: backend, fileURL: fileURL, result: result, in: database)
+  }
+
+  public func beginUploadBatch(projectSlug: String?, fileCount: Int) -> Int64? {
+    guard let (backend, project) = try? resolveDestination(projectSlug: projectSlug) else {
+      return nil
+    }
+    return UploadRunLog.beginBatch(
+      backend: backend, project: project, fileCount: fileCount, in: database)
+  }
+
+  public func recordBatchUploadItem(
+    runID: Int64, fileURL: URL, result: Result<UploadOutcome, Error>
+  ) {
+    UploadRunLog.recordBatchItem(runID: runID, fileURL: fileURL, result: result, in: database)
+  }
+
+  public func finishUploadBatch(runID: Int64, uploaded: Int, reused: Int, failed: Int) {
+    UploadRunLog.finishBatch(
+      runID: runID, uploaded: uploaded, reused: reused, failed: failed, in: database)
   }
 
   public func upload(_ prepared: PreparedDrop, useOriginal: Bool) async throws -> UploadOutcome {

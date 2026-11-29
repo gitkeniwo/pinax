@@ -1,13 +1,85 @@
 import Foundation
 import GRDB
 
+/// High-level grouping of runs for filtering.
+public enum RunCategory: String, CaseIterable, Codable, Equatable, Sendable {
+  case migrations
+  case maintenance
+  case library
+
+  public var title: String {
+    switch self {
+    case .migrations: return "Migrations"
+    case .maintenance: return "Maintenance"
+    case .library: return "Library"
+    }
+  }
+
+  public var kinds: [RunKind] {
+    RunKind.allCases.filter { $0.category == self }
+  }
+}
+
 /// What kind of work a run did.
-public enum RunKind: String, Codable, Equatable, Sendable {
+public enum RunKind: String, CaseIterable, Codable, Equatable, Sendable {
+  // Migrations
   case rewrite
   case domainMigrate = "domain_migrate"
   case externalMigrate = "external_migrate"
   /// Recompressing a backend's objects at the same keys.
   case optimize
+  // Maintenance
+  case scan
+  case usageSync = "usage_sync"
+  case missing
+  case doctor
+  case reindex
+  case backup
+  case restore
+  case commandTest = "command_test"
+  case dbUpgrade = "db_upgrade"
+  // Library
+  case upload
+  case uploadDaily = "upload_daily"
+  case `import`
+  case delete
+
+  public var category: RunCategory {
+    switch self {
+    case .rewrite, .domainMigrate, .externalMigrate, .optimize:
+      return .migrations
+    case .scan, .usageSync, .missing, .doctor, .reindex, .backup, .restore, .commandTest, .dbUpgrade:
+      return .maintenance
+    case .upload, .uploadDaily, .import, .delete:
+      return .library
+    }
+  }
+}
+
+/// SQL filter options for listing runs.
+public struct RunQuery: Equatable, Sendable {
+  public var category: RunCategory?
+  public var kinds: [RunKind]?
+  public var state: RunState?
+  public var warningsOnly: Bool
+  public var includePreviews: Bool
+  public var limit: Int?
+
+  public init(
+    category: RunCategory? = nil,
+    kinds: [RunKind]? = nil,
+    state: RunState? = nil,
+    warningsOnly: Bool = false,
+    includePreviews: Bool = true,
+    limit: Int? = nil
+  ) {
+    self.category = category
+    self.kinds = kinds
+    self.state = state
+    self.warningsOnly = warningsOnly
+    self.includePreviews = includePreviews
+    self.limit = limit
+  }
 }
 
 public enum RunState: String, Codable, Equatable, Sendable {
@@ -43,6 +115,7 @@ public struct RunRecord: Equatable, Sendable {
   public let finishedAt: String?
   public let params: String
   public let summary: String?
+  public internal(set) var hasWarnings: Bool
 
   init(row: Row) throws {
     id = row["id"]
@@ -62,6 +135,7 @@ public struct RunRecord: Equatable, Sendable {
     finishedAt = row["finished_at"]
     params = row["params"]
     summary = row["summary"]
+    hasWarnings = (row["has_warnings"] as Bool?) ?? false
   }
 }
 
@@ -186,44 +260,209 @@ public enum RunLog {
     }
   }
 
+  static func parseTimestamp(_ stamp: String) -> Date? {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let date = formatter.date(from: stamp) { return date }
+    formatter.formatOptions = [.withInternetDateTime]
+    return formatter.date(from: stamp)
+  }
+
+  /// Appends a single-file upload event to the local calendar day's coalesced
+  /// `upload_daily` run for `backend`, creating the run if none exists yet.
+  @discardableResult
+  public static func appendDailyUpload(
+    backend: String,
+    backendID: Int64? = nil,
+    bucket: String? = nil,
+    event: RunEvent,
+    in database: CatalogDatabasePool,
+    now: Date = Date(),
+    calendar: Calendar = .current
+  ) throws -> (runID: Int64, record: RunEventRecord) {
+    let components = calendar.dateComponents([.year, .month, .day], from: now)
+    let day = String(format: "%04d-%02d-%02d", components.year ?? 0, components.month ?? 0, components.day ?? 0)
+    let at = timestamp(now)
+    let data = try event.dataJSON()
+    let paramsJSON = try json(DailyUploadRunParams(backend: backend, bucket: bucket, day: day))
+
+    return try database.write { db in
+      let existing = try Row.fetchOne(
+        db,
+        sql: """
+          SELECT id, started_at, summary FROM run
+          WHERE kind = 'upload_daily'
+            AND json_extract(params, '$.day') = ?
+            AND json_extract(params, '$.backend') = ?
+          ORDER BY id DESC
+          LIMIT 1
+          """,
+        arguments: [day, backend]
+      )
+
+      let runID: Int64
+      var summary: DailyUploadRunSummary
+      if let existing {
+        runID = existing["id"]
+        let startedAt: String = existing["started_at"]
+        if let rawSummary: String = existing["summary"],
+          let decoded = try? JSONDecoder().decode(DailyUploadRunSummary.self, from: Data(rawSummary.utf8))
+        {
+          summary = decoded
+        } else {
+          summary = DailyUploadRunSummary(firstAt: startedAt, lastAt: at)
+        }
+      } else {
+        try db.execute(
+          sql: """
+            INSERT INTO run (kind, backend_id, state, dry_run, from_run_id, pid, started_at, finished_at, params)
+            VALUES ('upload_daily', ?, 'finished', 0, NULL, ?, ?, ?, ?)
+            """,
+          arguments: [backendID, Int64(getpid()), at, at, paramsJSON]
+        )
+        runID = db.lastInsertedRowID
+        summary = DailyUploadRunSummary(firstAt: at, lastAt: at)
+      }
+
+      let seq =
+        try Int.fetchOne(
+          db, sql: "SELECT COALESCE(MAX(seq), 0) + 1 FROM run_event WHERE run_id = ?",
+          arguments: [runID]) ?? 1
+      try db.execute(
+        sql: "INSERT INTO run_event (run_id, seq, at, level, type, data) VALUES (?, ?, ?, ?, ?, ?)",
+        arguments: [runID, seq, at, event.level.rawValue, event.type, data]
+      )
+
+      switch event {
+      case .assetUploaded: summary.uploaded += 1
+      case .assetUploadReused: summary.reused += 1
+      case .assetUploadFailed: summary.failed += 1
+      default: break
+      }
+      if summary.firstAt.isEmpty { summary.firstAt = at }
+      summary.lastAt = at
+      let summaryJSON = try json(summary)
+      try db.execute(
+        sql: "UPDATE run SET finished_at = ?, summary = ? WHERE id = ?",
+        arguments: [at, summaryJSON, runID]
+      )
+
+      let record = RunEventRecord(seq: seq, at: at, level: event.level, event: event)
+      return (runID: runID, record: record)
+    }
+  }
+
   /// Whether a process with this pid exists.
   public static func processExists(_ pid: Int32) -> Bool {
     kill(pid, 0) == 0 || errno == EPERM
   }
 
-  /// Runs, newest first. A `running` run whose process is gone becomes
+  private static let warningsPredicateSQL = """
+    (run.state IN ('failed', 'interrupted')
+      OR EXISTS (
+        SELECT 1 FROM run_event e
+        WHERE e.run_id = run.id AND e.level IN ('warning', 'error')
+      ))
+    """
+
+  private static let runSelectSQL = """
+    SELECT run.*,
+      \(warningsPredicateSQL) AS has_warnings
+    FROM run
+    """
+
+  private static func buildQuerySQL(_ query: RunQuery) -> (sql: String, arguments: StatementArguments) {
+    var clauses: [String] = []
+    var values: [DatabaseValueConvertible] = []
+
+    if query.category != nil || query.kinds != nil {
+      let allowed: [RunKind]
+      if let category = query.category, let kinds = query.kinds {
+        allowed = kinds.filter { $0.category == category }
+      } else if let kinds = query.kinds {
+        allowed = kinds
+      } else if let category = query.category {
+        allowed = category.kinds
+      } else {
+        allowed = []
+      }
+      if allowed.isEmpty {
+        clauses.append("1 = 0")
+      } else {
+        let placeholders = allowed.map { _ in "?" }.joined(separator: ", ")
+        clauses.append("run.kind IN (\(placeholders))")
+        values.append(contentsOf: allowed.map(\.rawValue))
+      }
+    }
+
+    if let state = query.state {
+      clauses.append("run.state = ?")
+      values.append(state.rawValue)
+    }
+
+    if !query.includePreviews {
+      clauses.append("run.dry_run = 0")
+    }
+
+    if query.warningsOnly {
+      clauses.append(warningsPredicateSQL)
+    }
+
+    var sql = runSelectSQL
+    if !clauses.isEmpty {
+      sql += "\nWHERE " + clauses.joined(separator: " AND ")
+    }
+    sql += "\nORDER BY COALESCE(run.finished_at, run.started_at) DESC, run.id DESC LIMIT ?"
+    values.append(query.limit ?? -1)
+    return (sql, StatementArguments(values))
+  }
+
+  /// Runs, newest activity first. A `running` run whose process is gone becomes
   /// `interrupted` here, in the table.
   public static func runs(
-    limit: Int? = nil, in database: CatalogDatabasePool,
+    query: RunQuery = RunQuery(), in database: CatalogDatabasePool,
     processExists: (Int32) -> Bool = processExists
   ) throws -> [RunRecord] {
     try markInterrupted(in: database, processExists: processExists)
+    let (sql, arguments) = buildQuerySQL(query)
     return try database.read { db in
-      try Row.fetchAll(
-        db, sql: "SELECT * FROM run ORDER BY started_at DESC, id DESC LIMIT ?",
-        arguments: [limit ?? -1]
-      ).map(RunRecord.init(row:))
+      try Row.fetchAll(db, sql: sql, arguments: arguments).map(RunRecord.init(row:))
     }
   }
 
-  /// Runs, newest first, without touching the table: a `running` run
+  /// Backward-compatible overload accepting `limit`.
+  public static func runs(
+    limit: Int?, in database: CatalogDatabasePool,
+    processExists: (Int32) -> Bool = processExists
+  ) throws -> [RunRecord] {
+    try runs(query: RunQuery(limit: limit), in: database, processExists: processExists)
+  }
+
+  /// Runs, newest activity first, without touching the table: a `running` run
   /// whose process is gone reads as `interrupted` (as `runs` would mark it)
   /// but stays as stored — the activity panel's read.
   public static func listedRuns(
-    limit: Int? = nil, in database: CatalogDatabasePool,
+    query: RunQuery = RunQuery(), in database: CatalogDatabasePool,
     processExists: (Int32) -> Bool = processExists
   ) throws -> [RunRecord] {
-    try database.read { db in
-      try Row.fetchAll(
-        db, sql: "SELECT * FROM run ORDER BY started_at DESC, id DESC LIMIT ?",
-        arguments: [limit ?? -1]
-      ).map(RunRecord.init(row:))
+    let (sql, arguments) = buildQuerySQL(query)
+    return try database.read { db in
+      try Row.fetchAll(db, sql: sql, arguments: arguments).map(RunRecord.init(row:))
     }.map { run in
       guard run.state == .running, run.pid.map({ !processExists($0) }) ?? true else { return run }
       var shown = run
       shown.state = .interrupted
+      shown.hasWarnings = true
       return shown
     }
+  }
+
+  /// Backward-compatible overload accepting `limit`.
+  public static func listedRuns(
+    limit: Int?, in database: CatalogDatabasePool,
+    processExists: (Int32) -> Bool = processExists
+  ) throws -> [RunRecord] {
+    try listedRuns(query: RunQuery(limit: limit), in: database, processExists: processExists)
   }
 
   public static func run(
@@ -232,9 +471,29 @@ public enum RunLog {
   ) throws -> RunRecord? {
     try markInterrupted(in: database, processExists: processExists)
     return try database.read { db in
-      try Row.fetchOne(db, sql: "SELECT * FROM run WHERE id = ?", arguments: [id])
+      try Row.fetchOne(db, sql: "\(runSelectSQL) WHERE run.id = ?", arguments: [id])
         .map(RunRecord.init(row:))
     }
+  }
+
+  /// Formats a run's events as plain text (`HH:mm:ss  summaryLine`, one per line) for export.
+  public static func exportText(
+    run: RunRecord, events: [RunEventRecord], timeZone: TimeZone = .current
+  ) -> String {
+    let timeFormatter = DateFormatter()
+    timeFormatter.locale = Locale(identifier: "en_GB")
+    timeFormatter.timeZone = timeZone
+    timeFormatter.dateFormat = "HH:mm:ss"
+    return events.map { record in
+      let time = parseTimestamp(record.at).map { timeFormatter.string(from: $0) } ?? ""
+      if time.isEmpty { return record.event.summaryLine }
+      return "\(time)  \(record.event.summaryLine)"
+    }.joined(separator: "\n")
+  }
+
+  /// Formats a run's events as JSONL (one raw JSON event per line) for export.
+  public static func exportJSONL(events: [RunEventRecord]) -> String {
+    events.map(\.jsonLine).joined(separator: "\n")
   }
 
   public static func events(of runID: Int64, in database: CatalogDatabasePool) throws -> [RunEventRecord] {

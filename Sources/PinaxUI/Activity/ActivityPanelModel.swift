@@ -6,7 +6,14 @@ import Foundation
 /// `ReadOnlyCatalog`, or a counting double in tests.
 public protocol RunLogReading: Sendable {
   func runs(limit: Int) async throws -> [RunRecord]
+  func runs(query: RunQuery) async throws -> [RunRecord]
   func runEvents(of runID: Int64, after seq: Int) async throws -> [RunEventRecord]
+}
+
+extension RunLogReading {
+  public func runs(query: RunQuery) async throws -> [RunRecord] {
+    try await runs(limit: query.limit ?? ActivityPanelModel.runLimit)
+  }
 }
 
 extension ReadOnlyCatalog: RunLogReading {}
@@ -18,10 +25,61 @@ public enum ActivityLogView: String, CaseIterable, Sendable {
   public var title: String { self == .events ? "Events" : "Raw" }
 }
 
+/// Export format for a single run's log.
+public enum ActivityExportFormat: String, CaseIterable, Sendable {
+  case text
+  case jsonl
+
+  public var title: String {
+    switch self {
+    case .text: return "Text (.log)"
+    case .jsonl: return "JSONL (.jsonl)"
+    }
+  }
+
+  public var fileExtension: String {
+    switch self {
+    case .text: return "log"
+    case .jsonl: return "jsonl"
+    }
+  }
+}
+
+/// Parameters passed to the export save-panel handler (and test doubles).
+public struct ActivityExportRequest: Equatable, Sendable {
+  public let run: RunRecord
+  public let events: [RunEventRecord]
+  public let initialFormat: ActivityExportFormat
+  public let suggestedFilename: String
+
+  public init(
+    run: RunRecord,
+    events: [RunEventRecord],
+    initialFormat: ActivityExportFormat,
+    suggestedFilename: String
+  ) {
+    self.run = run
+    self.events = events
+    self.initialFormat = initialFormat
+    self.suggestedFilename = suggestedFilename
+  }
+
+  /// Renders the full run's content for `format`, ignoring any active log filters.
+  public func renderedContent(for format: ActivityExportFormat, timeZone: TimeZone = .current) -> String {
+    switch format {
+    case .text: return RunLog.exportText(run: run, events: events, timeZone: timeZone)
+    case .jsonl: return RunLog.exportJSONL(events: events)
+    }
+  }
+}
+
 /// One count of the log header, in place of metric cards.
 public struct ActivityTally: Equatable, Sendable {
   public enum Kind: String, Sendable {
     case uploaded, reused, skipped, filesChanged, failed
+    case checked, missing, inUse, unverified
+    case deleted
+    case files, refs, warnings
 
     public var help: String {
       switch self {
@@ -30,6 +88,14 @@ public struct ActivityTally: Equatable, Sendable {
       case .skipped: return "Skipped"
       case .filesChanged: return "Files changed"
       case .failed: return "Failed"
+      case .checked: return "Checked"
+      case .missing: return "Missing from bucket"
+      case .inUse: return "In use: still linked from documents"
+      case .unverified: return "Could not verify"
+      case .deleted: return "Deleted from bucket"
+      case .files: return "Files scanned"
+      case .refs: return "References found"
+      case .warnings: return "Warnings"
       }
     }
   }
@@ -38,22 +104,61 @@ public struct ActivityTally: Equatable, Sendable {
   public let count: Int
 }
 
+/// Three-layer log header title without dot or dash separators:
+/// Action (primary semibold), subject (secondary), subtitle (tertiary).
+public struct ActivityHeaderTitle: Equatable, Sendable {
+  public let action: String
+  public let subject: String?
+  public let subtitle: String?
+
+  public var fullText: String {
+    [action, subject, subtitle]
+      .compactMap { $0?.isEmpty == false ? $0 : nil }
+      .joined(separator: " ")
+  }
+}
+
+/// Corner radii for a selected log row so adjacent selected rows merge
+/// into a single continuous rounded block.
+public struct SelectionCorners: Equatable, Sendable {
+  public static let radius: CGFloat = 5
+
+  public let top: CGFloat
+  public let bottom: CGFloat
+
+  public init(top: CGFloat, bottom: CGFloat) {
+    self.top = top
+    self.bottom = bottom
+  }
+}
+
 /// A run-list row.
 public struct ActivityRunRow: Equatable, Identifiable, Sendable {
   public let id: Int64
-  public let name: String
-  /// The name's action word ("Migrate"), drawn primary;
-  /// the rest ("astro · preview") is `subject`, drawn secondary.
-  public var action: String { ActivityPanelModel.split(name).action }
-  public var subject: String? { ActivityPanelModel.split(name).subject }
+  public let action: String
+  public let subject: String?
+  /// Daily upload coalesced count capsule, nil for other runs.
+  public let countBadge: Int?
+  public let isPreview: Bool
+  public let isCancelled: Bool
   public let time: String
   public let state: RunState
   /// Finished but with skips, failures or errors: the orange !.
   public let hasWarnings: Bool
+
+  /// Full readable name for tooltips and accessibility (no `·` separators).
+  public var name: String {
+    var parts = [action]
+    if let subject, !subject.isEmpty { parts.append(subject) }
+    if let countBadge { parts.append("(\(countBadge))") }
+    if isCancelled { parts.append("Cancelled") }
+    else if isPreview { parts.append("Preview") }
+    return parts.joined(separator: " ")
+  }
 }
 
 /// A run of log rows under one heading; nil when the run
-/// has none (no run selected).
+/// has none (no run selected or daily upload).
 public struct ActivityLogSection: Equatable, Sendable {
   public let title: String?
   public var records: [RunEventRecord]
@@ -72,6 +177,8 @@ public final class ActivityPanelModel: ObservableObject {
   public static let runLimit = 200
 
   @Published public private(set) var runs: [RunRecord] = []
+  /// Whether at least one run exists in the database regardless of active run filters.
+  @Published public private(set) var hasAnyRuns = false
   @Published public var selectedRunID: Int64? {
     didSet {
       guard oldValue != selectedRunID else { return }
@@ -88,6 +195,33 @@ public final class ActivityPanelModel: ObservableObject {
   @Published public var filter = ""
   @Published public var showsRunList = true
   @Published public var showsChangedFiles = false
+
+  // MARK: Run list filters (persisted per window via @SceneStorage in GalleryView)
+
+  @Published public var runCategory: RunCategory? = nil {
+    didSet {
+      guard oldValue != runCategory else { return }
+      scheduleFilterRefresh()
+    }
+  }
+  @Published public var runWarningsOnly = false {
+    didSet {
+      guard oldValue != runWarningsOnly else { return }
+      scheduleFilterRefresh()
+    }
+  }
+  @Published public var showPreviews = true {
+    didSet {
+      guard oldValue != showPreviews else { return }
+      scheduleFilterRefresh()
+    }
+  }
+  private var suppressFilterRefresh = false
+  private var filterRefreshTask: Task<Void, Never>?
+
+  /// Last format chosen in the export save panel; context-menu `Export Log…` defaults to this.
+  @Published public var lastExportFormat: ActivityExportFormat = .text
+
   /// The selected log rows, by event `seq` (Events and Raw share it).
   @Published public private(set) var selectedLines: Set<Int> = []
   private var lineAnchor: Int?
@@ -108,6 +242,8 @@ public final class ActivityPanelModel: ObservableObject {
   }
   public var open: (URL) -> Void = { NSWorkspace.shared.open($0) }
   public var reveal: ([URL]) -> Void = { NSWorkspace.shared.activateFileViewerSelecting($0) }
+  /// Replaces the modal `NSSavePanel` in unit tests; returns the chosen format if confirmed.
+  public var exportHandler: (@MainActor (ActivityExportRequest) -> ActivityExportFormat?)?
   /// A migration preview's diff (the app's migrator); nil offers no Show
   /// Changes….
   public var diff: ((Int64) async throws -> String)?
@@ -145,31 +281,142 @@ public final class ActivityPanelModel: ObservableObject {
     showsChangedFiles = request.showsChangedFiles
   }
 
+  /// Restores per-window `@SceneStorage` filter state without triggering redundant refreshes.
+  public func applyStoredRunFilters(category: RunCategory?, warningsOnly: Bool, showPreviews: Bool) {
+    suppressFilterRefresh = true
+    runCategory = category
+    runWarningsOnly = warningsOnly
+    self.showPreviews = showPreviews
+    suppressFilterRefresh = false
+    if isOpen { scheduleFilterRefresh() }
+  }
+
+  private func scheduleFilterRefresh() {
+    guard !suppressFilterRefresh, isOpen, reader != nil else { return }
+    filterRefreshTask?.cancel()
+    filterRefreshTask = Task { [weak self] in
+      await self?.refresh()
+    }
+  }
+
+  // MARK: Run list filter helpers
+
+  public var activeRunQuery: RunQuery {
+    RunQuery(
+      category: runCategory,
+      warningsOnly: runWarningsOnly,
+      includePreviews: showPreviews,
+      limit: Self.runLimit
+    )
+  }
+
+  public var hasActiveRunFilters: Bool {
+    runCategory != nil || runWarningsOnly || !showPreviews
+  }
+
+  public func clearRunFilters() {
+    suppressFilterRefresh = true
+    runCategory = nil
+    runWarningsOnly = false
+    showPreviews = true
+    suppressFilterRefresh = false
+    if isOpen { scheduleFilterRefresh() }
+  }
+
+  /// Active-state label in the bottom bar's run-list filter control, or `nil` when unfiltered.
+  public var runFilterLabel: String? {
+    Self.runFilterLabel(category: runCategory, warningsOnly: runWarningsOnly, showPreviews: showPreviews)
+  }
+
+  public static func runFilterLabel(
+    category: RunCategory?, warningsOnly: Bool, showPreviews: Bool
+  ) -> String? {
+    let extra = (warningsOnly ? 1 : 0) + (!showPreviews ? 1 : 0)
+    if let category {
+      return extra == 0 ? category.title : "\(category.title) +\(extra)"
+    }
+    if warningsOnly && !showPreviews { return "2 Filters" }
+    if warningsOnly { return "Warnings Only" }
+    if !showPreviews { return "No Previews" }
+    return nil
+  }
+
+  /// Tooltip for the bottom bar's run-list filter control.
+  public var runFilterHelp: String {
+    Self.runFilterHelp(category: runCategory, warningsOnly: runWarningsOnly, showPreviews: showPreviews)
+  }
+
+  public static func runFilterHelp(
+    category: RunCategory?, warningsOnly: Bool, showPreviews: Bool
+  ) -> String {
+    var parts: [String] = []
+    if let category { parts.append(category.title) }
+    if warningsOnly { parts.append("Warnings & Errors Only") }
+    if !showPreviews { parts.append("Hide Previews") }
+    return parts.isEmpty ? "Filter Runs" : parts.joined(separator: ", ")
+  }
+
+  /// Explanation text for the left column's filtered empty state.
+  public var emptyFilteredRunsMessage: String {
+    Self.emptyFilteredRunsMessage(
+      category: runCategory, warningsOnly: runWarningsOnly, showPreviews: showPreviews)
+  }
+
+  public static func emptyFilteredRunsMessage(
+    category: RunCategory?, warningsOnly: Bool, showPreviews: Bool
+  ) -> String {
+    let subject = category.map { "\($0.title) runs" } ?? "runs"
+    if warningsOnly && !showPreviews {
+      return "No \(subject) with warnings or errors besides previews."
+    }
+    if warningsOnly {
+      return "No \(subject) with warnings or errors."
+    }
+    if !showPreviews {
+      return "No \(subject) besides previews."
+    }
+    return "No \(subject)."
+  }
+
   /// Rereads the runs and the selected run's new events. In-process
   /// runs call this from their progress callbacks; the poll calls it
   /// every two seconds while the panel is open.
   public func refresh() async {
     guard let reader else { return }
-    if let fresh = try? await reader.runs(limit: Self.runLimit), fresh != runs {
-      runs = fresh
+    let query = activeRunQuery
+    if let fresh = try? await reader.runs(query: query) {
+      if fresh != runs {
+        runs = fresh
+      }
+      if !fresh.isEmpty {
+        hasAnyRuns = true
+      } else if hasActiveRunFilters {
+        let any = try? await reader.runs(query: RunQuery(limit: 1))
+        hasAnyRuns = !(any?.isEmpty ?? true)
+      } else {
+        hasAnyRuns = false
+      }
     }
-    if selectedRunID == nil || !runs.contains(where: { $0.id == selectedRunID }) {
+    if selectedRunID == nil {
+      selectedRunID = runs.first?.id
+    } else if !hasActiveRunFilters && !runs.contains(where: { $0.id == selectedRunID }) {
       selectedRunID = runs.first?.id
     }
     await loadEvents()
   }
 
   private func loadEvents() async {
-    guard let reader, let runID = selectedRunID else { return }
+    guard let reader, let runID = selectedRun?.id else { return }
     let after = events.last?.seq ?? 0
     guard let fresh = try? await reader.runEvents(of: runID, after: after), !fresh.isEmpty,
-      runID == selectedRunID, (events.last?.seq ?? 0) == after
+      runID == selectedRun?.id, (events.last?.seq ?? 0) == after
     else { return }
     events += fresh
   }
 
   // MARK: Run list
 
+  /// The selected run if it is present in the currently visible (filtered) run list.
   public var selectedRun: RunRecord? { runs.first { $0.id == selectedRunID } }
 
   /// Today, Yesterday, then "27 Oct".
@@ -182,17 +429,32 @@ public final class ActivityPanelModel: ObservableObject {
     var title: String?
     var rows: [ActivityRunRow] = []
     for run in runs {
-      let started = Self.date(run.startedAt)
-      let heading = started.map { dayTitle($0, now: now, calendar: calendar) } ?? "Earlier"
+      let activityStamp = run.kind == .uploadDaily ? (run.finishedAt ?? run.startedAt) : run.startedAt
+      let timestamp = Self.date(activityStamp)
+      let heading = timestamp.map { dayTitle($0, now: now, calendar: calendar) } ?? "Earlier"
       if heading != title {
         if let title { groups.append(ActivityRunGroup(title: title, rows: rows)) }
         title = heading
         rows = []
       }
+      let (action, subject) = actionAndSubject(of: run)
+      let countBadge: Int?
+      if run.kind == .uploadDaily, let total = dailyUploadSummary(of: run)?.total, total > 0 {
+        countBadge = total
+      } else {
+        countBadge = nil
+      }
       rows.append(
         ActivityRunRow(
-          id: run.id, name: name(of: run), time: started.map { format($0, "HH:mm") } ?? "",
-          state: run.state, hasWarnings: hasWarnings(run)))
+          id: run.id,
+          action: action,
+          subject: subject,
+          countBadge: countBadge,
+          isPreview: run.dryRun && run.state != .cancelled,
+          isCancelled: run.state == .cancelled,
+          time: timestamp.map { format($0, "HH:mm") } ?? "",
+          state: run.state,
+          hasWarnings: hasWarnings(run)))
     }
     if let title { groups.append(ActivityRunGroup(title: title, rows: rows)) }
     return groups
@@ -208,78 +470,276 @@ public final class ActivityPanelModel: ObservableObject {
     return format(date, "d MMM")
   }
 
-  /// "Migrate · astro", "Rewrite · astro", "Domain move · r2"; a preview
-  /// adds " · preview", a cancelled run " · cancelled" instead (no
-  /// dash).
+  /// Plain readable name without `·` separators.
   public static func name(of run: RunRecord) -> String {
-    let base = baseName(of: run)
-    if run.state == .cancelled { return base + " · cancelled" }
-    return run.dryRun ? base + " · preview" : base
+    let (action, subject) = actionAndSubject(of: run)
+    var parts = [action]
+    if let subject, !subject.isEmpty { parts.append(subject) }
+    if run.state == .cancelled { parts.append("Cancelled") }
+    else if run.dryRun { parts.append("Preview") }
+    return parts.joined(separator: " ")
   }
 
-  /// "Migrate · astro · preview" → ("Migrate", "astro · preview").
-  nonisolated static func split(_ name: String) -> (action: String, subject: String?) {
-    guard let range = name.range(of: " · ") else { return (name, nil) }
-    return (String(name[..<range.lowerBound]), String(name[range.upperBound...]))
-  }
-
-  static func baseName(of run: RunRecord) -> String {
+  /// Returns `(action, subject)` for a run row.
+  public static func actionAndSubject(of run: RunRecord) -> (action: String, subject: String?) {
     let decoder = JSONDecoder()
     let data = Data(run.params.utf8)
-    let label: String
-    let subject: [String]
+    let action: String
+    let subjects: [String]
     switch run.kind {
     case .externalMigrate:
-      label = "Migrate"
-      subject = (try? decoder.decode(ExternalMigrationParams.self, from: data))?.targets.map(\.project) ?? []
+      action = "Migrate"
+      subjects = (try? decoder.decode(ExternalMigrationParams.self, from: data))?.targets.map(\.project) ?? []
     case .rewrite:
-      label = "Rewrite"
-      subject = (try? decoder.decode(RewriteRunParams.self, from: data))?.targets.map(\.project) ?? []
+      action = "Rewrite"
+      subjects = (try? decoder.decode(RewriteRunParams.self, from: data))?.targets.map(\.project) ?? []
     case .domainMigrate:
-      label = "Domain move"
-      subject = [(try? decoder.decode(RewriteRunParams.self, from: data))?.domain?.backend].compactMap { $0 }
+      action = "Domain move"
+      subjects = [(try? decoder.decode(RewriteRunParams.self, from: data))?.domain?.backend].compactMap { $0 }
     case .optimize:
-      label = "Optimize"
-      subject = [(try? decoder.decode(OptimizeRunParams.self, from: data))?.backend].compactMap { $0 }
+      action = "Optimize"
+      subjects = [(try? decoder.decode(OptimizeRunParams.self, from: data))?.backend].compactMap { $0 }
+    case .uploadDaily:
+      action = "Uploads"
+      subjects = [(try? decoder.decode(DailyUploadRunParams.self, from: data))?.backend].compactMap { $0 }
+    case .scan:
+      action = "Scan"
+      let params = try? decoder.decode(ActivityRunParams.self, from: data)
+      subjects = [params?.subject ?? params?.project ?? params?.backend].compactMap { $0 }
+    case .usageSync:
+      action = "Usage sync"
+      let params = try? decoder.decode(ActivityRunParams.self, from: data)
+      subjects = [params?.subject ?? params?.project ?? params?.backend].compactMap { $0 }
+    case .missing:
+      action = "Missing"
+      let params = try? decoder.decode(ActivityRunParams.self, from: data)
+      subjects = [params?.subject ?? params?.backend ?? params?.project].compactMap { $0 }
+    case .doctor:
+      action = "Doctor"
+      let params = try? decoder.decode(ActivityRunParams.self, from: data)
+      subjects = [params?.subject ?? params?.backend ?? params?.project].compactMap { $0 }
+    case .reindex:
+      action = "Reindex"
+      let params = try? decoder.decode(ActivityRunParams.self, from: data)
+      subjects = [params?.subject ?? params?.backend ?? params?.project].compactMap { $0 }
+    case .backup:
+      action = "Backup"
+      let params = try? decoder.decode(ActivityRunParams.self, from: data)
+      subjects = [params?.subject ?? params?.backend ?? params?.project].compactMap { $0 }
+    case .restore:
+      action = "Restore"
+      let params = try? decoder.decode(ActivityRunParams.self, from: data)
+      subjects = [params?.subject ?? params?.backend ?? params?.project].compactMap { $0 }
+    case .commandTest:
+      action = "Command test"
+      let params = try? decoder.decode(ActivityRunParams.self, from: data)
+      subjects = [params?.subject ?? params?.project ?? params?.backend].compactMap { $0 }
+    case .dbUpgrade:
+      action = "Upgrade"
+      let params = try? decoder.decode(ActivityRunParams.self, from: data)
+      subjects = [params?.subject ?? params?.backend ?? params?.project].compactMap { $0 }
+    case .upload:
+      action = "Upload"
+      let params = try? decoder.decode(ActivityRunParams.self, from: data)
+      subjects = [params?.subject ?? params?.project ?? params?.backend].compactMap { $0 }
+    case .import:
+      action = "Import"
+      let params = try? decoder.decode(ActivityRunParams.self, from: data)
+      subjects = [params?.subject ?? params?.backend ?? params?.project].compactMap { $0 }
+    case .delete:
+      action = "Delete"
+      let params = try? decoder.decode(ActivityRunParams.self, from: data)
+      subjects = [params?.subject ?? params?.backend ?? params?.project].compactMap { $0 }
     }
     var seen = Set<String>()
-    let unique = subject.filter { seen.insert($0).inserted }
-    return unique.isEmpty ? label : "\(label) · \(unique.joined(separator: ", "))"
+    let unique = subjects.filter { !$0.isEmpty && seen.insert($0).inserted }
+    return (action, unique.isEmpty ? nil : unique.joined(separator: ", "))
   }
 
-  /// The header's title: the run's name, and a migration's bucket.
-  public var title: String? {
-    guard let run = selectedRun else { return nil }
-    guard run.kind == .externalMigrate,
-      let params = try? JSONDecoder().decode(ExternalMigrationParams.self, from: Data(run.params.utf8))
-    else { return Self.name(of: run) }
-    return "\(Self.name(of: run)) → \(params.backend)"
+  /// Three-layer header title for the selected run.
+  public var headerTitle: ActivityHeaderTitle? {
+    selectedRun.map { Self.headerTitle(of: $0, now: now()) }
   }
+
+  /// Flat string form of `headerTitle`.
+  public var title: String? { headerTitle?.fullText }
+
+  public static func headerTitle(
+    of run: RunRecord, now: Date = Date(), calendar: Calendar = .current
+  ) -> ActivityHeaderTitle {
+    let (action, baseSubject) = actionAndSubject(of: run)
+    let decoder = JSONDecoder()
+    let data = Data(run.params.utf8)
+
+    switch run.kind {
+    case .uploadDaily:
+      let summary = dailyUploadSummary(of: run)
+      let firstDate = Self.date(summary?.firstAt.isEmpty == false ? summary!.firstAt : run.startedAt)
+      let lastDate = Self.date(summary?.lastAt.isEmpty == false ? summary!.lastAt : (run.finishedAt ?? run.startedAt))
+      let subtitle: String?
+      if let first = firstDate {
+        let day = dayTitle(first, now: now, calendar: calendar)
+        let startTime = format(first, "HH:mm")
+        if let last = lastDate {
+          let endTime = format(last, "HH:mm")
+          subtitle = startTime == endTime ? "\(day) \(startTime)" : "\(day) \(startTime)–\(endTime)"
+        } else {
+          subtitle = "\(day) \(startTime)"
+        }
+      } else {
+        subtitle = nil
+      }
+      return ActivityHeaderTitle(action: action, subject: baseSubject, subtitle: subtitle)
+
+    case .externalMigrate:
+      let params = try? decoder.decode(ExternalMigrationParams.self, from: data)
+      let subject: String?
+      if let baseSubject, let backend = params?.backend {
+        subject = "\(baseSubject) → \(backend)"
+      } else {
+        subject = baseSubject ?? params?.backend
+      }
+      let subtitle: String? = run.state == .cancelled ? "Cancelled" : (run.dryRun ? "Preview" : nil)
+      return ActivityHeaderTitle(action: action, subject: subject, subtitle: subtitle)
+
+    case .rewrite, .domainMigrate, .optimize:
+      let subtitle: String? = run.state == .cancelled ? "Cancelled" : (run.dryRun ? "Preview" : nil)
+      return ActivityHeaderTitle(action: action, subject: baseSubject, subtitle: subtitle)
+
+    default:
+      let params = try? decoder.decode(ActivityRunParams.self, from: data)
+      var subtitleParts: [String] = []
+      if let extra = params?.subtitle, !extra.isEmpty { subtitleParts.append(extra) }
+      if run.state == .cancelled { subtitleParts.append("Cancelled") }
+      else if run.dryRun { subtitleParts.append("Preview") }
+      let subtitle = subtitleParts.isEmpty ? nil : subtitleParts.joined(separator: ", ")
+      return ActivityHeaderTitle(action: action, subject: baseSubject, subtitle: subtitle)
+    }
+  }
+
+  // MARK: Summary decoders & warnings
 
   static func summary(of run: RunRecord) -> RewriteRunSummary? {
     run.summary.flatMap { try? JSONDecoder().decode(RewriteRunSummary.self, from: Data($0.utf8)) }
   }
 
-  static func hasWarnings(_ run: RunRecord) -> Bool {
-    guard run.state == .finished, let summary = summary(of: run) else { return false }
-    return tallies(kind: run.kind, summary: summary)
-      .contains { ($0.kind == .skipped || $0.kind == .failed) && $0.count > 0 } || summary.errors > 0
+  static func dailyUploadSummary(of run: RunRecord) -> DailyUploadRunSummary? {
+    run.summary.flatMap { try? JSONDecoder().decode(DailyUploadRunSummary.self, from: Data($0.utf8)) }
   }
 
-  // MARK: Header
+  static func uploadBatchSummary(of run: RunRecord) -> UploadBatchSummary? {
+    run.summary.flatMap { try? JSONDecoder().decode(UploadBatchSummary.self, from: Data($0.utf8)) }
+  }
 
-  /// The header's counts, from the run's summary.
+  static func missingSummary(of run: RunRecord) -> MissingRunSummary? {
+    run.summary.flatMap { try? JSONDecoder().decode(MissingRunSummary.self, from: Data($0.utf8)) }
+  }
+
+  static func deleteSummary(of run: RunRecord) -> DeleteRunSummary? {
+    run.summary.flatMap { try? JSONDecoder().decode(DeleteRunSummary.self, from: Data($0.utf8)) }
+  }
+
+  static func scanSummary(of run: RunRecord) -> ScanRunSummary? {
+    run.summary.flatMap { try? JSONDecoder().decode(ScanRunSummary.self, from: Data($0.utf8)) }
+  }
+
+  static func maintenanceSummary(of run: RunRecord) -> MaintenanceRunSummary? {
+    run.summary.flatMap { try? JSONDecoder().decode(MaintenanceRunSummary.self, from: Data($0.utf8)) }
+  }
+
+  static func hasWarnings(_ run: RunRecord) -> Bool {
+    guard run.state == .finished else { return false }
+    if run.hasWarnings { return true }
+    switch run.kind {
+    case .externalMigrate, .rewrite, .domainMigrate, .optimize:
+      guard let summary = summary(of: run) else { return false }
+      return tallies(kind: run.kind, summary: summary)
+        .contains { ($0.kind == .skipped || $0.kind == .failed) && $0.count > 0 } || summary.errors > 0
+    case .uploadDaily:
+      return (dailyUploadSummary(of: run)?.failed ?? 0) > 0
+    case .upload:
+      return (uploadBatchSummary(of: run)?.failed ?? 0) > 0
+    case .missing:
+      guard let summary = missingSummary(of: run) else { return false }
+      return summary.missing > 0 || summary.unverified > 0
+    case .delete:
+      return (deleteSummary(of: run)?.failed ?? 0) > 0
+    case .scan, .usageSync, .commandTest:
+      guard let summary = scanSummary(of: run) else { return false }
+      return summary.warnings > 0 || summary.errors > 0
+    case .doctor, .reindex, .backup, .restore, .dbUpgrade, .import:
+      guard let summary = maintenanceSummary(of: run) else { return false }
+      return summary.warnings > 0 || summary.errors > 0
+    }
+  }
+
+  // MARK: Header tallies
+
+  /// The header's non-zero counts, from the run's summary.
   public var tallies: [ActivityTally] {
-    guard let run = selectedRun, let summary = Self.summary(of: run) else { return [] }
-    return Self.tallies(kind: run.kind, summary: summary)
+    guard let run = selectedRun else { return [] }
+    return Self.tallies(of: run)
+  }
+
+  public static func tallies(of run: RunRecord) -> [ActivityTally] {
+    let raw: [ActivityTally]
+    switch run.kind {
+    case .externalMigrate, .rewrite, .domainMigrate, .optimize:
+      guard let summary = summary(of: run) else { return [] }
+      return tallies(kind: run.kind, summary: summary)
+    case .uploadDaily:
+      guard let s = dailyUploadSummary(of: run) else { return [] }
+      raw = [
+        ActivityTally(kind: .uploaded, count: s.uploaded),
+        ActivityTally(kind: .reused, count: s.reused),
+        ActivityTally(kind: .failed, count: s.failed),
+      ]
+    case .upload:
+      guard let s = uploadBatchSummary(of: run) else { return [] }
+      raw = [
+        ActivityTally(kind: .uploaded, count: s.uploaded),
+        ActivityTally(kind: .reused, count: s.reused),
+        ActivityTally(kind: .failed, count: s.failed),
+      ]
+    case .missing:
+      guard let s = missingSummary(of: run) else { return [] }
+      raw = [
+        ActivityTally(kind: .checked, count: s.checked),
+        ActivityTally(kind: .missing, count: s.missing),
+        ActivityTally(kind: .inUse, count: s.inUse),
+        ActivityTally(kind: .unverified, count: s.unverified),
+      ]
+    case .delete:
+      guard let s = deleteSummary(of: run) else { return [] }
+      raw = [
+        ActivityTally(kind: .deleted, count: s.deleted),
+        ActivityTally(kind: .failed, count: s.failed),
+      ]
+    case .scan, .usageSync, .commandTest:
+      guard let s = scanSummary(of: run) else { return [] }
+      raw = [
+        ActivityTally(kind: .files, count: s.files),
+        ActivityTally(kind: .refs, count: s.refs),
+        ActivityTally(kind: .warnings, count: s.warnings),
+        ActivityTally(kind: .failed, count: s.errors),
+      ]
+    case .doctor, .reindex, .backup, .restore, .dbUpgrade, .import:
+      guard let s = maintenanceSummary(of: run) else { return [] }
+      raw = [
+        ActivityTally(kind: .warnings, count: s.warnings),
+        ActivityTally(kind: .failed, count: s.errors),
+      ]
+    }
+    return raw.filter { $0.count > 0 }
   }
 
   static func tallies(kind: RunKind, summary: RewriteRunSummary) -> [ActivityTally] {
     let filesChanged = summary.written ?? summary.files
+    let raw: [ActivityTally]
     switch kind {
     case .externalMigrate:
       let migration = summary.migration
-      return [
+      raw = [
         ActivityTally(kind: .uploaded, count: migration?.uploaded?.images ?? 0),
         ActivityTally(kind: .reused, count: migration?.reused.images ?? 0),
         ActivityTally(kind: .skipped, count: migration?.skipped.images ?? 0),
@@ -288,15 +748,18 @@ public final class ActivityPanelModel: ObservableObject {
     case .rewrite, .domainMigrate:
       let skipped = summary.skippedFiles.map { $0.values.reduce(0, +) }
         ?? summary.skippedEdits.values.reduce(0, +)
-      return [
+      raw = [
         ActivityTally(kind: .filesChanged, count: filesChanged),
         ActivityTally(kind: .skipped, count: skipped),
         ActivityTally(kind: .failed, count: summary.failed ?? 0),
       ]
     case .optimize:
       // A measurement changes nothing, so it has nothing to count.
-      return []
+      raw = []
+    default:
+      raw = []
     }
+    return raw.filter { $0.count > 0 }
   }
 
   // MARK: Log
@@ -308,6 +771,17 @@ public final class ActivityPanelModel: ObservableObject {
   }
 
   private var trimmedFilter: String { filter.trimmingCharacters(in: .whitespaces) }
+
+  /// Whether either the text filter or the warnings-only toggle is active on the log pane.
+  public var hasActiveLogFilter: Bool {
+    warningsOnly || !trimmedFilter.isEmpty
+  }
+
+  /// Clears both the log text filter and the log warnings-only toggle.
+  public func clearLogFilter() {
+    filter = ""
+    warningsOnly = false
+  }
 
   /// Events view: one row per event, filtered on its summary line.
   public var visibleEvents: [RunEventRecord] { visibleEvents(events) }
@@ -328,6 +802,9 @@ public final class ActivityPanelModel: ObservableObject {
   }
 
   static func sections(_ records: [RunEventRecord], kind: RunKind, dryRun: Bool) -> [ActivityLogSection] {
+    if kind == .uploadDaily {
+      return records.isEmpty ? [] : [ActivityLogSection(title: nil, records: records)]
+    }
     let titles = records.map { section(of: $0.event, kind: kind, dryRun: dryRun) }
     var sections: [ActivityLogSection] = []
     var current = titles.first { $0 != nil } ?? nil
@@ -344,12 +821,9 @@ public final class ActivityPanelModel: ObservableObject {
     return sections
   }
 
-  /// The heading an event belongs under. A migration's preparation:
-  /// what it downloaded and checked, then what happens when you migrate;
-  /// its apply: what was uploaded, then what was rewritten. A rewrite or a
-  /// domain move by the same rule: what it checked, then — previewed —
-  /// what happens when you apply, or — applied — what was rewritten.
+  /// The heading an event belongs under.
   static func section(of event: RunEvent, kind: RunKind, dryRun: Bool) -> String? {
+    if kind == .uploadDaily { return nil }
     switch event {
     case .runStarted, .migrationStarted, .runFinished, .migrationStopped, .optimizeSelected:
       return nil
@@ -360,7 +834,7 @@ public final class ActivityPanelModel: ObservableObject {
     case .sourceStatus, .targetVerified:
       switch kind {
       case .externalMigrate: return dryRun ? "Downloaded and checked" : "Uploaded"
-      case .rewrite, .domainMigrate, .optimize: return "Checked"
+      default: return "Checked"
       }
     case .uploadFinished, .assetReused, .uploadFailed, .verifyFailed, .keyChanged:
       return "Uploaded"
@@ -371,6 +845,25 @@ public final class ActivityPanelModel: ObservableObject {
       return "Rewritten"
     case .prefixChanged, .fileWritten, .fileSkipped, .fileFailed, .rescanFinished, .rescanFailed:
       return "Rewritten"
+    case .activityStarted:
+      switch kind {
+      case .missing: return "Checked"
+      case .delete: return "Deleted from bucket"
+      default: return nil
+      }
+    case .missingFound:
+      return "Missing from bucket"
+    case .missingUnverified:
+      return "Could not verify"
+    case .missingRecordRemoved:
+      return "Removed from library"
+    case .objectDeleted, .objectDeleteFailed:
+      return "Deleted from bucket"
+    case .recordRemoved:
+      return "Removed from library"
+    case .activityFinished, .assetUploaded, .assetUploadReused, .assetUploadFailed,
+      .scanSourceFinished, .scanWarning, .scanFailed, .maintenanceItem:
+      return nil
     }
   }
 
@@ -385,14 +878,39 @@ public final class ActivityPanelModel: ObservableObject {
 
   /// The run's closing line: its verb is the only bold one.
   public static func isSummary(_ event: RunEvent) -> Bool {
-    if case .runFinished = event { return true }
-    return false
+    switch event {
+    case .runFinished, .activityFinished: return true
+    default: return false
+    }
   }
 
   /// A downloaded image's size at or over the large line: orange.
   public static func hasLargeDetail(_ event: RunEvent) -> Bool {
     if case let .downloadFinished(download) = event { return PinaxFormat.isLarge(download.bytes) }
     return false
+  }
+
+  /// A failed item's reason detail: red (white 75% when selected).
+  public static func hasErrorDetail(_ event: RunEvent) -> Bool {
+    switch event {
+    case .assetUploadFailed, .objectDeleteFailed, .scanFailed: return true
+    default: return false
+    }
+  }
+
+  /// Corner radii for the row at `index` in `seqs`, merging adjacent selected rows.
+  public static func selectionCorners(
+    at index: Int, in seqs: [Int], selected: Set<Int>
+  ) -> SelectionCorners {
+    guard seqs.indices.contains(index), selected.contains(seqs[index]) else {
+      return SelectionCorners(top: 0, bottom: 0)
+    }
+    let prevSelected = index > 0 && selected.contains(seqs[index - 1])
+    let nextSelected = index + 1 < seqs.count && selected.contains(seqs[index + 1])
+    return SelectionCorners(
+      top: prevSelected ? 0 : SelectionCorners.radius,
+      bottom: nextSelected ? 0 : SelectionCorners.radius
+    )
   }
 
   /// Raw view: `pinax runs show --format jsonl`'s lines, filtered per line.
@@ -495,13 +1013,104 @@ public final class ActivityPanelModel: ObservableObject {
   /// A run row's Copy Log — that run's whole log as
   /// the bar's Copy Log would copy it, without selecting the row.
   public func copyLog(ofRun runID: Int64) async {
-    if runID == selectedRunID {
+    if runID == selectedRun?.id {
       await loadEvents()
       copy(logText)
       return
     }
     guard let reader, let fresh = try? await reader.runEvents(of: runID, after: 0) else { return }
     copy(logText(of: fresh))
+  }
+
+  // MARK: Export
+
+  /// Default export filename: `pinax-<action>-<subject>-<yyyy-MM-dd>.<ext>`, lowercase with spaces as `-`.
+  public static func exportFilename(
+    for run: RunRecord, format: ActivityExportFormat, timeZone: TimeZone = .current
+  ) -> String {
+    let (action, subject) = actionAndSubject(of: run)
+    var segments = ["pinax", sanitizeFilenameSegment(action)]
+    if let subject {
+      let cleanSubject = sanitizeFilenameSegment(subject)
+      if !cleanSubject.isEmpty { segments.append(cleanSubject) }
+    }
+    let stamp = run.kind == .uploadDaily ? (run.finishedAt ?? run.startedAt) : run.startedAt
+    if let date = Self.date(stamp) {
+      let formatter = DateFormatter()
+      formatter.locale = Locale(identifier: "en_GB")
+      formatter.timeZone = timeZone
+      formatter.dateFormat = "yyyy-MM-dd"
+      segments.append(formatter.string(from: date))
+    }
+    return "\(segments.filter { !$0.isEmpty }.joined(separator: "-")).\(format.fileExtension)"
+  }
+
+  private static func sanitizeFilenameSegment(_ value: String) -> String {
+    var result = ""
+    var lastWasDash = false
+    for scalar in value.lowercased().unicodeScalars {
+      if CharacterSet.alphanumerics.contains(scalar) {
+        result.unicodeScalars.append(scalar)
+        lastWasDash = false
+      } else if !lastWasDash && !result.isEmpty {
+        result.append("-")
+        lastWasDash = true
+      }
+    }
+    while result.hasSuffix("-") { result.removeLast() }
+    return result
+  }
+
+  /// Exports the currently selected run in `format`, ignoring any active log filters.
+  public func exportLog(format: ActivityExportFormat) async {
+    guard let run = selectedRun else { return }
+    await exportLog(ofRun: run.id, format: format)
+  }
+
+  /// Exports `runID` (all events, ignoring any active log filters).
+  /// When `format` is nil (context menu `Export Log…`), defaults to `lastExportFormat`.
+  public func exportLog(ofRun runID: Int64, format: ActivityExportFormat? = nil) async {
+    guard let run = runs.first(where: { $0.id == runID }) else { return }
+    let allEvents: [RunEventRecord]
+    if runID == selectedRun?.id {
+      await loadEvents()
+      allEvents = events
+    } else if let reader, let fetched = try? await reader.runEvents(of: runID, after: 0) {
+      allEvents = fetched
+    } else {
+      return
+    }
+    let initialFormat = format ?? lastExportFormat
+    let request = ActivityExportRequest(
+      run: run,
+      events: allEvents,
+      initialFormat: initialFormat,
+      suggestedFilename: Self.exportFilename(for: run, format: initialFormat)
+    )
+    if let exportHandler {
+      if let chosen = exportHandler(request) {
+        lastExportFormat = chosen
+      }
+      return
+    }
+    if let chosen = Self.presentExportSavePanel(request) {
+      lastExportFormat = chosen
+    }
+  }
+
+  private static func presentExportSavePanel(_ request: ActivityExportRequest) -> ActivityExportFormat? {
+    let panel = NSSavePanel()
+    panel.canCreateDirectories = true
+    panel.nameFieldStringValue = request.suggestedFilename
+
+    let accessory = ExportFormatAccessoryController(panel: panel, initialFormat: request.initialFormat)
+    panel.accessoryView = accessory.view
+
+    guard panel.runModal() == .OK, let url = panel.url else { return nil }
+    let chosenFormat = accessory.selectedFormat
+    let content = request.renderedContent(for: chosenFormat)
+    try? content.write(to: url, atomically: true, encoding: .utf8)
+    return chosenFormat
   }
 
   /// "14:00:02" in local time.
@@ -580,7 +1189,7 @@ public final class ActivityPanelModel: ObservableObject {
     switch kind {
     case .externalMigrate: return diff
     case .rewrite, .domainMigrate: return rewriteDiff
-    case .optimize: return nil
+    default: return nil
     }
   }
 
@@ -647,5 +1256,61 @@ public final class ActivityPanelModel: ObservableObject {
     formatter.locale = Locale(identifier: "en_GB")
     formatter.dateFormat = template
     return formatter.string(from: date)
+  }
+}
+
+/// Format picker accessory view for `NSSavePanel` (`Format: [Text (.log) ⌄]`).
+@MainActor
+private final class ExportFormatAccessoryController: NSObject {
+  private weak var panel: NSSavePanel?
+  private let popup: NSPopUpButton
+  let view: NSView
+
+  var selectedFormat: ActivityExportFormat {
+    let index = popup.indexOfSelectedItem
+    return ActivityExportFormat.allCases.indices.contains(index)
+      ? ActivityExportFormat.allCases[index] : .text
+  }
+
+  init(panel: NSSavePanel, initialFormat: ActivityExportFormat) {
+    self.panel = panel
+    let label = NSTextField(labelWithString: "Format:")
+    label.alignment = .right
+
+    let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+    for format in ActivityExportFormat.allCases {
+      popup.addItem(withTitle: format.title)
+    }
+    if let index = ActivityExportFormat.allCases.firstIndex(of: initialFormat) {
+      popup.selectItem(at: index)
+    }
+    self.popup = popup
+
+    let stack = NSStackView(views: [label, popup])
+    stack.orientation = .horizontal
+    stack.alignment = .centerY
+    stack.spacing = 8
+    stack.edgeInsets = NSEdgeInsets(top: 10, left: 16, bottom: 10, right: 16)
+    stack.translatesAutoresizingMaskIntoConstraints = false
+
+    let container = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 42))
+    container.addSubview(stack)
+    NSLayoutConstraint.activate([
+      stack.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+      stack.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+    ])
+    self.view = container
+
+    super.init()
+    popup.target = self
+    popup.action = #selector(formatChanged(_:))
+  }
+
+  @objc private func formatChanged(_ sender: NSPopUpButton) {
+    guard let panel else { return }
+    let current = panel.nameFieldStringValue
+    let base = (current as NSString).deletingPathExtension
+    let ext = selectedFormat.fileExtension
+    panel.nameFieldStringValue = base.isEmpty ? "pinax.\(ext)" : "\(base).\(ext)"
   }
 }

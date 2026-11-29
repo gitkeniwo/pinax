@@ -60,6 +60,7 @@ public struct UnfinishedDeletion: Identifiable, Equatable, Sendable {
 public struct DeletingCatalog: Sendable {
   private let database: DatabasePool
   private let remote: DeletionRemote
+  private let runTracker = DeletionRunTracker()
 
   public init(database: DatabasePool, remote: @escaping DeletionRemote) {
     self.database = database
@@ -119,12 +120,60 @@ public struct DeletingCatalog: Sendable {
   /// The sheet already warned about live usage, so this passes
   /// `includeUsed`. Returns the tombstones owed a delete.
   public func stage(deleting: [String], keeping: [String]) throws -> [Int64] {
-    try CatalogDeletion.stage(
-      deleting: deleting, keeping: keeping, in: database, includeUsed: true)
+    if deleting.isEmpty {
+      return try CatalogDeletion.stage(
+        deleting: [], keeping: keeping, in: database, includeUsed: true)
+    }
+    let staged = try CatalogDeletion.stage(deleting, in: database, includeUsed: true)
+    let kept =
+      keeping.isEmpty
+      ? []
+      : try CatalogDeletion.removeFromCatalogOnly(
+        keeping, in: database, includeUsed: true, recordRun: false)
+    let wanted = Set(staged.map { "\($0.backendSlug)\u{0}\($0.key)" })
+    let owedRows = try CatalogDeletion.pending(in: database)
+      .filter { !$0.keepRemote && wanted.contains("\($0.backendSlug)\u{0}\($0.key)") }
+    let owed = owedRows.map(\.id)
+    let allCandidates = staged + kept
+    if !owed.isEmpty,
+      let runID = DeletionRunLog.start(
+        backendSlugs: allCandidates.map(\.backendSlug),
+        backendID: owedRows.first?.backendID,
+        buckets: allCandidates.map(\.bucket),
+        count: allCandidates.count,
+        totalBytes: allCandidates.reduce(0) { $0 + $1.byteSize },
+        in: database)
+    {
+      let bytesByID = Dictionary(
+        uniqueKeysWithValues: owedRows.map { ($0.id, $0.byteSize) })
+      runTracker.register(
+        runID: runID, ids: owed, bytesByID: bytesByID, keptKeys: kept.map(\.key))
+    }
+    return owed
   }
 
   public func purge(_ id: Int64) async throws -> PurgeResult? {
-    try await CatalogDeletion.purge([id], in: database, remote: remote).first
+    guard let byteSize = runTracker.trackedByteSize(for: id) else {
+      return try await CatalogDeletion.purge([id], in: database, remote: remote).first
+    }
+    let result = try await CatalogDeletion.purge(
+      [id], in: database, remote: remote, recordRun: false
+    ).first
+    if let result {
+      let item = DeletionRunLog.ItemOutcome(
+        key: result.key, outcome: result.outcome, byteSize: byteSize)
+      if let completion = runTracker.recordOutcome(id: id, item: item) {
+        DeletionRunLog.recordRemoteOutcome(runID: completion.runID, item: item, in: database)
+        if let finished = completion.finished {
+          DeletionRunLog.finish(
+            runID: completion.runID,
+            purgedItems: finished.items,
+            keptKeys: finished.keptKeys,
+            in: database)
+        }
+      }
+    }
+    return result
   }
 
   public func resume() async throws -> [PurgeResult] {
@@ -146,6 +195,50 @@ public struct DeletingCatalog: Sendable {
       UnfinishedDeletion(
         id: $0.id, key: $0.key, sha256: $0.sha256, bucket: buckets[$0.backendID] ?? $0.backendSlug,
         phase: $0.phase, lastError: $0.lastError)
+    }
+  }
+}
+
+private final class DeletionRunTracker: @unchecked Sendable {
+  struct Batch {
+    let runID: Int64
+    var remaining: Set<Int64>
+    let bytesByID: [Int64: Int64]
+    let keptKeys: [String]
+    var items: [DeletionRunLog.ItemOutcome] = []
+  }
+
+  private let lock = NSLock()
+  private var batches: [Int64: Batch] = [:]
+
+  func register(
+    runID: Int64, ids: [Int64], bytesByID: [Int64: Int64], keptKeys: [String]
+  ) {
+    let batch = Batch(
+      runID: runID, remaining: Set(ids), bytesByID: bytesByID, keptKeys: keptKeys)
+    lock.withLock {
+      for id in ids { batches[id] = batch }
+    }
+  }
+
+  func trackedByteSize(for id: Int64) -> Int64? {
+    lock.withLock { batches[id]?.bytesByID[id] }
+  }
+
+  func recordOutcome(
+    id: Int64, item: DeletionRunLog.ItemOutcome
+  ) -> (runID: Int64, finished: (items: [DeletionRunLog.ItemOutcome], keptKeys: [String])?)? {
+    lock.withLock {
+      guard var batch = batches.removeValue(forKey: id) else { return nil }
+      batch.remaining.remove(id)
+      batch.items.append(item)
+      for remainingID in batch.remaining {
+        batches[remainingID] = batch
+      }
+      if batch.remaining.isEmpty {
+        return (batch.runID, (batch.items, batch.keptKeys))
+      }
+      return (batch.runID, nil)
     }
   }
 }
