@@ -471,6 +471,65 @@ import Testing
     } == [Self.sha(1)])
   }
 
+  @Test("Banner reasons turn S3 error codes into plain-English messages and never leak URLs")
+  func bannerReasonsForS3ErrorCodes() {
+    func item(_ lastError: String?) -> UnfinishedDeletion {
+      UnfinishedDeletion(
+        id: 1, key: "blog/a.png", sha256: Self.sha(0), bucket: "images",
+        phase: .staged, lastError: lastError)
+    }
+
+    for code in ["InvalidAccessKeyId", "SignatureDoesNotMatch", "InvalidToken", "ExpiredToken"] {
+      #expect(
+        DeletionBanner.reason(for: item("S3 returned HTTP 400: \(code): bad creds"))
+          == "The credentials for images were rejected (\(code)). Check them in Settings → Backends."
+      )
+    }
+
+    #expect(
+      DeletionBanner.reason(for: item("S3 returned HTTP 400: RequestTimeTooSkewed: clock off"))
+        == "Your Mac’s clock is out of sync with images (RequestTimeTooSkewed)."
+    )
+
+    #expect(
+      DeletionBanner.reason(for: item("S3 returned HTTP 404: NoSuchBucket"))
+        == "Bucket images was not found (NoSuchBucket)."
+    )
+
+    for code in ["AuthorizationHeaderMalformed", "InvalidRegion"] {
+      #expect(
+        DeletionBanner.reason(for: item("S3 returned HTTP 400: \(code): wrong region"))
+          == "The region or endpoint for images was rejected (\(code)). Check them in Settings → Backends."
+      )
+    }
+
+    // Other recognized S3 code keeps the HTTP status and appends the code.
+    #expect(
+      DeletionBanner.reason(for: item("S3 returned HTTP 503: SlowDown: reduce request rate"))
+        == "images answered HTTP 503 (SlowDown)."
+    )
+
+    // Raw XML error bodies (such as from DELETE) are also parsed cleanly.
+    #expect(
+      DeletionBanner.reason(
+        for: item(
+          "S3 returned HTTP 400: <?xml version=\"1.0\"?><Error><Code>InvalidAccessKeyId</Code><Message>bad</Message></Error>"
+        ))
+        == "The credentials for images were rejected (InvalidAccessKeyId). Check them in Settings → Backends."
+    )
+
+    // Empty body or non-XML body (including URLs) falls back to HTTP status only.
+    #expect(
+      DeletionBanner.reason(for: item("S3 returned HTTP 400: "))
+        == "images answered HTTP 400."
+    )
+    #expect(
+      DeletionBanner.reason(
+        for: item("S3 returned HTTP 502: https://secret.example.com/private?token=xyz"))
+        == "images answered HTTP 502."
+    )
+  }
+
   @Test("The banner's and sheet's symbols exist")
   func symbols() {
     for name in ["exclamationmark.triangle.fill", "xmark"] {

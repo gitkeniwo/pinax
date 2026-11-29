@@ -2399,6 +2399,19 @@ public final class GalleryModel: ObservableObject {
     }
   }
 
+  /// Refreshes caches, drop zone / menu bar listeners, unfinished deletions,
+  /// project counts, and the current surface after catalog or pending-deletion
+  /// records are removed outside the gallery (e.g. Settings ▸ Missing objects).
+  public func handleExternalRemoval(sha256s: Set<String>) async {
+    await forgetCachedFiles(for: sha256s)
+    if !sha256s.isEmpty {
+      onAssetsDeleted?(sha256s)
+    }
+    await refreshUnfinishedDeletions()
+    await refreshProjects()
+    await reload()
+  }
+
   private func setState(_ state: AssetState, of targetMembers: [ContextMenuRow]) async {
     guard let editor, !targetMembers.isEmpty else { return }
     let changed = await performEdit {

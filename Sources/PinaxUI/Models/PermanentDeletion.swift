@@ -295,9 +295,45 @@ public struct DeletionBanner: Equatable, Sendable {
     if let range = error.range(of: #"HTTP \d{3}"#, options: .regularExpression),
       error.hasPrefix("S3 returned")
     {
+      if let code = Self.s3ErrorCode(in: error) {
+        switch code {
+        case "InvalidAccessKeyId", "SignatureDoesNotMatch", "InvalidToken", "ExpiredToken":
+          return
+            "The credentials for \(bucket) were rejected (\(code)). Check them in Settings → Backends."
+        case "RequestTimeTooSkewed":
+          return "Your Mac’s clock is out of sync with \(bucket) (RequestTimeTooSkewed)."
+        case "NoSuchBucket":
+          return "Bucket \(bucket) was not found (NoSuchBucket)."
+        case "AuthorizationHeaderMalformed", "InvalidRegion":
+          return
+            "The region or endpoint for \(bucket) was rejected (\(code)). Check them in Settings → Backends."
+        default:
+          return "\(bucket) answered \(error[range]) (\(code))."
+        }
+      }
       return "\(bucket) answered \(error[range])."
     }
     // Anything else may carry a URL or request detail; it never reaches the UI.
     return "Deleting from \(bucket) failed."
+  }
+
+  /// Extracts an ASCII PascalCase S3 error code from `S3 returned HTTP <n>: <body>`,
+  /// whether the body was pre-parsed (`InvalidAccessKeyId: ...`) or raw XML (`<Code>...</Code>`).
+  private static func s3ErrorCode(in error: String) -> String? {
+    if let xmlRange = error.range(
+      of: #"<Code>[A-Z][A-Za-z0-9]{1,63}</Code>"#, options: .regularExpression)
+    {
+      return String(error[xmlRange].dropFirst("<Code>".count).dropLast("</Code>".count))
+    }
+    guard let prefixRange = error.range(of: #"HTTP \d{3}:\s*"#, options: .regularExpression) else {
+      return nil
+    }
+    let body = error[prefixRange.upperBound...]
+    guard let codeRange = body.range(
+      of: #"^[A-Z][A-Za-z0-9]{1,63}(?=:|$)"#, options: .regularExpression)
+    else {
+      return nil
+    }
+    return String(body[codeRange])
   }
 }

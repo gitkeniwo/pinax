@@ -41,6 +41,7 @@ struct Pinax: AsyncParsableCommand {
       BackupCommand.self,
       RestoreCommand.self,
       ReindexCommand.self,
+      MissingCommand.self,
       ImportCommand.self,
     ]
   )

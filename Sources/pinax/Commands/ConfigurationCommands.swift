@@ -597,7 +597,7 @@ private func readCredentials() throws -> BackendCredentials {
       "Credentials require a TTY or PINAX_ACCESS_KEY_ID and PINAX_SECRET_ACCESS_KEY."
     )
   }
-  let promptedAccessKeyID = try readSecret(prompt: "Access key ID: ")
+  let promptedAccessKeyID = try readPlain(prompt: "Access key ID: ")
   let promptedSecretAccessKey = try readSecret(prompt: "Secret access key: ")
   guard !promptedAccessKeyID.isEmpty, !promptedSecretAccessKey.isEmpty else {
     throw CLIError.credentials("Credentials must not be empty.")
@@ -606,6 +606,14 @@ private func readCredentials() throws -> BackendCredentials {
     accessKeyID: promptedAccessKeyID,
     secretAccessKey: promptedSecretAccessKey
   )
+}
+
+private func readPlain(prompt: String) throws -> String {
+  FileHandle.standardError.write(Data(prompt.utf8))
+  guard let value = readLine() else {
+    throw CLIError.credentials("Credential input ended unexpectedly.")
+  }
+  return value
 }
 
 private func readSecret(prompt: String) throws -> String {
