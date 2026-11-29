@@ -245,6 +245,105 @@ import Testing
     #expect(model.operationMessage?.contains("no prefix was retired") == true)
   }
 
+  @Test("Backend delete surfaces blockers for in-use backend and removes unused backend plus test Keychain entry")
+  func backendDeleteFlow() async throws {
+    let (database, directory) = try makeUITestDatabase()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let service = "tech.gitkeniwo.pinax.tests.\(UUID().uuidString)"
+    let keychain = Keychain(service: service)
+    try keychain.store(
+      BackendCredentials(accessKeyID: "k", secretAccessKey: "s"), for: "backend.spare")
+    defer { try? keychain.delete(for: "backend.spare") }
+
+    _ = try CatalogConfiguration.addBackend(
+      slug: "spare",
+      endpoint: "https://spare.example.com",
+      bucket: "spare-bucket",
+      region: "eu-west-1",
+      urlPrefix: "https://spare.example.invalid",
+      keychainReference: "backend.spare",
+      to: database
+    )
+
+    let model = BackendsModel(reader: CatalogBackendsReader(database: database, keychain: keychain))
+    var backendsChangedCount = 0
+    model.onBackendsChanged = { backendsChangedCount += 1 }
+    await model.load()
+
+    // `r2` is referenced by `blog` and `notes` -> blocked with clear error
+    await model.requestDeletion(slug: "r2")
+    #expect(model.pendingDeletion == nil)
+    #expect(model.deletionError?.contains("in use") == true)
+    #expect(model.deletionError?.contains("blog") == true)
+    model.dismissDeletionError()
+    #expect(model.deletionError == nil)
+
+    // `spare` is unused -> preview confirms, deletion removes DB row & test Keychain item
+    await model.select("spare")
+    await model.requestDeletion(slug: "spare")
+    let summary = try #require(model.pendingDeletion)
+    #expect(summary.slug == "spare")
+    model.cancelDeletion()
+    #expect(model.pendingDeletion == nil)
+    #expect(try keychain.load(for: "backend.spare") != nil)
+
+    await model.requestDeletion(slug: "spare")
+    await model.confirmDeletion(try #require(model.pendingDeletion))
+    #expect(model.rows?.map(\.slug) == ["r2"])
+    #expect(model.selectedSlug == "r2")
+    #expect(backendsChangedCount == 1)
+    #expect(try keychain.load(for: "backend.spare") == nil)
+  }
+
+  @Test("Edit connection updates endpoint/region, validates URL, and confirms bucket change when assets exist")
+  func backendConnectionEditFlow() async throws {
+    let (database, directory) = try makeUITestDatabase()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try seedAsset(database, index: 0, uploadedAt: "2026-08-01T00:00:00Z")
+    let keychain = Keychain(service: "tech.gitkeniwo.pinax.tests.\(UUID().uuidString)")
+    let model = BackendsModel(reader: CatalogBackendsReader(database: database, keychain: keychain))
+    var backendsChangedCount = 0
+    model.onBackendsChanged = { backendsChangedCount += 1 }
+    await model.load()
+
+    // Invalid endpoint shows connectionError and keeps draft open
+    model.beginConnectionEdit()
+    model.updateConnectionDraft { $0.endpoint = "ftp://invalid" }
+    await model.submitConnectionEdit()
+    #expect(model.connectionDraft != nil)
+    #expect(model.connectionError?.contains("http:// or https://") == true)
+    model.cancelConnectionEdit()
+    #expect(model.connectionDraft == nil)
+
+    // Bucket change with existing assets triggers confirmation; cancel leaves unchanged
+    model.beginConnectionEdit()
+    model.updateConnectionDraft {
+      $0.endpoint = "https://updated.example.com///"
+      $0.bucket = "new-images"
+      $0.region = "us-east-1"
+    }
+    await model.submitConnectionEdit()
+    let confirmation = try #require(model.pendingBucketConfirmation)
+    #expect(confirmation.assetCount == 1)
+    model.cancelBucketConfirmation()
+    #expect(model.pendingBucketConfirmation == nil)
+    #expect(try CatalogConfiguration.backend(slug: "r2", in: database).bucket == "images")
+
+    // Confirming applies endpoint, bucket, region and keeps url_prefix untouched
+    await model.submitConnectionEdit()
+    await model.confirmBucketChange()
+    #expect(model.connectionDraft == nil)
+    #expect(model.connectionError == nil)
+    #expect(backendsChangedCount == 1)
+    let stored = try CatalogConfiguration.backend(slug: "r2", in: database)
+    #expect(stored.endpoint == "https://updated.example.com")
+    #expect(stored.bucket == "new-images")
+    #expect(stored.region == "us-east-1")
+    #expect(stored.urlPrefix == "https://img.example.com")
+    #expect(model.details?.bucket == "new-images")
+    #expect(model.details?.endpoint == "https://updated.example.com")
+  }
+
   private func renderedText(in view: NSView) -> String {
     var values: [String] = []
     if let field = view as? NSTextField, !field.stringValue.isEmpty {

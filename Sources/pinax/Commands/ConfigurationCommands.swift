@@ -11,6 +11,8 @@ struct BackendCommand: ParsableCommand {
       BackendAdd.self,
       BackendList.self,
       BackendShow.self,
+      BackendSet.self,
+      BackendRemove.self,
       BackendSetPrefix.self,
       BackendSetCredentials.self,
       BackendImportPicGo.self,
@@ -88,6 +90,125 @@ struct BackendShow: ParsableCommand {
     print("url-prefix-links: \(try CatalogConfiguration.domainLinkCounts(backendSlug: slug, in: database).current.links)")
     print("credentials: ********")
   }
+}
+
+struct BackendSet: ParsableCommand {
+  static let configuration = CommandConfiguration(
+    commandName: "set",
+    abstract: "Update a backend's endpoint, bucket, or region."
+  )
+
+  @Argument var slug: String
+  @Option(name: .long, help: "S3 endpoint URL.") var endpoint: String?
+  @Option(name: .long, help: "Bucket name.") var bucket: String?
+  @Option(name: .long, help: "Bucket region.") var region: String?
+  @Flag(name: .long, help: "Confirm changing the bucket when assets or pending deletions exist.")
+  var confirm = false
+  @Flag(name: .long, help: "Print what would change without writing.")
+  var dryRun = false
+  @Option(name: .long) var format: OutputFormat = .table
+
+  mutating func run() throws {
+    let output = try output(in: openCatalogDatabase())
+    if dryRun {
+      FileHandle.standardError.write(Data("Dry run: nothing was written.\n".utf8))
+    }
+    print(output, terminator: "")
+  }
+
+  func output(in database: CatalogDatabasePool) throws -> String {
+    let update = try CatalogConfiguration.setBackendConnection(
+      slug: slug,
+      endpoint: endpoint,
+      bucket: bucket,
+      region: region,
+      confirmed: confirm,
+      dryRun: dryRun,
+      in: database
+    )
+    if format == .json {
+      return try encodedJSON(BackendSetDocument(dryRun: dryRun, update: update)) + "\n"
+    }
+    return [
+      "slug: \(update.after.slug)",
+      "endpoint: \(update.after.endpoint)",
+      "bucket: \(update.after.bucket)",
+      "region: \(update.after.region)",
+      "changed: \(update.changed ? "yes" : "no")",
+    ].joined(separator: "\n") + "\n"
+  }
+}
+
+struct BackendRemove: ParsableCommand {
+  static let configuration = CommandConfiguration(
+    commandName: "rm",
+    abstract: "Remove an unused backend from the catalog."
+  )
+
+  @Argument var slug: String
+  @Flag(name: .long, help: "Print what would be removed without writing.") var dryRun = false
+  @Flag(name: .long, help: "Delete the backend from the catalog.") var confirm = false
+  @Flag(name: .long, help: "Keep stored Keychain credentials after removing the backend.")
+  var keepCredentials = false
+  @Option(name: .long) var format: OutputFormat = .table
+
+  mutating func run() throws {
+    let report = try perform(in: openCatalogDatabase())
+    print(report.output, terminator: "")
+    for note in report.notes {
+      FileHandle.standardError.write(Data((note + "\n").utf8))
+    }
+    if let failure = report.failure { throw failure }
+  }
+
+  func perform(
+    in database: CatalogDatabasePool,
+    deleteKeychain: (String) throws -> Void = { try Keychain().delete(for: $0) }
+  ) throws -> ManagementReport {
+    let mode: DeleteMode = dryRun ? .dryRun : confirm ? .confirmed : .unconfirmed
+    let summary = try CatalogConfiguration.deleteBackend(
+      slug: slug, dryRun: mode != .confirmed, in: database)
+    var credentialsRemoved = false
+    var notes: [String] = []
+    if mode == .confirmed, !keepCredentials, !summary.keychainReference.isEmpty {
+      do {
+        try deleteKeychain(summary.keychainReference)
+        credentialsRemoved = true
+      } catch {
+        notes.append(
+          "warning: Could not remove Keychain credentials '\(summary.keychainReference)': \(error)"
+        )
+      }
+    }
+    if mode == .dryRun {
+      notes.append("Dry run: nothing was written.")
+    }
+    let text: String
+    if format == .json {
+      text = try encodedJSON(
+        BackendDeleteDocument(
+          dryRun: mode != .confirmed, summary: summary, credentialsRemoved: credentialsRemoved)
+      ) + "\n"
+    } else {
+      text = [
+        "slug: \(summary.slug)",
+        "bucket: \(summary.bucket)",
+        "domains-removed: \(summary.domainCount)",
+        "credentials-removed: \(credentialsRemoved ? "yes" : "no")",
+      ].joined(separator: "\n") + "\n"
+    }
+    let failure: CLIError? =
+      mode == .unconfirmed
+      ? .refused("Nothing was deleted. Pass --confirm to remove backend '\(summary.slug)'.")
+      : nil
+    return ManagementReport(output: text, notes: notes, failure: failure)
+  }
+}
+
+struct ManagementReport {
+  let output: String
+  var notes: [String] = []
+  var failure: CLIError?
 }
 struct BackendSetPrefix: ParsableCommand {
   static let configuration = CommandConfiguration(commandName: "set-prefix")
@@ -176,7 +297,7 @@ struct ProjectCommand: ParsableCommand {
     commandName: "project",
     abstract: "Manage upload projects.",
     subcommands: [
-      ProjectAdd.self, ProjectList.self, ProjectShow.self, ProjectSet.self,
+      ProjectAdd.self, ProjectList.self, ProjectShow.self, ProjectSet.self, ProjectRemove.self,
       ProjectSourceCommand.self, ProjectLinkCommand.self, ProjectUnlinkCommand.self,
       ProjectMoveCommand.self,
     ]
@@ -415,6 +536,61 @@ struct ProjectSet: ParsableCommand {
       try CatalogConfiguration.setAutoScan(slug: slug, autoScan, in: database)
     }
     return (slug, warnings)
+  }
+}
+
+struct ProjectRemove: ParsableCommand {
+  static let configuration = CommandConfiguration(
+    commandName: "rm",
+    abstract: "Remove a project from the catalog. Assets and remote objects stay."
+  )
+
+  @Argument var slug: String
+  @Flag(name: .long, help: "Print what would be removed without writing.") var dryRun = false
+  @Flag(name: .long, help: "Delete the project from the catalog. Assets and remote objects stay.")
+  var confirm = false
+  @Option(name: .long) var format: OutputFormat = .table
+
+  mutating func run() throws {
+    let report = try perform(in: openCatalogDatabase())
+    print(report.output, terminator: "")
+    for note in report.notes {
+      FileHandle.standardError.write(Data((note + "\n").utf8))
+    }
+    if let failure = report.failure { throw failure }
+  }
+
+  func perform(in database: CatalogDatabasePool) throws -> ManagementReport {
+    let mode: DeleteMode = dryRun ? .dryRun : confirm ? .confirmed : .unconfirmed
+    let summary = try CatalogConfiguration.deleteProject(
+      slug: slug, dryRun: mode != .confirmed, in: database)
+    var notes: [String] = []
+    if mode == .dryRun {
+      notes.append("Dry run: nothing was written.")
+    }
+    let text: String
+    if format == .json {
+      text = try encodedJSON(
+        ProjectDeleteDocument(dryRun: mode != .confirmed, summary: summary)
+      ) + "\n"
+    } else {
+      text = [
+        "slug: \(summary.slug)",
+        "name: \(summary.name)",
+        "member-assets: \(summary.memberAssetCount)",
+        "scans: \(summary.scanCount)",
+        "usage-references: \(summary.usageCount)",
+      ].joined(separator: "\n") + "\n"
+    }
+    let failure: CLIError? =
+      mode == .unconfirmed
+      ? .refused(
+        "Nothing was deleted. Pass --confirm to remove project '\(summary.slug)' "
+          + "(\(summary.memberAssetCount) memberships, \(summary.scanCount) scans, "
+          + "\(summary.usageCount) usage references). Assets and remote objects are kept."
+      )
+      : nil
+    return ManagementReport(output: text, notes: notes, failure: failure)
   }
 }
 

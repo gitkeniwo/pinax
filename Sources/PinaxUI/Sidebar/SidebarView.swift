@@ -114,6 +114,42 @@ struct SidebarView: View {
     .onChange(of: model.timeDefaultOpenRowID, initial: true) { _, id in
       SidebarDisclosure.seed(id.map { [$0] } ?? [], seeded: &seededRoots, expanded: &expandedRows)
     }
+    .sheet(
+      isPresented: Binding(
+        get: { model.tagRenameDraft != nil },
+        set: { presented in if !presented { model.cancelTagRename() } })
+    ) {
+      RenameTagSheet(model: model)
+    }
+    .alert(
+      "Delete Tag “\(model.tagDeletionConfirmation?.name ?? "")”?",
+      isPresented: Binding(
+        get: { model.tagDeletionConfirmation != nil },
+        set: { if !$0 { model.cancelTagDeletion() } }),
+      presenting: model.tagDeletionConfirmation
+    ) { confirmation in
+      Button("Delete Tag", role: .destructive) {
+        Task { await model.confirmTagDeletion(confirmation) }
+      }
+      Button("Cancel", role: .cancel) { model.cancelTagDeletion() }
+    } message: { confirmation in
+      Text(Self.tagDeletionMessage(confirmation))
+    }
+    .alert(
+      "Tag Error",
+      isPresented: Binding(
+        get: { model.tagManagementError != nil && model.tagRenameDraft == nil },
+        set: { if !$0 { model.dismissTagManagementError() } })
+    ) {
+      Button("OK") { model.dismissTagManagementError() }
+    } message: {
+      Text(model.tagManagementError ?? "")
+    }
+  }
+
+  static func tagDeletionMessage(_ confirmation: GalleryModel.TagDeletionConfirmation) -> String {
+    let count = PinaxFormat.count(confirmation.assetCount, singular: "asset")
+    return "Remove “\(confirmation.name)” from \(count)? The assets themselves will not be deleted."
   }
 
   /// The chevron on a shortcut section's header, › closed and
@@ -193,7 +229,7 @@ private struct SidebarNode: View {
         .accessibilityAction(named: isExpanded ? "Collapse" : "Expand") {
           setExpanded(!isExpanded)
         }
-        .contextMenu { projectMenu }
+        .contextMenu { rowMenu }
       if isExpanded {
         ForEach(Array(entry.children.enumerated()), id: \.element.id) { index, child in
           SidebarNode(
@@ -204,18 +240,28 @@ private struct SidebarNode: View {
     } else {
       row
         .tag(entry.selection)
-        .contextMenu { projectMenu }
+        .contextMenu { rowMenu }
     }
   }
 
-  /// A project row's menu, whether the row is open or not.
+  /// A project or tag row's context menu, whether the row is open or not.
   @ViewBuilder
-  private var projectMenu: some View {
-    if case let .project(slug) = entry.selection {
+  private var rowMenu: some View {
+    switch entry.selection {
+    case let .project(slug):
       Button("Export Manifest…") {
         Task { await model.exportManifest(project: slug) }
       }
       .disabled(model.manifestExport?.isExporting == true)
+    case let .tag(name) where model.canManageTags:
+      Button("Rename…") {
+        model.beginTagRename(name)
+      }
+      Button("Delete Tag…", role: .destructive) {
+        Task { await model.requestTagDeletion(name) }
+      }
+    default:
+      EmptyView()
     }
   }
 
@@ -548,6 +594,55 @@ private struct SidebarProjectAdditionControl: View {
       Button("OK") { model.dismissProjectAdditionMessage() }
     } message: {
       Text(model.projectAdditionMessage ?? "")
+    }
+  }
+}
+
+private struct RenameTagSheet: View {
+  @ObservedObject var model: GalleryModel
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      Text("Rename Tag")
+        .pinaxTitle()
+      Form {
+        TextField(
+          "Tag name",
+          text: Binding(
+            get: { model.tagRenameDraft?.newName ?? "" },
+            set: { model.updateTagRenameName($0) }))
+      }
+      if let error = model.tagManagementError {
+        Text(error)
+          .pinaxBody()
+          .pinaxError()
+      }
+      HStack {
+        Spacer()
+        Button("Cancel") { model.cancelTagRename() }
+          .keyboardShortcut(.cancelAction)
+        Button("Rename") { Task { await model.submitTagRename() } }
+          .keyboardShortcut(.defaultAction)
+          .disabled(!model.canSubmitTagRename || model.isSavingEdit)
+      }
+    }
+    .padding(20)
+    .frame(width: 360)
+    .disabled(model.isSavingEdit)
+    .alert(
+      "Merge into “\(model.tagRenameDraft?.mergeConfirmationTarget ?? "")”?",
+      isPresented: Binding(
+        get: { model.tagRenameDraft?.mergeConfirmationTarget != nil },
+        set: { if !$0 { model.dismissTagMergeConfirmation() } })
+    ) {
+      Button("Merge Tags") {
+        Task { await model.submitTagRename(merge: true) }
+      }
+      Button("Cancel", role: .cancel) { model.dismissTagMergeConfirmation() }
+    } message: {
+      Text(
+        "A tag named “\(model.tagRenameDraft?.mergeConfirmationTarget ?? "")” already exists. "
+          + "Merge all assets from “\(model.tagRenameDraft?.oldName ?? "")” into it?")
     }
   }
 }

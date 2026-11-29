@@ -119,6 +119,8 @@ import Testing
     let cases: [(Error, Int32?)] = [
       (AssetCatalogError.assetNotFound("x"), 66),
       (AssetCatalogError.projectNotFound("x"), 66),
+      (AssetCatalogError.tagNotFound("x"), 66),
+      (AssetCatalogError.tagAlreadyExists("x"), 77),
       (AssetCatalogError.unlinkBlockedByLiveUsage(project: "x", liveCount: 1), 77),
       (AssetCatalogError.invalidTag(""), 64),
       (AssetCatalogError.ambiguousIdentifier("x", candidates: []), 64),
@@ -130,6 +132,17 @@ import Testing
       (CatalogConfigurationError.sourceNotFound(project: "x", label: "y"), 66),
       (CatalogConfigurationError.oldDomainNotFound(backend: "x", prefix: "y"), 66),
       (CatalogConfigurationError.domainOfOtherBackend(prefix: "x", backend: "y"), 64),
+      (CatalogConfigurationError.noBackendChanges, 64),
+      (CatalogConfigurationError.invalidBackendEndpoint("x"), 64),
+      (CatalogConfigurationError.emptyBackendBucket, 64),
+      (CatalogConfigurationError.emptyBackendRegion, 64),
+      (
+        CatalogConfigurationError.backendInUse(
+          slug: "x",
+          blockers: BackendDeletionBlockers(assetCount: 1, pendingDeletionCount: 0, projectSlugs: [])
+        ), 77
+      ),
+      (CatalogConfigurationError.bucketChangeBlocked(slug: "x", assetCount: 1, pendingDeletionCount: 0), 77),
       (CatalogConfigurationError.noProjectChanges, nil),
       (UsageCatalogError.projectNotFound("x"), 66),
       (UsageCatalogError.emptyScanRejected(previousFoundCount: 1), 77),

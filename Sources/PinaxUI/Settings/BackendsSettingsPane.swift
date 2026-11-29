@@ -19,9 +19,9 @@ struct BackendsSettingsPane: View {
 private typealias Metrics = DesignMetrics.settings
 
 /// Settings ▸ Backends: the backends in the list
-/// column — each with its kind, + at the foot — and the selected one's page
-/// beside it: who it is with its credentials' state, Connection, Public URL,
-/// Credentials, Tools. Nothing removes a backend, so there is no −.
+/// column — each with its kind, + and − at the foot — and the selected one's page
+/// beside it: who it is with its credentials' state, Connection, Domains,
+/// Credentials, Tools.
 struct BackendsSettingsContent: View {
   @ObservedObject var model: BackendsModel
 
@@ -34,7 +34,14 @@ struct BackendsSettingsContent: View {
             rows: rows.map { .init(id: $0.slug, name: $0.slug, subtitle: Self.kindName($0.kind)) },
             selection: selection,
             addLabel: "Add backend", removeLabel: "Remove backend",
-            onAdd: { model.beginAddition() }, onRemove: nil)
+            onAdd: { model.beginAddition() },
+            onRemove: model.canDeleteBackend
+              ? {
+                if let slug = model.selectedSlug {
+                  Task { await model.requestDeletion(slug: slug) }
+                }
+              }
+              : nil)
           if rows.isEmpty {
             ContentUnavailableView(.noBackends) {
               Button("Add Backend…") { model.beginAddition() }
@@ -62,6 +69,45 @@ struct BackendsSettingsContent: View {
     ) {
       AddBackendSheet(model: model)
     }
+    .sheet(
+      isPresented: Binding(
+        get: { model.connectionDraft != nil },
+        set: { presented in if !presented { model.cancelConnectionEdit() } })
+    ) {
+      EditBackendConnectionSheet(model: model)
+    }
+    .alert(
+      "Remove “\(model.pendingDeletion?.slug ?? "")”?",
+      isPresented: Binding(
+        get: { model.pendingDeletion != nil },
+        set: { if !$0 { model.cancelDeletion() } }),
+      presenting: model.pendingDeletion
+    ) { summary in
+      Button("Remove Backend", role: .destructive) {
+        Task { await model.confirmDeletion(summary) }
+      }
+      Button("Cancel", role: .cancel) { model.cancelDeletion() }
+    } message: { summary in
+      Text(Self.deletionMessage(summary))
+    }
+    .alert(
+      "Cannot Remove Backend",
+      isPresented: Binding(
+        get: { model.deletionError != nil },
+        set: { if !$0 { model.dismissDeletionError() } })
+    ) {
+      Button("OK") { model.dismissDeletionError() }
+    } message: {
+      Text(model.deletionError ?? "")
+    }
+  }
+
+  static func deletionMessage(_ summary: BackendDeletionSummary) -> String {
+    let domains = PinaxFormat.count(summary.domainCount, singular: "domain")
+    let credentialNote = summary.keychainReference.isEmpty
+      ? ""
+      : " Its stored Keychain entry (\(summary.keychainReference)) will also be removed."
+    return "Remote bucket ‘\(summary.bucket)’ and any objects in it stay untouched. Removing this backend deletes its catalog configuration and \(domains).\(credentialNote)"
   }
 
   /// A backend's kind in words (`S3-compatible`).
@@ -95,7 +141,9 @@ struct BackendsSettingsContent: View {
         ) {
           SettingsStatusPill(pill.text, status: pill.status)
         }
-        BackendConnectionSection(details: details)
+        BackendConnectionSection(
+          details: details,
+          onEdit: model.canEditConnection ? { model.beginConnectionEdit() } : nil)
         BackendDomainsSection(details: details, model: model)
         BackendCredentialsControls(details: details, model: model)
         SettingsSection("Tools") {
@@ -140,9 +188,17 @@ extension View {
 /// button, Bucket, Region; each value selectable.
 struct BackendConnectionSection: View {
   let details: BackendDetails
+  var onEdit: (() -> Void)? = nil
 
   var body: some View {
-    SettingsSection("Connection") {
+    SettingsSection(
+      "Connection",
+      headerTrailing: {
+        if let onEdit {
+          Button("Edit…", action: onEdit)
+        }
+      }
+    ) {
       SettingsGroup {
         SettingsRow("Endpoint") {
           // The host only, cut in the middle: a full account URL reads as
@@ -681,5 +737,64 @@ private struct AddBackendSheet: View {
     Binding(
       get: { model.additionDraft?[keyPath: keyPath] ?? "" },
       set: { value in model.updateAdditionDraft { $0[keyPath: keyPath] = value } })
+  }
+}
+
+private struct EditBackendConnectionSheet: View {
+  @ObservedObject var model: BackendsModel
+
+  static let note = "Changing connection settings does not change public URLs or move objects."
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      Text("Edit Connection")
+        .pinaxTitle()
+      Form {
+        TextField("Endpoint", text: draftBinding(\.endpoint))
+        TextField("Bucket", text: draftBinding(\.bucket))
+        TextField("Region", text: draftBinding(\.region))
+      }
+      Text(Self.note)
+        .pinaxSecondary()
+        .fixedSize(horizontal: false, vertical: true)
+      if let connectionError = model.connectionError {
+        Text(connectionError)
+          .pinaxBody()
+          .pinaxError()
+      }
+      HStack {
+        Spacer()
+        Button("Cancel") { model.cancelConnectionEdit() }
+          .keyboardShortcut(.cancelAction)
+        Button("Save") { Task { await model.submitConnectionEdit() } }
+          .keyboardShortcut(.defaultAction)
+          .disabled(!model.canSubmitConnectionEdit || model.isSavingConnection)
+      }
+    }
+    .padding(20)
+    .frame(width: 420)
+    .disabled(model.isSavingConnection)
+    .alert(
+      "Change Bucket?",
+      isPresented: Binding(
+        get: { model.pendingBucketConfirmation != nil },
+        set: { if !$0 { model.cancelBucketConfirmation() } }),
+      presenting: model.pendingBucketConfirmation
+    ) { _ in
+      Button("Change Bucket", role: .destructive) {
+        Task { await model.confirmBucketChange() }
+      }
+      Button("Cancel", role: .cancel) { model.cancelBucketConfirmation() }
+    } message: { confirmation in
+      Text(confirmation.message)
+    }
+  }
+
+  private func draftBinding(
+    _ keyPath: WritableKeyPath<BackendConnectionDraft, String>
+  ) -> Binding<String> {
+    Binding(
+      get: { model.connectionDraft?[keyPath: keyPath] ?? "" },
+      set: { value in model.updateConnectionDraft { $0[keyPath: keyPath] = value } })
   }
 }

@@ -39,6 +39,7 @@ import Testing
       }
     }
 
+    func setName(_ name: String, projectSlug: String) throws {}
     func setKeyPrefix(_ keyPrefix: String, projectSlug: String) throws {}
     func setKeyTemplate(_ change: KeyTemplateChange, projectSlug: String) throws {}
     func setBackend(slug: String?, projectSlug: String) throws {}
@@ -46,6 +47,9 @@ import Testing
     func setUsageTracking(_ tracking: UsageTracking, projectSlug: String) throws {}
     func setAutoScan(_ autoScan: ProjectAutoScan, projectSlug: String) throws {}
     func addProject(_ draft: NewProjectDraft) async throws -> ProjectSettingsSnapshot { try snapshot() }
+    func deleteProject(slug: String, dryRun: Bool) throws -> ProjectDeletionSummary {
+      ProjectDeletionSummary(slug: slug, name: slug, memberAssetCount: 0, scanCount: 0, usageCount: 0)
+    }
   }
 
   private func section(_ store: MemoryStore) throws -> (ProjectSettingsModel, () throws -> ProjectCompressionSection) {

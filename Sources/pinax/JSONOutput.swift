@@ -574,3 +574,145 @@ struct PendingDeletionJSON: Encodable {
     case updatedAt = "updated_at"
   }
 }
+
+// MARK: - pinax project rm
+
+struct ProjectDeleteDocument: Encodable {
+  let schema = "pinax.project-delete.v1"
+  let dryRun: Bool
+  let project: ProjectDeleteJSON
+
+  init(dryRun: Bool, summary: ProjectDeletionSummary) {
+    self.dryRun = dryRun
+    project = ProjectDeleteJSON(summary)
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case schema, project
+    case dryRun = "dry_run"
+  }
+}
+
+struct ProjectDeleteJSON: Encodable {
+  let slug: String
+  let name: String
+  let memberAssets: Int
+  let scans: Int
+  let usageReferences: Int
+
+  init(_ summary: ProjectDeletionSummary) {
+    slug = summary.slug
+    name = summary.name
+    memberAssets = summary.memberAssetCount
+    scans = summary.scanCount
+    usageReferences = summary.usageCount
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case slug, name, scans
+    case memberAssets = "member_assets"
+    case usageReferences = "usage_references"
+  }
+}
+
+// MARK: - pinax backend rm, set
+
+struct BackendDeleteDocument: Encodable {
+  let schema = "pinax.backend-delete.v1"
+  let dryRun: Bool
+  let backend: BackendDeleteJSON
+
+  init(dryRun: Bool, summary: BackendDeletionSummary, credentialsRemoved: Bool) {
+    self.dryRun = dryRun
+    backend = BackendDeleteJSON(summary, credentialsRemoved: credentialsRemoved)
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case schema, backend
+    case dryRun = "dry_run"
+  }
+}
+
+struct BackendDeleteJSON: Encodable {
+  let slug: String
+  let bucket: String
+  let domainsRemoved: Int
+  let credentialsRemoved: Bool
+
+  init(_ summary: BackendDeletionSummary, credentialsRemoved: Bool) {
+    slug = summary.slug
+    bucket = summary.bucket
+    domainsRemoved = summary.domainCount
+    self.credentialsRemoved = credentialsRemoved
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case slug, bucket
+    case domainsRemoved = "domains_removed"
+    case credentialsRemoved = "credentials_removed"
+  }
+}
+
+struct BackendSetDocument: Encodable {
+  let schema = "pinax.backend-set.v1"
+  let dryRun: Bool
+  let changed: Bool
+  let backend: BackendJSON
+
+  init(dryRun: Bool, update: BackendConnectionUpdate) {
+    self.dryRun = dryRun
+    changed = update.changed
+    backend = BackendJSON(update.after)
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case schema, changed, backend
+    case dryRun = "dry_run"
+  }
+}
+
+// MARK: - pinax tag rename, delete
+
+struct TagRenameDocument: Encodable {
+  let schema = "pinax.tag-rename.v1"
+  let dryRun: Bool
+  let oldName: String
+  let newName: String
+  let affectedAssets: Int
+  let merged: Bool
+
+  init(dryRun: Bool, result: TagRenameResult) {
+    self.dryRun = dryRun
+    oldName = result.oldName
+    newName = result.newName
+    affectedAssets = result.affectedAssetCount
+    merged = result.merged
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case schema, merged
+    case dryRun = "dry_run"
+    case oldName = "old_name"
+    case newName = "new_name"
+    case affectedAssets = "affected_assets"
+  }
+}
+
+struct TagDeleteDocument: Encodable {
+  let schema = "pinax.tag-delete.v1"
+  let dryRun: Bool
+  let name: String
+  let affectedAssets: Int
+
+  init(dryRun: Bool, result: TagDeletionResult) {
+    self.dryRun = dryRun
+    name = result.name
+    affectedAssets = result.affectedAssetCount
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case schema, name
+    case dryRun = "dry_run"
+    case affectedAssets = "affected_assets"
+  }
+}

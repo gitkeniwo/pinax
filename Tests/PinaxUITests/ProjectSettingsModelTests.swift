@@ -239,6 +239,67 @@ import Testing
     }
   }
 
+  @Test("Project rename validates non-empty trimmed name, updates snapshot, and notifies callback")
+  func projectRenameFlow() async throws {
+    let (database, directory) = try makeUITestDatabase()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let model = ProjectSettingsModel(store: CatalogProjectSettingsStore(database: database))
+    var renamedSlugs: [String] = []
+    model.onProjectRenamed = { renamedSlugs.append($0) }
+    model.load()
+
+    model.beginRename(forProject: "blog")
+    #expect(model.renameDraft == ProjectRenameDraft(slug: "blog", name: "Blog"))
+    model.updateRenameName("   ")
+    #expect(!model.canSubmitRename)
+    model.cancelRename()
+    #expect(model.renameDraft == nil)
+    #expect(model.snapshot?.rows.first { $0.slug == "blog" }?.name == "Blog")
+
+    model.beginRename(forProject: "blog")
+    model.updateRenameName("  Tech Blog  ")
+    #expect(model.canSubmitRename)
+    await model.submitRename()
+
+    #expect(model.renameDraft == nil)
+    #expect(model.saveError == nil)
+    #expect(model.snapshot?.rows.first { $0.slug == "blog" }?.name == "Tech Blog")
+    #expect(renamedSlugs == ["blog"])
+    #expect(try CatalogConfiguration.projects(in: database).first { $0.slug == "blog" }?.name == "Tech Blog")
+  }
+
+  @Test("Project delete previews counts, deletes without touching assets, and notifies callback")
+  func projectDeleteFlow() async throws {
+    let (database, directory) = try makeUITestDatabase()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try seedAsset(database, index: 0, uploadedAt: "2026-08-01T00:00:00Z", projectSlug: "blog")
+    try seedLiveUsage(database, projectSlug: "blog", sha256: String(format: "%064x", 1), count: 2)
+
+    let model = ProjectSettingsModel(store: CatalogProjectSettingsStore(database: database))
+    var deletedSlugs: [String] = []
+    model.onProjectDeleted = { deletedSlugs.append($0) }
+    model.load()
+
+    model.requestDeletion(forProject: "blog")
+    let summary = try #require(model.pendingDeletion)
+    #expect(summary.memberAssetCount == 1)
+    #expect(summary.scanCount == 1)
+    #expect(summary.usageCount == 2)
+    model.cancelDeletion()
+    #expect(model.pendingDeletion == nil)
+    #expect(try CatalogConfiguration.projects(in: database).count == 2)
+
+    model.requestDeletion(forProject: "blog")
+    await model.confirmDeletion(try #require(model.pendingDeletion))
+
+    #expect(model.pendingDeletion == nil)
+    #expect(model.saveError == nil)
+    #expect(model.snapshot?.rows.map(\.slug) == ["notes"])
+    #expect(deletedSlugs == ["blog"])
+    let assetsCount = try await database.read { try Asset.fetchCount($0) }
+    #expect(assetsCount == 1)
+  }
+
   // MARK: - Helpers
 
   private func withSettingsDatabase(
@@ -273,6 +334,7 @@ private struct SecretFailingSettingsStore: ProjectSettingsStore {
     throw SecretError(secret: "SHOULD-NOT-APPEAR")
   }
 
+  func setName(_ name: String, projectSlug: String) throws {}
   func setKeyPrefix(_ keyPrefix: String, projectSlug: String) throws {}
   func setKeyTemplate(_ change: KeyTemplateChange, projectSlug: String) throws {}
   func setBackend(slug: String?, projectSlug: String) throws {}
@@ -281,6 +343,9 @@ private struct SecretFailingSettingsStore: ProjectSettingsStore {
   func setAutoScan(_ autoScan: ProjectAutoScan, projectSlug: String) throws {}
   func setCompression(_ compression: ProjectCompression, projectSlug: String) throws {}
   func addProject(_ draft: NewProjectDraft) async throws -> ProjectSettingsSnapshot {
+    throw SecretError(secret: "SHOULD-NOT-APPEAR")
+  }
+  func deleteProject(slug: String, dryRun: Bool) throws -> ProjectDeletionSummary {
     throw SecretError(secret: "SHOULD-NOT-APPEAR")
   }
 }

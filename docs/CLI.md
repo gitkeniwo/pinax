@@ -21,11 +21,16 @@ Checked against `pinax --help` of the current `main`. Every command takes `-h, -
 | `pinax.externals.v1` | `externals list` |
 | `pinax.stats.v1` | `stats` |
 | `pinax.tags.v1` | `tag ls` |
+| `pinax.tag-rename.v1` | `tag rename` |
+| `pinax.tag-delete.v1` | `tag delete` |
 | `pinax.labels.v1` | `label ls` |
 | `pinax.project.v1` | `project show` |
 | `pinax.projects.v1` | `project ls` |
+| `pinax.project-delete.v1` | `project rm` |
 | `pinax.backend.v1` | `backend show` |
 | `pinax.backends.v1` | `backend ls` |
+| `pinax.backend-set.v1` | `backend set` |
+| `pinax.backend-delete.v1` | `backend rm` |
 | `pinax.old-domains.v1` | `backend old-domain ls` |
 | `pinax.note.v1` | `note show` |
 | `pinax.object.v1` | `object head` |
@@ -72,7 +77,7 @@ A command naming one asset exits 64 for a malformed or ambiguous identifier (66 
 | `url ID...` | One link per asset | `--format url\|markdown\|html` `--template` |
 | `get ID... -o DIR` | Download originals, SHA-256 checked; never overwrites | |
 | `note set ID TEXT` · `note show ID` · `note clear ID` | Asset note | `show --format` |
-| `tag add ID TAG` · `tag rm ID TAG` · `tag ls` | Tags; `ls` counts active assets | `ls --format` |
+| `tag add ID TAG` · `tag rm ID TAG` · `tag ls` · `tag rename OLD NEW` · `tag delete TAG` | Tags; `ls` counts active assets; `rename` and `delete` apply across the catalog | `ls --format`; `rename --merge --dry-run --format`; `delete --confirm --dry-run --format` |
 | `label add COLOR ID...` · `label rm COLOR ID...` · `label ls` | Color labels: `red orange yellow green blue purple gray` | `--dry-run` `--format` |
 | `favorite add ID...` · `favorite rm ID...` | Favorites | `--dry-run` `--format` |
 | `archive ID...` · `unarchive ID...` | Catalog state only; objects stay | `--dry-run` `--format` |
@@ -128,6 +133,7 @@ Refused (77) unless every asset is archived, at most 100 per call, and unused (o
 | `project add` | New project | `--slug` `--name` `--key-prefix` `--backend` `--key-template` |
 | `project ls` · `project show SLUG` | Read | `--format` |
 | `project set --slug S` | Change settings | `--name` `--key-prefix` `--backend` `--no-backend` (deprecated) `--usage-tracking tracked\|not-tracked` `--key-template` `--reset-key-template` `--compress/--no-compress` `--longest-edge` `--quality high\|medium\|small` `--remove-metadata/--keep-metadata` `--watch on\|off` `--schedule off\|hourly\|daily` |
+| `project rm SLUG` | Remove project; assets and remote objects stay | `--confirm` (else 77) `--dry-run` `--format` |
 | `project source ls SLUG` | Usage-scan sources | `--format` |
 | `project source add SLUG [PATH]` | Folder or command source | `--command` `--in` `--label` `--include` `--exclude` |
 | `project source set SLUG LABEL` | Change one source | `--path` `--include` `--exclude` `--clear-include` `--clear-exclude` `--command` `--in` |
@@ -137,6 +143,8 @@ Refused (77) unless every asset is archived, at most 100 per call, and unused (o
 | `project move ID... --from P --to Q` | Move between projects | `--confirm` `--dry-run` `--format` |
 | `backend add` | New backend | `--slug` `--endpoint` `--bucket` `--url-prefix` `--region` (default `auto`) `--no-credentials` |
 | `backend ls` · `backend show SLUG` | Read; credentials redacted | `--format` |
+| `backend set SLUG` | Update endpoint, bucket, or region; public URLs and objects stay | `--endpoint` `--bucket` `--region` `--confirm` (needed for bucket change if assets or pending deletions exist, else 77) `--dry-run` `--format` |
+| `backend rm SLUG` | Remove an unused backend | `--confirm` (else 77) `--keep-credentials` `--dry-run` `--format` |
 | `backend set-credentials --slug S` | Store credentials (prompted) | |
 | `backend set-prefix SLUG URL` | Change the URL prefix; old one is kept | |
 | `backend old-domain ls\|add\|rm B [PREFIX]` | Old URL prefixes | `ls --format` |
