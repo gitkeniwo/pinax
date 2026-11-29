@@ -21,6 +21,14 @@ struct OptimizeCommand: AsyncParsableCommand {
     help: "Only keys whose last path component is exactly this, case included. Repeatable.")
   var name: [String] = []
 
+  @Option(
+    help: ArgumentHelp(
+      "Only keys that this glob covers from start to end, case included. * stops at /, ** does "
+        + "not, and **/ may be no directory; also ?, [a-z], [!a-z] and \\. No {a,b}. Quote it. "
+        + "Repeatable: any one is enough. --prefix and --name still apply.",
+      valueName: "glob"))
+  var match: [String] = []
+
   @Flag(help: "Measure only; nothing in the bucket or on an asset changes. Required.")
   var dryRun = false
 
@@ -49,6 +57,13 @@ struct OptimizeCommand: AsyncParsableCommand {
     guard !name.contains(where: { $0.isEmpty || $0.contains("/") }) else {
       throw ValidationError("--name takes a file name, without a slash.")
     }
+    for pattern in match {
+      do {
+        _ = try KeyGlob(pattern)
+      } catch {
+        throw ValidationError("--match: \(error)")
+      }
+    }
   }
 
   var options: CompressionOptions {
@@ -74,8 +89,8 @@ struct OptimizeCommand: AsyncParsableCommand {
     backend: Backend, reader: any ObjectReading, database: CatalogDatabasePool
   ) async throws -> (stdout: String, warnings: [String]) {
     let result = try await OptimizeDryRun.run(
-      backend: backend, prefix: prefix, names: name, options: options, sample: sample.count,
-      seed: seed, reader: reader, database: database)
+      backend: backend, prefix: prefix, names: name, matches: match, options: options,
+      sample: sample.count, seed: seed, reader: reader, database: database)
     let report = result.report
     var warnings: [String] = []
     if report.hasManyHashMismatches {
@@ -147,6 +162,9 @@ enum OptimizeTable {
       "prefix: \(params.prefix.isEmpty ? "(every key)" : params.prefix)",
     ]
     if !params.names.isEmpty { lines.append("names: \(params.names.joined(separator: ", "))") }
+    if !params.matches.isEmpty {
+      lines.append("match: \(params.matches.joined(separator: ", "))")
+    }
     lines += [
       "options: \(params.fingerprint)",
       "selected: \(images(report.selection.images, "JPEG")), \(size(report.selection.bytes))",
@@ -218,6 +236,7 @@ struct OptimizeDocument: Encodable {
   let backend: String
   let prefix: String
   let names: [String]
+  let matches: [String]
   let options: Options
   let seed: UInt64
   let selection: OptimizeTotals
@@ -306,6 +325,7 @@ struct OptimizeDocument: Encodable {
     backend = params.backend
     prefix = params.prefix
     names = params.names
+    matches = params.matches
     options = Options(
       fingerprint: params.fingerprint, longestEdge: params.longestEdge,
       quality: params.quality.percent, keepMetadata: params.keepMetadata)
@@ -335,8 +355,8 @@ struct OptimizeDocument: Encodable {
   }
 
   enum CodingKeys: String, CodingKey {
-    case schema, mode, backend, prefix, names, options, seed, selection, sample, skipped, estimate
-    case untouched
+    case schema, mode, backend, prefix, names, matches, options, seed, selection, sample, skipped
+    case estimate, untouched
     case runID = "run_id"
     case hashMismatch = "hash_mismatch"
     case readFailures = "read_failures"

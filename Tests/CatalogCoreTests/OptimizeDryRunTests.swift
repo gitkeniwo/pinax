@@ -68,6 +68,109 @@ import Testing
     #expect(try catalog.select(names: ["sq-mask.png"]).png.images == 1)
   }
 
+  @Test("Globs cover the whole key; any one is enough, and the prefix and names still apply")
+  func matches() throws {
+    let catalog = try Catalog()
+    defer { catalog.remove() }
+    for key in [
+      "status/originals/a.jpg", "status/originals/2024/03/b.jpg",
+      "status/originals/2024/03/sq.jpg", "status/originals-old/c.jpg", "pix/originals/d.jpg",
+      "old/status/originals/e.jpg", "Status/originals/f.jpg",
+    ] {
+      try catalog.add(key, bytes: 10)
+    }
+    try catalog.add("status/originals/2024/g.png", bytes: 20, mime: "image/png")
+    try catalog.add("pix/originals/h.png", bytes: 40, mime: "image/png")
+    try catalog.add("status/originals/i.gif", bytes: 30, mime: "image/gif")
+    try catalog.add("status/originals/archived.jpg", state: "archived")
+    try catalog.add("status/originals/elsewhere.jpg", backendID: 2)
+
+    let everything = try catalog.select(matches: ["status/originals/**"])
+    #expect(
+      everything.images.map(\.key) == [
+        "status/originals/a.jpg", "status/originals/2024/03/b.jpg",
+        "status/originals/2024/03/sq.jpg",
+      ])
+    #expect(everything.png == OptimizeTotals(images: 1, bytes: 20))
+    #expect(everything.other == OptimizeTotals(images: 1, bytes: 30))
+    #expect(
+      try catalog.select(matches: ["status/originals/*"]).images.map(\.key)
+        == ["status/originals/a.jpg"])
+    // The union, with a row that both cover counted once.
+    #expect(
+      try catalog.select(
+        matches: ["status/originals/*", "pix/**", "status/originals/a.*"]
+      ).images.map(\.key) == ["status/originals/a.jpg", "pix/originals/d.jpg"])
+    // A glob is over the whole key, not over what follows the prefix.
+    #expect(try catalog.select(prefix: "status/", matches: ["originals/**"]).images.isEmpty)
+    #expect(
+      try catalog.select(prefix: "status/originals/2024/", matches: ["**/b.jpg", "pix/**"])
+        .images.map(\.key) == ["status/originals/2024/03/b.jpg"])
+    #expect(
+      try catalog.select(names: ["sq.jpg", "d.jpg"], matches: ["status/**"]).images.map(\.key)
+        == ["status/originals/2024/03/sq.jpg"])
+    #expect(
+      try catalog.select(prefix: "pix/", names: ["sq.jpg"], matches: ["status/**"]).images.isEmpty)
+    #expect(throws: KeyGlobError.badPattern("[", .unclosedClass)) {
+      _ = try catalog.select(matches: ["status/**", "["])
+    }
+  }
+
+  @Test("A run measures and records only what its globs cover")
+  func matchedRun() async throws {
+    let catalog = try Catalog()
+    defer { catalog.remove() }
+    let bucket = FakeBucket()
+    for key in ["status/originals/x/a.jpg", "status/originals/b.jpg", "pix/originals/c.jpg"] {
+      try catalog.add(key, data: Data(key.utf8))
+      bucket.put(key, Data(key.utf8))
+    }
+    let patterns = ["status/originals/**/*.jpg", "nothing/*"]
+    let result = try await catalog.run(bucket, matches: patterns, sample: nil)
+
+    let inside = ["status/originals/b.jpg", "status/originals/x/a.jpg"]
+    #expect(bucket.reads.sorted() == inside)
+    #expect(result.report.params.matches == patterns)
+    let record = try #require(try RunLog.run(result.runID, in: catalog.database))
+    let params = try JSONDecoder().decode(OptimizeRunParams.self, from: Data(record.params.utf8))
+    #expect(params.matches == patterns)
+    let events = try RunLog.events(of: result.runID, in: catalog.database).map(\.event)
+    guard case let .optimizeSelected(selected) = events.first else {
+      Issue.record("no selection")
+      return
+    }
+    #expect(selected.images.map(\.key).sorted() == inside)
+
+    await #expect(
+      throws: OptimizeError.noImages(backend: "r2", prefix: "", names: [], matches: ["x/**"])
+    ) {
+      _ = try await catalog.run(bucket, matches: ["x/**"], sample: nil)
+    }
+    await #expect(throws: KeyGlobError.self) {
+      _ = try await catalog.run(bucket, matches: ["["], sample: nil)
+    }
+    #expect(try RunLog.runs(in: catalog.database).count == 1)
+    #expect(
+      OptimizeError.noImages(backend: "r2", prefix: "p/", names: [], matches: ["a/*", "b/*"])
+        .description
+        == "No active JPEG assets on backend r2 under \"p/\" matching \"a/*\" or \"b/*\".")
+  }
+
+  @Test("Parameters recorded without globs still decode, as none")
+  func paramsWithoutMatches() throws {
+    let params = OptimizeRunParams(
+      backend: "r2", prefix: "p/", names: ["a.jpg"], matches: ["p/**"], options: .default,
+      sample: 5, seed: 9)
+    var object = try #require(
+      try JSONSerialization.jsonObject(with: JSONEncoder().encode(params)) as? [String: Any])
+    #expect(object.removeValue(forKey: "matches") as? [String] == ["p/**"])
+    let old = try JSONDecoder().decode(
+      OptimizeRunParams.self, from: JSONSerialization.data(withJSONObject: object))
+    var expected = params
+    expected.matches = []
+    #expect(old == expected)
+  }
+
   @Test("A seed names one sample; a different seed names another; nil takes everything")
   func sampling() throws {
     let catalog = try Catalog()
@@ -370,17 +473,20 @@ private struct Catalog {
     }
   }
 
-  func select(prefix: String = "", names: [String] = []) throws -> OptimizeSelection {
-    try OptimizeSelection.read(backendID: 1, prefix: prefix, names: names, in: database)
+  func select(
+    prefix: String = "", names: [String] = [], matches: [String] = []
+  ) throws -> OptimizeSelection {
+    try OptimizeSelection.read(
+      backendID: 1, prefix: prefix, names: names, matches: matches, in: database)
   }
 
   func run(
-    _ bucket: FakeBucket, prefix: String = "", names: [String] = [],
+    _ bucket: FakeBucket, prefix: String = "", names: [String] = [], matches: [String] = [],
     options: CompressionOptions = .default, sample: Int?, seed: UInt64? = nil
   ) async throws -> OptimizeDryRunResult {
     try await OptimizeDryRun.run(
       backend: try CatalogConfiguration.backend(slug: "r2", in: database), prefix: prefix,
-      names: names, options: options, sample: sample, seed: seed, reader: bucket,
+      names: names, matches: matches, options: options, sample: sample, seed: seed, reader: bucket,
       database: database)
   }
 

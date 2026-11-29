@@ -18,7 +18,7 @@ public struct OptimizeTotals: Codable, Equatable, Sendable {
 }
 
 /// A backend's active assets under a key prefix and, optionally, with one of a
-/// set of file names.
+/// set of file names and a key that matches one of a set of globs.
 public struct OptimizeSelection: Sendable {
   /// The JPEG rows, in asset-id order.
   public let images: [Asset]
@@ -37,10 +37,17 @@ public struct OptimizeSelection: Sendable {
   }
 
   /// Keys are compared byte for byte, as the bucket does: case matters, and
-  /// so does how a character is composed. An empty `names` keeps every name.
+  /// so does how a character is composed. A row has to pass the prefix, the
+  /// names and the globs: an empty `names` keeps every name, an empty
+  /// `matches` every key, and any one entry of a list is enough. A glob covers
+  /// the whole key, not what follows the prefix.
+  ///
+  /// - Throws: `KeyGlobError` for a bad pattern in `matches`.
   public static func read(
-    backendID: Int64, prefix: String, names: [String], in database: CatalogDatabasePool
+    backendID: Int64, prefix: String, names: [String], matches: [String] = [],
+    in database: CatalogDatabasePool
   ) throws -> OptimizeSelection {
+    let globs = try matches.map(KeyGlob.init)
     let rows = try database.read { db in
       try Asset
         .filter(Column("backend_id") == backendID && Column("state") == AssetState.active.rawValue)
@@ -53,6 +60,7 @@ public struct OptimizeSelection: Sendable {
     var other = OptimizeTotals()
     for asset in rows where asset.key.utf8.starts(with: prefix.utf8) {
       if !wanted.isEmpty, !wanted.contains(Data(name(of: asset.key).utf8)) { continue }
+      if !globs.isEmpty, !globs.contains(where: { $0.matches(asset.key) }) { continue }
       switch asset.mime {
       case "image/jpeg": images.append(asset)
       case "image/png": png.add(asset.byteSize)

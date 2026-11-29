@@ -6,6 +6,8 @@ public struct OptimizeRunParams: Codable, Equatable, Sendable {
   public var backend: String
   public var prefix: String
   public var names: [String]
+  /// Globs over the whole key.
+  public var matches: [String]
   /// Nil keeps the size.
   public var longestEdge: Int?
   public var quality: CompressionQuality
@@ -17,12 +19,13 @@ public struct OptimizeRunParams: Codable, Equatable, Sendable {
   public var seed: UInt64?
 
   public init(
-    backend: String, prefix: String, names: [String], options: CompressionOptions, sample: Int?,
-    seed: UInt64?
+    backend: String, prefix: String, names: [String], matches: [String] = [],
+    options: CompressionOptions, sample: Int?, seed: UInt64?
   ) {
     self.backend = backend
     self.prefix = prefix
     self.names = names
+    self.matches = matches
     longestEdge = options.longestEdge
     quality = options.quality
     keepMetadata = !options.removesMetadata
@@ -32,9 +35,24 @@ public struct OptimizeRunParams: Codable, Equatable, Sendable {
   }
 
   enum CodingKeys: String, CodingKey {
-    case backend, prefix, names, quality, fingerprint, sample, seed
+    case backend, prefix, names, matches, quality, fingerprint, sample, seed
     case longestEdge = "longest_edge"
     case keepMetadata = "keep_metadata"
+  }
+
+  /// A run recorded without `matches` had none.
+  public init(from decoder: Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    backend = try values.decode(String.self, forKey: .backend)
+    prefix = try values.decode(String.self, forKey: .prefix)
+    names = try values.decode([String].self, forKey: .names)
+    matches = try values.decodeIfPresent([String].self, forKey: .matches) ?? []
+    longestEdge = try values.decodeIfPresent(Int.self, forKey: .longestEdge)
+    quality = try values.decode(CompressionQuality.self, forKey: .quality)
+    keepMetadata = try values.decode(Bool.self, forKey: .keepMetadata)
+    fingerprint = try values.decode(String.self, forKey: .fingerprint)
+    sample = try values.decodeIfPresent(Int.self, forKey: .sample)
+    seed = try values.decodeIfPresent(UInt64.self, forKey: .seed)
   }
 }
 

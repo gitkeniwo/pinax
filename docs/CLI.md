@@ -171,7 +171,7 @@ Refused (77) unless every asset is archived, at most 100 per call, and unused (o
 |---|---|---|
 | `object head --backend B KEY` | Object headers | `--format` |
 | `object get --backend B KEY -o FILE` | Save object bytes; never overwrites | |
-| `optimize --backend B --dry-run` | Measure JPEG recompression savings; changes nothing | `--prefix` `--name` `--sample` `--longest-edge` `--quality` `--keep-metadata` `--seed` `--format` |
+| `optimize --backend B --dry-run` | Measure JPEG recompression savings; changes nothing | `--prefix` `--name` `--match GLOB` `--sample` `--longest-edge` `--quality` `--keep-metadata` `--seed` `--format` |
 | `init` · `migrate` | Create / migrate the database | |
 | `doctor` | Integrity and location checks | `--format` |
 | `backup` | Whole database as JSON | `-o FILE` |
