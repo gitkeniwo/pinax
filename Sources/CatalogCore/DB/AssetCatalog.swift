@@ -6,6 +6,8 @@ public enum AssetCatalogError: Error, Equatable, CustomStringConvertible {
   case assetNotFound(String)
   case ambiguousIdentifier(String, candidates: [String])
   case invalidTag(String)
+  case tagNotFound(String)
+  case tagAlreadyExists(String)
   case projectNotFound(String)
   case unlinkBlockedByLiveUsage(project: String, liveCount: Int)
   /// A batch's identifiers that named no single asset, one error each.
@@ -23,6 +25,10 @@ public enum AssetCatalogError: Error, Equatable, CustomStringConvertible {
       return "Asset identifier '\(identifier)' is ambiguous: \(candidates.joined(separator: ", "))"
     case let .invalidTag(tag):
       return "Tag '\(tag)' must not be empty."
+    case let .tagNotFound(tag):
+      return "Tag '\(tag)' does not exist."
+    case let .tagAlreadyExists(tag):
+      return "Tag '\(tag)' already exists."
     case let .projectNotFound(slug):
       return "Project '\(slug)' does not exist."
     case let .unlinkBlockedByLiveUsage(project, liveCount):
@@ -68,6 +74,30 @@ public struct LiveUsedAsset: Equatable, Sendable {
     self.sha256 = sha256
     self.key = key
     self.liveCount = liveCount
+  }
+}
+
+public struct TagRenameResult: Equatable, Sendable {
+  public let oldName: String
+  public let newName: String
+  public let affectedAssetCount: Int
+  public let merged: Bool
+
+  public init(oldName: String, newName: String, affectedAssetCount: Int, merged: Bool) {
+    self.oldName = oldName
+    self.newName = newName
+    self.affectedAssetCount = affectedAssetCount
+    self.merged = merged
+  }
+}
+
+public struct TagDeletionResult: Equatable, Sendable {
+  public let name: String
+  public let affectedAssetCount: Int
+
+  public init(name: String, affectedAssetCount: Int) {
+    self.name = name
+    self.affectedAssetCount = affectedAssetCount
   }
 }
 
@@ -317,6 +347,72 @@ public enum CatalogAssets {
   ) async throws {
     try await database.write { db in
       try removeTagInTransaction(name, identifier: identifier, db: db)
+    }
+  }
+
+  /// Renames a tag across the catalog, optionally merging into an existing target tag.
+  public static func renameTag(
+    from oldName: String,
+    to newName: String,
+    merge: Bool = false,
+    dryRun: Bool = false,
+    in database: DatabasePool
+  ) throws -> TagRenameResult {
+    if dryRun {
+      return try database.read { db in
+        try renameTagInTransaction(from: oldName, to: newName, merge: merge, dryRun: true, db: db)
+      }
+    }
+    return try database.write { db in
+      try renameTagInTransaction(from: oldName, to: newName, merge: merge, dryRun: false, db: db)
+    }
+  }
+
+  public static func renameTag(
+    from oldName: String,
+    to newName: String,
+    merge: Bool = false,
+    dryRun: Bool = false,
+    in database: DatabasePool
+  ) async throws -> TagRenameResult {
+    if dryRun {
+      return try await database.read { db in
+        try renameTagInTransaction(from: oldName, to: newName, merge: merge, dryRun: true, db: db)
+      }
+    }
+    return try await database.write { db in
+      try renameTagInTransaction(from: oldName, to: newName, merge: merge, dryRun: false, db: db)
+    }
+  }
+
+  /// Deletes a tag and all its asset associations, leaving the assets untouched.
+  public static func deleteTag(
+    _ name: String,
+    dryRun: Bool = false,
+    in database: DatabasePool
+  ) throws -> TagDeletionResult {
+    if dryRun {
+      return try database.read { db in
+        try deleteTagInTransaction(name, dryRun: true, db: db)
+      }
+    }
+    return try database.write { db in
+      try deleteTagInTransaction(name, dryRun: false, db: db)
+    }
+  }
+
+  public static func deleteTag(
+    _ name: String,
+    dryRun: Bool = false,
+    in database: DatabasePool
+  ) async throws -> TagDeletionResult {
+    if dryRun {
+      return try await database.read { db in
+        try deleteTagInTransaction(name, dryRun: true, db: db)
+      }
+    }
+    return try await database.write { db in
+      try deleteTagInTransaction(name, dryRun: false, db: db)
     }
   }
 
@@ -615,6 +711,87 @@ public enum CatalogAssets {
         "DELETE FROM tag WHERE name = ? AND NOT EXISTS (SELECT 1 FROM asset_tag WHERE tag_id = tag.id)",
       arguments: [normalized]
     )
+  }
+
+  private static func renameTagInTransaction(
+    from oldName: String,
+    to newName: String,
+    merge: Bool,
+    dryRun: Bool,
+    db: GRDB.Database
+  ) throws -> TagRenameResult {
+    let oldNormalized = oldName.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !oldNormalized.isEmpty else { throw AssetCatalogError.invalidTag(oldName) }
+    let newNormalized = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !newNormalized.isEmpty else { throw AssetCatalogError.invalidTag(newName) }
+
+    guard let oldTag = try Tag.filter(Column("name") == oldNormalized).fetchOne(db),
+      let oldTagID = oldTag.id
+    else {
+      throw AssetCatalogError.tagNotFound(oldNormalized)
+    }
+    if oldNormalized == newNormalized {
+      return TagRenameResult(
+        oldName: oldNormalized, newName: newNormalized, affectedAssetCount: 0, merged: false)
+    }
+
+    let affectedAssetCount = try Int.fetchOne(
+      db,
+      sql: "SELECT COUNT(DISTINCT asset_id) FROM asset_tag WHERE tag_id = ?",
+      arguments: [oldTagID]
+    ) ?? 0
+
+    if let existingNew = try Tag.filter(Column("name") == newNormalized).fetchOne(db),
+      let newTagID = existingNew.id
+    {
+      guard merge else {
+        throw AssetCatalogError.tagAlreadyExists(newNormalized)
+      }
+      if !dryRun {
+        try db.execute(
+          sql: """
+            INSERT OR IGNORE INTO asset_tag (asset_id, tag_id)
+            SELECT asset_id, ? FROM asset_tag WHERE tag_id = ?
+            """,
+          arguments: [newTagID, oldTagID]
+        )
+        try db.execute(sql: "DELETE FROM tag WHERE id = ?", arguments: [oldTagID])
+      }
+      return TagRenameResult(
+        oldName: oldNormalized, newName: newNormalized, affectedAssetCount: affectedAssetCount,
+        merged: true)
+    }
+
+    if !dryRun {
+      try db.execute(
+        sql: "UPDATE tag SET name = ? WHERE id = ?", arguments: [newNormalized, oldTagID])
+    }
+    return TagRenameResult(
+      oldName: oldNormalized, newName: newNormalized, affectedAssetCount: affectedAssetCount,
+      merged: false)
+  }
+
+  private static func deleteTagInTransaction(
+    _ name: String,
+    dryRun: Bool,
+    db: GRDB.Database
+  ) throws -> TagDeletionResult {
+    let normalized = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !normalized.isEmpty else { throw AssetCatalogError.invalidTag(name) }
+    guard let tag = try Tag.filter(Column("name") == normalized).fetchOne(db),
+      let tagID = tag.id
+    else {
+      throw AssetCatalogError.tagNotFound(normalized)
+    }
+    let affectedAssetCount = try Int.fetchOne(
+      db,
+      sql: "SELECT COUNT(*) FROM asset_tag WHERE tag_id = ?",
+      arguments: [tagID]
+    ) ?? 0
+    if !dryRun {
+      try db.execute(sql: "DELETE FROM tag WHERE id = ?", arguments: [tagID])
+    }
+    return TagDeletionResult(name: normalized, affectedAssetCount: affectedAssetCount)
   }
 
   /// An exact key, else an unambiguous sha256 prefix. A key is unique per

@@ -142,25 +142,35 @@ struct SettingsMenuPicker<Value: Hashable, Choices: View, Label: View>: View {
   }
 }
 
-/// A section: its title, an optional note of up to two lines under it, and
-/// its content — usually one `SettingsGroup`.
-struct SettingsSection<Content: View>: View {
+/// A section: its title, an optional note of up to two lines under it, an
+/// optional trailing header view, and its content — usually one `SettingsGroup`.
+struct SettingsSection<HeaderTrailing: View, Content: View>: View {
   let title: String
   let note: String?
+  let headerTrailing: HeaderTrailing
   let content: Content
 
-  init(_ title: String, note: String? = nil, @ViewBuilder content: () -> Content) {
+  init(
+    _ title: String, note: String? = nil,
+    @ViewBuilder headerTrailing: () -> HeaderTrailing,
+    @ViewBuilder content: () -> Content
+  ) {
     self.title = title
     self.note = note
+    self.headerTrailing = headerTrailing()
     self.content = content()
   }
 
   var body: some View {
     VStack(alignment: .leading, spacing: Metrics.sectionInnerSpacing) {
       VStack(alignment: .leading, spacing: Metrics.rowSubtitleSpacing) {
-        Text(title)
-          .pinaxSettingsSectionTitle()
-          .accessibilityAddTraits(.isHeader)
+        HStack(alignment: .firstTextBaseline) {
+          Text(title)
+            .pinaxSettingsSectionTitle()
+            .accessibilityAddTraits(.isHeader)
+          Spacer(minLength: Metrics.rowSpacing)
+          headerTrailing
+        }
         if let note {
           Text(note)
             .pinaxSettingsSectionNote()
@@ -172,6 +182,12 @@ struct SettingsSection<Content: View>: View {
       .padding(.leading, Metrics.sectionTitleInset)
       content
     }
+  }
+}
+
+extension SettingsSection where HeaderTrailing == EmptyView {
+  init(_ title: String, note: String? = nil, @ViewBuilder content: () -> Content) {
+    self.init(title, note: note, headerTrailing: { EmptyView() }, content: content)
   }
 }
 

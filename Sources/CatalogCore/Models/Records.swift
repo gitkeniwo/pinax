@@ -1,6 +1,6 @@
 import GRDB
 
-public struct Backend: Codable, FetchableRecord, MutablePersistableRecord, Sendable {
+public struct Backend: Codable, Equatable, FetchableRecord, MutablePersistableRecord, Sendable {
   public static let databaseTableName = "backend"
 
   public var id: Int64?

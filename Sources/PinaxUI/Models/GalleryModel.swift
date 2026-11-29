@@ -60,6 +60,28 @@ public final class GalleryModel: ObservableObject {
     public var id: String { slug }
   }
 
+  public struct TagRenameDraft: Equatable, Sendable {
+    public let oldName: String
+    public var newName: String
+    public var mergeConfirmationTarget: String?
+
+    public init(oldName: String, newName: String, mergeConfirmationTarget: String? = nil) {
+      self.oldName = oldName
+      self.newName = newName
+      self.mergeConfirmationTarget = mergeConfirmationTarget
+    }
+  }
+
+  public struct TagDeletionConfirmation: Equatable, Sendable {
+    public let name: String
+    public let assetCount: Int
+
+    public init(name: String, assetCount: Int) {
+      self.name = name
+      self.assetCount = assetCount
+    }
+  }
+
   /// An immutable write target captured from the cell that constructed the
   /// menu. Context-menu writes use `identifier` directly; `rowID` is only for
   /// keeping the gallery selection and inspector aligned with that target.
@@ -264,6 +286,9 @@ public final class GalleryModel: ObservableObject {
   /// After a domain move: Settings' Domains list and Projects' Links use
   /// read again (the app sets it).
   public var onDomainsChanged: (() async -> Void)?
+  /// After a project is renamed or deleted in Settings: Drop Zone, preferences,
+  /// usage sync, and menu bar refresh (the app sets it).
+  public var onProjectsChanged: (() async -> Void)?
   /// The status bar's activity slot, fed by every
   /// background activity below (`wireActivity`), and the window's panel.
   public let activity = ActivityCenter()
@@ -810,6 +835,9 @@ public final class GalleryModel: ObservableObject {
   @Published public private(set) var totalCount: Int?
   @Published public private(set) var unfilteredTotalCount: Int?
   @Published public private(set) var tags: [TagSummary] = []
+  @Published public private(set) var tagRenameDraft: TagRenameDraft?
+  @Published public private(set) var tagDeletionConfirmation: TagDeletionConfirmation?
+  @Published public private(set) var tagManagementError: String?
   /// The colour labels in use on active assets, for Collections ▸ Labels.
   @Published public private(set) var labels: [LabelSummary] = []
   @Published public private(set) var projects: [ProjectSummary] = []
@@ -1182,6 +1210,12 @@ public final class GalleryModel: ObservableObject {
       // happened to be showing would put a project row in the library tree.
       self.select(.project(created.slug), in: .collections)
     }
+    projectSettings?.onProjectRenamed = { [weak self] slug in
+      await self?.handleProjectRenamed(slug)
+    }
+    projectSettings?.onProjectDeleted = { [weak self] slug in
+      await self?.handleProjectDeleted(slug)
+    }
   }
 
   public var exportableProjectSlug: String? {
@@ -1337,6 +1371,23 @@ public final class GalleryModel: ObservableObject {
     }
     if let domain = usageDomain, !backends.contains(where: { $0.prefixes.contains(domain) }) {
       usageDomain = nil
+    }
+    var selections = navigatorSelections
+    var selectionInvalidated = false
+    for (nav, sel) in selections {
+      switch sel {
+      case let .backend(slug) where !slugs.contains(slug),
+        let .keyPrefix(_, backend: slug) where !slugs.contains(slug):
+        selections[nav] = .all
+        selectionInvalidated = true
+      default:
+        break
+      }
+    }
+    if selectionInvalidated {
+      isMovingPlace = true
+      navigatorSelections = selections
+      isMovingPlace = false
     }
   }
 
@@ -1500,6 +1551,48 @@ public final class GalleryModel: ObservableObject {
       errorMessage = error.localizedDescription
     }
     resolveCollectionsDefault()
+  }
+
+  public func handleProjectRenamed(_ slug: String) async {
+    await refreshProjects()
+    switch sidebarSelection {
+    case .overview, .orphans, .usage:
+      await reload()
+    default:
+      break
+    }
+    await onProjectsChanged?()
+  }
+
+  public func handleProjectDeleted(_ slug: String) async {
+    projectUsage[slug] = nil
+    projectFolders[slug] = nil
+    await refreshProjects()
+    await refreshSourcedProjects()
+    var selections = navigatorSelections
+    var changed = false
+    for (nav, sel) in selections where Self.selectionReferencesProject(sel, slug: slug) {
+      selections[nav] = nav == .collections
+        ? (projects.first.map { .project($0.slug) } ?? .all)
+        : .all
+      changed = true
+    }
+    if changed {
+      isMovingPlace = true
+      navigatorSelections = selections
+      isMovingPlace = false
+    }
+    await reload()
+    await onProjectsChanged?()
+  }
+
+  private static func selectionReferencesProject(_ selection: SidebarSelection, slug: String) -> Bool {
+    switch selection {
+    case let .project(s), let .projectFolder(s, _), let .projectFile(s, _):
+      return s == slug
+    default:
+      return false
+    }
   }
 
   /// At init the project summaries have not loaded, so the
@@ -2656,6 +2749,132 @@ public final class GalleryModel: ObservableObject {
   public func removeTag(_ name: String) async {
     guard let editor, let identifier = selectedIdentifier else { return }
     await performEdit { try await editor.removeTag(name, from: identifier) }
+  }
+
+  // MARK: - Tag rename & delete
+
+  public var canManageTags: Bool { editor != nil }
+
+  public var canSubmitTagRename: Bool {
+    guard let draft = tagRenameDraft else { return false }
+    return !draft.newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isSavingEdit
+  }
+
+  public func beginTagRename(_ name: String) {
+    guard editor != nil else { return }
+    tagManagementError = nil
+    tagRenameDraft = TagRenameDraft(oldName: name, newName: name)
+  }
+
+  public func updateTagRenameName(_ newName: String) {
+    guard var draft = tagRenameDraft else { return }
+    draft.newName = newName
+    draft.mergeConfirmationTarget = nil
+    tagRenameDraft = draft
+    tagManagementError = nil
+  }
+
+  public func cancelTagRename() {
+    tagRenameDraft = nil
+    tagManagementError = nil
+  }
+
+  public func dismissTagMergeConfirmation() {
+    guard var draft = tagRenameDraft else { return }
+    draft.mergeConfirmationTarget = nil
+    tagRenameDraft = draft
+  }
+
+  public func submitTagRename(merge: Bool = false) async {
+    guard let editor, let draft = tagRenameDraft else { return }
+    let trimmed = draft.newName.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+      tagManagementError = AssetCatalogError.invalidTag(draft.newName).description
+      return
+    }
+    isSavingEdit = true
+    defer { isSavingEdit = false }
+    do {
+      let result = try await editor.renameTag(from: draft.oldName, to: trimmed, merge: merge)
+      tagRenameDraft = nil
+      tagManagementError = nil
+      var selections = navigatorSelections
+      var selectionUpdated = false
+      for (nav, sel) in selections where sel == .tag(result.oldName) {
+        selections[nav] = .tag(result.newName)
+        selectionUpdated = true
+      }
+      if selectionUpdated {
+        isMovingPlace = true
+        navigatorSelections = selections
+        isMovingPlace = false
+        for nav in SidebarNavigator.allCases {
+          history.replace(.init(nav, .tag(result.oldName)), with: .init(nav, .tag(result.newName)))
+        }
+      }
+      tags = (try? await catalog.tagSummaries()) ?? tags
+      await loadDetails()
+      await reload()
+    } catch AssetCatalogError.tagAlreadyExists(let existing) where !merge {
+      var updated = draft
+      updated.mergeConfirmationTarget = existing
+      tagRenameDraft = updated
+    } catch {
+      tagManagementError = UserFacingErrorMessage.resolve(error)
+    }
+  }
+
+  public func requestTagDeletion(_ name: String) async {
+    guard let editor else { return }
+    tagManagementError = nil
+    do {
+      let preview = try await editor.deleteTag(name, dryRun: true)
+      tagDeletionConfirmation = TagDeletionConfirmation(
+        name: preview.name, assetCount: preview.affectedAssetCount)
+    } catch {
+      tagManagementError = UserFacingErrorMessage.resolve(error)
+    }
+  }
+
+  public func cancelTagDeletion() {
+    tagDeletionConfirmation = nil
+  }
+
+  public func dismissTagManagementError() {
+    tagManagementError = nil
+  }
+
+  public func confirmTagDeletion(_ confirmation: TagDeletionConfirmation) async {
+    tagDeletionConfirmation = nil
+    guard let editor else { return }
+    isSavingEdit = true
+    defer { isSavingEdit = false }
+    do {
+      let result = try await editor.deleteTag(confirmation.name, dryRun: false)
+      tagManagementError = nil
+      tags = (try? await catalog.tagSummaries()) ?? tags
+      let wasViewingDeletedTag = sidebarSelection == .tag(result.name)
+      var selections = navigatorSelections
+      var changed = false
+      for (nav, sel) in selections where sel == .tag(result.name) {
+        selections[nav] = nav == .collections
+          ? (projects.first.map { .project($0.slug) } ?? .all)
+          : .all
+        changed = true
+      }
+      if changed {
+        isMovingPlace = true
+        navigatorSelections = selections
+        isMovingPlace = false
+      }
+      if wasViewingDeletedTag {
+        select(.all, in: .library)
+      }
+      await loadDetails()
+      await reload()
+    } catch {
+      tagManagementError = UserFacingErrorMessage.resolve(error)
+    }
   }
 
   public func saveNote() async {

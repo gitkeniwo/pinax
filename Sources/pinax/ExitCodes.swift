@@ -38,15 +38,21 @@ enum CLIExit {
       return error.exitCode
     case let error as AssetCatalogError:
       switch error {
-      case .assetNotFound, .projectNotFound, .unresolvedIdentifiers: return notFound
-      case .unlinkBlockedByLiveUsage, .unlinkBlockedForAssets: return refused
+      case .assetNotFound, .projectNotFound, .unresolvedIdentifiers, .tagNotFound:
+        return notFound
+      case .unlinkBlockedByLiveUsage, .unlinkBlockedForAssets, .tagAlreadyExists:
+        return refused
       case .ambiguousIdentifier, .invalidSHA256Prefix, .invalidTag: return usage
       }
     case let error as CatalogConfigurationError:
       switch error {
       case .backendNotFound, .projectNotFound, .sourceNotFound, .oldDomainNotFound:
         return notFound
-      case .domainOfOtherBackend: return usage
+      case .domainOfOtherBackend, .noBackendChanges, .invalidBackendEndpoint, .emptyBackendBucket,
+        .emptyBackendRegion:
+        return usage
+      case .backendInUse, .bucketChangeBlocked:
+        return refused
       default: return nil
       }
     case let error as UsageCatalogError:

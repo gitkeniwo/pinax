@@ -129,6 +129,16 @@ public struct NewProjectDraft: Equatable, Sendable {
   }
 }
 
+public struct ProjectRenameDraft: Equatable, Sendable {
+  public let slug: String
+  public var name: String
+
+  public init(slug: String, name: String) {
+    self.slug = slug
+    self.name = name
+  }
+}
+
 public enum ProjectAdditionPresenter: Equatable, Sendable {
   case settings
   case sidebar
@@ -139,10 +149,12 @@ public enum ProjectAdditionPresenter: Equatable, Sendable {
 /// and no test ever contacts the network or the keychain.
 public protocol ProjectSettingsStore: Sendable {
   func snapshot() throws -> ProjectSettingsSnapshot
+  func setName(_ name: String, projectSlug: String) throws
   func setKeyPrefix(_ keyPrefix: String, projectSlug: String) throws
   func setKeyTemplate(_ change: KeyTemplateChange, projectSlug: String) throws
   func setBackend(slug: String?, projectSlug: String) throws
   func addProject(_ draft: NewProjectDraft) async throws -> ProjectSettingsSnapshot
+  func deleteProject(slug: String, dryRun: Bool) throws -> ProjectDeletionSummary
   func setSources(_ sources: [ProjectSource], projectSlug: String) throws
   func setUsageTracking(_ tracking: UsageTracking, projectSlug: String) throws
   func setAutoScan(_ autoScan: ProjectAutoScan, projectSlug: String) throws
@@ -195,10 +207,21 @@ public struct CatalogProjectSettingsStore: ProjectSettingsStore {
       backendPrefixes: Dictionary(backends.map { ($0.slug, $0.urlPrefix) }, uniquingKeysWith: { first, _ in first }))
   }
 
+  public func setName(_ name: String, projectSlug: String) throws {
+    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    _ = try CatalogConfiguration.setProject(
+      slug: projectSlug, name: trimmed, keyPrefix: nil, backendSlug: nil, in: database
+    )
+  }
+
   public func setKeyPrefix(_ keyPrefix: String, projectSlug: String) throws {
     _ = try CatalogConfiguration.setProject(
       slug: projectSlug, name: nil, keyPrefix: keyPrefix, backendSlug: nil, in: database
     )
+  }
+
+  public func deleteProject(slug: String, dryRun: Bool) throws -> ProjectDeletionSummary {
+    try CatalogConfiguration.deleteProject(slug: slug, dryRun: dryRun, in: database)
   }
 
   public func setKeyTemplate(_ change: KeyTemplateChange, projectSlug: String) throws {
@@ -262,9 +285,15 @@ public final class ProjectSettingsModel: ObservableObject {
   @Published public private(set) var additionDraft: NewProjectDraft?
   @Published public private(set) var additionPresenter: ProjectAdditionPresenter?
   @Published public private(set) var isAddingProject = false
+  @Published public private(set) var renameDraft: ProjectRenameDraft?
+  @Published public private(set) var isRenamingProject = false
+  @Published public private(set) var pendingDeletion: ProjectDeletionSummary?
+  @Published public private(set) var isDeletingProject = false
 
   public var onAdditionCommitted:
     ((ProjectAdditionPresenter, ProjectSettingsRow) async -> Void)?
+  public var onProjectRenamed: ((String) async -> Void)?
+  public var onProjectDeleted: ((String) async -> Void)?
 
   /// The project the pane should select next time it shows — Add Source…
   /// and Open Project Settings… on the reports set it.
@@ -591,6 +620,77 @@ public final class ProjectSettingsModel: ObservableObject {
       if let created = updatedSnapshot.rows.first(where: { !existingIDs.contains($0.id) }) {
         await onAdditionCommitted?(presenter, created)
       }
+    } catch {
+      saveError = UserFacingErrorMessage.resolve(error)
+    }
+  }
+
+  // MARK: - Rename
+
+  public var canSubmitRename: Bool {
+    guard let draft = renameDraft else { return false }
+    return !draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isRenamingProject
+  }
+
+  public func beginRename(forProject slug: String) {
+    guard let row = row(slug) else { return }
+    renameDraft = ProjectRenameDraft(slug: slug, name: row.name)
+    saveError = nil
+  }
+
+  public func updateRenameName(_ name: String) {
+    guard var draft = renameDraft else { return }
+    draft.name = name
+    renameDraft = draft
+  }
+
+  public func cancelRename() {
+    guard !isRenamingProject else { return }
+    renameDraft = nil
+    saveError = nil
+  }
+
+  public func submitRename() async {
+    guard let draft = renameDraft, canSubmitRename else { return }
+    let trimmed = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return }
+    isRenamingProject = true
+    defer { isRenamingProject = false }
+    do {
+      try store.setName(trimmed, projectSlug: draft.slug)
+      snapshot = try store.snapshot()
+      renameDraft = nil
+      saveError = nil
+      await onProjectRenamed?(draft.slug)
+    } catch {
+      saveError = UserFacingErrorMessage.resolve(error)
+    }
+  }
+
+  // MARK: - Delete
+
+  public func requestDeletion(forProject slug: String) {
+    do {
+      pendingDeletion = try store.deleteProject(slug: slug, dryRun: true)
+      saveError = nil
+    } catch {
+      saveError = UserFacingErrorMessage.resolve(error)
+    }
+  }
+
+  public func cancelDeletion() {
+    pendingDeletion = nil
+  }
+
+  public func confirmDeletion(_ summary: ProjectDeletionSummary) async {
+    pendingDeletion = nil
+    isDeletingProject = true
+    defer { isDeletingProject = false }
+    do {
+      _ = try store.deleteProject(slug: summary.slug, dryRun: false)
+      snapshot = try store.snapshot()
+      saveError = nil
+      await onProjectDeleted?(summary.slug)
     } catch {
       saveError = UserFacingErrorMessage.resolve(error)
     }
