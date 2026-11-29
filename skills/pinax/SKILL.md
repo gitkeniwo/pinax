@@ -1,149 +1,110 @@
 ---
 name: pinax
-description: Drive the `pinax` CLI to find, upload, curate and delete images in a Pinax catalog (macOS, S3-compatible storage). Use when the user asks to list or search their images, get image URLs or Markdown links, upload screenshots, tag/label/archive images, check which pages use an image, or clean up unused images.
+description: Drive the `pinax` CLI for a Pinax image catalog (macOS, S3-compatible bucket). Use to set up a library, import an existing bucket, measure JPEG savings, list/search images, get URLs or Markdown links, upload, tag/label/archive, check where an image is used, or clean up unused images.
 ---
 
 # pinax
 
-`pinax` manages a local image catalog (SQLite) whose objects live in the user's own S3-compatible bucket. Full flags: `pinax <command> --help`. Reference: [docs/CLI.md](../../docs/CLI.md).
-
-## Rules
-
-1. Read with `--format json`. Parse stdout; it holds the JSON document only. Warnings and errors go to stderr.
-2. Name assets by exact key or by a SHA-256 prefix of at least 6 characters. Use the full `sha256` from JSON when you have it.
-3. Preview every write with `--dry-run` first when the command has it, and show the user what it will change.
-4. Never run `pinax delete --confirm` unless the user named those assets and said to delete them for good, in this conversation. It cannot be undone.
-5. Never pass credentials as arguments. Pinax reads them from Keychain or `PINAX_ACCESS_KEY_ID` / `PINAX_SECRET_ACCESS_KEY`.
-6. Check the exit code, not the wording of messages.
+Local SQLite catalog of objects in the user's own bucket. Flags: `pinax <cmd> --help`; full reference: `docs/CLI.md` in the pinax repo. ID = exact key or SHA-256 prefix (≥6 chars); prefer the full `sha256`.
 
 ## Which command
 
 | Task | Command |
 |---|---|
-| Find assets | `pinax ls` (filters below) |
-| One asset in full (projects, live usage) | `pinax show ID --format json` |
-| Links | `pinax url ID...` · `--format markdown\|html` · `--template '![{name}]({url})'` |
-| Upload | `pinax upload FILE... --project P --format json` (`--dry-run` first) |
-| Download originals | `pinax get ID... -o DIR` |
-| Where an asset is used | `pinax used-in ID --format json` |
-| Unused assets | `pinax orphans --project P --format json` |
-| Totals | `pinax stats --format json` |
-| Tags | `pinax tag add\|rm ID TAG` · `pinax tag ls` |
-| Color labels | `pinax label add\|rm COLOR ID...` · `pinax label ls` |
-| Favorites | `pinax favorite add\|rm ID...` |
-| Archive / restore | `pinax archive ID...` · `pinax unarchive ID...` |
-| Projects | `pinax project ls\|show\|link\|unlink\|move` |
-| Delete for good | `pinax delete ID...` (see Delete) |
-| Health check | `pinax doctor --format json` |
-
-`ls` filters: `--project` `--tag` `--state active|archived|all` (default `active`) `--since` `--until` (`YYYY-MM`, `YYYY-MM-DD` or ISO-8601) `--search TEXT` `--search-field any|filename|key|note` `--match contains|begins|ends|matches` `--case-sensitive` `--key-prefix` `--backend` `--favorites` `--label COLOR` `--source pinax|picgo|bucket|other-import|migrated` `--sort uploaded|name|size|kind` `--asc|--desc` `--limit` (default 50).
+| Set up / import a bucket | Recipe below |
+| Find assets | `ls` (filters below) |
+| One asset, live usage | `show ID --format json` |
+| Links | `url ID...` · `--format markdown\|html` · `--template '![{name}]({url})'` |
+| Upload | `upload FILE...` (below) |
+| Download originals | `get ID... -o DIR` |
+| Where used / unused | `used-in ID` · `orphans --project P [--min-scans 2]` |
+| Totals | `stats` |
+| Tags · labels · favorites | `tag add\|rm ID TAG`, `tag ls` · `label add\|rm COLOR ID...`, `label ls` · `favorite add\|rm ID...` |
+| Note | `note set ID TEXT` · `note show ID` · `note clear ID` |
+| Archive | `archive ID...` · `unarchive ID...` (catalog only; object stays) |
+| Projects | `project add\|ls\|show\|set\|link\|unlink\|move` · `project source ls\|add\|set\|rm` |
+| Scans | `usage scan\|sync\|report --project P` · `externals list\|import\|migrate` |
+| Domains | `backend set-prefix SLUG URL` · `backend old-domain ls\|add\|rm B [PREFIX]` · `backend migrate-domain` |
+| Rewrite links in sources | `rewrite --project P` · `rewrite-map --backend B` |
+| Run history | `runs ls` · `runs show ID --format table\|json\|jsonl` |
+| Raw object | `object head --backend B KEY` · `object get --backend B KEY -o FILE` |
+| PicGo | `backend import-picgo` · `import picgo-gallery --backend B --dry-run` |
+| Measure savings | `optimize --backend B --dry-run` |
+| Maintenance | `doctor` · `backup -o FILE` · `restore FILE` (empty catalog only) · `migrate` · `reindex --backend B` |
+| Delete for good | `delete` (below) |
 
 Colors: `red orange yellow green blue purple gray`.
 
-## JSON
+## Recipe: empty library → imported, measured bucket
 
-Every document but one has a `schema` key (see below). Keys are snake_case; treat an absent key as `null`.
+1. Test library: `export PINAX_DB=/tmp/x/catalog.sqlite`, then `pinax init`. Without `PINAX_DB` every command uses the user's real library.
+2. `pinax backend add --slug NEW --endpoint URL --bucket NAME --url-prefix URL [--region auto]`. Slug must be unused (see Safety). Secrets: the user runs it in their own terminal (prompts), or exports both `PINAX_ACCESS_KEY_ID` and `PINAX_SECRET_ACCESS_KEY` first; else exit 78. Read-only: `--no-credentials`, later `backend set-credentials --slug NEW`.
+3. If sites use the bucket, for each: `project add --slug P --name N --key-prefix K --backend NEW` → `project source add P /abs/folder` → `usage scan --project P --dry-run` → `usage scan --project P`.
+4. `externals import --all --dry-run --format json` → show user → `externals import --all` (attaches assets to projects).
+5. If Pinax uploaded these objects before: `reindex --backend NEW --dry-run` → `reindex --backend NEW`.
+6. `import bucket --backend NEW --dry-run --format json` → show `claimed_count`, `skipped_counts`, `referenced`, `cdn_check` → `import bucket --backend NEW --format json`.
+7. `optimize --backend NEW --dry-run --format json` (`--sample all` for every image). Read `selection`, `sample.saved_ratio`, `estimate`, `hash_mismatch`, `read_failures`.
+8. `doctor --format json`; `backup -o FILE` (imported rows can't be rebuilt by `reindex`).
 
-| Schema | Printed by `--format json` of |
-|---|---|
-| `pinax.asset.v1` | `show` |
-| `pinax.curation.v1` | `archive`, `unarchive`, `favorite add\|rm`, `label add\|rm`, `project link\|unlink\|move` |
-| `pinax.delete.v1` | `delete` |
-| `pinax.pending-deletions.v1` | `delete --pending` |
-| `pinax.used-in.v1` | `used-in` |
-| `pinax.orphans.v1` | `orphans` |
-| `pinax.externals.v1` | `externals list` |
-| `pinax.stats.v1` | `stats` |
-| `pinax.tags.v1` / `pinax.labels.v1` | `tag ls` / `label ls` |
-| `pinax.project.v1` / `pinax.projects.v1` | `project show` / `project ls` |
-| `pinax.backend.v1` / `pinax.backends.v1` | `backend show` / `backend ls` |
-| `pinax.note.v1` | `note show` |
-| `pinax.object.v1` | `object head` |
-| `pinax.old-domains.v1` | `backend old-domain ls` |
-| `pinax.optimize.v1` | `optimize` |
-| `pinax.restore.v1` | `restore` |
-| `pinax.rewrite.v1` | `rewrite`, `backend migrate-domain` |
-| `pinax.externals.migrate.v1` | `externals migrate` |
-| `pinax.runs.v1` | `runs ls` |
-| `pinax.runs.show.v1` | `runs show` (`run`, `entries`) |
-| `pinax.doctor.v1` | `doctor` (`checks`) |
+## Rules
 
-`ls`, `upload`, `usage report`, `usage scan --dry-run`, `export`, `backup`, `rewrite-map`, `reindex`, `import bucket`, `import picgo-gallery` and `externals import` print an integer `"schema": 1` ([docs/FORMATS.md](../../docs/FORMATS.md)). `project source ls` prints a bare array; `project show` has the same list as `sources`.
+1. JSON: add `--format json`, except `reindex`, `backup`, `export`, `rewrite-map`, `usage scan --dry-run`: these print JSON with no flag, and `--format` exits 64. stdout = the document; progress, `WARN` and errors go to stderr.
+2. Preview with `--dry-run` (or the preview run) and show the user before any write. Preview→apply commands: `rewrite`, `backend migrate-domain`, `externals migrate` print a run ID; apply with `--apply --from-run ID`.
+3. Never pass secrets as arguments. Credentials come from Keychain (keyed `backend.<slug>`). `import bucket`, `optimize`, `reindex`, `object` fall back to the two env vars; `upload`, `delete --confirm|--resume`, `externals migrate --apply`, `import picgo-gallery --backfill-object-metadata` need Keychain.
+4. Ask before `--run-commands` (command sources run shell). Without it, a scan with command sources exits 77.
+5. Never `delete --confirm` unless the user named those assets and said to delete them for good, in this conversation.
+6. Decide on exit code, not message text.
 
-`ls` / `upload` asset keys: `sha256 key url width height bytes mime filename uploaded_at`; `ls` adds `backend state favorite labels tags source note`.
+## Safety
 
-## Paging `ls`
+- Keychain is shared by all libraries: `PINAX_DB` doesn't isolate it. `backend add`/`set-credentials` with an existing slug overwrites the real backend's credentials. Test libraries use a new slug.
+- `import bucket` joins no project, so right after it everything is an orphan. Orphan ≠ unused until every site is a project with ≥2 scans. Never archive or delete on that basis.
+- `import bucket --dry-run` still GETs every candidate (bandwidth, time). It claims non-images too. No prefix or limit flag.
+- `optimize` only measures (`--dry-run` is required) and reads active JPEGs already in the catalog: import first, else 66. Defaults (`--longest-edge 2048 --quality 85`) ignore project settings.
 
-`ls --format json` returns `{"schema": 1, "assets": [...], "next": CURSOR|null}`. Repeat the same command with `--after CURSOR` until `next` is `null`. Keep `--sort` and `--asc/--desc` unchanged; a cursor from another sort order exits 64.
+## `ls`
 
-```sh
-pinax ls --project blog --limit 100 --format json            # page 1
-pinax ls --project blog --limit 100 --format json --after "$NEXT"
-```
+Filters: `--project P` (members + latest-scan refs; `--members-only` for members) `--tag` `--backend` `--state active|archived|all` `--since`/`--until` (`YYYY-MM`, `YYYY-MM-DD`, ISO-8601) `--search TEXT` `--search-field any|filename|key|note` `--match contains|begins|ends|matches` `--case-sensitive` `--key-prefix` `--favorites` `--label COLOR` `--source pinax|picgo|bucket|other-import|migrated` (repeatable) `--sort uploaded|name|size|kind` `--asc|--desc` `--limit` (50). Output: `--format table|json|url` or `--template`.
+
+Paging: JSON `{"schema":1,"assets":[...],"next":CURSOR|null}`. Rerun with `--after CURSOR`, same sort, until `next` is null (other sort → 64).
+
+Asset keys: `sha256 key url width height bytes mime filename uploaded_at`; `ls` adds `backend state favorite labels tags source note`.
+
+## `upload`
+
+`upload FILE... [--project P] [--backend B] [--dry-run] [--format url|markdown|html|json | --template T] [--copy] [--clipboard] [--force] [--compress|--no-compress]`. Dedupes by content unless `--force`; JSON adds `deduplicated dry_run`. `--clipboard` reads the pasteboard; `--copy` writes the output to it.
 
 ## Delete
 
-`pinax delete` removes the catalog row and the bucket object.
+Removes catalog row and object. Every asset must be archived, ≤100 per call, unreferenced (else `--include-used`, after asking); otherwise 77 for the whole batch.
 
 | Form | Effect | Exit |
 |---|---|---|
-| `delete ID...` | Prints the plan, deletes nothing | 77 |
-| `delete ID... --dry-run` | Prints the plan | 0 |
-| `delete ID... --confirm` | Deletes; prints `plan` and `results` | 0, or the failure's code |
-| `delete --pending` | Lists deletes the bucket did not finish | 0 |
-| `delete --resume [--backend B]` | Retries them | 0, or the failure's code |
+| `delete ID...` / `--dry-run` | Plan only | 77 / 0 |
+| `delete ID... --confirm` | Deletes; `plan` + `results` | 0 or failure |
+| `delete --pending` · `delete --resume [--backend B]` | List / retry unfinished | 0 or failure |
 
-Limits (each refuses the whole batch, exit 77):
-- every asset must be archived first (`pinax archive`);
-- at most 100 assets per call;
-- assets that scanned sources still reference need `--include-used`; check `live_usage` in the plan and ask the user first;
-- the object's `x-amz-meta-sha256` must match the catalog, or that one object is left (`refused_mismatch`).
+Object deleted only if `x-amz-meta-sha256` matches (`refused_mismatch`). Imported assets (`deletes_remote: false`) lose only the row. `outcome`: `deleted already_gone superseded refused_mismatch failed removed_from_catalog`. `project unlink|move` refuse (77) still-referenced assets unless `--confirm`.
 
-An imported asset (`deletes_remote: false` in the plan) loses only its catalog row; its object stays.
-Result `outcome`: `deleted`, `already_gone`, `superseded`, `refused_mismatch`, `failed`, `removed_from_catalog`.
+## JSON schemas
 
-Other guarded writes: `project unlink` and `project move` refuse (77) assets the project's latest scan still references, unless `--confirm`.
+Named `pinax.<name>.v1` (e.g. `asset`, `curation`, `delete`, `optimize`, `doctor`); `ls`, `upload`, `usage report`, `usage scan --dry-run`, `export`, `backup`, `rewrite-map`, `reindex`, `import bucket`, `import picgo-gallery`, `externals import` use `"schema": 1`. `project source ls` is a bare array. Keys snake_case; absent = null.
 
 ## Exit codes
 
 | Code | Meaning | Do |
 |---|---|---|
-| 0 | Success | |
-| 1 | Other failure | Read stderr |
-| 64 | Bad argument, malformed or ambiguous identifier, or invalid tag | Fix the command line; use the full `sha256` |
-| 66 | Not found (asset, project, backend, source, run); also a batch of identifiers with any bad one | Check the identifier |
-| 69 | Object store or public URL failed | Retry later |
-| 77 | Refused by a safeguard | Read stderr; ask the user before overriding |
-| 78 | Credentials missing | Ask the user to run `pinax backend set-credentials --slug B` |
-
-A command naming one asset exits 64 for a malformed or ambiguous identifier; a batch command exits 66 for the whole batch and names every bad one.
+| 1 | Other failure; also `import bucket` with any failed GET or CDN-altered bytes (JSON still printed) | Read stderr / JSON |
+| 64 | Bad argument, ambiguous or malformed ID | Fix command; use full `sha256` |
+| 66 | Not found (asset, backend, project, source, file, run); any bad ID in a batch; `optimize` with no JPEGs | Check names; import first |
+| 69 | Store or public URL failed; `import bucket` list 401/403 = no list permission | Check endpoint/permissions, then retry |
+| 77 | Safeguard refused | Read stderr; ask user before overriding |
+| 78 | Credentials missing | User runs `pinax backend set-credentials --slug B` in their terminal |
 
 ## Examples
 
-Markdown links for this month's hero images:
-
 ```sh
 pinax ls --tag hero --since 2026-11 --template '![{name}]({url})'
-```
-
-Upload a screenshot to a project and keep its URL:
-
-```sh
-pinax upload shot.png --project blog --dry-run --format json
 pinax upload shot.png --project blog --format json | jq -r '.assets[0].url'
-```
-
-Archive what nothing uses, after review:
-
-```sh
-pinax orphans --project blog --format json | jq -r '.assets[].sha256'
-pinax archive SHA1 SHA2 --dry-run --format json
-pinax archive SHA1 SHA2
-```
-
-Delete archived assets the user named:
-
-```sh
-pinax delete SHA1 SHA2 --dry-run --format json   # show the plan to the user
-pinax delete SHA1 SHA2 --confirm --format json   # only after their yes
+pinax delete SHA1 SHA2 --dry-run --format json   # show plan; --confirm only after the user's yes
 ```

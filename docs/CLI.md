@@ -4,11 +4,11 @@ Checked against `pinax --help` of the current `main`. Every command takes `-h, -
 
 - **ID**: an exact object key, or a SHA-256 prefix of at least 6 characters. `ID...` takes several; nothing is written unless all resolve.
 - **Catalog**: `~/Library/Application Support/tech.gitkeniwo.pinax/catalog.sqlite`, or `PINAX_DB`.
-- **Credentials**: Keychain, or `PINAX_ACCESS_KEY_ID` and `PINAX_SECRET_ACCESS_KEY`. Never arguments.
+- **Credentials**: Keychain item `backend.<slug>`, shared by every catalog (`PINAX_DB` does not isolate it). `import bucket`, `optimize`, `reindex` and `object` fall back to `PINAX_ACCESS_KEY_ID` and `PINAX_SECRET_ACCESS_KEY`; `upload`, `delete --confirm`/`--resume`, `externals migrate --apply` and `import picgo-gallery --backfill-object-metadata` need Keychain. `backend add` and `set-credentials` store the env vars, or prompt on a TTY (exit 78 otherwise). Never arguments.
 
 ## Output
 
-`--format table` is the default. `--format json` prints one document on stdout; notes and warnings go to stderr.
+`--format table` is the default. `--format json` prints one document on stdout; notes and warnings go to stderr. `reindex`, `backup`, `export`, `rewrite-map` and `usage scan --dry-run` have no `--format` (passing it exits 64): they always print JSON.
 
 | `schema` | Command |
 |---|---|
