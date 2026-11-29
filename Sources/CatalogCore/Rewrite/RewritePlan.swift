@@ -257,13 +257,17 @@ public enum RewritePlanner {
     let strict = Data(text.utf8) == data
     var result = PlannedFile()
     for (index, line) in UsageScanner.lines(of: text).enumerated() {
-      for host in hosts {
-        for _ in 0..<protocolRelativeCount(in: line, host: host) {
-          result.protocolRelative.append((index + 1, host))
-        }
-      }
+      // Where a protocol-relative URL needs no work by hand.
+      var handled = Set<Substring.Index>()
       for span in UsageScanner.urlSpans(in: line) {
         guard let match = RewriteRules.match(span.url, in: rules) else { continue }
+        // A protocol-relative URL stays one.
+        let replacement = span.protocolRelative ? protocolRelative(match.url) : match.url
+        // A move between schemes leaves it as it is.
+        if span.protocolRelative, replacement == span.url {
+          handled.insert(span.range.lowerBound)
+          continue
+        }
         let column = line.distance(from: line.startIndex, to: span.range.lowerBound) + 1
         func skip(_ reason: RewriteSkipReason) -> RewriteSkip {
           RewriteSkip(
@@ -274,7 +278,7 @@ public enum RewritePlanner {
           result.skips.append(skip(.notUTF8))
           continue
         }
-        guard let newText = writtenText(for: match.url, replacing: span, in: line) else {
+        guard let newText = writtenText(for: replacement, replacing: span, in: line) else {
           result.skips.append(skip(.unsafeTarget))
           continue
         }
@@ -286,6 +290,12 @@ public enum RewritePlanner {
               line: index + 1, column: column, oldText: span.literal, newText: newText,
               ruleIndex: match.index, byteRange: start..<end),
             decodedOld: span.url, newURL: match.url))
+        handled.insert(span.range.lowerBound)
+      }
+      for host in hosts {
+        for _ in 0..<protocolRelativeCount(in: line, host: host, besides: handled) {
+          result.protocolRelative.append((index + 1, host))
+        }
       }
     }
     if !result.edits.isEmpty {
@@ -319,14 +329,23 @@ public enum RewritePlanner {
     return text
   }
 
+  /// `url` from its `//` on.
+  static func protocolRelative(_ url: String) -> String {
+    url.range(of: "//").map { String(url[$0.lowerBound...]) } ?? url
+  }
+
   /// Occurrences of `//host/` (host without regard to case) not preceded
-  /// by `:`.
-  static func protocolRelativeCount(in line: Substring, host: String) -> Int {
+  /// by `:`, leaving out those that start at one of `handled`.
+  static func protocolRelativeCount(
+    in line: Substring, host: String, besides handled: Set<Substring.Index> = []
+  ) -> Int {
     let needle = "//" + host + "/"
     var count = 0
     var rest = line[...]
     while let found = rest.range(of: needle, options: .caseInsensitive) {
-      if found.lowerBound == line.startIndex || line[line.index(before: found.lowerBound)] != ":" {
+      if !handled.contains(found.lowerBound),
+        found.lowerBound == line.startIndex || line[line.index(before: found.lowerBound)] != ":"
+      {
         count += 1
       }
       rest = line[found.upperBound...]

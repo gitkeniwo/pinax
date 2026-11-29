@@ -233,14 +233,14 @@ private func plan(
     #expect(paren.files[0].edits.isEmpty == false)
   }
 
-  @Test("Walks like the scan; counts protocol-relative URLs without changing them")
+  @Test("Walks like the scan; counts the protocol-relative links it does not read as URLs")
   func walkAndProtocolRelative() throws {
     let workspace = try Workspace()
     defer { workspace.remove() }
     let source = workspace.source("site")
     try workspace.write(
       "site/p.html",
-      #"<img src="//img.old.com/p.png"> <img src="//IMG.old.com/q.png"> https://img.old.com/r.png"#
+      #"<img srcset="//img.old.com/p.png 1x,//img.old.com/q.png 2x,//IMG.old.com/s.png 3x"> https://img.old.com/r.png"#
         + "\n")
     try workspace.write("site/.hidden/x.md", "https://img.old.com/h.png\n")
     try workspace.write("site/node_modules/x.md", "https://img.old.com/n.png\n")
@@ -250,7 +250,8 @@ private func plan(
       at: workspace.url("site/link.md"), withDestinationURL: workspace.url("outside.md"))
     let result = try plan([source])
     #expect(result.files.map(\.path) == ["p.html"])
-    #expect(result.files[0].edits.map(\.oldText) == ["https://img.old.com/r.png"])
+    #expect(
+      result.files[0].edits.map(\.oldText) == ["//img.old.com/p.png", "https://img.old.com/r.png"])
     #expect(result.summary.protocolRelative == 2)
     #expect(
       result.protocolRelative == [

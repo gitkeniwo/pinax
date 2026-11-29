@@ -487,7 +487,7 @@ public final class ExternalsModel: ObservableObject {
 
   /// The reference itself, when a browser can open it.
   public static func webURL(_ reference: ExternalReference) -> URL? {
-    guard let url = URL(string: reference.rawURL),
+    guard let url = URLResolver.fetchURL(reference.rawURL),
       ["http", "https"].contains(url.scheme?.lowercased() ?? "")
     else { return nil }
     return url

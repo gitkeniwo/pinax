@@ -16,14 +16,17 @@ public enum DomainKey {
     return parts.origin + parts.rest
   }
 
-  /// `url` cut after `scheme://authority`: the origin as the rule compares
-  /// it, and the rest exactly as written. A value without `://` is all rest.
+  /// `url` cut after `scheme://authority`, or `//authority`: the origin as
+  /// the rule compares it, and the rest exactly as written. Any other value
+  /// is all rest.
   static func split(_ url: String) -> (origin: String, rest: Substring) {
     let cut = url.utf8.index(url.startIndex, offsetBy: RewriteRules.originLength(url))
     var origin = String(url[..<cut]).asciiLowercased
-    if let scheme = origin.range(of: "://"),
-      let port = defaultPort(String(origin[..<scheme.lowerBound])),
-      let colon = origin[scheme.upperBound...].lastIndex(of: ":")
+    let relative = URLResolver.isProtocolRelative(origin)
+    let separator = relative ? origin.range(of: "//") : origin.range(of: "://")
+    if let separator,
+      let port = defaultPort(relative ? "https" : String(origin[..<separator.lowerBound])),
+      let colon = origin[separator.upperBound...].lastIndex(of: ":")
     {
       let digits = origin[origin.index(after: colon)...]
       if digits.allSatisfy({ ("0"..."9").contains($0) }), Int(digits) == port {
@@ -31,6 +34,17 @@ public enum DomainKey {
       }
     }
     return (origin, url[cut...])
+  }
+
+  /// Whether a link's origin is a domain's: the same origin, or, for a link
+  /// without a scheme, the same authority under any scheme. Both are origins
+  /// as `split` returns them.
+  static func linkOrigin(_ link: String, isOn domain: String) -> Bool {
+    if link.utf8.elementsEqual(domain.utf8) { return true }
+    guard URLResolver.isProtocolRelative(link), let scheme = domain.range(of: "://") else {
+      return false
+    }
+    return link.utf8.dropFirst(2).elementsEqual(domain[scheme.upperBound...].utf8)
   }
 
   /// The port a URL of `scheme` (lowercase) has when it names none.

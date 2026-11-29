@@ -271,17 +271,18 @@ public enum UsageScanner {
   private static let terminators: Set<Character> = ["\"", "'", "<", ">", "`", "]", "|"]
   private static let trailingPunctuation: Set<Character> = [".", ",", ";", ":", "!", "?"]
 
-  /// Every `http://` and `https://` URL in `line`, in order.
+  /// Every `http://`, `https://` and protocol-relative `//host/…` URL in
+  /// `line`, in order.
   public static func urls(in line: Substring) -> [String] {
     urlSpans(in: line).map(\.url)
   }
 
-  /// Every `http://` and `https://` URL in `line`, in order, with where it
-  /// sits in the line as written.
+  /// The URLs of `urls(in:)`, each with where it sits in the line as
+  /// written.
   public static func urlSpans(in line: Substring) -> [URLSpan] {
     var result: [URLSpan] = []
     var rest = line[...]
-    while let start = nextScheme(in: rest) {
+    while let start = nextURL(in: rest, of: line) {
       // A `<…>` destination (CommonMark) runs to its `>`, spaces included,
       // and is reported as written. Unclosed, the bare rule below applies.
       if start > rest.startIndex, rest[rest.index(before: start)] == "<",
@@ -312,6 +313,58 @@ public enum UsageScanner {
     return result
   }
 
+  /// Where the next URL in `rest`, a tail of `line`, starts.
+  private static func nextURL(in rest: Substring, of line: Substring) -> Substring.Index? {
+    let scheme = nextScheme(in: rest)
+    return nextProtocolRelative(in: rest[..<(scheme ?? rest.endIndex)], of: line) ?? scheme
+  }
+
+  /// What may stand right before a protocol-relative URL, besides
+  /// whitespace and the start of the line.
+  private static let openers: Set<Character> = ["\"", "'", "(", "=", "<", "[", "`"]
+
+  /// The next `//host/` that starts a URL: after the start of the line,
+  /// whitespace or an opener, with a dotted host. The `//` of `https://`, of
+  /// a `// comment` and of `a//b` is none of these.
+  private static func nextProtocolRelative(
+    in text: Substring, of line: Substring
+  ) -> Substring.Index? {
+    var rest = text
+    while let found = rest.range(of: "//", options: .literal) {
+      let start = found.lowerBound
+      var opens = start == line.startIndex
+      if !opens {
+        let before = line[line.index(before: start)]
+        opens = before.isWhitespace || openers.contains(before)
+      }
+      // The host may run past `text`, but never past the line.
+      if opens, startsWithHost(line[found.upperBound...]) { return start }
+      rest = rest[rest.index(after: start)...]
+    }
+    return nil
+  }
+
+  /// Whether `text` begins with a host name that has a dot, then an
+  /// optional port, then `/`.
+  private static func startsWithHost(_ text: Substring) -> Bool {
+    func isHostCharacter(_ character: Character) -> Bool {
+      character.isASCII && (character.isLetter || character.isNumber || character == "-")
+        || character == "."
+    }
+    let host = text.prefix(while: isHostCharacter)
+    let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+    guard labels.count > 1,
+      labels.allSatisfy({ !$0.isEmpty && $0.first != "-" && $0.last != "-" })
+    else { return false }
+    var after = text[host.endIndex...]
+    if after.first == ":" {
+      let port = after.dropFirst().prefix(while: { $0.isASCII && $0.isNumber })
+      guard !port.isEmpty else { return false }
+      after = after[port.endIndex...]
+    }
+    return after.first == "/"
+  }
+
   private static func nextScheme(in text: Substring) -> Substring.Index? {
     // The scheme ignores case (`HTTPS://…`), so a
     // scan counts and a rewrite finds the same links.
@@ -333,7 +386,8 @@ public enum UsageScanner {
     }) {
       return true
     }
-    guard let scheme = url.range(of: "://") else { return false }
+    let separator = URLResolver.isProtocolRelative(url) ? "//" : "://"
+    guard let scheme = url.range(of: separator) else { return false }
     let afterScheme = url[scheme.upperBound...]
     let beforeQuery = afterScheme.prefix { $0 != "?" && $0 != "#" }
     guard let slash = beforeQuery.firstIndex(of: "/") else { return false }
@@ -377,12 +431,14 @@ public enum UsageScanner {
 /// One URL as `UsageScanner.urlSpans(in:)` found it: where it sits in the
 /// line, the text as written, and the URL that text decodes to (`&amp;`
 /// read as `&`). `angled` marks a `<…>` destination; `range` and `literal`
-/// leave the brackets out.
+/// leave the brackets out. `protocolRelative` marks a URL written without
+/// a scheme; `literal` and `url` keep it that way.
 public struct URLSpan: Equatable, Sendable {
   public let range: Range<Substring.Index>
   public let literal: String
   public let url: String
   public let angled: Bool
+  public var protocolRelative: Bool { URLResolver.isProtocolRelative(url) }
 
   init(range: Range<Substring.Index>, literal: Substring, angled: Bool) {
     self.range = range

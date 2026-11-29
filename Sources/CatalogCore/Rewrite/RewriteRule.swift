@@ -44,8 +44,9 @@ public enum RewriteRuleProblem: Equatable, Sendable, CustomStringConvertible {
   /// `DomainKey`'s rule).
   case duplicateFrom(String)
   case unchanged(index: Int)
-  /// `from` or `to` is not an absolute http(s) URL with a host; a prefix
-  /// rule's URLs also may not carry a query or fragment.
+  /// `from` or `to` is not an absolute http(s) URL with a host (an exact
+  /// rule's `from` may also be `//host/…`); a prefix rule's URLs also may
+  /// not carry a query or fragment.
   case notHTTPURL(index: Int, url: String)
   /// What rule `index` writes would be matched again by rule `by`.
   case chained(index: Int, by: Int)
@@ -75,7 +76,12 @@ public enum RewriteRules {
     var seen = Set<String>()
     var reported = Set<String>()
     for (index, rule) in rules.enumerated() {
-      for url in [rule.from, rule.to] where !isHTTPURL(url, bare: rule.isPrefix) {
+      // An exact rule names one URL as the page writes it, so its `from`
+      // may be protocol-relative.
+      let from =
+        !rule.isPrefix && URLResolver.isProtocolRelative(rule.from) ? "https:" + rule.from : rule.from
+      for (url, checked) in [(rule.from, from), (rule.to, rule.to)]
+      where !isHTTPURL(checked, bare: rule.isPrefix) {
         problems.append(.notHTTPURL(index: index, url: url))
       }
       let identity = (rule.isPrefix ? "p " : "e ") + normalized(rule.from, prefix: rule.isPrefix)
@@ -142,7 +148,7 @@ public enum RewriteRules {
   static func remainder(of url: String, under prefix: String) -> Substring? {
     let link = DomainKey.split(url)
     let base = DomainKey.split(prefix)
-    guard link.origin.utf8.elementsEqual(base.origin.utf8) else { return nil }
+    guard DomainKey.linkOrigin(link.origin, isOn: base.origin) else { return nil }
     let path = link.rest.utf8
     let basePath = base.rest.utf8
     guard path.count > basePath.count, path.starts(with: basePath) else { return nil }
@@ -157,9 +163,11 @@ public enum RewriteRules {
     return result
   }
 
-  /// The UTF-8 length of `scheme://authority`.
+  /// The UTF-8 length of `scheme://authority`, or of `//authority`.
   static func originLength(_ value: String) -> Int {
-    guard let separator = value.range(of: "://") else { return 0 }
+    let separator = URLResolver.isProtocolRelative(value)
+      ? value.range(of: "//") : value.range(of: "://")
+    guard let separator else { return 0 }
     let end = value[separator.upperBound...].firstIndex(of: "/") ?? value.endIndex
     return value.utf8.distance(from: value.startIndex, to: end)
   }
