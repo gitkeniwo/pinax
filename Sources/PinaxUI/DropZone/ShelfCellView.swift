@@ -16,7 +16,9 @@ struct ShelfCellView: View {
   private var palette: DropZonePalette { .of(colorScheme) }
   private typealias M = DesignMetrics.dropZone
 
-  private var status: DropZoneCardStatus { DropZoneCardStatus(card: card) }
+  private var status: DropZoneCardStatus {
+    DropZoneCardStatus(card: card, linkHealth: model.linkHealth)
+  }
 
   private var isDone: Bool {
     if case .done = card.phase { return true }
@@ -91,17 +93,29 @@ struct ShelfCellView: View {
         .lineLimit(1)
         .help(status.shelfHelp ?? "")
     } else if status.kind == .uploaded {
-      TimelineView(.periodic(from: .now, by: 30)) { context in
-        let current = DropZoneCardStatus(card: card, now: context.date)
-        // The sizes do not fit a cell: they are in the tooltip. Beside a
-        // long project name even the time gives way to the percentage.
-        ViewThatFits(in: .horizontal) {
-          current.shelfWords(saving: palette.done).lineLimit(1)
-          current.shelfWords(saving: palette.done, short: true).lineLimit(1)
+      if let warning = status.linkWarning {
+        DropZoneLinkWarningButton(
+          title: "Link down",
+          iconSize: 11,
+          fontSize: 11.5,
+          tooltip: warning.tooltip
+        ) {
+          model.onOpenBackendSettings?(warning.backendSlug)
         }
-        .foregroundStyle(palette.secondary)
-        .pinaxCaption()
-        .help(current.shelfHelp ?? "")
+      } else {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+          let current = DropZoneCardStatus(
+            card: card, now: context.date, linkHealth: model.linkHealth)
+          // The sizes do not fit a cell: they are in the tooltip. Beside a
+          // long project name even the time gives way to the percentage.
+          ViewThatFits(in: .horizontal) {
+            current.shelfWords(saving: palette.done).lineLimit(1)
+            current.shelfWords(saving: palette.done, short: true).lineLimit(1)
+          }
+          .foregroundStyle(palette.secondary)
+          .pinaxCaption()
+          .help(current.shelfHelp ?? "")
+        }
       }
     } else {
       Text(status.shelfText)

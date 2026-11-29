@@ -1,5 +1,6 @@
 import AppKit
 import CatalogCore
+import Combine
 import CoreGraphics
 import Foundation
 
@@ -249,6 +250,7 @@ public final class DropZoneModel: ObservableObject {
       DropZoneModel.sleepingScheduler
 
   private var cancelCountdown: (@MainActor () -> Void)?
+  private var linkHealthWiring: AnyCancellable?
 
   /// A settings preview's model (`preview(...)`): everything that would
   /// upload, copy, move, open Quick Look or change the panel does nothing.
@@ -282,6 +284,9 @@ public final class DropZoneModel: ObservableObject {
     self.thumbnails = thumbnails
     self.quickLook = quickLook ?? QuickLookController(thumbnails: thumbnails)
     self.linkHealth = linkHealth
+    self.linkHealthWiring = linkHealth?.objectWillChange.sink { [weak self] _ in
+      self?.objectWillChange.send()
+    }
   }
 
   public func loadProjects() {

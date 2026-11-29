@@ -574,7 +574,43 @@ struct BackendDomainsSection: View {
     }
   }
 
+  static func showsPublicLinkCheck(for row: BackendDomainRow) -> Bool {
+    row.isCurrent
+  }
+
+  @ViewBuilder
   private func domainRow(_ row: BackendDomainRow) -> some View {
+    if Self.showsPublicLinkCheck(for: row) {
+      VStack(alignment: .leading, spacing: 9) {
+        domainRowHeader(row)
+        if let linkHealth = model.linkHealth {
+          ObservedBackendCurrentLinkCheckRow(
+            details: details,
+            host: row.host,
+            linkHealth: linkHealth
+          ) {
+            Task { await model.checkCurrentPublicLink() }
+          }
+        } else {
+          BackendCurrentLinkCheckRow(
+            details: details,
+            host: row.host,
+            state: .unchecked,
+            canCheck: false
+          ) {}
+        }
+      }
+      .padding(.top, 10)
+      .padding(.bottom, 12)
+      .padding(.horizontal, Metrics.rowHorizontalPadding)
+      .frame(maxWidth: .infinity, minHeight: Metrics.rowMinHeight, alignment: .leading)
+    } else {
+      domainRowHeader(row)
+        .settingsRowInsets()
+    }
+  }
+
+  private func domainRowHeader(_ row: BackendDomainRow) -> some View {
     HStack(spacing: Metrics.rowSpacing) {
       HStack(spacing: DesignMetrics.spacing.s) {
         Text(row.host)
@@ -607,7 +643,6 @@ struct BackendDomainsSection: View {
       }
       menu(row)
     }
-    .settingsRowInsets()
   }
 
   /// A Move opens the main window, where the sheet is.
@@ -691,6 +726,223 @@ struct BackendDomainsSection: View {
         Spacer()
       }
       .settingsRowInsets()
+    }
+  }
+}
+
+/// Presentation model for the Current domain's Public link check row
+/// (states A–E in Settings ▸ Backends › Domains).
+@MainActor
+struct BackendLinkCheckPresentation: Equatable {
+  enum Kind: Equatable {
+    case unchecked
+    case checking
+    case reachable(hasSampleKey: Bool)
+    case unreachable(PublicLinkFailureKind)
+  }
+
+  let kind: Kind
+  let title: String
+  let detailPrefix: String?
+  let subtitle: String?
+  let buttonTitle: String
+  let isButtonDisabled: Bool
+
+  init(
+    state: PublicLinkHealthStore.CheckState,
+    host: String,
+    bucket: String,
+    backendSlug: String,
+    canCheck: Bool,
+    now: Date = Date()
+  ) {
+    switch state {
+    case .unchecked:
+      kind = .unchecked
+      title = "Public link not checked yet."
+      detailPrefix = nil
+      subtitle = nil
+      buttonTitle = "Check"
+      isButtonDisabled = !canCheck
+    case .checking:
+      kind = .checking
+      title = "Checking \(host)…"
+      detailPrefix = nil
+      subtitle = nil
+      buttonTitle = "Check"
+      isButtonDisabled = true
+    case let .checked(.reachable(latencyMs, testedKey), checkedAt):
+      let relativeTime = PublicLinkHealthStore.relativeCheckedText(from: checkedAt, now: now)
+      if let key = testedKey, !key.isEmpty {
+        kind = .reachable(hasSampleKey: true)
+        title = "Public link opens"
+        detailPrefix = " · \(latencyMs) ms · \(relativeTime)"
+        subtitle = "Tested with \(key)"
+      } else {
+        kind = .reachable(hasSampleKey: false)
+        title = "Domain responds"
+        detailPrefix = " · \(latencyMs) ms · \(relativeTime)"
+        subtitle = "No images yet, so only the domain was checked."
+      }
+      buttonTitle = "Check"
+      isButtonDisabled = !canCheck
+    case let .checked(.unreachable(failure, _), checkedAt):
+      let relativeTime = PublicLinkHealthStore.relativeCheckedText(from: checkedAt, now: now)
+      kind = .unreachable(failure)
+      title = failure.settingsTitle(host: host)
+      detailPrefix = nil
+      subtitle =
+        "\(failure.settingsNextStep(host: host, bucket: bucket, backendSlug: backendSlug)) Checked \(relativeTime)."
+      buttonTitle = "Check Again"
+      isButtonDisabled = !canCheck
+    }
+  }
+}
+
+struct ObservedBackendCurrentLinkCheckRow: View {
+  let details: BackendDetails
+  let host: String
+  @ObservedObject var linkHealth: PublicLinkHealthStore
+  let onCheck: () -> Void
+
+  var currentState: PublicLinkHealthStore.CheckState {
+    linkHealth.entry(forBackendSlug: details.slug)?.state ?? .unchecked
+  }
+
+  func makeRow(now: Date = Date()) -> BackendCurrentLinkCheckRow {
+    BackendCurrentLinkCheckRow(
+      details: details,
+      host: host,
+      state: currentState,
+      canCheck: true,
+      now: now,
+      onCheck: onCheck
+    )
+  }
+
+  var body: some View {
+    let state = currentState
+    if case .checked = state {
+      TimelineView(.periodic(from: .now, by: 30)) { context in
+        makeRow(now: context.date)
+      }
+    } else {
+      makeRow()
+    }
+  }
+}
+
+struct BackendCurrentLinkCheckRow: View {
+  let details: BackendDetails
+  let host: String
+  let state: PublicLinkHealthStore.CheckState
+  let canCheck: Bool
+  var now: Date = Date()
+  let onCheck: () -> Void
+
+  var presentation: BackendLinkCheckPresentation {
+    BackendLinkCheckPresentation(
+      state: state,
+      host: host,
+      bucket: details.bucket,
+      backendSlug: details.slug,
+      canCheck: canCheck,
+      now: now
+    )
+  }
+
+  var body: some View {
+    switch presentation.kind {
+    case .unchecked:
+      HStack(alignment: .center, spacing: 8) {
+        Image(systemName: "circle.dashed")
+          .font(.system(size: 14))
+          .foregroundStyle(PinaxPalette.LinkHealth.uncheckedIcon)
+          .frame(width: 14, height: 14)
+        Text(presentation.title)
+          .font(.system(size: 12))
+          .foregroundStyle(PinaxPalette.LinkHealth.secondaryText)
+          .frame(maxWidth: .infinity, alignment: .leading)
+        Button(presentation.buttonTitle, action: onCheck)
+          .disabled(presentation.isButtonDisabled)
+      }
+    case .checking:
+      HStack(alignment: .center, spacing: 8) {
+        ProgressView()
+          .controlSize(.small)
+          .scaleEffect(14.0 / 16.0)
+          .frame(width: 14, height: 14)
+        Text(presentation.title)
+          .font(.system(size: 12))
+          .foregroundStyle(PinaxPalette.LinkHealth.secondaryText)
+          .frame(maxWidth: .infinity, alignment: .leading)
+        Button(presentation.buttonTitle, action: onCheck)
+          .disabled(presentation.isButtonDisabled)
+      }
+    case .reachable(let hasSampleKey):
+      HStack(alignment: .center, spacing: 8) {
+        Image(systemName: "checkmark.circle.fill")
+          .font(.system(size: 14))
+          .foregroundStyle(PinaxPalette.LinkHealth.successIcon)
+          .frame(width: 14, height: 14)
+        VStack(alignment: .leading, spacing: 2) {
+          (Text(presentation.title)
+            .foregroundStyle(.primary)
+            + Text(presentation.detailPrefix ?? "")
+              .foregroundStyle(PinaxPalette.LinkHealth.secondaryText))
+            .font(.system(size: 12))
+            .lineLimit(1)
+          if let subtitle = presentation.subtitle {
+            Group {
+              if hasSampleKey {
+                Text(subtitle)
+                  .lineLimit(1)
+                  .truncationMode(.tail)
+              } else {
+                Text(subtitle)
+                  .fixedSize(horizontal: false, vertical: true)
+              }
+            }
+            .font(.system(size: 11.5))
+            .foregroundStyle(.tertiary)
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        Button(presentation.buttonTitle, action: onCheck)
+          .disabled(presentation.isButtonDisabled)
+      }
+    case .unreachable:
+      let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+      HStack(alignment: .center, spacing: 8) {
+        HStack(alignment: .top, spacing: 8) {
+          Image(systemName: "exclamationmark.triangle.fill")
+            .font(.system(size: 14))
+            .symbolRenderingMode(.palette)
+            .foregroundStyle(
+              PinaxPalette.LinkHealth.warningGlyph, PinaxPalette.LinkHealth.warningIcon)
+            .frame(width: 14, height: 14)
+            .padding(.top, 1)
+          VStack(alignment: .leading, spacing: 2) {
+            Text(presentation.title)
+              .font(.system(size: 12.5, weight: .semibold))
+              .foregroundStyle(PinaxPalette.LinkHealth.warningText)
+              .fixedSize(horizontal: false, vertical: true)
+            if let subtitle = presentation.subtitle {
+              Text(subtitle)
+                .font(.system(size: 11.5))
+                .foregroundStyle(PinaxPalette.LinkHealth.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        Button(presentation.buttonTitle, action: onCheck)
+          .disabled(presentation.isButtonDisabled)
+      }
+      .padding(.vertical, 8)
+      .padding(.horizontal, 10)
+      .background(PinaxPalette.LinkHealth.warningFill, in: shape)
+      .overlay(shape.strokeBorder(PinaxPalette.LinkHealth.warningStroke, lineWidth: 1))
     }
   }
 }

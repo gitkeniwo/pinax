@@ -351,6 +351,7 @@ public final class BackendsModel: ObservableObject {
     }
   }
   private var lockWiring: AnyCancellable?
+  private var linkHealthWiring: AnyCancellable?
   /// Flow A's and B's entries: the main window takes over (the app sets
   /// them; nil while the library is not open).
   public var onMoveToNewDomain: ((String) -> Void)?
@@ -405,6 +406,9 @@ public final class BackendsModel: ObservableObject {
     self.choosePicGoSource = choosePicGoSource
     unreferenced = UnreferencedObjectsModel(importer: bucketImporter)
     missingObjects = MissingObjectsModel(checker: missingObjectsChecker)
+    self.linkHealthWiring = linkHealth?.objectWillChange.sink { [weak self] _ in
+      self?.objectWillChange.send()
+    }
   }
 
   public var canRunReindex: Bool {
@@ -679,6 +683,18 @@ public final class BackendsModel: ObservableObject {
   public func moveToCurrent(_ oldDomain: String) {
     guard canMove, let slug = selectedSlug else { return }
     onMoveToCurrent?(slug, oldDomain)
+  }
+
+  /// Checks the selected backend's Current public domain via the shared
+  /// `PublicLinkHealthStore`, letting it resolve the latest asset key.
+  public func checkCurrentPublicLink() async {
+    guard let details, let linkHealth else { return }
+    _ = await linkHealth.checkBackend(
+      slug: details.slug,
+      bucket: details.bucket,
+      urlPrefix: details.urlPrefix,
+      sampleKey: nil
+    )
   }
 
   /// The counts, read again (Settings opening, after a move or a scan).
