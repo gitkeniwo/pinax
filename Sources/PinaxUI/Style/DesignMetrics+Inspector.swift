@@ -67,8 +67,6 @@ extension DesignMetrics {
     public static let spacing: CGFloat = DesignMetrics.spacing.s
     public static let liveDot: CGFloat = 7
     public static let liveSpacing: CGFloat = DesignMetrics.spacing.xs
-    /// The footnote under the rows (canvas `padding-top:5px`: the xs rung).
-    public static let footnoteSpacing: CGFloat = DesignMetrics.spacing.xs
   }
 
   /// Labels: the heart, then seven
@@ -115,8 +113,8 @@ extension DesignMetrics {
     public static let checkInset: CGFloat = 5
   }
 
-  /// Used In's rows in the band: a 13 pt document glyph, 6 before the 12 pt
-  /// line.
+  /// Used In's rows: 6 between the leading mark (the library's line
+  /// capsule, Usage's 13 pt document glyph) and the text.
   public enum inspectorUsedIn {
     public static let spacing: CGFloat = 6
     public static let glyph: CGFloat = 13

@@ -301,7 +301,7 @@ public enum UsageSourceFile {
 /// One row of the inspector's Used In group: the file, where it lives in
 /// its project, and the line. The Usage page draws the file name over
 /// "project › directory" with the line's capsule; the
-/// other pages read `text`, their one-line form.
+/// library inspector draws the line's capsule before `title`.
 public struct UsedInRow: Equatable, Sendable {
   public let project: String
   /// The source label taken off, as the page shows it.
@@ -314,10 +314,13 @@ public struct UsedInRow: Equatable, Sendable {
     self.line = line
   }
 
-  /// The one-line form the library inspector and Externals show:
-  /// "astro · posts/foo.md:12".
+  /// "astro · posts/foo.md": the library inspector's row, whose line is in
+  /// a capsule of its own.
+  public var title: String { "\(project) · \(path)" }
+
+  /// The same with the line: "astro · posts/foo.md:12".
   public var text: String {
-    "\(project) · \(path)" + (line.map { ":\($0)" } ?? "")
+    title + (line.map { ":\($0)" } ?? "")
   }
 
   public var fileName: String { (path as NSString).lastPathComponent }

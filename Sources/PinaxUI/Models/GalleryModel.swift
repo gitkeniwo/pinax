@@ -1324,7 +1324,7 @@ public final class GalleryModel: ObservableObject {
   }
 
   /// The backends and their domains read
-  /// again — after a domain move, a Switch, an Old domain added or
+  /// again — after a domain move, a new Current, an Old domain added or
   /// removed, and whenever the catalog changed. A root the tree had not
   /// loaded yet gets its first level.
   public func refreshDomainBackends() async {
@@ -3584,7 +3584,7 @@ public final class GalleryModel: ObservableObject {
       selectedDetails = details
       usedIn = usage.map(UsedInState.init)
       contextMenuMetadata[identifier] = ContextMenuMetadata(
-        memberSlugs: Set(details.projects.map(\.slug)),
+        memberSlugs: details.memberSlugs,
         note: details.item.asset.note
       )
       if noteDraftOwner != identifier {

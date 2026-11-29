@@ -198,7 +198,7 @@ import Testing
     #expect(AssetInspectorView.Band.allCases.filter { !$0.expandedByDefault } == [.identity])
     #expect(
       AssetInspectorView.Band.allCases.map(\.title)
-        == ["Source & Link", "Note", "Tags & Labels", "Projects", "Used In", "Identity"])
+        == ["Source & Link", "Note", "Tags & Labels", "Used In", "Projects", "Identity"])
     #expect(AssetInspectorView.projectLetter("astro") == "A")
     #expect(AssetInspectorView.sourceToken(.picgo) == .orange)
     #expect(PinaxPalette.live(dark: false).description == "#79740e")

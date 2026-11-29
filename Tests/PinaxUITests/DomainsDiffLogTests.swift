@@ -7,9 +7,8 @@ import SwiftUI
 import Testing
 
 /// Domains, model and AppKit layer: the one diff view,
-/// the log's ⌘A and a run's Copy Log, the Switch help, the scan after a
-/// Switch or an added Old domain (through the app's own wiring), one link
-/// count everywhere, the Domain column's sort. No menu, popover, sheet or
+/// the log's ⌘A and a run's Copy Log, the scan after an added Old domain
+/// (through the app's own wiring), one link count everywhere, the Domain column's sort. No menu, popover, sheet or
 /// modal is opened and nothing is clicked.
 @MainActor @Suite(.serialized) struct DomainsDiffLogTests {
   private static let current = "https://img.example.com"
@@ -114,20 +113,10 @@ import Testing
     #expect(copiedFirst?.isEmpty == false)
   }
 
-  // MARK: - Switch's help
+  // MARK: - Scan after Add Domain
 
-  @Test("Switch's help is two sentences, and the sheet keeps one short line")
-  func switchHelp() {
-    let help = BackendDomainsSection.switchHelp
-    #expect(help.hasPrefix("Pinax only changes which domain it uses for new links."))
-    #expect(help.components(separatedBy: ". ").count == 2)
-    #expect(BackendDomainsSection.switchNote == "The current domain joins Old domains.")
-  }
-
-  // MARK: - Scan after Switch and Add Old Domain
-
-  @Test("Switch and Add Old Domain scan the projects that upload to the backend, through the app's wiring; Remove does not")
-  func scanAfterSwitchAndAdd() async throws {
+  @Test("Add Domain scans the projects that upload to the backend, through the app's wiring; Make Current and Remove do not")
+  func scanAfterAdd() async throws {
     try await withCatalog { database, _ in
       let recorder = DomainScanRecorder()
       let app = PinaxAppModel(
@@ -140,22 +129,19 @@ import Testing
       await backends.load()
       await backends.select("r2")
 
-      backends.beginSwitch()
-      backends.updateSwitchDraft("https://img2.example.com")
-      await backends.submitSwitch()
-      #expect(backends.switchError == nil)
+      await backends.addOldDomain("https://legacy.example.com")
+      #expect(backends.oldDomainError == nil)
       await waitUntil { recorder.scans.count == 1 && !usageSync.isSyncing }
       #expect(recorder.scans == ["blog"], "blog uploads to r2 and has a source; notes has none")
 
-      await backends.addOldDomain("https://legacy.example.com")
-      #expect(backends.oldDomainError == nil)
-      await waitUntil { recorder.scans.count == 2 && !usageSync.isSyncing }
-      #expect(recorder.scans == ["blog", "blog"])
-
-      await backends.removeOldDomain("https://legacy.example.com")
+      let added = try #require(backends.domainRows.first { $0.host == "legacy.example.com" })
+      backends.requestMakeCurrent(added)
+      await backends.confirmMakeCurrent(added)
+      #expect(backends.details?.urlPrefix == added.prefix)
+      await backends.removeOldDomain(Self.old)
       #expect(backends.oldDomainError == nil)
       try await Task.sleep(for: .milliseconds(100))
-      #expect(recorder.scans.count == 2, "a Remove does not scan")
+      #expect(recorder.scans.count == 1, "neither Make Current nor Remove scans")
     }
   }
 

@@ -14,6 +14,9 @@ Entries marked **Upgrade note** need action before or after upgrading.
 - A default port counts as no port (`:443` on `https`, `:80` on `http`) when matching, counting and rewriting links and when comparing domains. The catalog is migrated, and restoring an older backup applies the same rule.
 - A project without a backend is given the backend when the catalog has only one, on opening, and when a second backend is added. `doctor` lists projects without a backend when there are several.
 - `project set --no-backend` is deprecated. It works as before, but with one backend the project gets that backend again the next time the catalog is opened.
+- Settings › Backends: Add Old Domain is now Add Domain. An old domain's menu has Make Current, which changes the domain new links use and rewrites no file. Switch Without Rewriting… is removed; to switch to a new domain without rewriting, add it, then make it current.
+- Settings › Projects: the Backend menu no longer offers Inherit / none, and the header shows the project's image count next to its references.
+- Inspector: Used In comes before Projects, and its rows show the line number, then the project and path. A project that references an image without having it as a member now reads “Referenced, not a member” with its switch off. The note about live usage under Projects is removed.
 
 ### Added
 - `pinax ls --project P --members-only` lists the project's members only.

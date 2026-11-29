@@ -1,7 +1,7 @@
 import CatalogCore
 import Foundation
 import GRDB
-import PinaxUI
+@testable import PinaxUI
 import Testing
 
 @MainActor
@@ -134,6 +134,35 @@ import Testing
     }
   }
 
+  @Test("A project that references an image without having it as a member reads so, with its switch off")
+  func referencedNonMemberRow() async throws {
+    try await withTempDatabase { database in
+      try seedAsset(database, index: 0, uploadedAt: "2026-08-20T12:00:00Z", projectSlug: nil)
+      try seedLiveUsage(database, projectSlug: "blog", sha256: String(format: "%064x", 1), count: 3)
+      let model = makeModel(database, editable: true)
+      await model.loadInitialData()
+      let row = try #require(model.rows.first)
+      model.select(row)
+      await waitForDetails(model)
+
+      let inspector = AssetInspectorView(model: model)
+      let referenced = inspector.projectRowFacts("blog")
+      #expect(referenced.live == 3 && !referenced.isMember)
+      #expect(referenced.note == "Referenced, not a member")
+      #expect(!inspector.switchIsOn("blog"))
+      // Neither referenced nor a member: no note.
+      #expect(inspector.projectRowFacts("notes").note == nil)
+      #expect(menuMemberships(model, row) == [])
+
+      // The switch still manages membership only.
+      await model.setProjectMembership(true, slug: "blog")
+      let joined = inspector.projectRowFacts("blog")
+      #expect(joined.isMember && joined.live == 3 && joined.note == nil)
+      #expect(inspector.switchIsOn("blog"))
+      #expect(menuMemberships(model, row) == ["blog"])
+    }
+  }
+
   @Test("Without an editor, edit calls are inert no-ops")
   func readOnlyModeIsInert() async throws {
     try await withTempDatabase { database in
@@ -205,6 +234,14 @@ import Testing
 
       let slugs = model.selectedDetails?.projects.map(\.slug) ?? []
       #expect(Set(slugs) == Set(["blog", "notes"]))
+    }
+  }
+
+  /// The projects the row's context menu marks as holding it.
+  private func menuMemberships(_ model: GalleryModel, _ row: GalleryModel.Row) -> [String] {
+    model.contextMenuItems(for: row).flatMap { item -> [String] in
+      guard case let .addToProject(_, projects) = item else { return [] }
+      return projects.filter(\.isMember).map(\.slug)
     }
   }
 

@@ -1,13 +1,14 @@
 import SwiftUI
 
-/// The inspector's Used In group, after Projects: up to
+/// The inspector's Used In group: up to
 /// five references, then Show All (N) — Usage ▸ Images as a table with this
 /// image open. One selection only; more reads "—".
 struct UsedInGroup: View {
   let state: UsedInState?
   let isMultiple: Bool
   /// In the library inspector's band — no title of its own, and
-  /// each row a document glyph before a 12 pt line.
+  /// each row the reference's line in a capsule before a 12 pt
+  /// "project · path".
   var inBand = false
   /// The Usage page only: a row is the file's name over
   /// "project › directory", with the reference's line in a capsule.
@@ -20,7 +21,8 @@ struct UsedInGroup: View {
     switch state {
     case .unknown: return ["Unknown"]
     case .notUsed: return ["Not used"]
-    case let .used(rows, _, _): return rows.map(\.text)
+    // The band draws the line in its capsule, not in the text.
+    case let .used(rows, _, _): return rows.map { inBand ? $0.title : $0.text }
     }
   }
 
@@ -48,26 +50,17 @@ struct UsedInGroup: View {
           ForEach(Array(referenceRows.enumerated()), id: \.offset) { _, row in
             referenceRow(row)
           }
+        } else if inBand {
+          ForEach(Array(referenceRows.enumerated()), id: \.offset) { _, row in
+            UsedInLineRow(row: row)
+          }
         } else {
           ForEach(rowTexts, id: \.self) { line in
-            if inBand {
-              HStack(spacing: DesignMetrics.inspectorUsedIn.spacing) {
-                Image(systemName: "doc")
-                  .pinaxGlyph(DesignMetrics.inspectorUsedIn.glyph)
-                  .foregroundStyle(.secondary)
-                Text(line)
-                  .pinaxFieldValue()
-                  .lineLimit(1)
-                  .truncationMode(.middle)
-              }
+            Text(line)
+              .pinaxBody()
+              .lineLimit(1)
+              .truncationMode(.middle)
               .help(line)
-            } else {
-              Text(line)
-                .pinaxBody()
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .help(line)
-            }
           }
         }
       } else {
@@ -106,5 +99,37 @@ struct UsedInGroup: View {
       }
     }
     .help(row.text)
+  }
+}
+
+/// The library inspector's row: the line in its capsule, the project, then
+/// the file's path, which gives way in the middle. A reference without a
+/// line keeps the capsule's room, so the names stay in one column.
+struct UsedInLineRow: View {
+  let row: UsedInRow
+
+  var body: some View {
+    HStack(spacing: DesignMetrics.inspectorUsedIn.spacing) {
+      if let line = row.line {
+        LineCapsule(line)
+      } else {
+        Color.clear
+          .frame(width: DesignMetrics.externalsTable.lineCapsuleWidth, height: 0)
+      }
+      HStack(spacing: DesignMetrics.spacing.xs) {
+        Text(row.project)
+          .lineLimit(1)
+        Group {
+          Text("·")
+          Text(row.path)
+            .lineLimit(1)
+            .truncationMode(.middle)
+        }
+        .foregroundStyle(.secondary)
+      }
+      .pinaxFieldValue()
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .help(row.title)
   }
 }

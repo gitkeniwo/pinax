@@ -206,13 +206,14 @@ import Testing
     #expect(!externals.isMigrationBusy && backends.canMove)
   }
 
-  @Test("Add Old Domain (C) is inline; another backend's prefix is refused under the field")
+  @Test("Add Domain (C) is inline; another backend's prefix is refused under the field")
   func addOldDomainInline() async throws {
     try await withCatalog { database in
       try insertSecondBackend(database)
       let model = BackendsModel(reader: CatalogBackendsReader(database: database, keychain: Keychain(service: "pinax-test-\(UUID())")))
       await model.load()
       await model.select("r2")
+      #expect(BackendDomainsSection.addTitle == "Add Domain")
       model.beginOldDomainAddition()
       #expect(model.oldDomainDraft == "" && !model.canSubmitOldDomain)
       model.updateOldDomainDraft("https://cdn.other.org")
@@ -229,31 +230,68 @@ import Testing
     }
   }
 
-  @Test("Switch Without Rewriting (D): the old Current joins Old domains, and back again")
-  func switchWithoutRewriting() async throws {
+  @Test("A row's menu: the Current only copies; an Old one can be made the Current or removed")
+  func domainMenuItems() async throws {
+    try await withCatalog { database in
+      let model = BackendsModel(reader: CatalogBackendsReader(database: database, keychain: Keychain(service: "pinax-test-\(UUID())")))
+      await model.load()
+      let rows = model.domainRows
+      let current = try #require(rows.first { $0.isCurrent })
+      let linked = try #require(rows.first { $0.prefix == Self.old })
+      let unused = try #require(rows.first { $0.isUnused })
+      typealias Section = BackendDomainsSection
+      #expect(Section.menuItems(for: current).map(\.title) == ["Copy URL"])
+      #expect(Section.menuItems(for: linked).map(\.title) == ["Make Current", "Remove…"])
+      #expect(Section.menuItems(for: unused).map(\.title) == ["Make Current", "Remove"])
+      #expect(Section.makeCurrentTitle(linked.host) == "Make pub-old.r2.dev current?")
+      #expect(Section.makeCurrentNote == "New links will use it. Existing links stay as they are.")
+    }
+  }
+
+  @Test("Make Current asks first, then swaps the Current and writes no file, and back again")
+  func makeCurrent() async throws {
     try await withCatalog { database in
       let model = BackendsModel(reader: CatalogBackendsReader(database: database, keychain: Keychain(service: "pinax-test-\(UUID())")))
       await model.load()
       var changed = 0
       model.onDomainsChanged = { changed += 1 }
-      model.beginSwitch()
-      model.updateSwitchDraft("https://img.example.com/")
-      #expect(!model.canSubmitSwitch, "the Current itself")
-      model.updateSwitchDraft("https://img2.example.com")
-      #expect(model.canSubmitSwitch)
-      await model.submitSwitch()
-      #expect(model.switchDraft == nil && model.switchError == nil)
-      #expect(model.details?.urlPrefix == "https://img2.example.com")
-      #expect(model.domainRows.map(\.host).contains("img.example.com"))
-      #expect(changed == 1)
+      let folder = try #require(
+        try CatalogConfiguration.projectSettings(slug: "blog", in: database).sources.first?.path)
+      let note = URL(fileURLWithPath: folder).appendingPathComponent("a.md")
+      let before = try Data(contentsOf: note)
+      let old = try #require(model.domainRows.first { $0.prefix == Self.old })
 
-      // Back to a domain that is Old now.
-      model.beginSwitch()
-      model.updateSwitchDraft("https://img.example.com")
-      await model.submitSwitch()
-      #expect(model.switchError == nil)
-      #expect(model.details?.urlPrefix == "https://img.example.com")
-      #expect(model.domainRows.filter { $0.host == "img.example.com" }.count == 1)
+      // Greyed while a migration runs: the request does nothing.
+      let lock = MigrationLock()
+      model.migrationLock = lock
+      #expect(lock.take(.domain))
+      model.requestMakeCurrent(old)
+      #expect(model.pendingMakeCurrent == nil)
+      lock.release(.domain)
+
+      model.requestMakeCurrent(old)
+      #expect(model.pendingMakeCurrent == old)
+      model.cancelMakeCurrent()
+      #expect(model.pendingMakeCurrent == nil)
+      #expect(model.details?.urlPrefix == Self.current && changed == 0, "nothing before the confirmation")
+
+      model.requestMakeCurrent(old)
+      model.cancelMakeCurrent()  // the alert's dismissal comes before the button's task
+      await model.confirmMakeCurrent(old)
+      #expect(model.operationMessage == nil)
+      #expect(model.details?.urlPrefix == Self.old)
+      #expect(model.domainRows.first?.prefix == Self.old)
+      #expect(model.domainRows.contains { $0.prefix == Self.current && !$0.isCurrent })
+      #expect(model.rows?.first { $0.slug == "r2" }?.urlPrefix == Self.old)
+      #expect(changed == 1)
+      #expect(try Data(contentsOf: note) == before)
+
+      let former = try #require(model.domainRows.first { $0.prefix == Self.current })
+      model.requestMakeCurrent(former)
+      await model.confirmMakeCurrent(former)
+      #expect(model.details?.urlPrefix == Self.current)
+      #expect(model.domainRows.filter { $0.prefix == Self.current }.count == 1)
+      #expect(try Data(contentsOf: note) == before)
     }
   }
 

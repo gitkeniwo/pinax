@@ -429,17 +429,22 @@ struct ProjectEditorView: View {
   /// Storage's note: one short sentence, as settings copy stays brief.
   static let storageNote = "Applies to new uploads only."
   static let ambiguousBackendWarning = "Several backends exist. Pick one."
-  static let inheritTitle = "Inherit / none"
+  /// The Backend menu's label while the project names no backend. The menu
+  /// itself offers backends only.
+  static let unsetBackendTitle = "Not set"
 
   /// The Backend row's subtitle: the ambiguity, only while it holds.
   var backendSubtitle: String? {
     row.backendSlug == nil && backendSlugs.count > 1 ? Self.ambiguousBackendWarning : nil
   }
 
-  /// "Slug astro · 318 references" (the header's subtitle).
+  /// "Slug astro · 79 images · 318 references" (the header's subtitle): the
+  /// images are the sidebar's count of the project.
   static func headerSubtitle(_ row: ProjectSettingsRow) -> String {
-    let count = row.referenceCount
-    return "Slug \(row.slug) · \(count) \(count == 1 ? "reference" : "references")"
+    let images = row.imageCount
+    let references = row.referenceCount
+    return "Slug \(row.slug) · \(images) \(images == 1 ? "image" : "images")"
+      + " · \(references) \(references == 1 ? "reference" : "references")"
   }
 
   var body: some View {
@@ -451,12 +456,12 @@ struct ProjectEditorView: View {
         SettingsGroup {
           SettingsRow("Backend", subtitle: backendSubtitle) {
             SettingsMenuPicker("Backend", selection: backendSelection) {
-              Text(Self.inheritTitle).tag(String?.none)
               ForEach(backendSlugs, id: \.self) { slug in
                 Text(slug).tag(String?.some(slug))
               }
             } label: {
-              Text(row.backendSlug ?? Self.inheritTitle)
+              Text(row.backendSlug ?? Self.unsetBackendTitle)
+                .foregroundStyle(row.backendSlug == nil ? .secondary : .primary)
             }
           }
           if let prefix = model.snapshot?.linksPrefix(for: row) {

@@ -87,6 +87,8 @@ public protocol BackendsWriting: Sendable {
 public protocol BackendOldDomainsWriting: Sendable {
   func addOldDomain(_ urlPrefix: String, slug: String) async throws -> BackendDetails
   func removeOldDomain(_ urlPrefix: String, slug: String) async throws -> BackendDetails
+  /// Makes one of the backend's domains, as it is stored, its current one.
+  func makeCurrent(_ urlPrefix: String, slug: String) async throws -> BackendDetails
 }
 
 /// Each domain's links (`domainLinkCounts`).
@@ -225,6 +227,14 @@ public struct CatalogBackendsReader: BackendsReading, BackendsWriting, BackendCr
     }.value
     return try await backend(slug: slug)
   }
+
+  public func makeCurrent(_ urlPrefix: String, slug: String) async throws -> BackendDetails {
+    let database = database
+    try await Task.detached {
+      _ = try CatalogDomains.makeCurrent(prefix: urlPrefix, backend: slug, in: database)
+    }.value
+    return try await backend(slug: slug)
+  }
 }
 
 @MainActor
@@ -256,11 +266,10 @@ public final class BackendsModel: ObservableObject {
   @Published public private(set) var oldDomainError: String?
   /// The selected backend's links per domain.
   @Published public private(set) var domainLinks: DomainLinkCounts?
-  /// Add Old Domain: the footer's inline field, while it is open.
+  /// Add Domain: the footer's inline field, while it is open.
   @Published public private(set) var oldDomainDraft: String?
-  /// Switch Without Rewriting: the sheet's field, while it is open.
-  @Published public private(set) var switchDraft: String?
-  @Published public private(set) var switchError: String?
+  /// The Old domain Make Current asks about, while the alert is up.
+  @Published public private(set) var pendingMakeCurrent: BackendDomainRow?
   /// Shared with the main window's migrations; nil: none run here.
   public var migrationLock: MigrationLock? {
     didSet {
@@ -272,11 +281,11 @@ public final class BackendsModel: ObservableObject {
   /// them; nil while the library is not open).
   public var onMoveToNewDomain: ((String) -> Void)?
   public var onMoveToCurrent: ((String, String) -> Void)?
-  /// A Switch or an Old domain added or removed: the main window's roots
-  /// and menu read again.
+  /// A new Current, or an Old domain added or removed: the main window's
+  /// roots and menu read again.
   public var onDomainsChanged: (() async -> Void)?
-  /// After a Switch or an added Old domain, Scan Now
-  /// over the projects that upload to the backend (the app sets it).
+  /// After an added Old domain, Scan Now over the projects that upload to
+  /// the backend (the app sets it).
   public var onScanBackend: ((String) -> Void)?
   /// Unreferenced Objects under Reindex.
   public let unreferenced: UnreferencedObjectsModel
@@ -427,8 +436,8 @@ public final class BackendsModel: ObservableObject {
 
   public var isMigrationBusy: Bool { migrationLock?.isBusy ?? false }
 
-  /// A, B (and D, Remove): greyed while a migration runs; A and B also
-  /// while the main window's library is not open.
+  /// A, B (and Make Current, Remove): greyed while a migration runs; A and
+  /// B also while the main window's library is not open.
   public var canMove: Bool { !isMigrationBusy && onMoveToNewDomain != nil }
 
   /// The tooltip of a greyed A or B.
@@ -459,7 +468,7 @@ public final class BackendsModel: ObservableObject {
     domainLinks = counts
   }
 
-  /// Add Old Domain: the footer becomes a field.
+  /// Add Domain: the footer becomes a field.
   public func beginOldDomainAddition() {
     guard canEditOldDomains else { return }
     oldDomainDraft = ""
@@ -488,47 +497,35 @@ public final class BackendsModel: ObservableObject {
     if oldDomainError == nil { oldDomainDraft = nil }
   }
 
-  /// Switch Without Rewriting…: the sheet.
-  public func beginSwitch() {
-    guard writer != nil, !isMigrationBusy else { return }
-    switchDraft = ""
-    switchError = nil
+  /// Make Current on an Old row: the alert asks first.
+  public func requestMakeCurrent(_ row: BackendDomainRow) {
+    guard !row.isCurrent, canEditOldDomains, !isMigrationBusy else { return }
+    pendingMakeCurrent = row
+    operationMessage = nil
   }
 
-  public func updateSwitchDraft(_ value: String) {
-    guard switchDraft != nil else { return }
-    switchDraft = value
-    switchError = nil
+  public func cancelMakeCurrent() {
+    pendingMakeCurrent = nil
   }
 
-  public func cancelSwitch() {
-    switchDraft = nil
-    switchError = nil
-  }
-
-  public var canSubmitSwitch: Bool {
-    guard let draft = switchDraft, let details else { return false }
-    let value = draft.trimmingCharacters(in: .whitespaces)
-    return !value.isEmpty && switchError == nil && !DomainHost.same(value, details.urlPrefix)
-      && !isMigrationBusy
-  }
-
-  /// Switch: the prefix changes, the old one joins Old domains, no file
-  /// changes. A refusal stays in the sheet, under the field.
-  public func submitSwitch() async {
-    guard canSubmitSwitch, let slug = selectedSlug, let draft = switchDraft, let writer else { return }
+  /// The alert's Make Current: new links use `row`'s domain and the one it
+  /// replaces joins the Old ones. No file changes and nothing is scanned:
+  /// links on every registered domain are linked already. Takes the
+  /// presented row, since the alert's dismissal clears `pendingMakeCurrent`
+  /// before the button's task runs.
+  public func confirmMakeCurrent(_ row: BackendDomainRow) async {
+    pendingMakeCurrent = nil
+    guard !isMigrationBusy, let slug = selectedSlug, let writer = oldDomainsWriter else { return }
     do {
-      let result = try await writer.setURLPrefix(draft, slug: slug)
+      let updated = try await writer.makeCurrent(row.prefix, slug: slug)
       guard selectedSlug == slug else { return }
-      details = result.details
+      details = updated
       rows = try await reader.backends()
-      switchDraft = nil
-      switchError = nil
+      oldDomainError = nil
       await loadDomainLinks()
       await onDomainsChanged?()
-      onScanBackend?(slug)
     } catch {
-      switchError = DomainCopy.message(error)
+      operationMessage = DomainCopy.message(error)
     }
   }
 
@@ -715,7 +712,8 @@ public final class BackendsModel: ObservableObject {
     unreferenced.reset()
     oldDomainError = nil
     oldDomainDraft = nil
-    switchDraft = nil
+    pendingMakeCurrent = nil
+    operationMessage = nil
     domainLinks = nil
     isLoading = true
     defer { if generation == currentGeneration { isLoading = false } }
