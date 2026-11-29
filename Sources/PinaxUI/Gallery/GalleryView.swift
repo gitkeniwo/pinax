@@ -229,6 +229,11 @@ public struct GalleryView: View {
       if showsFilterBar {
         FindStrip(model: model)
       }
+      if let linkHealth = model.linkHealth {
+        DomainHealthBanner(linkHealth: linkHealth) { slug in
+          model.onOpenBackendSettings?(slug)
+        }
+      }
       // Archived's deletions that did not finish.
       if let banner = model.deletionBanner {
         DeletionBannerView(model: model, banner: banner)
