@@ -39,8 +39,11 @@ import Testing
       (["note", "show", first, "--format", "json"], .named("note")),
       (["project", "ls", "--format", "json"], .named("projects")),
       (["project", "show", "blog", "--format", "json"], .named("project")),
+      (["project", "rm", "notes", "--dry-run", "--format", "json"], .named("project-delete")),
       (["backend", "ls", "--format", "json"], .named("backends")),
       (["backend", "show", "r2", "--format", "json"], .named("backend")),
+      (["backend", "set", "r2", "--region", "us-east-1", "--dry-run", "--format", "json"],
+        .named("backend-set")),
       (["backend", "old-domain", "ls", "r2", "--format", "json"],
         .named("old-domains")),
       (["orphans", "--format", "json"], .named("orphans")),
@@ -48,6 +51,8 @@ import Testing
       (["used-in", first, "--format", "json"], .named("used-in")),
       (["stats", "--format", "json"], .named("stats")),
       (["tag", "ls", "--format", "json"], .named("tags")),
+      (["tag", "rename", "cats", "felines", "--dry-run", "--format", "json"], .named("tag-rename")),
+      (["tag", "delete", "cats", "--dry-run", "--format", "json"], .named("tag-delete")),
       (["label", "ls", "--format", "json"], .named("labels")),
       (["doctor", "--format", "json"], .named("doctor")),
       (["archive", second, "--dry-run", "--format", "json"], .named("curation")),
@@ -67,7 +72,7 @@ import Testing
 
   @Test("Each JSON document has the schema listed for it")
   func schemas() throws {
-    try withFixture { _, directory in
+    try withFixture { database, directory in
       for document in documents {
         let result = try CLIProcess.run(document.arguments, in: directory)
         let object = try? JSONSerialization.jsonObject(with: Data(result.stdout.utf8))
@@ -76,6 +81,20 @@ import Testing
           document.schema.matches(schema),
           "\(document.arguments): \(String(describing: schema)) \(result.stderr)")
       }
+      _ = try CatalogConfiguration.addBackend(
+        slug: "spare",
+        endpoint: "https://spare.example.invalid",
+        bucket: "spare",
+        region: "auto",
+        urlPrefix: "https://spare-cdn.example.invalid",
+        keychainReference: "",
+        to: database
+      )
+      let backendDelete = try CLIProcess.run(
+        ["backend", "rm", "spare", "--dry-run", "--format", "json"], in: directory)
+      #expect(
+        Schema.named("backend-delete").matches(try object(backendDelete.stdout)["schema"]),
+        "\(backendDelete.stderr)")
       let image = directory.appendingPathComponent("one.png")
       try onePixelPNG.write(to: image)
       let upload = try CLIProcess.run(
@@ -124,7 +143,7 @@ import Testing
     }
     var listed = Set(
       documents.compactMap { if case let .named(name) = $0.schema { name } else { nil } })
-    listed.formUnion(networkDocuments + ["restore"])
+    listed.formUnion(networkDocuments + ["restore", "backend-delete"])
     #expect(found == listed)
   }
 

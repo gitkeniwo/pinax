@@ -27,8 +27,8 @@ struct ProjectsSettingsPane: View {
 }
 
 /// Settings ▸ Projects: the projects in the list
-/// column — each with its source count, + at the foot — and the selected
-/// one's page beside it. Nothing removes a project, so there is no −.
+/// column — each with its source count, + and − at the foot — and the selected
+/// one's page beside it.
 struct ProjectsSettingsContent: View {
   @ObservedObject var model: ProjectSettingsModel
   @State private var selectedSlug: String?
@@ -48,7 +48,12 @@ struct ProjectsSettingsContent: View {
               ? ProjectSettingsModel.backendRequiredMessage : "Add project",
             removeLabel: "Remove project",
             canAdd: !snapshot.backendSlugs.isEmpty,
-            onAdd: { model.beginAddition() }, onRemove: nil)
+            onAdd: { model.beginAddition() },
+            onRemove: {
+              if let row = shownRow(snapshot) {
+                model.requestDeletion(forProject: row.slug)
+              }
+            })
           if snapshot.rows.isEmpty {
             ContentUnavailableView(.noProjects) {
               Button("Add Project…") { model.beginAddition() }
@@ -89,6 +94,13 @@ struct ProjectsSettingsContent: View {
     }
     // Add Source… / Open Project Settings… on a report.
     .onChange(of: model.requestedSlug) { takeRequestedSlug() }
+    .onChange(of: model.snapshot) { _, updated in
+      if let current = selectedSlug,
+        updated?.rows.contains(where: { $0.slug == current }) == false
+      {
+        selectedSlug = nil
+      }
+    }
     .sheet(
       isPresented: Binding(
         get: { model.isAdditionPresented(by: .settings) },
@@ -99,6 +111,49 @@ struct ProjectsSettingsContent: View {
         cancel: { model.cancelAddition() },
         submit: { Task { await model.submitAddition() } })
     }
+    .sheet(
+      isPresented: Binding(
+        get: { model.renameDraft != nil },
+        set: { presented in if !presented { model.cancelRename() } })
+    ) {
+      RenameProjectSheet(
+        model: model,
+        cancel: { model.cancelRename() },
+        submit: { Task { await model.submitRename() } })
+    }
+    .alert(
+      "Delete “\(model.pendingDeletion?.name ?? "")”?",
+      isPresented: Binding(
+        get: { model.pendingDeletion != nil },
+        set: { if !$0 { model.cancelDeletion() } }),
+      presenting: model.pendingDeletion
+    ) { summary in
+      Button("Delete Project", role: .destructive) {
+        let nextSlug = Self.nextSlugAfterDeleting(
+          summary.slug, in: model.snapshot?.rows ?? [])
+        Task {
+          await model.confirmDeletion(summary)
+          selectedSlug = nextSlug
+        }
+      }
+      Button("Cancel", role: .cancel) { model.cancelDeletion() }
+    } message: { summary in
+      Text(Self.deletionMessage(summary))
+    }
+  }
+
+  static func deletionMessage(_ summary: ProjectDeletionSummary) -> String {
+    let memberships = PinaxFormat.count(summary.memberAssetCount, singular: "project membership")
+    let scans = PinaxFormat.count(summary.scanCount, singular: "scan")
+    let references = PinaxFormat.count(summary.usageCount, singular: "usage reference")
+    return "Assets and remote files are kept. Deleting this project removes \(memberships), \(scans), and \(references) from the catalog."
+  }
+
+  static func nextSlugAfterDeleting(_ slug: String, in rows: [ProjectSettingsRow]) -> String? {
+    guard let index = rows.firstIndex(where: { $0.slug == slug }) else { return rows.first?.slug }
+    if index + 1 < rows.count { return rows[index + 1].slug }
+    if index > 0 { return rows[index - 1].slug }
+    return nil
   }
 
   /// "1 source", "2 sources" (`.li .sub`).
@@ -184,6 +239,42 @@ struct AddProjectSheet: View {
       set: { value in
         model.updateAdditionDraft { $0[keyPath: keyPath] = value }
       })
+  }
+}
+
+struct RenameProjectSheet: View {
+  @ObservedObject var model: ProjectSettingsModel
+  let cancel: () -> Void
+  let submit: () -> Void
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      Text("Rename Project")
+        .pinaxTitle()
+      Form {
+        TextField(
+          "Name",
+          text: Binding(
+            get: { model.renameDraft?.name ?? "" },
+            set: { model.updateRenameName($0) }))
+      }
+      if let saveError = model.saveError {
+        Text(saveError)
+          .pinaxBody()
+          .pinaxError()
+      }
+      HStack {
+        Spacer()
+        Button("Cancel", action: cancel)
+          .keyboardShortcut(.cancelAction)
+        Button("Rename", action: submit)
+          .keyboardShortcut(.defaultAction)
+          .disabled(!model.canSubmitRename || model.isRenamingProject)
+      }
+    }
+    .padding(20)
+    .frame(width: 380)
+    .disabled(model.isRenamingProject)
   }
 }
 
@@ -449,8 +540,9 @@ struct ProjectEditorView: View {
 
   var body: some View {
     SettingsPage(leadingInset: DesignMetrics.settings.islandDetailGap) {
-      // Rename… is not drawn: nothing renames a project.
-      SettingsHeaderCard(row.name, subtitle: Self.headerSubtitle(row)) { EmptyView() }
+      SettingsHeaderCard(row.name, subtitle: Self.headerSubtitle(row)) {
+        Button("Rename…") { model.beginRename(forProject: row.slug) }
+      }
 
       SettingsSection("Storage", note: Self.storageNote) {
         SettingsGroup {

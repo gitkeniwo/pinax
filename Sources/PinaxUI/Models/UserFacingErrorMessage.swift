@@ -14,6 +14,8 @@ enum UserFacingErrorMessage {
     }
 
     switch error {
+    case let error as AssetCatalogError:
+      return error.description
     case let error as CatalogConfigurationError:
       return error.description
     case let error as UploadPipelineError:

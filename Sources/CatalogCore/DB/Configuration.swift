@@ -22,6 +22,12 @@ public enum CatalogConfigurationError: Error, Equatable, CustomStringConvertible
   case domainOfOtherBackend(prefix: String, backend: String)
   /// The errors of a key template and of the key it renders, in code order.
   case invalidKeyTemplate([KeyTemplateIssue])
+  case backendInUse(slug: String, blockers: BackendDeletionBlockers)
+  case noBackendChanges
+  case invalidBackendEndpoint(String)
+  case emptyBackendBucket
+  case emptyBackendRegion
+  case bucketChangeBlocked(slug: String, assetCount: Int, pendingDeletionCount: Int)
 
   public var description: String {
     switch self {
@@ -60,7 +66,112 @@ public enum CatalogConfigurationError: Error, Equatable, CustomStringConvertible
       return "'\(prefix)' is already a domain of backend '\(backend)'. A domain belongs to one backend."
     case let .invalidKeyTemplate(issues):
       return issues.map(\.message).joined(separator: "\n")
+    case let .backendInUse(slug, blockers):
+      var parts: [String] = []
+      if blockers.assetCount > 0 {
+        parts.append("\(blockers.assetCount) \(blockers.assetCount == 1 ? "asset" : "assets")")
+      }
+      if blockers.pendingDeletionCount > 0 {
+        parts.append(
+          "\(blockers.pendingDeletionCount) pending \(blockers.pendingDeletionCount == 1 ? "deletion" : "deletions")"
+        )
+      }
+      if !blockers.projectSlugs.isEmpty {
+        let projectWord = blockers.projectSlugs.count == 1 ? "project" : "projects"
+        parts.append("\(projectWord) (\(blockers.projectSlugs.joined(separator: ", ")))")
+      }
+      return "Backend '\(slug)' is in use by \(parts.joined(separator: ", ")) and cannot be removed."
+    case .noBackendChanges:
+      return "Specify at least one backend setting to change."
+    case let .invalidBackendEndpoint(endpoint):
+      return "Endpoint '\(endpoint)' must be an http:// or https:// URL with a host."
+    case .emptyBackendBucket:
+      return "Bucket must not be empty."
+    case .emptyBackendRegion:
+      return "Region must not be empty."
+    case let .bucketChangeBlocked(slug, assetCount, pendingDeletionCount):
+      var parts: [String] = []
+      if assetCount > 0 {
+        parts.append("\(assetCount) \(assetCount == 1 ? "asset" : "assets")")
+      }
+      if pendingDeletionCount > 0 {
+        parts.append(
+          "\(pendingDeletionCount) pending \(pendingDeletionCount == 1 ? "deletion" : "deletions")"
+        )
+      }
+      return "Backend '\(slug)' still has \(parts.joined(separator: " and ")). "
+        + "Changing the bucket will not move existing objects and requires explicit confirmation."
     }
+  }
+}
+
+public struct ProjectDeletionSummary: Codable, Equatable, Sendable {
+  public let slug: String
+  public let name: String
+  public let memberAssetCount: Int
+  public let scanCount: Int
+  public let usageCount: Int
+
+  public init(
+    slug: String,
+    name: String,
+    memberAssetCount: Int,
+    scanCount: Int,
+    usageCount: Int
+  ) {
+    self.slug = slug
+    self.name = name
+    self.memberAssetCount = memberAssetCount
+    self.scanCount = scanCount
+    self.usageCount = usageCount
+  }
+}
+
+public struct BackendDeletionBlockers: Equatable, Sendable {
+  public let assetCount: Int
+  public let pendingDeletionCount: Int
+  public let projectSlugs: [String]
+
+  public init(assetCount: Int, pendingDeletionCount: Int, projectSlugs: [String]) {
+    self.assetCount = assetCount
+    self.pendingDeletionCount = pendingDeletionCount
+    self.projectSlugs = projectSlugs
+  }
+}
+
+public struct BackendDeletionSummary: Equatable, Sendable {
+  public let slug: String
+  public let bucket: String
+  public let domainCount: Int
+  public let keychainReference: String
+
+  public init(slug: String, bucket: String, domainCount: Int, keychainReference: String) {
+    self.slug = slug
+    self.bucket = bucket
+    self.domainCount = domainCount
+    self.keychainReference = keychainReference
+  }
+}
+
+public struct BackendConnectionUpdate: Equatable, Sendable {
+  public let before: Backend
+  public let after: Backend
+  public let changed: Bool
+  public let assetCount: Int
+  public let pendingDeletionCount: Int
+
+  public init(
+    before: Backend,
+    after: Backend,
+    changed: Bool,
+    assetCount: Int,
+    pendingDeletionCount: Int
+  ) {
+    self.before = before
+    self.after = after
+    self.changed = changed
+    self.assetCount = assetCount
+    self.pendingDeletionCount = pendingDeletionCount
   }
 }
 public struct RewriteMap: Codable, Equatable, Sendable {
@@ -189,6 +300,157 @@ public enum CatalogConfiguration {
     }
   }
 
+  /// Removes a backend when nothing references it (no assets, no pending
+  /// deletions, no projects). Domains and prefix history cascade; run records
+  /// keep their history with `backend_id` cleared. Keychain cleanup is left
+  /// to the caller when `dryRun == false`.
+  public static func deleteBackend(
+    slug: String,
+    dryRun: Bool = false,
+    in database: DatabasePool
+  ) throws -> BackendDeletionSummary {
+    func plan(_ db: GRDB.Database) throws -> (id: Int64, summary: BackendDeletionSummary) {
+      guard let backend = try Backend.filter(Column("slug") == slug).fetchOne(db),
+        let backendID = backend.id
+      else {
+        throw CatalogConfigurationError.backendNotFound(slug)
+      }
+      let assetCount = try Int.fetchOne(
+        db, sql: "SELECT COUNT(*) FROM asset WHERE backend_id = ?", arguments: [backendID]
+      ) ?? 0
+      let pendingDeletionCount = try Int.fetchOne(
+        db, sql: "SELECT COUNT(*) FROM pending_deletion WHERE backend_id = ?",
+        arguments: [backendID]
+      ) ?? 0
+      let projectSlugs = try String.fetchAll(
+        db, sql: "SELECT slug FROM project WHERE backend_id = ? ORDER BY slug",
+        arguments: [backendID]
+      )
+      if assetCount > 0 || pendingDeletionCount > 0 || !projectSlugs.isEmpty {
+        throw CatalogConfigurationError.backendInUse(
+          slug: slug,
+          blockers: BackendDeletionBlockers(
+            assetCount: assetCount,
+            pendingDeletionCount: pendingDeletionCount,
+            projectSlugs: projectSlugs
+          )
+        )
+      }
+      let domainCount = try Int.fetchOne(
+        db, sql: "SELECT COUNT(*) FROM domain WHERE backend_id = ?", arguments: [backendID]
+      ) ?? 0
+      return (
+        backendID,
+        BackendDeletionSummary(
+          slug: backend.slug,
+          bucket: backend.bucket,
+          domainCount: domainCount,
+          keychainReference: backend.keychainRef
+        )
+      )
+    }
+
+    if dryRun {
+      return try database.read { db in try plan(db).summary }
+    }
+    return try database.write { db in
+      let (backendID, summary) = try plan(db)
+      try db.execute(sql: "DELETE FROM backend WHERE id = ?", arguments: [backendID])
+      return summary
+    }
+  }
+
+  /// Updates a backend's S3 connection fields (`endpoint`, `bucket`, `region`)
+  /// without changing `url_prefix`, `domain`, or `backend_prefix_history`.
+  /// Changing `bucket` when assets or pending deletions exist requires
+  /// `confirmed: true`.
+  public static func setBackendConnection(
+    slug: String,
+    endpoint: String? = nil,
+    bucket: String? = nil,
+    region: String? = nil,
+    confirmed: Bool = false,
+    dryRun: Bool = false,
+    in database: DatabasePool,
+    now: Date = Date()
+  ) throws -> BackendConnectionUpdate {
+    guard endpoint != nil || bucket != nil || region != nil else {
+      throw CatalogConfigurationError.noBackendChanges
+    }
+    let normalizedEndpoint = try endpoint.map { raw -> String in
+      let trimmed = trimTrailingSlashes(raw.trimmingCharacters(in: .whitespacesAndNewlines))
+      guard let components = URLComponents(string: trimmed),
+        let scheme = components.scheme?.lowercased(),
+        scheme == "http" || scheme == "https",
+        let host = components.host, !host.isEmpty
+      else {
+        throw CatalogConfigurationError.invalidBackendEndpoint(raw)
+      }
+      return trimmed
+    }
+    let normalizedBucket = try bucket.map { raw -> String in
+      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else {
+        throw CatalogConfigurationError.emptyBackendBucket
+      }
+      return trimmed
+    }
+    let normalizedRegion = try region.map { raw -> String in
+      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else {
+        throw CatalogConfigurationError.emptyBackendRegion
+      }
+      return trimmed
+    }
+
+    let writeTimestamp = timestamp(now)
+    func evaluate(_ db: GRDB.Database) throws -> BackendConnectionUpdate {
+      guard let before = try Backend.filter(Column("slug") == slug).fetchOne(db),
+        let backendID = before.id
+      else {
+        throw CatalogConfigurationError.backendNotFound(slug)
+      }
+      let assetCount = try Int.fetchOne(
+        db, sql: "SELECT COUNT(*) FROM asset WHERE backend_id = ?", arguments: [backendID]
+      ) ?? 0
+      let pendingDeletionCount = try Int.fetchOne(
+        db, sql: "SELECT COUNT(*) FROM pending_deletion WHERE backend_id = ?",
+        arguments: [backendID]
+      ) ?? 0
+      var after = before
+      if let normalizedEndpoint { after.endpoint = normalizedEndpoint }
+      if let normalizedBucket { after.bucket = normalizedBucket }
+      if let normalizedRegion { after.region = normalizedRegion }
+      let changed =
+        after.endpoint != before.endpoint
+        || after.bucket != before.bucket
+        || after.region != before.region
+      if after.bucket != before.bucket, assetCount > 0 || pendingDeletionCount > 0, !confirmed {
+        throw CatalogConfigurationError.bucketChangeBlocked(
+          slug: slug,
+          assetCount: assetCount,
+          pendingDeletionCount: pendingDeletionCount
+        )
+      }
+      if changed, !dryRun {
+        after.updatedAt = writeTimestamp
+        try after.update(db)
+      }
+      return BackendConnectionUpdate(
+        before: before,
+        after: after,
+        changed: changed,
+        assetCount: assetCount,
+        pendingDeletionCount: pendingDeletionCount
+      )
+    }
+
+    if dryRun {
+      return try database.read(evaluate)
+    }
+    return try database.write(evaluate)
+  }
+
   public static func addProject(
     slug: String,
     name: String,
@@ -271,6 +533,54 @@ public enum CatalogConfiguration {
       project.updatedAt = timestamp
       try project.update(db)
       return project
+    }
+  }
+
+  /// Deletes a project and its membership, scan, and usage rows without
+  /// touching any `asset` rows or remote objects.
+  public static func deleteProject(
+    slug: String,
+    dryRun: Bool = false,
+    in database: DatabasePool
+  ) throws -> ProjectDeletionSummary {
+    func plan(_ db: GRDB.Database) throws -> (id: Int64, summary: ProjectDeletionSummary) {
+      guard let project = try Project.filter(Column("slug") == slug).fetchOne(db),
+        let projectID = project.id
+      else {
+        throw CatalogConfigurationError.projectNotFound(slug)
+      }
+      let memberAssetCount = try Int.fetchOne(
+        db, sql: "SELECT COUNT(*) FROM asset_project WHERE project_id = ?", arguments: [projectID]
+      ) ?? 0
+      let scanCount = try Int.fetchOne(
+        db, sql: "SELECT COUNT(*) FROM scan WHERE project_id = ?", arguments: [projectID]
+      ) ?? 0
+      let usageCount = try Int.fetchOne(
+        db, sql: "SELECT COUNT(*) FROM usage WHERE project_id = ?", arguments: [projectID]
+      ) ?? 0
+      return (
+        projectID,
+        ProjectDeletionSummary(
+          slug: project.slug,
+          name: project.name,
+          memberAssetCount: memberAssetCount,
+          scanCount: scanCount,
+          usageCount: usageCount
+        )
+      )
+    }
+
+    if dryRun {
+      return try database.read { db in try plan(db).summary }
+    }
+    return try database.write { db in
+      let (projectID, summary) = try plan(db)
+      try db.execute(sql: "DELETE FROM usage WHERE project_id = ?", arguments: [projectID])
+      try db.execute(
+        sql: "UPDATE project SET last_scan_id = NULL WHERE id = ?", arguments: [projectID])
+      try db.execute(sql: "DELETE FROM scan WHERE project_id = ?", arguments: [projectID])
+      try db.execute(sql: "DELETE FROM project WHERE id = ?", arguments: [projectID])
+      return summary
     }
   }
 

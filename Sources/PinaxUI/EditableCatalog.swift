@@ -26,6 +26,18 @@ public struct EditableCatalog: Sendable {
     try await CatalogAssets.removeTag(name, from: identifier, in: database)
   }
 
+  @discardableResult
+  public func renameTag(
+    from oldName: String, to newName: String, merge: Bool = false
+  ) async throws -> TagRenameResult {
+    try await CatalogAssets.renameTag(from: oldName, to: newName, merge: merge, in: database)
+  }
+
+  @discardableResult
+  public func deleteTag(_ name: String, dryRun: Bool = false) async throws -> TagDeletionResult {
+    try await CatalogAssets.deleteTag(name, dryRun: dryRun, in: database)
+  }
+
   public func addToProject(_ slug: String, identifier: String) async throws {
     try await CatalogAssets.addToProject(slug, identifier: identifier, in: database)
   }

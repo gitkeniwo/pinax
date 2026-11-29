@@ -73,6 +73,39 @@ public struct BackendPrefixUpdate: Equatable, Sendable {
   public let retiredOldPrefix: Bool
 }
 
+public struct BackendConnectionDraft: Equatable, Sendable {
+  public let slug: String
+  public var endpoint: String
+  public var bucket: String
+  public var region: String
+
+  public init(slug: String, endpoint: String, bucket: String, region: String) {
+    self.slug = slug
+    self.endpoint = endpoint
+    self.bucket = bucket
+    self.region = region
+  }
+}
+
+public struct BucketChangeConfirmation: Equatable, Sendable {
+  public let draft: BackendConnectionDraft
+  public let assetCount: Int
+  public let pendingDeletionCount: Int
+  public let message: String
+
+  public init(
+    draft: BackendConnectionDraft,
+    assetCount: Int,
+    pendingDeletionCount: Int,
+    message: String
+  ) {
+    self.draft = draft
+    self.assetCount = assetCount
+    self.pendingDeletionCount = pendingDeletionCount
+    self.message = message
+  }
+}
+
 public protocol BackendsReading: Sendable {
   func backends() async throws -> [BackendListRow]
   func backend(slug: String) async throws -> BackendDetails
@@ -81,6 +114,10 @@ public protocol BackendsReading: Sendable {
 public protocol BackendsWriting: Sendable {
   func addBackend(_ draft: NewBackendDraft) async throws
   func setURLPrefix(_ urlPrefix: String, slug: String) async throws -> BackendPrefixUpdate
+  func deleteBackend(slug: String, dryRun: Bool) async throws -> BackendDeletionSummary
+  func setConnection(
+    slug: String, endpoint: String?, bucket: String?, region: String?, confirmed: Bool
+  ) async throws -> BackendConnectionUpdate
 }
 
 /// Old Domains' + and −; each returns the backend as it now is.
@@ -199,6 +236,36 @@ public struct CatalogBackendsReader: BackendsReading, BackendsWriting, BackendCr
     }.value
   }
 
+  public func deleteBackend(slug: String, dryRun: Bool) async throws -> BackendDeletionSummary {
+    let database = database
+    let keychain = keychain
+    return try await Task.detached {
+      let summary = try CatalogConfiguration.deleteBackend(
+        slug: slug, dryRun: dryRun, in: database)
+      if !dryRun, !summary.keychainReference.isEmpty {
+        try? keychain.delete(for: summary.keychainReference)
+      }
+      return summary
+    }.value
+  }
+
+  public func setConnection(
+    slug: String, endpoint: String?, bucket: String?, region: String?, confirmed: Bool
+  ) async throws -> BackendConnectionUpdate {
+    let database = database
+    return try await Task.detached {
+      try CatalogConfiguration.setBackendConnection(
+        slug: slug,
+        endpoint: endpoint,
+        bucket: bucket,
+        region: region,
+        confirmed: confirmed,
+        dryRun: false,
+        in: database
+      )
+    }.value
+  }
+
   public func domainLinkCounts(slug: String) async throws -> DomainLinkCounts {
     let database = database
     return try await Task.detached {
@@ -246,6 +313,13 @@ public final class BackendsModel: ObservableObject {
   @Published public private(set) var loadError: String?
   @Published public private(set) var additionDraft: NewBackendDraft?
   @Published public private(set) var isAddingBackend = false
+  @Published public private(set) var pendingDeletion: BackendDeletionSummary?
+  @Published public private(set) var deletionError: String?
+  @Published public private(set) var isDeletingBackend = false
+  @Published public private(set) var connectionDraft: BackendConnectionDraft?
+  @Published public private(set) var isSavingConnection = false
+  @Published public private(set) var connectionError: String?
+  @Published public private(set) var pendingBucketConfirmation: BucketChangeConfirmation?
   @Published public private(set) var pendingPrefix: String?
   @Published public private(set) var operationMessage: String?
   @Published public private(set) var reindexDryRunResult: ReindexResult?
@@ -284,6 +358,9 @@ public final class BackendsModel: ObservableObject {
   /// A new Current, or an Old domain added or removed: the main window's
   /// roots and menu read again.
   public var onDomainsChanged: (() async -> Void)?
+  /// After a backend is deleted or its connection changes: Projects and the
+  /// main window refresh.
+  public var onBackendsChanged: (() async -> Void)?
   /// After an added Old domain, Scan Now over the projects that upload to
   /// the backend (the app sets it).
   public var onScanBackend: ((String) -> Void)?
@@ -355,6 +432,21 @@ public final class BackendsModel: ObservableObject {
       && writer != nil
   }
 
+  public var canDeleteBackend: Bool {
+    writer != nil && selectedSlug != nil && !isDeletingBackend
+  }
+
+  public var canEditConnection: Bool {
+    writer != nil && details != nil && !isSavingConnection
+  }
+
+  public var canSubmitConnectionEdit: Bool {
+    guard let draft = connectionDraft, writer != nil, !isSavingConnection else { return false }
+    return !draft.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      && !draft.bucket.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      && !draft.region.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
   public func beginAddition() {
     guard writer != nil else { return }
     additionDraft = NewBackendDraft()
@@ -388,9 +480,131 @@ public final class BackendsModel: ObservableObject {
       additionDraft = nil
       operationMessage = "Backend added. Credentials are not configured."
       await load()
+      await onBackendsChanged?()
     } catch {
       loadError = UserFacingErrorMessage.resolve(error)
     }
+  }
+
+  // MARK: - Delete Backend
+
+  public func requestDeletion(slug: String) async {
+    guard let writer, !isDeletingBackend else { return }
+    deletionError = nil
+    operationMessage = nil
+    do {
+      pendingDeletion = try await writer.deleteBackend(slug: slug, dryRun: true)
+    } catch {
+      deletionError = UserFacingErrorMessage.resolve(error)
+    }
+  }
+
+  public func cancelDeletion() {
+    pendingDeletion = nil
+  }
+
+  public func dismissDeletionError() {
+    deletionError = nil
+  }
+
+  public func confirmDeletion(_ summary: BackendDeletionSummary) async {
+    pendingDeletion = nil
+    guard let writer, !isDeletingBackend else { return }
+    isDeletingBackend = true
+    defer { isDeletingBackend = false }
+    let nextSlug = Self.nextSlugAfterDeleting(summary.slug, in: rows ?? [])
+    do {
+      _ = try await writer.deleteBackend(slug: summary.slug, dryRun: false)
+      selectedSlug = nextSlug
+      operationMessage = "Backend '\(summary.slug)' removed."
+      deletionError = nil
+      await load()
+      await onBackendsChanged?()
+    } catch {
+      deletionError = UserFacingErrorMessage.resolve(error)
+    }
+  }
+
+  static func nextSlugAfterDeleting(_ slug: String, in rows: [BackendListRow]) -> String? {
+    guard let index = rows.firstIndex(where: { $0.slug == slug }) else { return rows.first?.slug }
+    if index + 1 < rows.count { return rows[index + 1].slug }
+    if index > 0 { return rows[index - 1].slug }
+    return nil
+  }
+
+  // MARK: - Edit Connection
+
+  public func beginConnectionEdit() {
+    guard let details, writer != nil else { return }
+    connectionDraft = BackendConnectionDraft(
+      slug: details.slug,
+      endpoint: details.endpoint,
+      bucket: details.bucket,
+      region: details.region
+    )
+    connectionError = nil
+    pendingBucketConfirmation = nil
+    operationMessage = nil
+  }
+
+  public func updateConnectionDraft(_ update: (inout BackendConnectionDraft) -> Void) {
+    guard var draft = connectionDraft else { return }
+    update(&draft)
+    connectionDraft = draft
+    connectionError = nil
+  }
+
+  public func cancelConnectionEdit() {
+    guard !isSavingConnection else { return }
+    connectionDraft = nil
+    connectionError = nil
+    pendingBucketConfirmation = nil
+  }
+
+  public func submitConnectionEdit(confirmed: Bool = false) async {
+    guard let draft = connectionDraft, canSubmitConnectionEdit, let writer else { return }
+    isSavingConnection = true
+    defer { isSavingConnection = false }
+    do {
+      let update = try await writer.setConnection(
+        slug: draft.slug,
+        endpoint: draft.endpoint,
+        bucket: draft.bucket,
+        region: draft.region,
+        confirmed: confirmed
+      )
+      connectionDraft = nil
+      connectionError = nil
+      pendingBucketConfirmation = nil
+      details = try await reader.backend(slug: draft.slug)
+      rows = try await reader.backends()
+      operationMessage = update.changed
+        ? "Connection settings updated."
+        : "Connection settings unchanged."
+      await onBackendsChanged?()
+    } catch let error as CatalogConfigurationError {
+      if case let .bucketChangeBlocked(_, assetCount, pendingDeletionCount) = error, !confirmed {
+        pendingBucketConfirmation = BucketChangeConfirmation(
+          draft: draft,
+          assetCount: assetCount,
+          pendingDeletionCount: pendingDeletionCount,
+          message: error.description
+        )
+      } else {
+        connectionError = error.description
+      }
+    } catch {
+      connectionError = UserFacingErrorMessage.resolve(error)
+    }
+  }
+
+  public func cancelBucketConfirmation() {
+    pendingBucketConfirmation = nil
+  }
+
+  public func confirmBucketChange() async {
+    pendingBucketConfirmation = nil
+    await submitConnectionEdit(confirmed: true)
   }
 
   public func requestURLPrefixChange(_ urlPrefix: String) {
@@ -719,6 +933,11 @@ public final class BackendsModel: ObservableObject {
     oldDomainError = nil
     oldDomainDraft = nil
     pendingMakeCurrent = nil
+    pendingDeletion = nil
+    deletionError = nil
+    connectionDraft = nil
+    connectionError = nil
+    pendingBucketConfirmation = nil
     operationMessage = nil
     domainLinks = nil
     isLoading = true

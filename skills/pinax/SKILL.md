@@ -19,12 +19,12 @@ Local SQLite catalog of objects in the user's own bucket. Flags: `pinax <cmd> --
 | Download originals | `get ID... -o DIR` |
 | Where used / unused | `used-in ID` · `orphans --project P [--min-scans 2]` |
 | Totals | `stats` |
-| Tags · labels · favorites | `tag add\|rm ID TAG`, `tag ls` · `label add\|rm COLOR ID...`, `label ls` · `favorite add\|rm ID...` |
+| Tags · labels · favorites | `tag add\|rm ID TAG`, `tag ls`, `tag rename OLD NEW [--merge]`, `tag delete TAG` · `label add\|rm COLOR ID...`, `label ls` · `favorite add\|rm ID...` |
 | Note | `note set ID TEXT` · `note show ID` · `note clear ID` |
 | Archive | `archive ID...` · `unarchive ID...` (catalog only; object stays) |
-| Projects | `project add\|ls\|show\|set\|link\|unlink\|move` · `project source ls\|add\|set\|rm` |
+| Projects | `project add\|ls\|show\|set\|rm\|link\|unlink\|move` · `project source ls\|add\|set\|rm` |
 | Scans | `usage scan\|sync\|report --project P` · `externals list\|import\|migrate` |
-| Domains | `backend set-prefix SLUG URL` · `backend old-domain ls\|add\|rm B [PREFIX]` · `backend migrate-domain` |
+| Backends · domains | `backend add\|ls\|show\|set\|rm` · `backend set-prefix SLUG URL` · `backend old-domain ls\|add\|rm B [PREFIX]` · `backend migrate-domain` |
 | Rewrite links in sources | `rewrite --project P` · `rewrite-map --backend B` |
 | Run history | `runs ls` · `runs show ID --format table\|json\|jsonl` |
 | Raw object | `object head --backend B KEY` · `object get --backend B KEY -o FILE` |
@@ -57,7 +57,8 @@ Colors: `red orange yellow green blue purple gray`.
 
 ## Safety
 
-- Keychain is shared by all libraries: `PINAX_DB` doesn't isolate it. `backend add`/`set-credentials` with an existing slug overwrites the real backend's credentials. Test libraries use a new slug.
+- Keychain is shared by all libraries: `PINAX_DB` doesn't isolate it. `backend add`/`set-credentials` with an existing slug overwrites the real backend's credentials, and `backend rm --confirm` deletes `backend.<slug>` unless `--keep-credentials` is passed. Test libraries use a new slug.
+- `project rm`, `backend rm`, and `tag delete` refuse (77) unless `--confirm` is passed (`--dry-run` previews with exit 0). `backend set` with `--bucket` on a non-empty backend also requires `--confirm` (77).
 - `import bucket` joins no project, so right after it everything is an orphan. Orphan ≠ unused until every site is a project with ≥2 scans. Never archive or delete on that basis.
 - `import bucket --dry-run` still GETs every candidate (bandwidth, time). It claims non-images too. No prefix or limit flag.
 - `optimize` only measures (`--dry-run` is required) and reads active JPEGs already in the catalog: import first, else 66. Defaults (`--longest-edge 2048 --quality 85`) ignore project settings.

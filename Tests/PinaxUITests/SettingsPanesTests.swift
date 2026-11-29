@@ -300,7 +300,7 @@ import Testing
     #expect(column.rows.map(\.id) == snapshot.rows.map(\.slug))
     #expect(column.rows.map(\.subtitle) == snapshot.rows.map { ProjectsSettingsContent.sourceCount($0.sources.count) })
     #expect(column.selection == snapshot.rows.first?.slug)
-    #expect(column.onRemove == nil, "nothing removes a project")
+    #expect(column.onRemove != nil, "remove button deletes the selected project")
     #expect(ProjectsSettingsContent.sourceCount(1) == "1 source")
     #expect(ProjectsSettingsContent.sourceCount(2) == "2 sources")
     let shown = collectViews(ProjectsSettingsContent(model: model).body, as: ProjectEditorView.self)
@@ -387,7 +387,7 @@ import Testing
       collectViews(BackendsSettingsContent(model: model).body, as: SettingsListColumn<String>.self).first)
     #expect(column.rows.map(\.subtitle) == [BackendsSettingsContent.kindName(details.kind)])
     #expect(column.selection == details.slug)
-    #expect(column.onRemove == nil, "nothing removes a backend")
+    #expect(column.onRemove != nil, "remove button deletes an unused backend")
     #expect(BackendsSettingsContent.kindName("s3") == "S3-compatible")
 
     #expect(BackendsSettingsContent.credentialsStatus(details) == ("No credentials", .warning))

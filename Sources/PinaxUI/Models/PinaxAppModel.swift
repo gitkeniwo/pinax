@@ -460,12 +460,30 @@ public final class PinaxAppModel: ObservableObject {
       galleryModel.onManageProjects = { [weak self] in
         self?.showCurrentProjectSettings()
       }
+      galleryModel.onProjectsChanged = { [weak self, weak zoneModel] in
+        zoneModel?.loadProjects()
+        if let slug = self?.preferences.currentProjectSlug,
+          let projects = zoneModel?.projects,
+          !projects.contains(where: { $0.slug == slug })
+        {
+          self?.preferences.currentProjectSlug = nil
+        }
+        await self?.usageSync?.loadProjects()
+        await self?.refreshMenuBarStats()
+        await self?.backup?.refreshCatalogState()
+      }
       backends = BackendsModel(
         reader: CatalogBackendsReader(database: database),
         reindexer: CatalogReindexRunner(database: database),
         picGoImporter: CatalogPicGoGalleryImporter(database: database),
         bucketImporter: CatalogBucketImporter(database: database),
         missingObjectsChecker: CatalogMissingObjectsChecker(database: database))
+      backends?.onBackendsChanged = { [weak self, weak galleryModel, weak settings] in
+        settings?.load()
+        await galleryModel?.refreshDomainBackends()
+        await galleryModel?.reload()
+        await self?.backup?.refreshCatalogState()
+      }
       backends?.unreferenced.onShowOrphans = { [weak galleryModel] in
         galleryModel?.openOverview(.orphans)
       }

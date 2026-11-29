@@ -259,4 +259,36 @@ import Testing
       #expect(abs(selection.alphaComponent - 0.12) < 0.01, "\(name)")
     }
   }
+
+  @Test("Project editor Rename… button and Backend connection Edit… button trigger their sheets")
+  func renameAndConnectionEditButtonsWireUp() async throws {
+    let (app, _, directory) = try await makeApp()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let projectModel = try #require(app.projectSettings)
+    projectModel.load()
+    let blog = try #require(projectModel.snapshot?.rows.first { $0.slug == "blog" })
+    let editor = ProjectEditorView(row: blog, backendSlugs: ["r2"], model: projectModel)
+    let renameButton = try #require(
+      buttonAction(in: editor.body) { String(describing: $0).contains("Rename…") })
+    renameButton()
+    #expect(projectModel.renameDraft == ProjectRenameDraft(slug: "blog", name: "Blog"))
+    projectModel.cancelRename()
+
+    let projectsColumn = try #require(
+      collectViews(ProjectsSettingsContent(model: projectModel).body, as: SettingsListColumn<String>.self).first)
+    projectsColumn.onRemove?()
+    #expect(projectModel.pendingDeletion?.slug == "blog")
+    projectModel.cancelDeletion()
+
+    let backendsModel = try #require(app.backends)
+    await backendsModel.load()
+    let details = try #require(backendsModel.details)
+    let connection = BackendConnectionSection(
+      details: details, onEdit: { backendsModel.beginConnectionEdit() })
+    let editButton = try #require(
+      buttonAction(in: connection.body) { String(describing: $0).contains("Edit…") })
+    editButton()
+    #expect(backendsModel.connectionDraft?.slug == "r2")
+    backendsModel.cancelConnectionEdit()
+  }
 }
