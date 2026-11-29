@@ -63,7 +63,7 @@ import Testing
 
   /// Printed only after talking to a store or a web server, or after a
   /// preparation that does.
-  private let networkDocuments = ["object", "optimize", "externals.migrate"]
+  private let networkDocuments = ["object", "optimize", "externals.migrate", "missing"]
 
   @Test("Each JSON document has the schema listed for it")
   func schemas() throws {

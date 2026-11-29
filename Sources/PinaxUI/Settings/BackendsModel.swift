@@ -289,6 +289,8 @@ public final class BackendsModel: ObservableObject {
   public var onScanBackend: ((String) -> Void)?
   /// Unreferenced Objects under Reindex.
   public let unreferenced: UnreferencedObjectsModel
+  /// Missing objects under Unreferenced Objects.
+  public let missingObjects: MissingObjectsModel
 
   private let reader: BackendsReading
   private let writer: BackendsWriting?
@@ -307,6 +309,7 @@ public final class BackendsModel: ObservableObject {
     credentialsWriter: BackendCredentialsWriting? = nil,
     oldDomainsWriter: BackendOldDomainsWriting? = nil,
     bucketImporter: BucketImporting? = nil,
+    missingObjectsChecker: (any MissingObjectsChecking)? = nil,
     picGoSourceURL: URL = PicGoGalleryOpenPanel.defaultSource,
     choosePicGoSource: @escaping @MainActor (URL) -> URL? = PicGoGalleryOpenPanel.choose
   ) {
@@ -320,6 +323,7 @@ public final class BackendsModel: ObservableObject {
     self.picGoSourceURL = picGoSourceURL
     self.choosePicGoSource = choosePicGoSource
     unreferenced = UnreferencedObjectsModel(importer: bucketImporter)
+    missingObjects = MissingObjectsModel(checker: missingObjectsChecker)
   }
 
   public var canRunReindex: Bool {
@@ -689,6 +693,7 @@ public final class BackendsModel: ObservableObject {
           resetReindexResults()
           resetPicGoImportResults()
           unreferenced.reset()
+          missingObjects.reset()
         }
         details = loadedDetails
         await loadDomainLinks()
@@ -710,6 +715,7 @@ public final class BackendsModel: ObservableObject {
     resetReindexResults()
     resetPicGoImportResults()
     unreferenced.reset()
+    missingObjects.reset()
     oldDomainError = nil
     oldDomainDraft = nil
     pendingMakeCurrent = nil

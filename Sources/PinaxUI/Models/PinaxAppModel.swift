@@ -464,9 +464,16 @@ public final class PinaxAppModel: ObservableObject {
         reader: CatalogBackendsReader(database: database),
         reindexer: CatalogReindexRunner(database: database),
         picGoImporter: CatalogPicGoGalleryImporter(database: database),
-        bucketImporter: CatalogBucketImporter(database: database))
+        bucketImporter: CatalogBucketImporter(database: database),
+        missingObjectsChecker: CatalogMissingObjectsChecker(database: database))
       backends?.unreferenced.onShowOrphans = { [weak galleryModel] in
         galleryModel?.openOverview(.orphans)
+      }
+      backends?.missingObjects.onRemoved = { [weak galleryModel, weak self] sha256s in
+        Task {
+          await galleryModel?.handleExternalRemoval(sha256s: sha256s)
+          await self?.backup?.refreshCatalogState()
+        }
       }
       wireDomains(gallery: galleryModel, settings: settings)
       gallery = galleryModel

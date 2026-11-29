@@ -66,8 +66,13 @@ public struct ObjectDeleteReceipt: Equatable, Sendable {
   }
 }
 
-public protocol ObjectDeleting: Sendable {
+/// Read-only object existence check. Callers that only verify presence depend
+/// on this protocol so they cannot issue `DELETE` requests.
+public protocol ObjectHeadChecking: Sendable {
   func head(key: String) async throws -> ObjectPresence
+}
+
+public protocol ObjectDeleting: ObjectHeadChecking {
   func delete(key: String) async throws -> ObjectDeleteReceipt
 }
 
@@ -102,7 +107,8 @@ public struct S3ObjectDeleter: ObjectDeleting {
     case 403:
       throw ObjectDeleteError.permissionDenied(backend: backend.slug, operation: "HeadObject")
     default:
-      throw ObjectDeleteError.http(statusCode: http.statusCode, body: "")
+      let detail = await probeErrorDetail(key: key)
+      throw ObjectDeleteError.http(statusCode: http.statusCode, body: detail)
     }
   }
 
@@ -145,10 +151,30 @@ public struct S3ObjectDeleter: ObjectDeleting {
     return url
   }
 
-  private func send(_ method: String, key: String) async throws -> (Data, HTTPURLResponse) {
+  /// `HEAD` carries no response body, so on an unexpected status we send a
+  /// 1-byte ranged `GET` to retrieve the S3 XML `<Error>` body. Never throws;
+  /// returns `""` if the probe fails, succeeds unexpectedly, or isn't XML.
+  private func probeErrorDetail(key: String) async -> String {
+    guard let (data, http) = try? await send("GET", key: key, headers: ["Range": "bytes=0-0"])
+    else {
+      return ""
+    }
+    guard !(200..<300).contains(http.statusCode), !data.isEmpty else {
+      return ""
+    }
+    return S3ErrorXMLParser.parse(data)?.formatted ?? ""
+  }
+
+  private func send(
+    _ method: String, key: String, headers: [String: String] = [:]
+  ) async throws -> (Data, HTTPURLResponse) {
     var request = URLRequest(url: try objectURL(key: key))
     request.httpMethod = method
     request.timeoutInterval = requestTimeout
+    request.cachePolicy = .reloadIgnoringLocalCacheData
+    for (name, value) in headers {
+      request.setValue(value, forHTTPHeaderField: name)
+    }
     request.setValue(Self.emptyPayloadHash, forHTTPHeaderField: "x-amz-content-sha256")
     let signed = try signer.sign(request, payloadHash: Self.emptyPayloadHash)
     let (data, response) = try await session.data(for: signed)
@@ -158,4 +184,74 @@ public struct S3ObjectDeleter: ObjectDeleting {
 
   private static let emptyPayloadHash =
     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}
+
+/// Parses `<Code>` and `<Message>` from an S3/R2 XML `<Error>` body without
+/// exposing credentials, endpoints, or other elements.
+private final class S3ErrorXMLParser: NSObject, XMLParserDelegate {
+  struct ParsedError: Equatable {
+    let code: String
+    let message: String?
+
+    var formatted: String {
+      if let message, !message.isEmpty {
+        return "\(code): \(message)"
+      }
+      return code
+    }
+  }
+
+  private var path: [String] = []
+  private var currentText = ""
+  private var code: String?
+  private var message: String?
+
+  static func parse(_ data: Data) -> ParsedError? {
+    let delegate = S3ErrorXMLParser()
+    let parser = XMLParser(data: data)
+    parser.shouldResolveExternalEntities = false
+    parser.delegate = delegate
+    guard parser.parse(), let code = delegate.code, !code.isEmpty else {
+      return nil
+    }
+    return ParsedError(code: code, message: delegate.message)
+  }
+
+  func parser(
+    _ parser: XMLParser,
+    didStartElement elementName: String,
+    namespaceURI: String?,
+    qualifiedName qName: String?,
+    attributes attributeDict: [String: String] = [:]
+  ) {
+    path.append(elementName)
+    currentText = ""
+  }
+
+  func parser(_ parser: XMLParser, foundCharacters string: String) {
+    currentText += string
+  }
+
+  func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
+    currentText += String(decoding: CDATABlock, as: UTF8.self)
+  }
+
+  func parser(
+    _ parser: XMLParser,
+    didEndElement elementName: String,
+    namespaceURI: String?,
+    qualifiedName qName: String?
+  ) {
+    let normalized =
+      currentText
+      .split(whereSeparator: { $0.isWhitespace })
+      .joined(separator: " ")
+    if path == ["Error", "Code"], !normalized.isEmpty {
+      code = normalized
+    } else if path == ["Error", "Message"], !normalized.isEmpty {
+      message = normalized
+    }
+    if !path.isEmpty { path.removeLast() }
+    currentText = ""
+  }
 }

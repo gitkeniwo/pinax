@@ -105,6 +105,8 @@ struct BackendsSettingsContent: View {
             BackendReindexControls(details: details, model: model)
             SettingsRowDivider()
             BackendUnreferencedObjectsControls(details: details, model: model.unreferenced)
+            SettingsRowDivider()
+            BackendMissingObjectsControls(details: details, model: model.missingObjects)
           }
         }
         if let operationMessage = model.operationMessage {
@@ -213,9 +215,10 @@ private struct BackendCredentialsControls: View {
         if model.isCredentialsFormPresented {
           SettingsRowDivider()
           SettingsRow("Access key ID") {
-            SecureField("Access key ID", text: accessKeyID)
+            TextField("Access key ID", text: accessKeyID)
               .labelsHidden()
               .textFieldStyle(.roundedBorder)
+              .autocorrectionDisabled()
           }
           SettingsRowDivider()
           SettingsRow("Secret access key") {
