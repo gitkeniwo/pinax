@@ -236,9 +236,10 @@ public final class PublicLinkHealthStore: ObservableObject {
     return result
   }
 
-  /// Records a signed-read thumbnail fallback attempt and, when the backend's
-  /// domain is not already known to be failing (and no check is already in
-  /// flight for that host/backend), triggers a single coalesced HEAD probe.
+  /// Records a signed-read thumbnail fallback attempt. Only when the signed
+  /// read succeeds (proving the bucket is reachable while the public link
+  /// failed) — and the backend's domain is not already known to be failing —
+  /// triggers a single coalesced HEAD probe on that domain.
   public func recordSignedFallback(
     sha256: String,
     backendSlug: String,
@@ -248,6 +249,7 @@ public final class PublicLinkHealthStore: ObservableObject {
     outcome: SignedReadOutcome
   ) {
     signedReadByAssetSHA[sha256] = outcome
+    guard case .loadedWithAccessKey = outcome else { return }
 
     if let existing = entriesBySlug[backendSlug] {
       switch existing.state {
