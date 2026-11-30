@@ -923,7 +923,7 @@ public final class DropZoneModel: ObservableObject {
 
   public func markdown(for card: UploadCard) -> String {
     guard case .done(let outcome) = card.phase else { return "" }
-    return (try? UploadOutput.format([outcome], as: .markdown)) ?? outcome.url
+    return UploadOutput.markdown(for: CopyFields(upload: outcome))
   }
 
   /// The card's Copy URL / Copy Markdown buttons. Through the same copier

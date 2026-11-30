@@ -1865,11 +1865,7 @@ public final class GalleryModel: ObservableObject {
   }
 
   public static func markdown(for item: CatalogAssetItem) -> String {
-    let source = item.asset.originalFilename ?? (item.asset.key as NSString).lastPathComponent
-    let alt = URL(fileURLWithPath: source)
-      .deletingPathExtension().lastPathComponent
-      .replacingOccurrences(of: "]", with: "\\]")
-    return "![\(alt)](\(item.url))"
+    UploadOutput.markdown(for: CopyFields(item: item, projects: []))
   }
 
   /// The identifier used by write APIs — the full sha256 of the selection.
@@ -1934,7 +1930,7 @@ public final class GalleryModel: ObservableObject {
     selectContextTarget(target)
     let fields = members(of: target).map(\.copyFields)
     guard !fields.isEmpty else { return }
-    PasteboardWriter.copy(CopyTemplate.render(format.template, lines: fields), to: pasteboard)
+    PasteboardWriter.copy(format.render(lines: fields), to: pasteboard)
   }
 
   /// Edit ▸ Copy As: the current selection, in grid order.
@@ -1966,7 +1962,7 @@ public final class GalleryModel: ObservableObject {
     let targetMembers = members(of: contextMenuTarget(for: row))
     guard !targetMembers.isEmpty else { return nil }
     return AssetDrag.itemProvider(
-      text: CopyTemplate.render(format.template, lines: targetMembers.map(\.copyFields)),
+      text: format.render(lines: targetMembers.map(\.copyFields)),
       urls: targetMembers.map(\.url))
   }
 
