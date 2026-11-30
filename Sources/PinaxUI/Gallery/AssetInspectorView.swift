@@ -356,60 +356,71 @@ struct AssetInspectorView: View {
   }
 
   private var sourceLinkFields: some View {
-    InspectorFieldGrid {
-      InspectorFieldRow("Source") {
-        if let details {
-          let text = Self.sourceText(details)
-          let original = Self.sourceOriginalURL(details)
-          HStack(spacing: DesignMetrics.inspectorFields.sourceSpacing) {
-            ColorSquare(
-              size: .caption,
-              color: PinaxPalette.color(Self.sourceToken(AssetSource.of(meta: details.item.asset.meta))),
-              content: .letters(""))
-            if let original {
-              // Migrated from <host> opens the
-              // image where it was copied from.
-              Button {
-                NSWorkspace.shared.open(original)
-              } label: {
+    VStack(alignment: .leading, spacing: 0) {
+      InspectorFieldGrid {
+        InspectorFieldRow("Source") {
+          if let details {
+            let text = Self.sourceText(details)
+            let original = Self.sourceOriginalURL(details)
+            HStack(spacing: DesignMetrics.inspectorFields.sourceSpacing) {
+              ColorSquare(
+                size: .caption,
+                color: PinaxPalette.color(Self.sourceToken(AssetSource.of(meta: details.item.asset.meta))),
+                content: .letters(""))
+              if let original {
+                // Migrated from <host> opens the
+                // image where it was copied from.
+                Button {
+                  NSWorkspace.shared.open(original)
+                } label: {
+                  Text(text)
+                    .pinaxFieldValue()
+                    .lineLimit(2)
+                }
+                .buttonStyle(.plain)
+                .help(original.absoluteString)
+              } else {
                 Text(text)
                   .pinaxFieldValue()
                   .lineLimit(2)
+                  .help(text)
               }
-              .buttonStyle(.plain)
-              .help(original.absoluteString)
-            } else {
-              Text(text)
-                .pinaxFieldValue()
-                .lineLimit(2)
-                .help(text)
             }
+          } else {
+            placeholder()
           }
-        } else {
-          placeholder()
+        }
+        InspectorFieldRow("Link") {
+          if let url = details?.item.url {
+            let parts = Self.linkParts(url)
+            // Not selectable: a selectable Text drops its truncation. The copy button and ⌘C carry the link instead.
+            VStack(alignment: .leading, spacing: DesignMetrics.inspectorFields.linkLineSpacing) {
+              Text(parts.name)
+                .pinaxLinkName()
+                .lineLimit(1)
+                .truncationMode(.middle)
+              Text(parts.location)
+                .pinaxLinkPath()
+                .lineLimit(1)
+                .truncationMode(.middle)
+            }
+            .help(url)
+          } else {
+            placeholder()
+          }
+        }
+        if details?.item.url != nil {
+          InspectorFieldRow(nil) { linkActions }
         }
       }
-      InspectorFieldRow("Link") {
-        if let url = details?.item.url {
-          let parts = Self.linkParts(url)
-          // Not selectable: a selectable Text drops its truncation. The copy button and ⌘C carry the link instead.
-          VStack(alignment: .leading, spacing: DesignMetrics.inspectorFields.linkLineSpacing) {
-            Text(parts.name)
-              .pinaxLinkName()
-              .lineLimit(1)
-              .truncationMode(.middle)
-            Text(parts.location)
-              .pinaxLinkPath()
-              .lineLimit(1)
-              .truncationMode(.middle)
+      if let details, let linkHealth = model.linkHealth {
+        InspectorLinkHealthNotice(
+          linkHealth: linkHealth,
+          details: details,
+          onOpenBackendSettings: { [model] in
+            model.onOpenBackendSettings?(details.item.backend.slug)
           }
-          .help(url)
-        } else {
-          placeholder()
-        }
-      }
-      if details?.item.url != nil {
-        InspectorFieldRow(nil) { linkActions }
+        )
       }
     }
   }
@@ -850,5 +861,116 @@ struct AssetInspectorView: View {
     _ title: String, @ViewBuilder value: () -> Value
   ) -> some View {
     InspectorField(title, value: value)
+  }
+}
+
+/// Yellow fallback notice shown under Source & Link when the asset's link domain
+/// failed its latest public link check.
+struct InspectorLinkHealthNotice: View {
+  @ObservedObject var linkHealth: PublicLinkHealthStore
+  let details: CatalogAssetDetails
+  let onOpenBackendSettings: () -> Void
+  @State private var linkHovered = false
+
+  struct Presentation: Equatable {
+    let host: String
+    let reasonLine: String
+    let signedReadLine: String
+    let backendSlug: String
+  }
+
+  static func presentation(
+    for details: CatalogAssetDetails,
+    in linkHealth: PublicLinkHealthStore
+  ) -> Presentation? {
+    let rawHost = DomainHost.host(details.item.url)
+    guard !rawHost.isEmpty, URL(string: details.item.url)?.host() != nil else { return nil }
+    let normalizedHost = rawHost.lowercased()
+
+    let matchingEntry: PublicLinkHealthStore.DomainEntry?
+    if let slugEntry = linkHealth.entry(forBackendSlug: details.item.backend.slug),
+       DomainHost.host(slugEntry.host).lowercased() == normalizedHost {
+      matchingEntry = slugEntry
+    } else {
+      matchingEntry = linkHealth.entry(forHost: normalizedHost)
+    }
+
+    // Disappears automatically as soon as any check for that domain passes.
+    let anyPassingForHost = linkHealth.entriesBySlug.values.contains { entry in
+      DomainHost.host(entry.host).lowercased() == normalizedHost
+        && entry.state.result?.isReachable == true
+    }
+    if anyPassingForHost {
+      return nil
+    }
+
+    guard let entry = matchingEntry,
+          case let .checked(.unreachable(failure, _), _) = entry.state
+    else {
+      return nil
+    }
+
+    let signedReadLine: String
+    if case let .failed(readFailure) = linkHealth.signedReadByAssetSHA[details.item.asset.sha256] {
+      signedReadLine = readFailure.inspectorLine
+    } else {
+      signedReadLine = "Preview loaded with your access key."
+    }
+
+    let displayHost = entry.host.isEmpty ? rawHost : entry.host
+    return Presentation(
+      host: displayHost,
+      reasonLine: "\(displayHost): \(failure.shortReason).",
+      signedReadLine: signedReadLine,
+      backendSlug: details.item.backend.slug
+    )
+  }
+
+  var body: some View {
+    if let presentation = Self.presentation(for: details, in: linkHealth) {
+      let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+      VStack(alignment: .leading, spacing: 3) {
+        HStack(spacing: 4) {
+          Image(systemName: "exclamationmark.triangle.fill")
+            .font(.system(size: 13))
+            .symbolRenderingMode(.palette)
+            .foregroundStyle(
+              PinaxPalette.LinkHealth.warningGlyph, PinaxPalette.LinkHealth.warningIcon)
+          Text("Public link doesn't open")
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(PinaxPalette.LinkHealth.warningText)
+        }
+        Text(presentation.reasonLine)
+          .font(.system(size: 11.5))
+          .foregroundStyle(PinaxPalette.LinkHealth.warningText)
+          .fixedSize(horizontal: false, vertical: true)
+        Text(presentation.signedReadLine)
+          .font(.system(size: 11.5))
+          .foregroundStyle(PinaxPalette.LinkHealth.secondaryText)
+          .fixedSize(horizontal: false, vertical: true)
+        Button {
+          onOpenBackendSettings()
+        } label: {
+          Text("Backend Settings…")
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(PinaxPalette.LinkHealth.linkAccent)
+            .underline(linkHovered)
+        }
+        .buttonStyle(.plain)
+        .background {
+          LinkHealthHoverBridge(cursor: .pointingHand) { linkHovered = $0 }
+        }
+      }
+      .padding(.vertical, 8)
+      .padding(.horizontal, 10)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(PinaxPalette.LinkHealth.warningFill, in: shape)
+      .overlay {
+        shape.strokeBorder(PinaxPalette.LinkHealth.warningStroke, lineWidth: 1)
+      }
+      .padding(.top, 8)
+      .accessibilityElement(children: .contain)
+      .accessibilityIdentifier("inspector-link-health-notice")
+    }
   }
 }

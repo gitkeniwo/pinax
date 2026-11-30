@@ -100,6 +100,20 @@ public struct PreparedDrop: Sendable {
   }
 }
 
+/// Lightweight backend metadata resolved for an upload destination, used to
+/// report post-upload public link probes into `PublicLinkHealthStore`.
+public struct DropZoneBackendInfo: Equatable, Sendable {
+  public let slug: String
+  public let bucket: String
+  public let urlPrefix: String
+
+  public init(slug: String, bucket: String, urlPrefix: String) {
+    self.slug = slug
+    self.bucket = bucket
+    self.urlPrefix = urlPrefix
+  }
+}
+
 /// The upload operations the drop zone needs, as one injectable seam: the app
 /// gets `UploadCatalog`, tests get an in-memory double, and no test ever
 /// contacts the network or the keychain.
@@ -126,6 +140,9 @@ public protocol DropZoneService: Sendable {
     runID: Int64, fileURL: URL, result: Result<UploadOutcome, Error>
   )
   func finishUploadBatch(runID: Int64, uploaded: Int, reused: Int, failed: Int)
+  /// Resolves the backend metadata that `projectSlug` uploads into, or `nil`
+  /// when unresolved.
+  func backendInfo(forProjectSlug projectSlug: String?) -> DropZoneBackendInfo?
 }
 
 extension DropZoneService {
@@ -145,6 +162,8 @@ extension DropZoneService {
   ) {}
 
   public func finishUploadBatch(runID: Int64, uploaded: Int, reused: Int, failed: Int) {}
+
+  public func backendInfo(forProjectSlug projectSlug: String?) -> DropZoneBackendInfo? { nil }
 }
 
 /// The upload write path. The drop zone reaches uploading through this type alone;
@@ -267,6 +286,17 @@ public struct UploadCatalog: DropZoneService {
   public func finishUploadBatch(runID: Int64, uploaded: Int, reused: Int, failed: Int) {
     UploadRunLog.finishBatch(
       runID: runID, uploaded: uploaded, reused: reused, failed: failed, in: database)
+  }
+
+  public func backendInfo(forProjectSlug projectSlug: String?) -> DropZoneBackendInfo? {
+    guard let (backend, _) = try? resolveDestination(projectSlug: projectSlug) else {
+      return nil
+    }
+    return DropZoneBackendInfo(
+      slug: backend.slug,
+      bucket: backend.bucket,
+      urlPrefix: backend.urlPrefix
+    )
   }
 
   public func upload(_ prepared: PreparedDrop, useOriginal: Bool) async throws -> UploadOutcome {

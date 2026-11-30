@@ -351,6 +351,7 @@ public final class BackendsModel: ObservableObject {
     }
   }
   private var lockWiring: AnyCancellable?
+  private var linkHealthWiring: AnyCancellable?
   /// Flow A's and B's entries: the main window takes over (the app sets
   /// them; nil while the library is not open).
   public var onMoveToNewDomain: ((String) -> Void)?
@@ -368,6 +369,8 @@ public final class BackendsModel: ObservableObject {
   public let unreferenced: UnreferencedObjectsModel
   /// Missing objects under Unreferenced Objects.
   public let missingObjects: MissingObjectsModel
+  /// Shared public link health store; nil in isolated tests.
+  public let linkHealth: PublicLinkHealthStore?
 
   private let reader: BackendsReading
   private let writer: BackendsWriting?
@@ -387,6 +390,7 @@ public final class BackendsModel: ObservableObject {
     oldDomainsWriter: BackendOldDomainsWriting? = nil,
     bucketImporter: BucketImporting? = nil,
     missingObjectsChecker: (any MissingObjectsChecking)? = nil,
+    linkHealth: PublicLinkHealthStore? = nil,
     picGoSourceURL: URL = PicGoGalleryOpenPanel.defaultSource,
     choosePicGoSource: @escaping @MainActor (URL) -> URL? = PicGoGalleryOpenPanel.choose
   ) {
@@ -397,10 +401,14 @@ public final class BackendsModel: ObservableObject {
     self.credentialsWriter = credentialsWriter ?? reader as? BackendCredentialsWriting
     self.oldDomainsWriter = oldDomainsWriter ?? reader as? BackendOldDomainsWriting
     self.domainLinksReader = reader as? BackendDomainLinksReading
+    self.linkHealth = linkHealth
     self.picGoSourceURL = picGoSourceURL
     self.choosePicGoSource = choosePicGoSource
     unreferenced = UnreferencedObjectsModel(importer: bucketImporter)
     missingObjects = MissingObjectsModel(checker: missingObjectsChecker)
+    self.linkHealthWiring = linkHealth?.objectWillChange.sink { [weak self] _ in
+      self?.objectWillChange.send()
+    }
   }
 
   public var canRunReindex: Bool {
@@ -625,6 +633,8 @@ public final class BackendsModel: ObservableObject {
     do {
       let result = try await writer.setURLPrefix(urlPrefix, slug: slug)
       details = result.details
+      linkHealth?.syncBackendPrefix(
+        slug: result.details.slug, bucket: result.details.bucket, urlPrefix: result.details.urlPrefix)
       rows = try await reader.backends()
       loadError = nil
       operationMessage = result.retiredOldPrefix
@@ -673,6 +683,18 @@ public final class BackendsModel: ObservableObject {
   public func moveToCurrent(_ oldDomain: String) {
     guard canMove, let slug = selectedSlug else { return }
     onMoveToCurrent?(slug, oldDomain)
+  }
+
+  /// Checks the selected backend's Current public domain via the shared
+  /// `PublicLinkHealthStore`, letting it resolve the latest asset key.
+  public func checkCurrentPublicLink() async {
+    guard let details, let linkHealth else { return }
+    _ = await linkHealth.checkBackend(
+      slug: details.slug,
+      bucket: details.bucket,
+      urlPrefix: details.urlPrefix,
+      sampleKey: nil
+    )
   }
 
   /// The counts, read again (Settings opening, after a move or a scan).
@@ -738,6 +760,8 @@ public final class BackendsModel: ObservableObject {
       let updated = try await writer.makeCurrent(row.prefix, slug: slug)
       guard selectedSlug == slug else { return }
       details = updated
+      linkHealth?.syncBackendPrefix(
+        slug: updated.slug, bucket: updated.bucket, urlPrefix: updated.urlPrefix)
       rows = try await reader.backends()
       oldDomainError = nil
       await loadDomainLinks()

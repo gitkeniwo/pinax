@@ -78,10 +78,19 @@ public struct ThumbnailLoad: Sendable {
 public struct ThumbnailRequest: Sendable, Hashable {
   public let sha256: String
   public let sourceURL: URL
+  public let backendSlug: String?
+  public let objectKey: String?
 
-  public init(sha256: String, sourceURL: URL) {
+  public init(
+    sha256: String,
+    sourceURL: URL,
+    backendSlug: String? = nil,
+    objectKey: String? = nil
+  ) {
     self.sha256 = sha256
     self.sourceURL = sourceURL
+    self.backendSlug = backendSlug
+    self.objectKey = objectKey
   }
 
   public var cachePathComponent: String {
@@ -112,6 +121,8 @@ public actor ThumbnailCache {
 
   private let directory: URL
   private let fetcher: ThumbnailFetcher
+  private let signedFallback: (@Sendable (_ backendSlug: String, _ objectKey: String) async throws -> Data)?
+  private let onFallback: (@Sendable (_ request: ThumbnailRequest, _ result: Result<Void, Error>) -> Void)?
   private let maxConcurrentDownloads: Int
   nonisolated let decodePool: ThumbnailDecodePool
   /// `NSCache` is documented thread-safe, and isolating it would force the
@@ -127,11 +138,15 @@ public actor ThumbnailCache {
   public init(
     cacheDirectory: URL? = nil,
     fetcher: ThumbnailFetcher? = nil,
+    signedFallback: (@Sendable (_ backendSlug: String, _ objectKey: String) async throws -> Data)? = nil,
+    onFallback: (@Sendable (_ request: ThumbnailRequest, _ result: Result<Void, Error>) -> Void)? = nil,
     maxConcurrentDownloads: Int = 4
   ) {
     self.init(
       cacheDirectory: cacheDirectory,
       fetcher: fetcher,
+      signedFallback: signedFallback,
+      onFallback: onFallback,
       maxConcurrentDownloads: maxConcurrentDownloads,
       decodeConcurrency: Self.defaultDecodeConcurrency,
       beforeDecode: nil
@@ -142,6 +157,8 @@ public actor ThumbnailCache {
   init(
     cacheDirectory: URL?,
     fetcher: ThumbnailFetcher?,
+    signedFallback: (@Sendable (_ backendSlug: String, _ objectKey: String) async throws -> Data)? = nil,
+    onFallback: (@Sendable (_ request: ThumbnailRequest, _ result: Result<Void, Error>) -> Void)? = nil,
     maxConcurrentDownloads: Int,
     decodeConcurrency: Int,
     beforeDecode: (@Sendable () -> Void)?
@@ -152,6 +169,8 @@ public actor ThumbnailCache {
       .appendingPathComponent("tech.gitkeniwo.pinax/thumbs", isDirectory: true)
     self.directory = base ?? FileManager.default.temporaryDirectory.appendingPathComponent("thumbs")
     self.fetcher = fetcher ?? ThumbnailCache.defaultFetcher
+    self.signedFallback = signedFallback
+    self.onFallback = onFallback
     self.maxConcurrentDownloads = max(1, maxConcurrentDownloads)
     self.decodePool = ThumbnailDecodePool(limit: decodeConcurrency, beforeWork: beforeDecode)
     memory.countLimit = Self.memoryCountLimit
@@ -301,7 +320,27 @@ public actor ThumbnailCache {
       if let raced = await cachedImage(for: request) {
         return ThumbnailLoad(image: raced, info: keepingInfo ? cachedInfo(for: request) : nil)
       }
-      data = try await fetcher(request.sourceURL)
+      do {
+        data = try await fetcher(request.sourceURL)
+      } catch is CancellationError {
+        throw CancellationError()
+      } catch let publicError {
+        guard let signedFallback,
+          let backendSlug = request.backendSlug,
+          let objectKey = request.objectKey
+        else {
+          throw publicError
+        }
+        do {
+          data = try await signedFallback(backendSlug, objectKey)
+          onFallback?(request, .success(()))
+        } catch is CancellationError {
+          throw CancellationError()
+        } catch let fallbackError {
+          onFallback?(request, .failure(fallbackError))
+          throw fallbackError
+        }
+      }
     }
     // The slot is back in the pool; everything below is ImageIO and disk.
     let destination = fileURL(for: request)

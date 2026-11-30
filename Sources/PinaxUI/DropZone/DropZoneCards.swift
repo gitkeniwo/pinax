@@ -6,6 +6,65 @@ import SwiftUI
 // thumbnail itself, the one move-to-project menu behind three entries, and
 // the hover-aware button styles.
 
+/// Public link failure details resolved for a landed Drop Zone card.
+struct DropZoneLinkWarning: Equatable {
+  let backendSlug: String
+  let host: String
+  let failure: PublicLinkFailureKind
+  let tooltip: String
+
+  @MainActor
+  static func resolve(
+    card: DropZoneModel.UploadCard,
+    in linkHealth: PublicLinkHealthStore?
+  ) -> DropZoneLinkWarning? {
+    guard case .done(let outcome) = card.phase, !outcome.deduplicated,
+      let linkHealth
+    else { return nil }
+    let urlHost = DomainHost.host(outcome.url)
+    let entry =
+      (card.backendSlug.flatMap { linkHealth.entry(forBackendSlug: $0) })
+      ?? (urlHost.isEmpty ? nil : linkHealth.entry(forHost: urlHost))
+    guard let entry,
+      case let .checked(.unreachable(failure, _), _) = entry.state
+    else { return nil }
+    let slug = card.backendSlug ?? entry.backendSlug
+    let host = urlHost.isEmpty ? entry.host : urlHost
+    return DropZoneLinkWarning(
+      backendSlug: slug,
+      host: host,
+      failure: failure,
+      tooltip: tooltip(
+        backendSlug: slug, host: host, failure: failure, compression: card.compression)
+    )
+  }
+
+  static func tooltip(
+    backendSlug: String,
+    host: String,
+    failure: PublicLinkFailureKind,
+    compression: CardCompression?
+  ) -> String {
+    var lines = [
+      "Uploaded to \(backendSlug), but the public link doesn't open.",
+      "\(host): \(failure.shortReason).",
+    ]
+    if let compression {
+      if let percent = compression.percentChange {
+        if let formatChange = compression.formatChange {
+          lines.append("Compressed \(percent) · \(formatChange).")
+        } else {
+          lines.append("Compressed \(percent).")
+        }
+      } else if let formatChange = compression.formatChange {
+        lines.append("Compressed \(formatChange).")
+      }
+    }
+    lines.append("Click to open Backend Settings.")
+    return lines.joined(separator: "\n")
+  }
+}
+
 /// What a card's phase reads as: the status layer's accessibility
 /// label, the List's words, the Shelf's one word, and its tooltip.
 struct DropZoneCardStatus: Equatable {
@@ -39,6 +98,8 @@ struct DropZoneCardStatus: Equatable {
   private(set) var savings: Savings?
   /// A card held for review: what each choice sends.
   private(set) var review: Review?
+  /// Non-nil when the card's public domain failed its link check.
+  private(set) var linkWarning: DropZoneLinkWarning?
 
   /// A reviewed card's words: the copy's sizes while its switch is on, the
   /// original's (and the copy's, set back) while it is off, or why there is
@@ -132,7 +193,12 @@ struct DropZoneCardStatus: Equatable {
     }
   }
 
-  init(card: DropZoneModel.UploadCard, now: Date = Date()) {
+  @MainActor
+  init(
+    card: DropZoneModel.UploadCard,
+    now: Date = Date(),
+    linkHealth: PublicLinkHealthStore? = nil
+  ) {
     switch card.phase {
     case .waiting:
       self.init(.waiting, "Waiting", "Waiting…", "Waiting", nil)
@@ -152,23 +218,30 @@ struct DropZoneCardStatus: Equatable {
         .inLibrary, "Already in library", "Already in library", "In library",
         "Same image is already in Pinax; no bytes were uploaded.")
     case .done(let outcome):
+      let warning = DropZoneLinkWarning.resolve(card: card, in: linkHealth)
       let when = Self.uploadedWhen(card: card, outcome: outcome, now: now)
-      guard let compression = card.compression else {
-        self.init(.uploaded, "Uploaded", when, when, outcome.url)
-        break
+      let savings = card.compression.map {
+        Savings(
+          percent: $0.percentChange, isSaving: $0.isSmaller, formatChange: $0.formatChange)
       }
-      let savings = Savings(
-        percent: compression.percentChange, isSaving: compression.isSmaller,
-        formatChange: compression.formatChange)
-      let short = [when, savings.percent].compactMap(\.self).joined(separator: " · ")
-      let full = [short, savings.formatChange].compactMap(\.self).joined(separator: " · ")
-      self.init(.uploaded, "Uploaded", full, short, outcome.url)
-      self.when = when
-      self.savings = savings
+      if let warning {
+        let list = ["Public link down", savings?.percent].compactMap(\.self).joined(separator: " · ")
+        self.init(.uploaded, "Uploaded", list, "Link down", warning.tooltip)
+        self.linkWarning = warning
+        self.savings = savings
+      } else if let savings {
+        let short = [when, savings.percent].compactMap(\.self).joined(separator: " · ")
+        let full = [short, savings.formatChange].compactMap(\.self).joined(separator: " · ")
+        self.init(.uploaded, "Uploaded", full, short, outcome.url)
+        self.when = when
+        self.savings = savings
+      } else {
+        self.init(.uploaded, "Uploaded", when, when, outcome.url)
+      }
     case .failed(let message):
       self.init(.failed, "Failed", "Couldn’t upload", "Failed", message)
     }
-    if case .done(let outcome) = card.phase, let compression = card.compression {
+    if linkWarning == nil, case .done(let outcome) = card.phase, let compression = card.compression {
       let sizes = [
         PinaxFormat.dimensions(width: outcome.width, height: outcome.height),
         compression.sizeChange, compression.formatChange,
@@ -819,6 +892,49 @@ struct DropZoneCardContextMenu: View {
   }
 }
 
+/// Plain-text warning button shown on Drop Zone List and Shelf cards when the
+/// card's public domain check failed.
+struct DropZoneLinkWarningButton: View {
+  let title: String
+  let iconSize: CGFloat
+  let fontSize: CGFloat
+  let tooltip: String
+  let action: () -> Void
+  @State private var isHovered = false
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 4) {
+        Image(systemName: "exclamationmark.triangle.fill")
+          .font(.system(size: iconSize))
+          .symbolRenderingMode(.palette)
+          .foregroundStyle(
+            PinaxPalette.LinkHealth.warningGlyph, PinaxPalette.LinkHealth.warningIcon)
+        Text(title)
+          .font(.system(size: fontSize, weight: .medium))
+          .foregroundStyle(PinaxPalette.LinkHealth.warningText)
+          .underline(isHovered)
+          .lineLimit(1)
+      }
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .help(tooltip)
+    .accessibilityLabel(title)
+    .onHover { inside in
+      guard inside != isHovered else { return }
+      isHovered = inside
+      if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+    }
+    .onDisappear {
+      if isHovered {
+        isHovered = false
+        NSCursor.pop()
+      }
+    }
+  }
+}
+
 // MARK: - List card
 
 /// One dropped item as a List row: the 54 pt status thumbnail; the name; the
@@ -893,7 +1009,9 @@ struct ResultCardView: View {
     .dropZoneLayout(.card, card: card.id)
   }
 
-  private var status: DropZoneCardStatus { DropZoneCardStatus(card: card) }
+  private var status: DropZoneCardStatus {
+    DropZoneCardStatus(card: card, linkHealth: model.linkHealth)
+  }
 
   /// The phase in words; a refused move says why instead. "Just now"
   /// becomes a relative time after the first minute.
@@ -928,12 +1046,37 @@ struct ResultCardView: View {
         .lineLimit(1)
         .help(status.listText)
     } else if status.kind == .uploaded {
-      TimelineView(.periodic(from: .now, by: 30)) { context in
-        DropZoneCardStatus(card: card, now: context.date).listWords(saving: palette.done)
-          .foregroundStyle(palette.secondary)
-          .pinaxSecondary()
-          .lineLimit(1)
-          .help(status.help ?? "")
+      if let warning = status.linkWarning {
+        HStack(spacing: 0) {
+          DropZoneLinkWarningButton(
+            title: "Public link down",
+            iconSize: 12,
+            fontSize: 12,
+            tooltip: warning.tooltip
+          ) {
+            model.onOpenBackendSettings?(warning.backendSlug)
+          }
+          if let savings = status.savings, let percent = savings.percent {
+            Text(" · ")
+              .foregroundStyle(palette.secondary)
+              .pinaxSecondary()
+            (savings.isSaving
+              ? Text(percent).foregroundStyle(palette.done).fontWeight(.semibold)
+              : Text(percent).foregroundStyle(palette.secondary))
+              .pinaxSecondary()
+          }
+        }
+        .lineLimit(1)
+        .help(warning.tooltip)
+      } else {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+          DropZoneCardStatus(card: card, now: context.date, linkHealth: model.linkHealth)
+            .listWords(saving: palette.done)
+            .foregroundStyle(palette.secondary)
+            .pinaxSecondary()
+            .lineLimit(1)
+            .help(status.help ?? "")
+        }
       }
     } else {
       Text(status.listText)
