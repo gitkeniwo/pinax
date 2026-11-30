@@ -65,7 +65,7 @@ Colors: `red orange yellow green blue purple gray`.
 
 ## `ls`
 
-Filters: `--project P` (members + latest-scan refs; `--members-only` for members) `--tag` `--backend` `--state active|archived|all` `--since`/`--until` (`YYYY-MM`, `YYYY-MM-DD`, ISO-8601) `--search TEXT` `--search-field any|filename|key|note` `--match contains|begins|ends|matches` `--case-sensitive` `--key-prefix` `--favorites` `--label COLOR` `--source pinax|picgo|bucket|other-import|migrated` (repeatable) `--sort uploaded|name|size|kind` `--asc|--desc` `--limit` (50). Output: `--format table|json|url` or `--template`.
+Filters: `--project P` (members + latest-scan refs; `--members-only` for members) `--tag` `--backend` `--state active|archived|all` `--since`/`--until` (`YYYY-MM`, `YYYY-MM-DD`, ISO-8601) `--search TEXT` `--search-field any|filename|key|note` `--match contains|begins|ends|matches` `--case-sensitive` `--key-prefix` `--favorites` `--label COLOR` `--source pinax|picgo|bucket|other-import|migrated` (repeatable) `--sort uploaded|name|size|kind` `--asc|--desc` `--limit` (50). Output: `--format table|json|url` or `--template` (verbatim substitution, no escaping).
 
 Paging: JSON `{"schema":1,"assets":[...],"next":CURSOR|null}`. Rerun with `--after CURSOR`, same sort, until `next` is null (other sort → 64).
 

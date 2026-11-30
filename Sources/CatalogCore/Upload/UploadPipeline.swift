@@ -97,6 +97,26 @@ public enum UploadOutputFormat: String, Sendable {
 }
 
 public enum UploadOutput {
+  /// Single source of truth for built-in Markdown image links (`![alt](url)`),
+  /// escaping `]` in alt text.
+  public static func markdown(for fields: CopyFields) -> String {
+    let alt = fields.name.replacingOccurrences(of: "]", with: "\\]")
+    return "![\(alt)](\(fields.url))"
+  }
+
+  /// Single source of truth for built-in HTML `<img>` tags, escaping `& " < >`
+  /// in `src` and `alt`, and omitting `width` / `height` when either is absent.
+  public static func html(for fields: CopyFields) -> String {
+    let alt = htmlEscape(fields.name)
+    let dimensions: String
+    if let width = fields.width, let height = fields.height {
+      dimensions = " width=\"\(width)\" height=\"\(height)\""
+    } else {
+      dimensions = ""
+    }
+    return "<img src=\"\(htmlEscape(fields.url))\" alt=\"\(alt)\"\(dimensions)>"
+  }
+
   public static func format(_ outcomes: [UploadOutcome], as format: UploadOutputFormat) throws
     -> String
   {
@@ -104,25 +124,9 @@ public enum UploadOutput {
     case .url:
       return outcomes.map(\.url).joined(separator: "\n")
     case .markdown:
-      return outcomes.map { outcome in
-        let alt = URL(fileURLWithPath: outcome.originalFilename)
-          .deletingPathExtension().lastPathComponent
-          .replacingOccurrences(of: "]", with: "\\]")
-        return "![\(alt)](\(outcome.url))"
-      }.joined(separator: "\n")
+      return outcomes.map { markdown(for: CopyFields(upload: $0)) }.joined(separator: "\n")
     case .html:
-      return outcomes.map { outcome in
-        let alt = htmlEscape(
-          URL(fileURLWithPath: outcome.originalFilename).deletingPathExtension().lastPathComponent
-        )
-        let dimensions: String
-        if let width = outcome.width, let height = outcome.height {
-          dimensions = " width=\"\(width)\" height=\"\(height)\""
-        } else {
-          dimensions = ""
-        }
-        return "<img src=\"\(htmlEscape(outcome.url))\" alt=\"\(alt)\"\(dimensions)>"
-      }.joined(separator: "\n")
+      return outcomes.map { html(for: CopyFields(upload: $0)) }.joined(separator: "\n")
     case .json:
       return try PublicAssetJSON.encode(outcomes.map(PublicAsset.init(upload:)))
     }

@@ -205,15 +205,9 @@ struct UploadCommand: AsyncParsableCommand {
       if let plannedProject {
         projects.insert(plannedProject.slug)
       }
-      // An asset with no original filename is reported under its key.
-      let filename =
-        outcome.originalFilename == outcome.key
-        ? (outcome.key as NSString).lastPathComponent : outcome.originalFilename
       return CopyTemplate.render(
         template,
-        fields: CopyFields(
-          url: outcome.url, filename: filename, width: outcome.width, height: outcome.height,
-          key: outcome.key, projects: projects.sorted()))
+        fields: CopyFields(upload: outcome, projects: projects.sorted()))
     }
   }
 

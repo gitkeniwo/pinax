@@ -244,7 +244,7 @@ final class MenuBarPanelModel: ObservableObject {
     let fields = CopyFields(
       url: upload.url, filename: upload.filename, width: nil, height: nil, key: "", projects: [])
     copy(
-      CopyTemplate.render(CopyFormat.markdown.template, fields: fields), of: upload,
+      UploadOutput.markdown(for: fields), of: upload,
       message: "✓ Markdown copied")
   }
 
