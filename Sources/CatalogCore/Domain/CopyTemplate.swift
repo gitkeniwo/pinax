@@ -20,6 +20,16 @@ public struct CopyFields: Equatable, Sendable {
     self.key = key
     self.projects = projects
   }
+
+  /// Filename stem: last path component with its extension removed.
+  public var name: String {
+    Self.name(fromFilename: filename)
+  }
+
+  /// Strips any leading path components and the final extension.
+  public static func name(fromFilename filename: String) -> String {
+    ((filename as NSString).lastPathComponent as NSString).deletingPathExtension
+  }
 }
 
 extension CopyFields {
@@ -31,6 +41,16 @@ extension CopyFields {
       filename: item.asset.originalFilename ?? (item.asset.key as NSString).lastPathComponent,
       width: item.asset.width, height: item.asset.height,
       key: item.asset.key, projects: projects)
+  }
+
+  /// What an upload outcome offers a template or built-in link formatter.
+  public init(upload outcome: UploadOutcome, projects: [String] = []) {
+    let filename =
+      outcome.originalFilename == outcome.key
+      ? (outcome.key as NSString).lastPathComponent : outcome.originalFilename
+    self.init(
+      url: outcome.url, filename: filename, width: outcome.width, height: outcome.height,
+      key: outcome.key, projects: projects)
   }
 }
 
@@ -101,7 +121,7 @@ public enum CopyTemplate {
     switch placeholder {
     case "url": return fields.url
     case "filename": return fields.filename
-    case "name": return (fields.filename as NSString).deletingPathExtension
+    case "name": return fields.name
     case "width": return fields.width.map(String.init) ?? ""
     case "height": return fields.height.map(String.init) ?? ""
     case "key": return fields.key
