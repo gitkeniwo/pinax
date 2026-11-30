@@ -95,7 +95,7 @@ A command naming one asset exits 64 for a malformed or ambiguous identifier (66 
 | `delete ID...` | Delete archived assets for good | see [Delete](#delete) |
 | `export --project P` | Project manifest ([schema](../Schemas/pinax-manifest-v1.schema.json)) | `-o FILE` |
 
-`--template` placeholders: `{url} {filename} {name} {width} {height} {key} {project}`. It cannot be combined with `--format`.
+`--template` placeholders: `{url} {filename} {name} {width} {height} {key} {project}`. Values are substituted verbatim without escaping (use `--format markdown|html` for escaped output). It cannot be combined with `--format`.
 
 ### `ls`
 

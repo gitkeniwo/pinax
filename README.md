@@ -190,7 +190,9 @@ pinax show 431ced
 
 `--template` on `url`, `ls`, and `upload` prints one line per asset from your own text, with the
 placeholders of the app's Copy As formats: `{url}`, `{filename}`, `{name}`, `{width}`,
-`{height}`, `{key}`, and `{project}`. It cannot be combined with `--format`.
+`{height}`, `{key}`, and `{project}`. Template values are substituted verbatim without escaping
+(use `--format markdown` or `--format html` for escaped links). It cannot be combined with
+`--format`.
 
 ```sh
 pinax ls --project blog --template '![{name}]({url})'
