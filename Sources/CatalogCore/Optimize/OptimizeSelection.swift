@@ -17,6 +17,18 @@ public struct OptimizeTotals: Codable, Equatable, Sendable {
   }
 }
 
+/// A one-level directory prefix suggestion with the count of active JPEG and
+/// PNG images beneath it.
+public struct OptimizePrefixCompletion: Equatable, Sendable {
+  public let prefix: String
+  public let count: Int
+
+  public init(prefix: String, count: Int) {
+    self.prefix = prefix
+    self.count = count
+  }
+}
+
 /// A backend's active assets under a key prefix and, optionally, with one of a
 /// set of file names and a key that matches one of a set of globs.
 public struct OptimizeSelection: Sendable {
@@ -34,6 +46,58 @@ public struct OptimizeSelection: Sendable {
   /// The part of a key after its last `/`.
   public static func name(of key: String) -> String {
     key.lastIndex(of: "/").map { String(key[key.index(after: $0)...]) } ?? key
+  }
+
+  /// Up to the first two directory components of a key, ending with `/`, or
+  /// `"(root)"` when the key has no directory component.
+  public static func folder(of key: String) -> String {
+    let parts = key.split(separator: "/", omittingEmptySubsequences: false)
+    guard parts.count > 1 else { return "(root)" }
+    let dirs = parts.dropLast().prefix(2)
+    return dirs.joined(separator: "/") + "/"
+  }
+
+  /// Lists next-level directory prefixes under `prefix` for active JPEG and
+  /// PNG assets on `backendID`, ordered by image count descending. An empty
+  /// `prefix` lists first-level folders; a partial segment matches folders
+  /// starting with `prefix`.
+  public static func prefixCompletions(
+    backendID: Int64, prefix: String, in database: CatalogDatabasePool
+  ) throws -> [OptimizePrefixCompletion] {
+    let keys: [String] = try database.read { db in
+      try String.fetchAll(
+        db,
+        sql: """
+          SELECT key FROM asset
+          WHERE backend_id = ?
+            AND state = ?
+            AND mime IN ('image/jpeg', 'image/png')
+          """,
+        arguments: [backendID, AssetState.active.rawValue]
+      )
+    }
+    let base: String
+    if let lastSlash = prefix.lastIndex(of: "/") {
+      base = String(prefix[...lastSlash])
+    } else {
+      base = ""
+    }
+    let baseBytes = Array(base.utf8)
+    let prefixBytes = Array(prefix.utf8)
+    var counts: [String: Int] = [:]
+    for key in keys {
+      let keyBytes = Array(key.utf8)
+      guard keyBytes.starts(with: prefixBytes) else { continue }
+      let remainder = key[key.utf8.index(key.startIndex, offsetBy: baseBytes.count)...]
+      guard let nextSlash = remainder.firstIndex(of: "/") else { continue }
+      let candidate = base + String(remainder[...nextSlash])
+      counts[candidate, default: 0] += 1
+    }
+    return counts.map { OptimizePrefixCompletion(prefix: $0.key, count: $0.value) }
+      .sorted { lhs, rhs in
+        if lhs.count != rhs.count { return lhs.count > rhs.count }
+        return lhs.prefix < rhs.prefix
+      }
   }
 
   /// Keys are compared byte for byte, as the bucket does: case matters, and

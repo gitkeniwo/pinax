@@ -28,7 +28,7 @@ struct ActivitySlotView: View {
             .controlSize(.small)
             .frame(width: Self.progressWidth)
         }
-        if let link = item.shownLink {
+        if let link = center.currentShownLink {
           Button(link.title) { center.perform(link) }
             .buttonStyle(.plain)
             .font(.caption.weight(.semibold))

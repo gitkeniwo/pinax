@@ -12,6 +12,20 @@ public struct OptimizeApplyPlan: Equatable, Sendable {
   /// Candidates for this confirmation, sorted largest first, capped at `limit`.
   public let candidates: [OptimizeSelectedImage]
 
+  public init(
+    fromRunID: Int64,
+    params: OptimizeRunParams,
+    limit: Int,
+    totalRemaining: Int,
+    candidates: [OptimizeSelectedImage]
+  ) {
+    self.fromRunID = fromRunID
+    self.params = params
+    self.limit = limit
+    self.totalRemaining = totalRemaining
+    self.candidates = candidates
+  }
+
   public var totalBytes: Int64 {
     candidates.reduce(0) { $0 + $1.bytes }
   }
@@ -20,6 +34,11 @@ public struct OptimizeApplyPlan: Equatable, Sendable {
 public struct OptimizeApplyResult: Sendable {
   public let runID: Int64
   public let report: OptimizeApplyReport
+
+  public init(runID: Int64, report: OptimizeApplyReport) {
+    self.runID = runID
+    self.report = report
+  }
 }
 
 /// Replaces existing JPEG objects in place with smaller recompressed copies.
@@ -87,7 +106,10 @@ public enum CatalogOptimize {
     header: any ObjectHeading,
     database: CatalogDatabasePool,
     now: Date = Date(),
-    processExists: (Int32) -> Bool = RunLog.processExists
+    processExists: (Int32) -> Bool = RunLog.processExists,
+    isCancelled: (@Sendable () -> Bool)? = nil,
+    progress: (@Sendable (_ completed: Int, _ total: Int) -> Void)? = nil,
+    onCommitted: (@Sendable (_ event: ObjectCommittedEvent) -> Void)? = nil
   ) async throws -> OptimizeApplyResult {
     return try await apply(
       fromRunID: fromRunID,
@@ -99,6 +121,9 @@ public enum CatalogOptimize {
       database: database,
       now: now,
       processExists: processExists,
+      isCancelled: isCancelled,
+      progress: progress,
+      onCommitted: onCommitted,
       gate: ExternalMigration.gate,
       afterUpload: nil
     )
@@ -115,6 +140,9 @@ public enum CatalogOptimize {
     database: CatalogDatabasePool,
     now: Date = Date(),
     processExists: (Int32) -> Bool = RunLog.processExists,
+    isCancelled: (@Sendable () -> Bool)? = nil,
+    progress: (@Sendable (_ completed: Int, _ total: Int) -> Void)? = nil,
+    onCommitted: (@Sendable (_ event: ObjectCommittedEvent) -> Void)? = nil,
     gate: ExternalMigration.MigrationGate = ExternalMigration.gate,
     afterUpload: (@Sendable (ObjectPlannedEvent) async throws -> Void)?
   ) async throws -> OptimizeApplyResult {
@@ -184,8 +212,23 @@ public enum CatalogOptimize {
     }
 
     do {
+      let total = applyPlan.candidates.count
+      var completed = 0
+      progress?(0, total)
+
       for candidate in applyPlan.candidates {
-        try Task.checkCancellation()
+        // Cooperative cancellation only stops between items, never between
+        // PUT and the catalog transaction.
+        if isCancelled?() == true || Task.isCancelled {
+          report.stoppedEarly = true
+          report.stopReason = "Cancelled"
+          try finishRun(state: .cancelled)
+          return OptimizeApplyResult(runID: runID, report: report)
+        }
+        defer {
+          completed += 1
+          progress?(completed, total)
+        }
 
         // 1. Verify catalog row still matches dry-run snapshot.
         let currentAsset: Asset? = try await database.read { db in
@@ -380,6 +423,11 @@ public enum CatalogOptimize {
                 assetID: planned.assetID, key: planned.key, bytesBefore: planned.bytesBefore,
                 bytesAfter: planned.bytesAfter, outcome: "optimized",
                 detail: "confirmed after lost PUT response"))
+            onCommitted?(
+              ObjectCommittedEvent(
+                assetID: planned.assetID, key: planned.key,
+                sha256Before: planned.sha256Before, sha256After: planned.sha256After,
+                bytesBefore: planned.bytesBefore, bytesAfter: planned.bytesAfter))
           case .notApplied:
             let message = "PUT response lost (\(urlError.localizedDescription)); object unchanged"
             report.failed += 1
@@ -450,6 +498,11 @@ public enum CatalogOptimize {
         try commitReplacement(
           planned: planned, options: options, runID: runID, recovered: false,
           in: database, now: now)
+        onCommitted?(
+          ObjectCommittedEvent(
+            assetID: planned.assetID, key: planned.key,
+            sha256Before: planned.sha256Before, sha256After: planned.sha256After,
+            bytesBefore: planned.bytesBefore, bytesAfter: planned.bytesAfter))
         consecutiveRemoteFailures = 0
         report.optimized += 1
         report.bytesBefore += planned.bytesBefore

@@ -472,6 +472,61 @@ import Testing
     #expect(readme.contains("A 412 is skipped and reported."))
     #expect(readme.contains("Never overwrite on a timer"))
   }
+
+  @Test("Cooperative cancellation stops after the current transaction and reports progress + committed callbacks")
+  func cooperativeCancellationAndCallbacks() async throws {
+    let fx = try Fixture()
+    defer { fx.remove() }
+    let img1 = Self.jpeg(seed: 101, quality: 1.0)
+    let img2 = Self.jpeg(seed: 102, quality: 1.0)
+    let id1 = try fx.add("a/first.jpg", data: img1)
+    let id2 = try fx.add("a/second.jpg", data: img2)
+    let dryRunID = try await fx.dryRun()
+
+    final class CallbackState: @unchecked Sendable {
+      let lock = NSLock()
+      var cancelRequested = false
+      var progressEvents: [(Int, Int)] = []
+      var committedSHAs: [String] = []
+    }
+    let state = CallbackState()
+    let store = StubStore(objects: fx.objects)
+    let uploader = ApplyRecordingUploader()
+
+    let result = try await CatalogOptimize.apply(
+      fromRunID: dryRunID,
+      originalsDir: fx.originalsDir,
+      limit: 10,
+      reader: store,
+      uploader: uploader,
+      header: store,
+      database: fx.database,
+      isCancelled: { state.lock.withLock { state.cancelRequested } },
+      progress: { completed, total in
+        state.lock.withLock { state.progressEvents.append((completed, total)) }
+      },
+      onCommitted: { event in
+        state.lock.withLock {
+          state.committedSHAs.append(event.sha256Before)
+          state.cancelRequested = true
+        }
+      },
+      gate: ExternalMigration.MigrationGate(),
+      afterUpload: nil
+    )
+
+    #expect(result.report.optimized == 1)
+    #expect(result.report.stoppedEarly == true)
+    #expect(state.committedSHAs.count == 1)
+    #expect(state.progressEvents.first?.0 == 0 && state.progressEvents.first?.1 == 2)
+    #expect(state.progressEvents.last?.0 == 1 && state.progressEvents.last?.1 == 2)
+
+    // Largest image committed atomically; the other was never touched.
+    let changed = [try fx.sha(of: id1) != Hashing.sha256(of: img1), try fx.sha(of: id2) != Hashing.sha256(of: img2)]
+    #expect(changed.filter { $0 }.count == 1)
+    let run = try #require(try RunLog.run(result.runID, in: fx.database))
+    #expect(run.state == .cancelled)
+  }
 }
 
 // MARK: - Test Support

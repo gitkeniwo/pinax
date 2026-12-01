@@ -4,7 +4,7 @@ import Foundation
 /// Where an activity comes from. The status bar's slot keeps one entry per
 /// source; the Externals migration reports as `.migration`.
 public enum ActivitySource: String, CaseIterable, Sendable {
-  case download, upload, deletion, scan, quickLook, externalsImport, previews, migration
+  case download, upload, deletion, scan, quickLook, externalsImport, previews, migration, optimize
 
   /// What the `+N` badge's tooltip calls it.
   public var name: String {
@@ -17,6 +17,7 @@ public enum ActivitySource: String, CaseIterable, Sendable {
     case .externalsImport: return "Import"
     case .previews: return "Previews"
     case .migration: return "Migration"
+    case .optimize: return "Optimize"
     }
   }
 }
@@ -195,8 +196,22 @@ public final class ActivityCenter: ObservableObject {
     handlers[source]?(nil)
   }
 
-  /// The text button: Review… goes to the source; Show Log and Changed
-  /// Files open the panel on the run.
+  /// The text button beside the sentence for `source`. Optimize warnings
+  /// link to Show Log rather than Changed Files because optimize does not
+  /// modify local files.
+  public func shownLink(for item: ActivityItem, source: ActivitySource?) -> ActivityLink? {
+    if let link = item.link { return link }
+    if source == .optimize, case .warnings = item.phase {
+      return item.runID == nil ? nil : .showLog
+    }
+    return item.shownLink
+  }
+
+  /// The text button for the currently displayed activity.
+  public var currentShownLink: ActivityLink? {
+    guard let item = current else { return nil }
+    return shownLink(for: item, source: currentSource)
+  }
   public func perform(_ link: ActivityLink) {
     guard let source = currentSource, let item = current else { return }
     switch link {

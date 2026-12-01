@@ -56,7 +56,7 @@ public enum DomainHost {
 /// `isBusy` here, and nowhere else.
 @MainActor
 public final class MigrationLock: ObservableObject {
-  public enum Owner: Equatable, Sendable { case externals, domain }
+  public enum Owner: Equatable, Sendable { case externals, domain, optimize }
 
   @Published public private(set) var owner: Owner?
   /// The Externals migration's own process-wide flag (`ExternalMigration.isRunning`), which can

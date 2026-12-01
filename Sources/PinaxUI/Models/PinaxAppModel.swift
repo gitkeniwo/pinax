@@ -49,6 +49,7 @@ public final class PinaxAppModel: ObservableObject {
   /// (and forever if it failed to) — the pane says so instead of guessing.
   @Published public private(set) var projectSettings: ProjectSettingsModel?
   @Published public private(set) var maintenance: MaintenanceModel?
+  @Published public private(set) var optimize: OptimizeModel?
   @Published public private(set) var backup: BackupModel?
   @Published public private(set) var usageSync: UsageSyncModel?
   @Published public private(set) var backends: BackendsModel?
@@ -420,6 +421,21 @@ public final class PinaxAppModel: ObservableObject {
         reader: CatalogMaintenanceReader(
           database: database,
           databaseURL: URL(fileURLWithPath: database.path)))
+      galleryModel.downloader = OriginalDownloader(
+        signedReader: Self.makeSignedOriginalReader(database: database))
+      let optimizeModel = OptimizeModel(
+        operator: CatalogOptimizeOperator(database: database),
+        migrationLock: galleryModel.migrationLock,
+        activityCenter: galleryModel.activity,
+        defaults: defaults,
+        onCommittedSHA: { [weak galleryModel] sha in
+          await galleryModel?.forgetCachedImage(sha256: sha)
+        },
+        onActivityRefresh: { [weak galleryModel] in
+          await galleryModel?.activityPanel.refresh()
+        })
+      optimize = optimizeModel
+      Task { await optimizeModel.runStartupRecovery() }
       // One model behind Settings ▸ Backup, File ▸ Import /
       // Export Catalog Backup… and the empty catalog's Restore from Backup….
       let backupModel = BackupModel(
@@ -780,6 +796,25 @@ public final class PinaxAppModel: ObservableObject {
     showBackendSettings(slug: slug)
     NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
     NSApp.activate(ignoringOtherApps: true)
+  }
+
+  /// Builds the signed S3 GET fallback used by `OriginalDownloader` when a
+  /// public URL serves stale bytes (checksum mismatch) after in-place optimize.
+  nonisolated private static func makeSignedOriginalReader(
+    database: DatabasePool
+  ) -> OriginalDownloader.SignedReaderFactory {
+    let session = OptimizeDryRun.uncachedSession()
+    return { backendSlug in
+      let backend = try await Task.detached {
+        try CatalogConfiguration.backend(slug: backendSlug, in: database)
+      }.value
+      guard !backend.keychainRef.isEmpty,
+        let credentials = try Keychain().load(for: backend.keychainRef)
+      else {
+        return nil
+      }
+      return S3ObjectInventory(backend: backend, credentials: credentials, session: session)
+    }
   }
 
   /// Builds the signed S3 GET fallback used by `ThumbnailCache` when an

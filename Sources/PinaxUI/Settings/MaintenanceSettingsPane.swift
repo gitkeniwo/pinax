@@ -9,7 +9,8 @@ struct MaintenanceSettingsPane: View {
 
   var body: some View {
     if let model = app.maintenance {
-      MaintenanceSettingsContent(model: model, backup: app.backup, usageSync: app.usageSync)
+      MaintenanceSettingsContent(
+        model: model, backup: app.backup, usageSync: app.usageSync, optimize: app.optimize)
         .catalogRestoreSheets(app, presenter: .settings)
     } else {
       Text("The catalog is not open yet.")
@@ -29,15 +30,20 @@ struct MaintenanceSettingsContent: View {
   @ObservedObject var model: MaintenanceModel
   let backup: BackupModel?
   let usageSync: UsageSyncModel?
+  let optimize: OptimizeModel?
   /// When the shown report was taken; the model keeps only the report.
   @State private var checkedAt: Date?
 
   init(
-    model: MaintenanceModel, backup: BackupModel? = nil, usageSync: UsageSyncModel? = nil
+    model: MaintenanceModel,
+    backup: BackupModel? = nil,
+    usageSync: UsageSyncModel? = nil,
+    optimize: OptimizeModel? = nil
   ) {
     self.model = model
     self.backup = backup
     self.usageSync = usageSync
+    self.optimize = optimize
   }
 
   var body: some View {
@@ -69,6 +75,9 @@ struct MaintenanceSettingsContent: View {
                 SettingsRow("The catalog is not open yet.")
               }
             }
+          }
+          if let optimize {
+            OptimizeSettingsSection(model: optimize)
           }
         }
       } else if let loadError = model.loadError {

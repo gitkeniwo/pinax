@@ -437,6 +437,89 @@ import Testing
   func uncachedSession() {
     #expect(OptimizeDryRun.uncachedSession().configuration.urlCache == nil)
   }
+
+  @Test("Prefix completions list next-level folders counting active JPEG and PNG together")
+  func prefixCompletions() throws {
+    let catalog = try Catalog()
+    defer { catalog.remove() }
+    try catalog.add("media/2026/03/a.jpg", mime: "image/jpeg")
+    try catalog.add("media/2026/03/b.png", mime: "image/png")
+    try catalog.add("media/2026/02/c.jpg", mime: "image/jpeg")
+    try catalog.add("media/2026/02/d.webp", mime: "image/webp")
+    try catalog.add("media/2026/02/archived.jpg", mime: "image/jpeg", state: "archived")
+    try catalog.add("status/originals/e.jpg", mime: "image/jpeg")
+    try catalog.add("root.jpg", mime: "image/jpeg")
+
+    let top = try OptimizeSelection.prefixCompletions(backendID: 1, prefix: "", in: catalog.database)
+    #expect(top == [
+      OptimizePrefixCompletion(prefix: "media/", count: 3),
+      OptimizePrefixCompletion(prefix: "status/", count: 1),
+    ])
+
+    let underMedia = try OptimizeSelection.prefixCompletions(
+      backendID: 1, prefix: "media/", in: catalog.database)
+    #expect(underMedia == [OptimizePrefixCompletion(prefix: "media/2026/", count: 3)])
+
+    let underYear = try OptimizeSelection.prefixCompletions(
+      backendID: 1, prefix: "media/2026/", in: catalog.database)
+    #expect(underYear == [
+      OptimizePrefixCompletion(prefix: "media/2026/03/", count: 2),
+      OptimizePrefixCompletion(prefix: "media/2026/02/", count: 1),
+    ])
+  }
+
+  @Test("byFolder groups by first two directory levels and caps at 20 plus Other")
+  func byFolderGrouping() async throws {
+    let catalog = try Catalog()
+    defer { catalog.remove() }
+    let bucket = FakeBucket()
+    for index in 0..<22 {
+      let key = "top/f\(String(format: "%02d", index))/deep/img.jpg"
+      let data = Data(repeating: UInt8(index), count: 200 + index)
+      try catalog.add(key, data: data)
+      bucket.put(key, data)
+    }
+    let report = try await catalog.run(bucket, sample: nil).report
+    #expect(report.byFolder.count == 21)
+    #expect(report.byFolder.first?.name == "top/f21/")
+    let merged = try #require(report.byFolder.last)
+    #expect(merged.name == "other" && merged.mergedNames == 2)
+  }
+
+  @Test("Dry run reports progress and supports cooperative cancellation")
+  func progressAndCancellation() async throws {
+    let catalog = try Catalog()
+    defer { catalog.remove() }
+    let bucket = FakeBucket()
+    for index in 0..<6 {
+      let data = Data(repeating: UInt8(index), count: 200)
+      try catalog.add("p/\(index).jpg", data: data)
+      bucket.put("p/\(index).jpg", data)
+    }
+
+    final class Box: @unchecked Sendable {
+      let lock = NSLock()
+      var steps: [(Int, Int)] = []
+      func append(_ pair: (Int, Int)) { lock.withLock { steps.append(pair) } }
+    }
+    let box = Box()
+    let backend = try CatalogConfiguration.backend(slug: "r2", in: catalog.database)
+    _ = try await OptimizeDryRun.run(
+      backend: backend, sample: 4, seed: 1, reader: bucket, database: catalog.database,
+      progress: { completed, total in
+        box.append((completed, total))
+      })
+    #expect(box.steps.first?.0 == 0 && box.steps.first?.1 == 4)
+    #expect(box.steps.last?.0 == 4 && box.steps.last?.1 == 4)
+
+    await #expect(throws: CancellationError.self) {
+      _ = try await OptimizeDryRun.run(
+        backend: backend, sample: 4, seed: 1, reader: bucket, database: catalog.database,
+        isCancelled: { true })
+    }
+    let runs = try RunLog.runs(in: catalog.database)
+    #expect(runs.first?.state == .cancelled)
+  }
 }
 
 /// A temporary catalog with backends `r2` (id 1) and `second` (id 2).
