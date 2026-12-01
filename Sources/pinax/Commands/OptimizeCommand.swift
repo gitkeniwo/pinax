@@ -2,20 +2,20 @@ import ArgumentParser
 import CatalogCore
 import Foundation
 
-/// `pinax optimize --dry-run`: measures what recompressing a backend's JPEGs
-/// at the same keys would save. It only reads from the bucket. `perform` is
-/// what `run()` prints, so tests drive the parsed command with a stub store.
+/// `pinax optimize`: measures (`--dry-run`) or applies (`--apply`) in-place
+/// JPEG recompression for a backend's assets. `perform` and `performApply`
+/// produce what `run()` prints, so tests drive the parsed command with stubs.
 struct OptimizeCommand: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     commandName: "optimize",
-    abstract: "Measure what recompressing a backend's JPEGs in place would save."
+    abstract: "Measure or apply in-place JPEG recompression for a backend."
   )
 
-  @Option(help: "Backend whose images to measure.")
-  var backend: String
+  @Option(help: "Backend whose images to measure (required for --dry-run).")
+  var backend: String?
 
-  @Option(help: "Only keys that start with this.")
-  var prefix = ""
+  @Option(name: .customLong("prefix"), help: "Only keys that start with this.")
+  var prefixOption: String?
 
   @Option(
     help: "Only keys whose last path component is exactly this, case included. Repeatable.")
@@ -29,17 +29,36 @@ struct OptimizeCommand: AsyncParsableCommand {
       valueName: "glob"))
   var match: [String] = []
 
-  @Flag(help: "Measure only; nothing in the bucket or on an asset changes. Required.")
+  @Flag(help: "Measure only; nothing in the bucket or on an asset changes.")
   var dryRun = false
 
-  @Option(help: "How many images to read and measure, or all.")
-  var sample = SampleSize(count: 50)
+  @Flag(help: "Overwrite selected objects from a previous --dry-run.")
+  var apply = false
 
-  @Option(help: "The longest edge of a copy in pixels, or none to keep the size.")
-  var longestEdge = LongestEdge(pixels: CompressionOptions.default.longestEdge)
+  @Option(help: "Dry-run optimize run ID to apply from (required for --apply).")
+  var fromRun: Int64?
 
-  @Option(help: "40 to 100; high, medium and small read as 85, 75 and 60.")
-  var quality = CompressionOptions.default.quality
+  @Option(help: "Directory where originals are saved before overwriting (required for --apply).")
+  var originalsDir: String?
+
+  @Option(help: "Maximum objects to overwrite in this confirmation (1 to 100).")
+  var limit: Int?
+
+  @Flag(help: "Confirm overwriting objects in the bucket.")
+  var confirm = false
+
+  @Option(name: .customLong("sample"), help: "How many images to read and measure, or all.")
+  var sampleOption: SampleSize?
+
+  @Option(
+    name: .customLong("longest-edge"),
+    help: "The longest edge of a copy in pixels, or none to keep the size.")
+  var longestEdgeOption: LongestEdge?
+
+  @Option(
+    name: .customLong("quality"),
+    help: "40 to 100; high, medium and small read as 85, 75 and 60.")
+  var qualityOption: CompressionQuality?
 
   @Flag(help: "Keep EXIF, location and other metadata in a copy.")
   var keepMetadata = false
@@ -50,18 +69,57 @@ struct OptimizeCommand: AsyncParsableCommand {
   @Option(help: "table or json.")
   var format: OutputFormat = .table
 
+  var prefix: String { prefixOption ?? "" }
+  var sample: SampleSize { sampleOption ?? SampleSize(count: 50) }
+  var longestEdge: LongestEdge {
+    longestEdgeOption ?? LongestEdge(pixels: CompressionOptions.default.longestEdge)
+  }
+  var quality: CompressionQuality { qualityOption ?? CompressionOptions.default.quality }
+  var effectiveLimit: Int { limit ?? CatalogOptimize.maxPerConfirmation }
+
   func validate() throws {
-    guard dryRun else {
-      throw ValidationError("Pass --dry-run: optimize can only measure.")
+    if dryRun && apply {
+      throw ValidationError("Pass either --dry-run or --apply, not both.")
     }
-    guard !name.contains(where: { $0.isEmpty || $0.contains("/") }) else {
-      throw ValidationError("--name takes a file name, without a slash.")
+    if !dryRun && !apply {
+      throw ValidationError("Pass --dry-run to measure or --apply to overwrite.")
     }
-    for pattern in match {
-      do {
-        _ = try KeyGlob(pattern)
-      } catch {
-        throw ValidationError("--match: \(error)")
+
+    if dryRun {
+      guard let backend, !backend.isEmpty else {
+        throw ValidationError("--dry-run requires --backend.")
+      }
+      if fromRun != nil || originalsDir != nil || limit != nil || confirm {
+        throw ValidationError(
+          "--from-run, --originals-dir, --limit and --confirm are only valid with --apply.")
+      }
+      guard !name.contains(where: { $0.isEmpty || $0.contains("/") }) else {
+        throw ValidationError("--name takes a file name, without a slash.")
+      }
+      for pattern in match {
+        do {
+          _ = try KeyGlob(pattern)
+        } catch {
+          throw ValidationError("--match: \(error)")
+        }
+      }
+    } else {
+      guard fromRun != nil else {
+        throw ValidationError("--apply requires --from-run.")
+      }
+      guard let originalsDir, !originalsDir.isEmpty else {
+        throw ValidationError("--apply requires --originals-dir.")
+      }
+      if effectiveLimit <= 0 || effectiveLimit > CatalogOptimize.maxPerConfirmation {
+        throw ValidationError(
+          "--limit must be between 1 and \(CatalogOptimize.maxPerConfirmation).")
+      }
+      if backend != nil || prefixOption != nil || !name.isEmpty || !match.isEmpty
+        || longestEdgeOption != nil || qualityOption != nil || keepMetadata
+        || sampleOption != nil || seed != nil
+      {
+        throw ValidationError(
+          "--apply inherits backend, selection filters and compression options from --from-run.")
       }
     }
   }
@@ -73,15 +131,59 @@ struct OptimizeCommand: AsyncParsableCommand {
 
   mutating func run() async throws {
     let database = try openCatalogDatabase()
-    try await OptimizeRecovery.resumePending(in: database)
-    let selected = try CatalogConfiguration.backend(slug: backend, in: database)
-    let reader = S3ObjectInventory(
-      backend: selected, credentials: try reindexCredentials(for: selected),
-      session: OptimizeDryRun.uncachedSession())
-    let output = try await perform(backend: selected, reader: reader, database: database)
+    let recovery = try await OptimizeRecovery.resumePending(
+      in: database,
+      headClient: { selected in
+        S3ObjectInventory(
+          backend: selected,
+          credentials: try reindexCredentials(for: selected),
+          session: OptimizeDryRun.uncachedSession())
+      })
+    if recovery.resolvedCount > 0 || !recovery.deferred.isEmpty {
+      let note =
+        "Recovered previous optimize run(s): \(recovery.committed) committed, "
+        + "\(recovery.alreadyUpdated) already updated, \(recovery.notApplied) not applied, "
+        + "\(recovery.objectChanged.count) changed, \(recovery.deferred.count) deferred.\n"
+      FileHandle.standardError.write(Data(note.utf8))
+    }
+
+    if dryRun {
+      let selected = try CatalogConfiguration.backend(slug: backend!, in: database)
+      let reader = S3ObjectInventory(
+        backend: selected, credentials: try reindexCredentials(for: selected),
+        session: OptimizeDryRun.uncachedSession())
+      let output = try await perform(backend: selected, reader: reader, database: database)
+      print(output.stdout, terminator: "")
+      for warning in output.warnings {
+        FileHandle.standardError.write(Data("WARNING: \(warning)\n".utf8))
+      }
+      return
+    }
+
+    let plan = try CatalogOptimize.plan(
+      fromRunID: fromRun!, limit: effectiveLimit, in: database)
+    if !confirm {
+      let preview = try formatApplyPlan(plan)
+      print(preview, terminator: "")
+      throw CLIError.refused(
+        "Pass --confirm to overwrite up to \(plan.limit) objects (nothing was changed).")
+    }
+
+    let selected = try CatalogConfiguration.backend(slug: plan.params.backend, in: database)
+    let credentials = try reindexCredentials(for: selected)
+    let session = OptimizeDryRun.uncachedSession()
+    let inventory = S3ObjectInventory(backend: selected, credentials: credentials, session: session)
+    let uploader = S3Uploader(backend: selected, credentials: credentials, session: session)
+    let output = try await performApply(
+      originalsDir: URL(fileURLWithPath: originalsDir!),
+      reader: inventory,
+      uploader: uploader,
+      header: inventory,
+      database: database
+    )
     print(output.stdout, terminator: "")
-    for warning in output.warnings {
-      FileHandle.standardError.write(Data("WARNING: \(warning)\n".utf8))
+    for note in output.stderrNotes {
+      FileHandle.standardError.write(Data("\(note)\n".utf8))
     }
   }
 
@@ -109,6 +211,37 @@ struct OptimizeCommand: AsyncParsableCommand {
       ? try encodedJSON(OptimizeDocument(result)) + "\n"
       : OptimizeTable.text(result)
     return (stdout, warnings)
+  }
+
+  func formatApplyPlan(_ plan: OptimizeApplyPlan) throws -> String {
+    if format == .json {
+      return try encodedJSON(OptimizeApplyPlanDocument(plan)) + "\n"
+    }
+    return OptimizeTable.applyPlanText(plan)
+  }
+
+  func performApply(
+    originalsDir: URL,
+    reader: any ObjectReading,
+    uploader: any Uploader,
+    header: any ObjectHeading,
+    database: CatalogDatabasePool
+  ) async throws -> (stdout: String, stderrNotes: [String]) {
+    let result = try await CatalogOptimize.apply(
+      fromRunID: fromRun!,
+      originalsDir: originalsDir,
+      limit: effectiveLimit,
+      reader: reader,
+      uploader: uploader,
+      header: header,
+      database: database
+    )
+    let stdout =
+      format == .json
+      ? try encodedJSON(OptimizeApplyDocument(result)) + "\n"
+      : OptimizeTable.applyText(result)
+    let stderrNotes = ["Cloudflare keeps serving the old copies until you purge its cache."]
+    return (stdout, stderrNotes)
   }
 }
 
@@ -199,6 +332,68 @@ enum OptimizeTable {
           row.savings.savedRatio.map(percent) ?? "-",
         ].joined(separator: "\t"))
     }
+    return lines.joined(separator: "\n") + "\n"
+  }
+
+  static func applyPlanText(_ plan: OptimizeApplyPlan) -> String {
+    let params = plan.params
+    var lines = [
+      "Optimize plan from run \(plan.fromRunID) · confirmation required · nothing was changed",
+      "backend: \(params.backend)",
+      "prefix: \(params.prefix.isEmpty ? "(every key)" : params.prefix)",
+    ]
+    if !params.names.isEmpty { lines.append("names: \(params.names.joined(separator: ", "))") }
+    if !params.matches.isEmpty {
+      lines.append("match: \(params.matches.joined(separator: ", "))")
+    }
+    lines += [
+      "options: \(params.fingerprint)",
+      "limit: \(plan.limit) (max \(CatalogOptimize.maxPerConfirmation))",
+      "candidates: \(plan.candidates.count) of \(plan.totalRemaining) remaining, \(size(plan.totalBytes))",
+      "",
+      "KEY\tBYTES",
+    ]
+    for item in plan.candidates {
+      lines.append("\(item.key)\t\(size(item.bytes))")
+    }
+    return lines.joined(separator: "\n") + "\n"
+  }
+
+  static func applyText(_ result: OptimizeApplyResult) -> String {
+    let report = result.report
+    let params = report.params
+    var lines = [
+      "Run \(result.runID) · apply from run \(report.fromRunID)",
+      "backend: \(params.backend)",
+      "prefix: \(params.prefix.isEmpty ? "(every key)" : params.prefix)",
+    ]
+    if !params.names.isEmpty { lines.append("names: \(params.names.joined(separator: ", "))") }
+    if !params.matches.isEmpty {
+      lines.append("match: \(params.matches.joined(separator: ", "))")
+    }
+    lines += [
+      "options: \(params.fingerprint)",
+      "originals: \(report.originalsDir)",
+      "",
+      "KEY\tBEFORE\tAFTER\tOUTCOME",
+    ]
+    for item in report.items {
+      let after = item.bytesAfter.map(size) ?? "-"
+      let outcome = item.detail.map { "\(item.outcome) (\($0))" } ?? item.outcome
+      lines.append("\(item.key)\t\(size(item.bytesBefore))\t\(after)\t\(outcome)")
+    }
+    lines.append("")
+    lines.append(
+      "optimized: \(report.optimized) (\(size(report.bytesBefore)) → \(size(report.bytesAfter)), "
+        + "saved \(size(report.savedBytes)))")
+    let skippedSummary = OptimizeApplySkipReason.allCases
+      .compactMap { reason -> String? in
+        let count = report.skipped[reason.rawValue] ?? 0
+        return count > 0 ? "\(count) \(reason.label)" : nil
+      }
+      .joined(separator: ", ")
+    lines.append("skipped: \(skippedSummary.isEmpty ? "none" : skippedSummary)")
+    lines.append("failed: \(report.failed)")
     return lines.joined(separator: "\n") + "\n"
   }
 
@@ -361,5 +556,100 @@ struct OptimizeDocument: Encodable {
     case hashMismatch = "hash_mismatch"
     case readFailures = "read_failures"
     case byName = "by_name"
+  }
+}
+
+struct OptimizeApplyPlanDocument: Encodable {
+  let schema = "pinax.optimize.v1"
+  let mode = "apply_plan"
+  let fromRunID: Int64
+  let backend: String
+  let prefix: String
+  let names: [String]
+  let matches: [String]
+  let options: OptimizeDocument.Options
+  let limit: Int
+  let maxLimit = CatalogOptimize.maxPerConfirmation
+  let totalRemaining: Int
+  let candidates: [OptimizeSelectedImage]
+
+  init(_ plan: OptimizeApplyPlan) {
+    let params = plan.params
+    fromRunID = plan.fromRunID
+    backend = params.backend
+    prefix = params.prefix
+    names = params.names
+    matches = params.matches
+    options = OptimizeDocument.Options(
+      fingerprint: params.fingerprint, longestEdge: params.longestEdge,
+      quality: params.quality.percent, keepMetadata: params.keepMetadata)
+    limit = plan.limit
+    totalRemaining = plan.totalRemaining
+    candidates = plan.candidates
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case schema, mode, backend, prefix, names, matches, options, limit, candidates
+    case fromRunID = "from_run_id"
+    case maxLimit = "max_limit"
+    case totalRemaining = "total_remaining"
+  }
+}
+
+struct OptimizeApplyDocument: Encodable {
+  let schema = "pinax.optimize.v1"
+  let mode = "apply"
+  let runID: Int64
+  let fromRunID: Int64
+  let backend: String
+  let prefix: String
+  let names: [String]
+  let matches: [String]
+  let options: OptimizeDocument.Options
+  let limit: Int
+  let originalsDir: String
+  let optimized: Int
+  let bytesBefore: Int64
+  let bytesAfter: Int64
+  let savedBytes: Int64
+  let skipped: [String: Int]
+  let failed: Int
+  let items: [OptimizeApplyItem]
+
+  init(_ result: OptimizeApplyResult) {
+    let report = result.report
+    let params = report.params
+    runID = result.runID
+    fromRunID = report.fromRunID
+    backend = params.backend
+    prefix = params.prefix
+    names = params.names
+    matches = params.matches
+    options = OptimizeDocument.Options(
+      fingerprint: params.fingerprint, longestEdge: params.longestEdge,
+      quality: params.quality.percent, keepMetadata: params.keepMetadata)
+    limit = report.limit
+    originalsDir = report.originalsDir
+    optimized = report.optimized
+    bytesBefore = report.bytesBefore
+    bytesAfter = report.bytesAfter
+    savedBytes = report.savedBytes
+    skipped = Dictionary(
+      uniqueKeysWithValues: OptimizeApplySkipReason.allCases.map {
+        ($0.rawValue, report.skipped[$0.rawValue] ?? 0)
+      })
+    failed = report.failed
+    items = report.items
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case schema, mode, backend, prefix, names, matches, options, limit, optimized, skipped, failed
+    case items
+    case runID = "run_id"
+    case fromRunID = "from_run_id"
+    case originalsDir = "originals_dir"
+    case bytesBefore = "bytes_before"
+    case bytesAfter = "bytes_after"
+    case savedBytes = "saved_bytes"
   }
 }

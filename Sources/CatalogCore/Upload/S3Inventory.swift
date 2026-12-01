@@ -104,9 +104,12 @@ public enum ObjectReadError: Error, Equatable, CustomStringConvertible {
   }
 }
 
-public protocol ObjectInventory: Sendable {
-  func listObjects() async throws -> [S3ObjectSummary]
+public protocol ObjectHeading: Sendable {
   func headObject(key: String) async throws -> S3ObjectHead
+}
+
+public protocol ObjectInventory: ObjectHeading {
+  func listObjects() async throws -> [S3ObjectSummary]
 }
 
 public protocol ObjectReading: Sendable {

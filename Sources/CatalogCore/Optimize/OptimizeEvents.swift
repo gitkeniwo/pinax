@@ -40,6 +40,15 @@ public struct OptimizeRunParams: Codable, Equatable, Sendable {
     case keepMetadata = "keep_metadata"
   }
 
+  /// Compression options reconstructed from the stored run parameters.
+  public var compressionOptions: CompressionOptions {
+    CompressionOptions(
+      longestEdge: longestEdge,
+      quality: quality,
+      removesMetadata: !keepMetadata
+    )
+  }
+
   /// A run recorded without `matches` had none.
   public init(from decoder: Decoder) throws {
     let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -196,5 +205,264 @@ public struct ObjectMeasuredEvent: Codable, Equatable, Sendable {
     case widthAfter = "width_after"
     case heightAfter = "height_after"
     case sha256After = "sha256_after"
+  }
+}
+
+/// Recorded after saving and verifying the original, immediately before the
+/// conditional PUT, so crash recovery can tell whether the PUT landed.
+public struct ObjectPlannedEvent: Codable, Equatable, Sendable {
+  public var assetID: Int64
+  public var key: String
+  public var etag: String
+  public var sha256Before: String
+  public var sha256After: String
+  public var bytesBefore: Int64
+  public var bytesAfter: Int64
+  public var widthBefore: Int?
+  public var heightBefore: Int?
+  public var widthAfter: Int
+  public var heightAfter: Int
+  public var sourceMime: String
+
+  public init(
+    assetID: Int64,
+    key: String,
+    etag: String,
+    sha256Before: String,
+    sha256After: String,
+    bytesBefore: Int64,
+    bytesAfter: Int64,
+    widthBefore: Int?,
+    heightBefore: Int?,
+    widthAfter: Int,
+    heightAfter: Int,
+    sourceMime: String
+  ) {
+    self.assetID = assetID
+    self.key = key
+    self.etag = etag
+    self.sha256Before = sha256Before
+    self.sha256After = sha256After
+    self.bytesBefore = bytesBefore
+    self.bytesAfter = bytesAfter
+    self.widthBefore = widthBefore
+    self.heightBefore = heightBefore
+    self.widthAfter = widthAfter
+    self.heightAfter = heightAfter
+    self.sourceMime = sourceMime
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case key, etag
+    case assetID = "asset_id"
+    case sha256Before = "sha256_before"
+    case sha256After = "sha256_after"
+    case bytesBefore = "bytes_before"
+    case bytesAfter = "bytes_after"
+    case widthBefore = "width_before"
+    case heightBefore = "height_before"
+    case widthAfter = "width_after"
+    case heightAfter = "height_after"
+    case sourceMime = "source_mime"
+  }
+}
+
+/// Recorded in the same SQLite transaction that updates the asset row.
+public struct ObjectCommittedEvent: Codable, Equatable, Sendable {
+  public var assetID: Int64
+  public var key: String
+  public var sha256Before: String
+  public var sha256After: String
+  public var bytesBefore: Int64
+  public var bytesAfter: Int64
+
+  public init(
+    assetID: Int64,
+    key: String,
+    sha256Before: String,
+    sha256After: String,
+    bytesBefore: Int64,
+    bytesAfter: Int64
+  ) {
+    self.assetID = assetID
+    self.key = key
+    self.sha256Before = sha256Before
+    self.sha256After = sha256After
+    self.bytesBefore = bytesBefore
+    self.bytesAfter = bytesAfter
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case key
+    case assetID = "asset_id"
+    case sha256Before = "sha256_before"
+    case sha256After = "sha256_after"
+    case bytesBefore = "bytes_before"
+    case bytesAfter = "bytes_after"
+  }
+}
+
+/// Why an object was skipped during an apply run.
+public enum OptimizeApplySkipReason: String, Codable, CaseIterable, Sendable {
+  case notSmaller = "not_smaller"
+  case transparent
+  case animated
+  case unsupportedFormat = "unsupported_format"
+  case unreadable
+  case formatWouldChange = "format_would_change"
+  case duplicateHash = "duplicate_hash"
+  case unsupportedHeaders = "unsupported_headers"
+  case changedSinceDryRun = "changed_since_dry_run"
+  case hashMismatch = "hash_mismatch"
+  case originalsConflict = "originals_conflict"
+  case changedInBucket = "skipped_changed_in_bucket"
+
+  /// Permanent skips are excluded from subsequent apply batches of the same dry run.
+  public var isPermanent: Bool {
+    self == .formatWouldChange || self == .unsupportedHeaders
+  }
+
+  public var label: String {
+    switch self {
+    case .notSmaller: return "not smaller"
+    case .transparent: return "transparent"
+    case .animated: return "animated"
+    case .unsupportedFormat: return "unsupported format"
+    case .unreadable: return "unreadable"
+    case .formatWouldChange: return "format would change"
+    case .duplicateHash: return "another asset has the new hash"
+    case .unsupportedHeaders: return "unsupported headers"
+    case .changedSinceDryRun: return "changed since measuring"
+    case .hashMismatch: return "the bucket’s bytes differ from the catalog"
+    case .originalsConflict: return "originals folder has a different file"
+    case .changedInBucket: return "changed in bucket (412)"
+    }
+  }
+
+  var level: RunLevel {
+    switch self {
+    case .notSmaller, .transparent, .animated: return .info
+    case .unsupportedFormat, .unreadable, .formatWouldChange, .duplicateHash, .unsupportedHeaders,
+      .changedSinceDryRun, .hashMismatch, .originalsConflict, .changedInBucket:
+      return .warning
+    }
+  }
+
+  init(_ reason: SkipReason) {
+    switch reason {
+    case .notSmaller: self = .notSmaller
+    case .transparent: self = .transparent
+    case .animated: self = .animated
+    case .unsupportedFormat: self = .unsupportedFormat
+    case .unreadable: self = .unreadable
+    }
+  }
+}
+
+public struct ObjectSkippedEvent: Codable, Equatable, Sendable {
+  public var assetID: Int64
+  public var key: String
+  public var reason: OptimizeApplySkipReason
+  public var bytesBefore: Int64
+  public var detail: String?
+
+  public init(
+    assetID: Int64,
+    key: String,
+    reason: OptimizeApplySkipReason,
+    bytesBefore: Int64,
+    detail: String? = nil
+  ) {
+    self.assetID = assetID
+    self.key = key
+    self.reason = reason
+    self.bytesBefore = bytesBefore
+    self.detail = detail
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case key, reason, detail
+    case assetID = "asset_id"
+    case bytesBefore = "bytes_before"
+  }
+}
+
+public struct ObjectFailedEvent: Codable, Equatable, Sendable {
+  public var assetID: Int64
+  public var key: String
+  public var bytesBefore: Int64
+  public var error: String
+
+  public init(assetID: Int64, key: String, bytesBefore: Int64, error: String) {
+    self.assetID = assetID
+    self.key = key
+    self.bytesBefore = bytesBefore
+    self.error = error
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case key, error
+    case assetID = "asset_id"
+    case bytesBefore = "bytes_before"
+  }
+}
+
+/// Recorded when crash recovery (or lost-response resolution) confirms a
+/// planned replacement landed in the bucket and commits the catalog row.
+public struct ObjectRecoveredEvent: Codable, Equatable, Sendable {
+  public var assetID: Int64
+  public var key: String
+  public var sha256Before: String
+  public var sha256After: String
+  public var bytesBefore: Int64
+  public var bytesAfter: Int64
+  /// True when the catalog row already held `sha256After`.
+  public var alreadyUpdated: Bool
+
+  public init(
+    assetID: Int64,
+    key: String,
+    sha256Before: String,
+    sha256After: String,
+    bytesBefore: Int64,
+    bytesAfter: Int64,
+    alreadyUpdated: Bool = false
+  ) {
+    self.assetID = assetID
+    self.key = key
+    self.sha256Before = sha256Before
+    self.sha256After = sha256After
+    self.bytesBefore = bytesBefore
+    self.bytesAfter = bytesAfter
+    self.alreadyUpdated = alreadyUpdated
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case key
+    case assetID = "asset_id"
+    case sha256Before = "sha256_before"
+    case sha256After = "sha256_after"
+    case bytesBefore = "bytes_before"
+    case bytesAfter = "bytes_after"
+    case alreadyUpdated = "already_updated"
+  }
+}
+
+/// Recorded when recovery finds a planned replacement did not land or another
+/// version is now at the key.
+public struct ObjectRecoveryNoteEvent: Codable, Equatable, Sendable {
+  public var assetID: Int64
+  public var key: String
+  public var detail: String?
+
+  public init(assetID: Int64, key: String, detail: String? = nil) {
+    self.assetID = assetID
+    self.key = key
+    self.detail = detail
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case key, detail
+    case assetID = "asset_id"
   }
 }

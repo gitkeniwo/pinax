@@ -829,6 +829,10 @@ public final class ActivityPanelModel: ObservableObject {
       return nil
     case .objectMeasured:
       return "Measured"
+    case .objectPlanned, .objectCommitted, .objectSkipped, .objectFailed:
+      return "Optimized"
+    case .recoveredCommitted, .recoveredNotApplied, .recoveredObjectChanged:
+      return "Recovered"
     case .downloadFinished, .downloadFailed:
       return "Downloaded and checked"
     case .sourceStatus, .targetVerified:

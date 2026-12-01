@@ -263,4 +263,160 @@ import Testing
     #expect(empty.stderr == "Error: No active JPEG assets on backend r2.\n")
     #expect(empty.stdout.isEmpty)
   }
+
+  @Test("--apply rejects limit over cap, missing required flags, and mixed filter or compression options")
+  func applyValidation() {
+    for arguments in [
+      ["--apply"],
+      ["--apply", "--from-run", "1"],
+      ["--apply", "--originals-dir", "/tmp/orig"],
+      ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--limit", "0"],
+      ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--limit", "101"],
+      ["--dry-run", "--apply", "--backend", "r2", "--from-run", "1", "--originals-dir", "/tmp/orig"],
+      ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--backend", "r2"],
+      ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--prefix", "p/"],
+      ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--name", "full.jpg"],
+      ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--match", "p/**"],
+      ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--longest-edge", "1024"],
+      ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--quality", "medium"],
+      ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--keep-metadata"],
+      ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--sample", "10"],
+      ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--seed", "7"],
+    ] {
+      do {
+        _ = try Pinax.parseAsRoot(["optimize"] + arguments)
+        Issue.record("parsed \(arguments)")
+      } catch {
+        #expect(Pinax.exitCode(for: error) == .validationFailure, "\(arguments)")
+      }
+    }
+  }
+
+  @Test("The binary: --apply without --confirm prints plan and exits 77 without writing anything; bad --from-run exits 66 or 77")
+  func binaryApplyUnconfirmedAndFromRunErrors() throws {
+    let (database, directory) = try makeCLITestDatabase()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let originalsDir = directory.appendingPathComponent("originals", isDirectory: true)
+
+    // Unknown run -> 66.
+    let missing = try CLIProcess.run(
+      ["optimize", "--apply", "--from-run", "999", "--originals-dir", originalsDir.path],
+      in: directory)
+    #expect(missing.status == 66)
+
+    // Non-optimize run -> 77.
+    let otherRunID = try RunLog.start(
+      kind: .rewrite, backendID: 1, dryRun: true, params: ["test": true], in: database)
+    try RunLog.finish(otherRunID, state: .finished, summary: RewriteRunSummary(), in: database)
+    let wrongKind = try CLIProcess.run(
+      ["optimize", "--apply", "--from-run", "\(otherRunID)", "--originals-dir", originalsDir.path],
+      in: directory)
+    #expect(wrongKind.status == 77)
+
+    // Real dry-run optimize run with selection -> unconfirmed --apply exits 77, prints plan, writes nothing.
+    let params = OptimizeRunParams(
+      backend: "r2", prefix: "p/", names: ["full.jpg"], matches: ["p/**/*.jpg"],
+      options: CompressionOptions(longestEdge: 1600, quality: 75, removesMetadata: true),
+      sample: 10, seed: 1)
+    let dryRunID = try RunLog.start(
+      kind: .optimize, backendID: 1, dryRun: true, params: params, in: database)
+    try RunLog.append(
+      .optimizeSelected(
+        OptimizeSelectedEvent(
+          seed: 1, sample: 1,
+          images: [
+            OptimizeSelectedImage(
+              assetID: 1, key: "p/sub/full.jpg", sha256: String(repeating: "a", count: 64),
+              bytes: 250_000)
+          ])),
+      to: dryRunID, in: database)
+    try RunLog.finish(dryRunID, state: .finished, summary: RewriteRunSummary(), in: database)
+
+    let unconfirmed = try CLIProcess.run(
+      [
+        "optimize", "--apply", "--from-run", "\(dryRunID)", "--originals-dir", originalsDir.path,
+        "--limit", "10",
+      ],
+      in: directory)
+    #expect(unconfirmed.status == 77)
+    #expect(unconfirmed.stdout.contains("p/sub/full.jpg"))
+    #expect(unconfirmed.stdout.contains("250.0 kB"))
+    #expect(unconfirmed.stdout.contains("limit: 10"))
+    #expect(unconfirmed.stdout.contains("match: p/**/*.jpg"))
+    #expect(!FileManager.default.fileExists(atPath: originalsDir.path))
+  }
+
+  @Test("--apply --confirm inherits dry-run filters and options, formats table and JSON, and emits Cloudflare cache note")
+  func applyInheritsAndFormats() async throws {
+    let (database, directory, backend, store) = try catalog()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let originalsDir = directory.appendingPathComponent("originals", isDirectory: true)
+
+    let dryRun = try await OptimizeDryRun.run(
+      backend: backend,
+      prefix: "p/",
+      names: ["full.jpg"],
+      matches: ["p/*.jpg"],
+      options: CompressionOptions(longestEdge: 1200, quality: 75, removesMetadata: true),
+      sample: nil,
+      reader: store,
+      database: database
+    )
+
+    let uploader = StubApplyUploader()
+    let header = StubApplyHeader()
+
+    let tableCmd = try parse([
+      "--apply", "--from-run", "\(dryRun.runID)", "--originals-dir", originalsDir.path, "--confirm",
+    ])
+    let tableOut = try await tableCmd.performApply(
+      originalsDir: originalsDir, reader: store, uploader: uploader, header: header,
+      database: database)
+    #expect(tableOut.stdout.contains("prefix: p/\n"))
+    #expect(tableOut.stdout.contains("names: full.jpg\n"))
+    #expect(tableOut.stdout.contains("match: p/*.jpg\n"))
+    #expect(tableOut.stdout.contains("p/full.jpg"))
+    #expect(
+      tableOut.stderrNotes.contains(
+        "Cloudflare keeps serving the old copies until you purge its cache."))
+
+    let jsonCmd = try parse([
+      "--apply", "--from-run", "\(dryRun.runID)", "--originals-dir", originalsDir.path, "--confirm",
+      "--format", "json",
+    ])
+    let jsonOut = try await jsonCmd.performApply(
+      originalsDir: originalsDir, reader: store, uploader: uploader, header: header,
+      database: database)
+    let doc = try #require(
+      try JSONSerialization.jsonObject(with: Data(jsonOut.stdout.utf8)) as? [String: Any])
+    #expect(doc["schema"] as? String == "pinax.optimize.v1")
+    #expect(doc["mode"] as? String == "apply")
+    #expect(doc["prefix"] as? String == "p/")
+    #expect(doc["names"] as? [String] == ["full.jpg"])
+    #expect(doc["matches"] as? [String] == ["p/*.jpg"])
+  }
+
+  @Test("OptimizeError apply cases map to the expected exit codes")
+  func applyExitCodes() {
+    #expect(CLIExit.code(for: OptimizeError.runNotFound(1)) == 66)
+    #expect(CLIExit.code(for: OptimizeError.notAnOptimizeDryRun(1)) == 77)
+    #expect(CLIExit.code(for: OptimizeError.missingSelection(1)) == 77)
+    #expect(CLIExit.code(for: OptimizeError.limitExceeded(requested: 101, maximum: 100)) == 64)
+    #expect(CLIExit.code(for: OptimizeError.busy("busy")) == 77)
+    #expect(CLIExit.code(for: OptimizeError.consecutiveRemoteFailures(runID: 1, count: 3, lastFailure: "500")) == 69)
+    #expect(CLIExit.code(for: OptimizeError.originalsVerificationFailed(key: "a.jpg", path: "/x")) == 1)
+  }
+}
+
+private struct StubApplyUploader: Uploader {
+  func upload(_ request: UploadRequest) async throws -> UploadResult {
+    UploadResult(key: request.key, etag: "\"new\"")
+  }
+  func exists(key: String) async throws -> Bool { true }
+}
+
+private struct StubApplyHeader: ObjectHeading {
+  func headObject(key: String) async throws -> S3ObjectHead {
+    S3ObjectHead(key: key, byteSize: 0, mime: nil, lastModified: nil, metadata: [:])
+  }
 }

@@ -59,11 +59,12 @@ Releases are built and published by CI; see [docs/RELEASING.md](docs/RELEASING.m
 Changes to Pinax must keep these rules:
 
 1. Pinax deletes an object from the object store only in `CatalogDeletion`, and only when every one of these holds: the user confirmed this deletion of these named assets (the GUI dialog, or `pinax delete --confirm`); each asset is archived; the key is exactly one catalog row's key — never empty, a prefix, a pattern or a bucket — and no other backend names the same bucket and key; a HEAD just before shows `x-amz-meta-sha256` equal to the row's sha256. One object per request, at most 100 per confirmation. Never use DeleteObjects, DeleteBucket, list-driven deletion or lifecycle rules, and never delete on a timer or without a confirmed request.
-2. Never store thumbnails or image bytes in SQLite.
-3. Never edit a committed migration; add a new migration instead.
-4. Never place the database on iCloud Drive, Dropbox, or another network filesystem. `pinax doctor` must detect and warn about these locations.
-5. `CatalogCore` must not import `ArgumentParser`.
-6. Credentials must only be stored in Keychain. They must never be stored in the database or another file.
+2. Pinax overwrites an existing object only in `CatalogOptimize`, only for a confirmed run of named assets (the GUI sheet, or `pinax optimize --apply --confirm`), one object per request, at most 100 per confirmation, and only when all of these hold: the bytes were read with a signed GET and hash to the row's sha256; the re-encoded bytes are smaller by the threshold and keep the same format and Content-Type; no other asset on the backend has the new hash; the original was written to a folder the user chose and read back; the PUT carries `If-Match` with that GET's ETag, the same Content-Type and the object's existing Cache-Control. A 412 is skipped and reported. Never overwrite on a timer, from a listing alone, or without a confirmed run.
+3. Never store thumbnails or image bytes in SQLite.
+4. Never edit a committed migration; add a new migration instead.
+5. Never place the database on iCloud Drive, Dropbox, or another network filesystem. `pinax doctor` must detect and warn about these locations.
+6. `CatalogCore` must not import `ArgumentParser`.
+7. Credentials must only be stored in Keychain. They must never be stored in the database or another file.
 
 ## Dependencies
 

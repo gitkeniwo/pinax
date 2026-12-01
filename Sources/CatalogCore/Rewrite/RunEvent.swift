@@ -31,6 +31,13 @@ public enum RunEvent: Equatable, Sendable {
   // Optimizing objects in place
   case optimizeSelected(OptimizeSelectedEvent)
   case objectMeasured(ObjectMeasuredEvent)
+  case objectPlanned(ObjectPlannedEvent)
+  case objectCommitted(ObjectCommittedEvent)
+  case objectSkipped(ObjectSkippedEvent)
+  case objectFailed(ObjectFailedEvent)
+  case recoveredCommitted(ObjectRecoveredEvent)
+  case recoveredNotApplied(ObjectRecoveryNoteEvent)
+  case recoveredObjectChanged(ObjectRecoveryNoteEvent)
   // Activity (generic, uploads, missing, delete, scan, maintenance)
   case activityStarted(ActivityStartedEvent)
   case activityFinished(ActivityFinishedEvent)
@@ -75,6 +82,13 @@ public enum RunEvent: Equatable, Sendable {
     case .migrationStopped: return "migration_stopped"
     case .optimizeSelected: return "optimize_selected"
     case .objectMeasured: return "object_measured"
+    case .objectPlanned: return "object_planned"
+    case .objectCommitted: return "object_committed"
+    case .objectSkipped: return "object_skipped"
+    case .objectFailed: return "object_failed"
+    case .recoveredCommitted: return "recovered_committed"
+    case .recoveredNotApplied: return "recovered_not_applied"
+    case .recoveredObjectChanged: return "recovered_object_changed"
     case .activityStarted: return "activity_started"
     case .activityFinished: return "activity_finished"
     case .assetUploaded: return "asset_uploaded"
@@ -97,12 +111,18 @@ public enum RunEvent: Equatable, Sendable {
     switch self {
     case .runStarted, .filePlanned, .prefixChanged, .fileWritten, .rescanFinished,
       .migrationStarted, .downloadFinished, .migrationPlanned, .uploadFinished, .assetReused,
-      .optimizeSelected,
+      .optimizeSelected, .objectPlanned, .objectCommitted, .recoveredCommitted,
       .activityStarted, .assetUploaded, .assetUploadReused, .missingUnverified,
       .missingRecordRemoved, .objectDeleted, .recordRemoved, .scanSourceFinished:
       return .info
     case let .objectMeasured(event):
       return event.outcome.level
+    case let .objectSkipped(event):
+      return event.reason.level
+    case .recoveredNotApplied, .recoveredObjectChanged:
+      return .warning
+    case .objectFailed:
+      return .error
     case let .activityFinished(event):
       if event.failed { return .error }
       return event.hasIssues ? .warning : .info
@@ -258,9 +278,41 @@ public enum RunEvent: Equatable, Sendable {
       }
       let why = event.detail.map { "\(event.outcome.label) (\($0))" } ?? event.outcome.label
       return Parts(verb: "Would leave", object: event.key, detail: why, detailSeparator: " — ")
+    case let .objectPlanned(event):
+      return Parts(
+        verb: "Planned", object: event.key,
+        detail: "\(byteText(event.bytesBefore)) → \(byteText(event.bytesAfter))")
+    case let .objectCommitted(event):
+      return Parts(
+        verb: "Optimized", object: event.key,
+        detail: "\(byteText(event.bytesBefore)) → \(byteText(event.bytesAfter))")
+    case let .objectSkipped(event):
+      let why = event.detail.map { "\(event.reason.label) (\($0))" } ?? event.reason.label
+      return Parts(verb: "Skipped", object: event.key, detail: why, detailSeparator: " — ")
+    case let .objectFailed(event):
+      return Parts(verb: "Failed", object: event.key, detail: event.error, detailSeparator: " — ")
+    case let .recoveredCommitted(event):
+      let tail =
+        event.alreadyUpdated
+        ? "already updated"
+        : "\(byteText(event.bytesBefore)) → \(byteText(event.bytesAfter))"
+      return Parts(verb: "Recovered", object: event.key, detail: tail)
+    case let .recoveredNotApplied(event):
+      return Parts(
+        verb: "Not applied", object: event.key, detail: event.detail ?? "bucket still holds original",
+        detailSeparator: " — ")
+    case let .recoveredObjectChanged(event):
+      return Parts(
+        verb: "Changed in bucket", object: event.key,
+        detail: event.detail ?? "different object at key", detailSeparator: " — ")
     case let .runFinished(summary):
       var parts: Parts
-      if let report = summary.optimize {
+      if let apply = summary.optimizeApply {
+        var detail = "optimized \(apply.optimized)"
+        if apply.totalSkipped > 0 { detail += ", \(apply.totalSkipped) skipped" }
+        if apply.failed > 0 { detail += ", \(apply.failed) failed" }
+        parts = Parts(verb: "Finished", detail: detail)
+      } else if let report = summary.optimize {
         parts = Parts(
           verb: "Finished",
           detail: "measured \(report.savings.measured) of \(plural(report.selection.images, "JPEG"))")
@@ -369,6 +421,13 @@ public enum RunEvent: Equatable, Sendable {
     case "migration_stopped": self = .migrationStopped(try decode(MigrationStoppedEvent.self))
     case "optimize_selected": self = .optimizeSelected(try decode(OptimizeSelectedEvent.self))
     case "object_measured": self = .objectMeasured(try decode(ObjectMeasuredEvent.self))
+    case "object_planned": self = .objectPlanned(try decode(ObjectPlannedEvent.self))
+    case "object_committed": self = .objectCommitted(try decode(ObjectCommittedEvent.self))
+    case "object_skipped": self = .objectSkipped(try decode(ObjectSkippedEvent.self))
+    case "object_failed": self = .objectFailed(try decode(ObjectFailedEvent.self))
+    case "recovered_committed": self = .recoveredCommitted(try decode(ObjectRecoveredEvent.self))
+    case "recovered_not_applied": self = .recoveredNotApplied(try decode(ObjectRecoveryNoteEvent.self))
+    case "recovered_object_changed": self = .recoveredObjectChanged(try decode(ObjectRecoveryNoteEvent.self))
     case "activity_started": self = .activityStarted(try decode(ActivityStartedEvent.self))
     case "activity_finished": self = .activityFinished(try decode(ActivityFinishedEvent.self))
     case "asset_uploaded": self = .assetUploaded(try decode(AssetUploadedEvent.self))
@@ -426,6 +485,13 @@ public enum RunEvent: Equatable, Sendable {
       case let .migrationStopped(value): try value.encode(to: encoder)
       case let .optimizeSelected(value): try value.encode(to: encoder)
       case let .objectMeasured(value): try value.encode(to: encoder)
+      case let .objectPlanned(value): try value.encode(to: encoder)
+      case let .objectCommitted(value): try value.encode(to: encoder)
+      case let .objectSkipped(value): try value.encode(to: encoder)
+      case let .objectFailed(value): try value.encode(to: encoder)
+      case let .recoveredCommitted(value): try value.encode(to: encoder)
+      case let .recoveredNotApplied(value): try value.encode(to: encoder)
+      case let .recoveredObjectChanged(value): try value.encode(to: encoder)
       case let .activityStarted(value): try value.encode(to: encoder)
       case let .activityFinished(value): try value.encode(to: encoder)
       case let .assetUploaded(value): try value.encode(to: encoder)
@@ -957,8 +1023,10 @@ public struct RewriteRunSummary: Codable, Equatable, Sendable {
   public var changedFilesByRepo: [String: [String]]?
   /// Set on an `external_migrate` run.
   public var migration: ExternalMigrationSummary?
-  /// Set on an `optimize` run.
+  /// Set on an `optimize` dry run.
   public var optimize: OptimizeReport?
+  /// Set on an `optimize` apply run.
+  public var optimizeApply: OptimizeApplyReport?
 
   public init(
     files: Int = 0, edits: Int = 0, skippedEdits: [String: Int] = [:], protocolRelative: Int = 0,
@@ -983,6 +1051,7 @@ public struct RewriteRunSummary: Codable, Equatable, Sendable {
 
   enum CodingKeys: String, CodingKey {
     case files, edits, verified, written, failed, errors, migration, optimize
+    case optimizeApply = "optimize_apply"
     case skippedEdits = "skipped_edits"
     case protocolRelative = "protocol_relative"
     case skippedFiles = "skipped_files"

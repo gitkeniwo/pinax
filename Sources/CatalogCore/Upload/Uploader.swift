@@ -7,9 +7,16 @@ public struct UploadRequest: Sendable {
   public let mime: String
   public let metadata: [String: String]
   public let cacheControl: String?
+  /// When true, the PUT sends no `Cache-Control` header instead of falling back
+  /// to `S3Uploader.immutableCacheControl`.
+  public let omitCacheControl: Bool
   /// Create the object only if the key is free (`If-None-Match: *`); an
   /// occupied key throws `UploaderError.objectAlreadyExists`.
   public let createOnly: Bool
+  /// Replace an existing object only if its ETag still matches (`If-Match`); a
+  /// mismatch throws `UploaderError.preconditionFailed`. Only `CatalogOptimize`
+  /// may pass a non-nil value.
+  public let ifMatch: String?
 
   public init(
     data: Data,
@@ -18,7 +25,9 @@ public struct UploadRequest: Sendable {
     mime: String,
     metadata: [String: String],
     cacheControl: String? = nil,
-    createOnly: Bool = false
+    omitCacheControl: Bool = false,
+    createOnly: Bool = false,
+    ifMatch: String? = nil
   ) {
     self.data = data
     self.sha256 = sha256
@@ -26,7 +35,9 @@ public struct UploadRequest: Sendable {
     self.mime = mime
     self.metadata = metadata
     self.cacheControl = cacheControl
+    self.omitCacheControl = omitCacheControl
     self.createOnly = createOnly
+    self.ifMatch = ifMatch
   }
 }
 
@@ -43,11 +54,19 @@ public struct UploadResult: Equatable, Sendable {
 public enum UploaderError: Error, Equatable, CustomStringConvertible {
   /// A create-only upload found an object already at the key (HTTP 412).
   case objectAlreadyExists(key: String)
+  /// A conditional overwrite found a different ETag at the key (HTTP 412).
+  case preconditionFailed(key: String)
+  /// Both `createOnly` and `ifMatch` were set on the same upload request.
+  case conflictingPreconditions(key: String)
 
   public var description: String {
     switch self {
     case let .objectAlreadyExists(key):
       return "An object already exists at \"\(key)\"."
+    case let .preconditionFailed(key):
+      return "The object at \"\(key)\" changed before it could be replaced."
+    case let .conflictingPreconditions(key):
+      return "Upload request for \"\(key)\" cannot set both createOnly and ifMatch."
     }
   }
 }

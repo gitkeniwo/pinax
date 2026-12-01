@@ -280,6 +280,108 @@ func s3Integration() async throws {
   #expect((200..<300).contains(http.statusCode))
 }
 
+@Test("S3 uploader sends signed If-Match, maps 412 to preconditionFailed, and can omit Cache-Control")
+func s3UploaderIfMatchAndCacheControl() async throws {
+  IfMatchMockURLProtocol.reset()
+  IfMatchMockURLProtocol.handler = { request in
+    if request.value(forHTTPHeaderField: "If-Match") == "\"stale\"" {
+      return (412, [:], Data())
+    }
+    return (200, ["ETag": "\"etag-2\""], Data())
+  }
+
+  let configuration = URLSessionConfiguration.ephemeral
+  configuration.protocolClasses = [IfMatchMockURLProtocol.self]
+  let session = URLSession(configuration: configuration)
+  let uploader = S3Uploader(
+    backend: makeUploadBackend(),
+    credentials: BackendCredentials(accessKeyID: "access", secretAccessKey: "secret"),
+    session: session,
+    baseRetryDelay: 0
+  )
+
+  let okRequest = UploadRequest(
+    data: Data("abc".utf8),
+    sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    key: "photos/a.jpg",
+    mime: "image/jpeg; charset=binary",
+    metadata: ["sha256": String(repeating: "a", count: 64)],
+    cacheControl: nil,
+    omitCacheControl: true,
+    createOnly: false,
+    ifMatch: "\"etag-1\""
+  )
+  let result = try await uploader.upload(okRequest)
+  #expect(result == UploadResult(key: "photos/a.jpg", etag: "\"etag-2\""))
+
+  let firstPut = try #require(IfMatchMockURLProtocol.requests.first)
+  #expect(firstPut.value(forHTTPHeaderField: "If-Match") == "\"etag-1\"")
+  #expect(firstPut.value(forHTTPHeaderField: "Cache-Control") == nil)
+  #expect(firstPut.value(forHTTPHeaderField: "Content-Type") == "image/jpeg; charset=binary")
+  #expect(firstPut.value(forHTTPHeaderField: "Authorization")?.contains("if-match") == true)
+
+  // 412 with ifMatch maps to UploaderError.preconditionFailed.
+  let staleRequest = UploadRequest(
+    data: Data("abc".utf8),
+    sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    key: "photos/a.jpg",
+    mime: "image/jpeg",
+    metadata: ["sha256": String(repeating: "a", count: 64)],
+    ifMatch: "\"stale\""
+  )
+  await #expect(throws: UploaderError.preconditionFailed(key: "photos/a.jpg")) {
+    _ = try await uploader.upload(staleRequest)
+  }
+
+  // createOnly + ifMatch is rejected immediately without sending any request.
+  let countBefore = IfMatchMockURLProtocol.requests.count
+  let conflictRequest = UploadRequest(
+    data: Data("abc".utf8),
+    sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    key: "photos/a.jpg",
+    mime: "image/jpeg",
+    metadata: ["sha256": String(repeating: "a", count: 64)],
+    createOnly: true,
+    ifMatch: "\"etag-1\""
+  )
+  await #expect(throws: UploaderError.conflictingPreconditions(key: "photos/a.jpg")) {
+    _ = try await uploader.upload(conflictRequest)
+  }
+  #expect(IfMatchMockURLProtocol.requests.count == countBefore)
+}
+
+private final class IfMatchMockURLProtocol: URLProtocol {
+  private static let lock = NSLock()
+  nonisolated(unsafe) private static var _requests: [URLRequest] = []
+  nonisolated(unsafe) static var handler: ((URLRequest) -> (Int, [String: String], Data))?
+
+  static var requests: [URLRequest] { lock.withLock { _requests } }
+
+  static func reset() {
+    lock.withLock {
+      _requests = []
+      handler = nil
+    }
+  }
+
+  override class func canInit(with request: URLRequest) -> Bool { true }
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+  override func startLoading() {
+    let (status, headers, body) = Self.lock.withLock { () -> (Int, [String: String], Data) in
+      Self._requests.append(request)
+      return Self.handler?(request) ?? (200, [:], Data())
+    }
+    let response = HTTPURLResponse(
+      url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!
+    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    client?.urlProtocol(self, didLoad: body)
+    client?.urlProtocolDidFinishLoading(self)
+  }
+
+  override func stopLoading() {}
+}
+
 private func requestFromAWSFixture(_ fixture: String) throws -> URLRequest {
   let lines = fixture.split(separator: "\n", omittingEmptySubsequences: false)
   let requestLine = lines[0].split(separator: " ")

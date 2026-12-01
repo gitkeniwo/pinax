@@ -127,8 +127,11 @@ enum CLIExit {
       }
     case let error as OptimizeError:
       switch error {
-      case .noImages: return notFound
-      case .nothingRead: return remote
+      case .noImages, .runNotFound: return notFound
+      case .nothingRead, .consecutiveRemoteFailures: return remote
+      case .notAnOptimizeDryRun, .missingSelection, .busy: return refused
+      case .limitExceeded: return usage
+      case .originalsVerificationFailed: return failure
       }
     case let error as ExternalMigrationError:
       switch error {
