@@ -353,7 +353,11 @@ import Testing
     let summary = try JSONDecoder().decode(
       RewriteRunSummary.self, from: Data(try #require(record.summary).utf8))
     #expect(summary.optimize == result.report)
-    #expect(try await OptimizeRecovery.resumePending(in: catalog.database) == 0)
+    #expect(
+      try await OptimizeRecovery.resumePending(
+        in: catalog.database,
+        headClient: { _ in fatalError("dry run has nothing to recover") }
+      ).resolvedCount == 0)
   }
 
   @Test("At most four objects are read at a time")

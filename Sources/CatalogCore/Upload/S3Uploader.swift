@@ -84,16 +84,21 @@ public struct S3Uploader: Uploader {
   }
 
   public func upload(_ request: UploadRequest) async throws -> UploadResult {
+    if request.createOnly, request.ifMatch != nil {
+      throw UploaderError.conflictingPreconditions(key: request.key)
+    }
     var urlRequest = URLRequest(url: try objectURL(key: request.key))
     urlRequest.httpMethod = "PUT"
     urlRequest.httpBody = request.data
     urlRequest.timeoutInterval = requestTimeout
     try Self.setASCIIHeader(request.mime, name: "Content-Type", on: &urlRequest)
-    try Self.setASCIIHeader(
-      request.cacheControl ?? Self.immutableCacheControl,
-      name: "Cache-Control",
-      on: &urlRequest
-    )
+    if !request.omitCacheControl {
+      try Self.setASCIIHeader(
+        request.cacheControl ?? Self.immutableCacheControl,
+        name: "Cache-Control",
+        on: &urlRequest
+      )
+    }
     for (key, value) in request.metadata {
       let header =
         key.lowercased().hasPrefix("x-amz-meta-")
@@ -112,6 +117,9 @@ public struct S3Uploader: Uploader {
     if request.createOnly {
       urlRequest.setValue("*", forHTTPHeaderField: "If-None-Match")
     }
+    if let ifMatch = request.ifMatch {
+      try Self.setASCIIHeader(ifMatch, name: "If-Match", on: &urlRequest)
+    }
 
     try Self.setASCIIHeader(
       request.sha256,
@@ -121,8 +129,13 @@ public struct S3Uploader: Uploader {
     let signedRequest = try signer.sign(urlRequest, payloadHash: request.sha256)
     let (data, response) = try await send(signedRequest)
     let http = try Self.httpResponse(response)
-    if request.createOnly, http.statusCode == 412 {
-      throw UploaderError.objectAlreadyExists(key: request.key)
+    if http.statusCode == 412 {
+      if request.createOnly {
+        throw UploaderError.objectAlreadyExists(key: request.key)
+      }
+      if request.ifMatch != nil {
+        throw UploaderError.preconditionFailed(key: request.key)
+      }
     }
     guard (200..<300).contains(http.statusCode) else {
       throw S3UploaderError.http(

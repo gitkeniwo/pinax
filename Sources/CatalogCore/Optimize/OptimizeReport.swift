@@ -149,3 +149,128 @@ public struct OptimizeReport: Codable, Equatable, Sendable {
     case byName = "by_name"
   }
 }
+
+/// One object's outcome in an optimize apply run.
+public struct OptimizeApplyItem: Codable, Equatable, Sendable {
+  public var assetID: Int64
+  public var key: String
+  public var bytesBefore: Int64
+  public var bytesAfter: Int64?
+  /// `"optimized"`, a raw `OptimizeApplySkipReason`, `"failed"`, or a recovery outcome.
+  public var outcome: String
+  public var detail: String?
+
+  public init(
+    assetID: Int64,
+    key: String,
+    bytesBefore: Int64,
+    bytesAfter: Int64? = nil,
+    outcome: String,
+    detail: String? = nil
+  ) {
+    self.assetID = assetID
+    self.key = key
+    self.bytesBefore = bytesBefore
+    self.bytesAfter = bytesAfter
+    self.outcome = outcome
+    self.detail = detail
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case key, outcome, detail
+    case assetID = "asset_id"
+    case bytesBefore = "bytes_before"
+    case bytesAfter = "bytes_after"
+  }
+}
+
+/// Summary of crash recovery on an interrupted apply run.
+public struct OptimizeRecoverySummary: Codable, Equatable, Sendable {
+  public var committed: Int
+  public var alreadyUpdated: Int
+  public var notApplied: Int
+  public var objectChanged: [String]
+  public var deferred: [String]
+
+  public init(
+    committed: Int = 0,
+    alreadyUpdated: Int = 0,
+    notApplied: Int = 0,
+    objectChanged: [String] = [],
+    deferred: [String] = []
+  ) {
+    self.committed = committed
+    self.alreadyUpdated = alreadyUpdated
+    self.notApplied = notApplied
+    self.objectChanged = objectChanged
+    self.deferred = deferred
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case committed, deferred
+    case alreadyUpdated = "already_updated"
+    case notApplied = "not_applied"
+    case objectChanged = "object_changed"
+  }
+}
+
+/// An optimize apply run's numbers: what its summary stores and the CLI prints.
+public struct OptimizeApplyReport: Codable, Equatable, Sendable {
+  public var fromRunID: Int64
+  public var params: OptimizeRunParams
+  public var limit: Int
+  public var originalsDir: String
+  public var optimized: Int
+  public var bytesBefore: Int64
+  public var bytesAfter: Int64
+  /// Skipped counts by `OptimizeApplySkipReason.rawValue`.
+  public var skipped: [String: Int]
+  public var failed: Int
+  public var stoppedEarly: Bool
+  public var stopReason: String?
+  public var items: [OptimizeApplyItem]
+  public var recovery: OptimizeRecoverySummary?
+
+  public var savedBytes: Int64 { bytesBefore - bytesAfter }
+  public var totalSkipped: Int { skipped.values.reduce(0, +) }
+
+  public init(
+    fromRunID: Int64,
+    params: OptimizeRunParams,
+    limit: Int,
+    originalsDir: String,
+    optimized: Int = 0,
+    bytesBefore: Int64 = 0,
+    bytesAfter: Int64 = 0,
+    skipped: [String: Int] = [:],
+    failed: Int = 0,
+    stoppedEarly: Bool = false,
+    stopReason: String? = nil,
+    items: [OptimizeApplyItem] = [],
+    recovery: OptimizeRecoverySummary? = nil
+  ) {
+    self.fromRunID = fromRunID
+    self.params = params
+    self.limit = limit
+    self.originalsDir = originalsDir
+    self.optimized = optimized
+    self.bytesBefore = bytesBefore
+    self.bytesAfter = bytesAfter
+    self.skipped = skipped
+    self.failed = failed
+    self.stoppedEarly = stoppedEarly
+    self.stopReason = stopReason
+    self.items = items
+    self.recovery = recovery
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case params, limit, optimized, skipped, failed, items, recovery
+    case fromRunID = "from_run_id"
+    case originalsDir = "originals_dir"
+    case bytesBefore = "bytes_before"
+    case bytesAfter = "bytes_after"
+    case stoppedEarly = "stopped_early"
+    case stopReason = "stop_reason"
+  }
+}

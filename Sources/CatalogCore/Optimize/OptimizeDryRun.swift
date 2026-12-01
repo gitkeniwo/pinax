@@ -6,6 +6,20 @@ public enum OptimizeError: Error, Equatable, CustomStringConvertible {
   case noImages(backend: String, prefix: String, names: [String], matches: [String] = [])
   /// Not one sampled object could be read. The run is recorded as failed.
   case nothingRead(runID: Int64, sampled: Int, firstFailure: String)
+  /// The `--from-run` identifier does not exist.
+  case runNotFound(Int64)
+  /// The `--from-run` record is not a dry-run optimize run.
+  case notAnOptimizeDryRun(Int64)
+  /// The dry-run optimize run has no recorded selection list.
+  case missingSelection(Int64)
+  /// `--limit` exceeds the per-confirmation cap.
+  case limitExceeded(requested: Int, maximum: Int)
+  /// Another migration or optimize run is already active.
+  case busy(String)
+  /// Writing or reading back an original file failed its hash check.
+  case originalsVerificationFailed(key: String, path: String)
+  /// Three consecutive remote errors stopped the apply run.
+  case consecutiveRemoteFailures(runID: Int64, count: Int, lastFailure: String)
 
   public var description: String {
     switch self {
@@ -21,6 +35,20 @@ public enum OptimizeError: Error, Equatable, CustomStringConvertible {
       return what + "."
     case let .nothingRead(runID, sampled, firstFailure):
       return "None of the \(sampled) sampled objects could be read (run \(runID)): \(firstFailure)"
+    case let .runNotFound(id):
+      return "Run \(id) was not found."
+    case let .notAnOptimizeDryRun(id):
+      return "Run \(id) is not an optimize dry run."
+    case let .missingSelection(id):
+      return "Run \(id) has no recorded image selection."
+    case let .limitExceeded(requested, maximum):
+      return "Requested limit \(requested) exceeds the maximum of \(maximum) objects per confirmation."
+    case let .busy(reason):
+      return reason
+    case let .originalsVerificationFailed(key, path):
+      return "Could not verify saved original for \(key) at \(path). Stopped immediately."
+    case let .consecutiveRemoteFailures(runID, count, lastFailure):
+      return "Stopped optimize run \(runID) after \(count) consecutive remote failures: \(lastFailure)"
     }
   }
 }
