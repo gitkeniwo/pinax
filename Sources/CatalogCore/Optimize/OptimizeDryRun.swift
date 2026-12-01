@@ -56,6 +56,11 @@ public enum OptimizeError: Error, Equatable, CustomStringConvertible {
 public struct OptimizeDryRunResult: Sendable {
   public let runID: Int64
   public let report: OptimizeReport
+
+  public init(runID: Int64, report: OptimizeReport) {
+    self.runID = runID
+    self.report = report
+  }
 }
 
 /// Measures what recompressing a backend's JPEGs in place would save. It reads
@@ -91,7 +96,9 @@ public enum OptimizeDryRun {
     seed requestedSeed: UInt64? = nil,
     reader: any ObjectReading,
     database: CatalogDatabasePool,
-    now: Date = Date()
+    now: Date = Date(),
+    isCancelled: (@Sendable () -> Bool)? = nil,
+    progress: (@Sendable (_ completed: Int, _ total: Int) -> Void)? = nil
   ) async throws -> OptimizeDryRunResult {
     guard let backendID = backend.id else {
       throw CatalogConfigurationError.backendNotFound(backend.slug)
@@ -123,12 +130,17 @@ public enum OptimizeDryRun {
             })),
         to: runID, in: database)
 
+      progress?(0, sample.count)
+
       var results: [ObjectMeasuredEvent] = []
       var errors = 0
       try await withThrowingTaskGroup(of: ObjectMeasuredEvent.self) { group in
         var pending = sample.makeIterator()
+        func cancelled() -> Bool {
+          Task.isCancelled || (isCancelled?() ?? false)
+        }
         func startNext() {
-          guard let asset = pending.next() else { return }
+          guard !cancelled(), let asset = pending.next() else { return }
           group.addTask {
             try await measure(asset, options: options, reader: reader, database: database)
           }
@@ -138,7 +150,15 @@ public enum OptimizeDryRun {
           let record = try RunLog.append(.objectMeasured(result), to: runID, in: database)
           if record.level == .error { errors += 1 }
           results.append(result)
+          progress?(results.count, sample.count)
+          if cancelled() {
+            group.cancelAll()
+            throw CancellationError()
+          }
           startNext()
+        }
+        if cancelled() {
+          throw CancellationError()
         }
       }
 
@@ -155,6 +175,9 @@ public enum OptimizeDryRun {
           runID: runID, sampled: sample.count, firstFailure: results.first?.detail ?? "not found")
       }
       return OptimizeDryRunResult(runID: runID, report: report)
+    } catch is CancellationError {
+      try? RunLog.finish(runID, state: .cancelled, summary: RewriteRunSummary(errors: 0), in: database)
+      throw CancellationError()
     } catch {
       RunLog.fail(runID, in: database)
       throw error

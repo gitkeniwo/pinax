@@ -80,6 +80,7 @@ public struct ActivityTally: Equatable, Sendable {
     case checked, missing, inUse, unverified
     case deleted
     case files, refs, warnings
+    case optimized
 
     public var help: String {
       switch self {
@@ -96,6 +97,7 @@ public struct ActivityTally: Equatable, Sendable {
       case .files: return "Files scanned"
       case .refs: return "References found"
       case .warnings: return "Warnings"
+      case .optimized: return "Optimized"
       }
     }
   }
@@ -174,7 +176,8 @@ public struct ActivityRunGroup: Equatable, Sendable {
 /// write, and never while closed.
 @MainActor
 public final class ActivityPanelModel: ObservableObject {
-  public static let runLimit = 200
+  public nonisolated static let runLimit = 200
+  public nonisolated static let eventPageSize = 200
 
   @Published public private(set) var runs: [RunRecord] = []
   /// Whether at least one run exists in the database regardless of active run filters.
@@ -183,18 +186,48 @@ public final class ActivityPanelModel: ObservableObject {
     didSet {
       guard oldValue != selectedRunID else { return }
       events = []
+      visibleEventLimit = Self.eventPageSize
+      invalidateEventCache()
       selectedLines = []
       lineAnchor = nil
       changesDiff = nil
       Task { await loadEvents() }
     }
   }
-  @Published public private(set) var events: [RunEventRecord] = []
-  @Published public var logView: ActivityLogView = .events
-  @Published public var warningsOnly = false
-  @Published public var filter = ""
+  @Published public private(set) var events: [RunEventRecord] = [] {
+    didSet { invalidateEventCache() }
+  }
+  @Published public private(set) var visibleEventLimit = eventPageSize
+  @Published public var logView: ActivityLogView = .events {
+    didSet {
+      guard oldValue != logView else { return }
+      visibleEventLimit = Self.eventPageSize
+    }
+  }
+  @Published public var warningsOnly = false {
+    didSet {
+      guard oldValue != warningsOnly else { return }
+      visibleEventLimit = Self.eventPageSize
+      invalidateEventCache()
+    }
+  }
+  @Published public var filter = "" {
+    didSet {
+      guard oldValue != filter else { return }
+      visibleEventLimit = Self.eventPageSize
+      invalidateEventCache()
+    }
+  }
   @Published public var showsRunList = true
   @Published public var showsChangedFiles = false
+
+  private var cachedVisibleEvents: [RunEventRecord]?
+  private var cachedRawRows: [(seq: Int, line: String)]?
+
+  private func invalidateEventCache() {
+    cachedVisibleEvents = nil
+    cachedRawRows = nil
+  }
 
   // MARK: Run list filters (persisted per window via @SceneStorage in GalleryView)
 
@@ -754,8 +787,16 @@ public final class ActivityPanelModel: ObservableObject {
         ActivityTally(kind: .failed, count: summary.failed ?? 0),
       ]
     case .optimize:
-      // A measurement changes nothing, so it has nothing to count.
-      raw = []
+      if let apply = summary.optimizeApply {
+        raw = [
+          ActivityTally(kind: .optimized, count: apply.optimized),
+          ActivityTally(kind: .skipped, count: apply.totalSkipped),
+          ActivityTally(kind: .failed, count: apply.failed),
+        ]
+      } else {
+        // A measurement changes nothing, so it has nothing to count.
+        raw = []
+      }
     default:
       raw = []
     }
@@ -784,7 +825,38 @@ public final class ActivityPanelModel: ObservableObject {
   }
 
   /// Events view: one row per event, filtered on its summary line.
-  public var visibleEvents: [RunEventRecord] { visibleEvents(events) }
+  public var visibleEvents: [RunEventRecord] {
+    if let cached = cachedVisibleEvents { return cached }
+    let computed = visibleEvents(events)
+    cachedVisibleEvents = computed
+    return computed
+  }
+
+  /// Windowed slice of `visibleEvents` for rendering large runs smoothly.
+  public var pagedEvents: [RunEventRecord] {
+    let all = visibleEvents
+    guard all.count > visibleEventLimit else { return all }
+    return Array(all.prefix(visibleEventLimit))
+  }
+
+  public var hasMoreEvents: Bool {
+    visibleEvents.count > visibleEventLimit
+  }
+
+  public var remainingEventCount: Int {
+    max(0, visibleEvents.count - visibleEventLimit)
+  }
+
+  /// Windowed sections for rendering large runs smoothly.
+  public var pagedEventSections: [ActivityLogSection] {
+    guard let run = selectedRun else { return [ActivityLogSection(title: nil, records: pagedEvents)] }
+    return Self.sections(pagedEvents, kind: run.kind, dryRun: run.dryRun)
+  }
+
+  /// Expands the rendered window by one page.
+  public func loadMoreEvents() {
+    visibleEventLimit += Self.eventPageSize
+  }
 
   private func visibleEvents(_ events: [RunEventRecord]) -> [RunEventRecord] {
     let filter = trimmedFilter
@@ -871,11 +943,11 @@ public final class ActivityPanelModel: ObservableObject {
     }
   }
 
-  /// A planned step ("Will upload", "Will rewrite") is drawn a
+  /// A planned step ("Will upload", "Will rewrite", "Planned") is drawn a
   /// level down.
   public static func isPlanned(_ event: RunEvent) -> Bool {
     switch event {
-    case .migrationPlanned, .filePlanned: return true
+    case .migrationPlanned, .filePlanned, .objectPlanned: return true
     default: return false
     }
   }
@@ -897,7 +969,7 @@ public final class ActivityPanelModel: ObservableObject {
   /// A failed item's reason detail: red (white 75% when selected).
   public static func hasErrorDetail(_ event: RunEvent) -> Bool {
     switch event {
-    case .assetUploadFailed, .objectDeleteFailed, .scanFailed: return true
+    case .assetUploadFailed, .objectDeleteFailed, .scanFailed, .objectFailed: return true
     default: return false
     }
   }
@@ -921,7 +993,23 @@ public final class ActivityPanelModel: ObservableObject {
   public var rawLines: [String] { rawRows.map(\.line) }
 
   /// Raw's lines with their event's `seq`, for selecting rows.
-  public var rawRows: [(seq: Int, line: String)] { rawRows(events) }
+  public var rawRows: [(seq: Int, line: String)] {
+    if let cached = cachedRawRows { return cached }
+    let computed = rawRows(events)
+    cachedRawRows = computed
+    return computed
+  }
+
+  /// Windowed slice of `rawRows` for rendering large runs smoothly.
+  public var pagedRawRows: [(seq: Int, line: String)] {
+    let all = rawRows
+    guard all.count > visibleEventLimit else { return all }
+    return Array(all.prefix(visibleEventLimit))
+  }
+
+  public var hasMoreRawRows: Bool {
+    rawRows.count > visibleEventLimit
+  }
 
   private func rawRows(_ events: [RunEventRecord]) -> [(seq: Int, line: String)] {
     let rows = levelFiltered(events).map { (seq: $0.seq, line: $0.jsonLine) }
@@ -1247,18 +1335,35 @@ public final class ActivityPanelModel: ObservableObject {
 
   // MARK: Dates
 
-  static func date(_ stamp: String) -> Date? {
+  private static let isoFractional: ISO8601DateFormatter = {
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    if let date = formatter.date(from: stamp) { return date }
+    return formatter
+  }()
+
+  private static let isoStandard: ISO8601DateFormatter = {
+    let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime]
-    return formatter.date(from: stamp)
+    return formatter
+  }()
+
+  private static var cachedFormatters: [String: DateFormatter] = [:]
+
+  static func date(_ stamp: String) -> Date? {
+    isoFractional.date(from: stamp) ?? isoStandard.date(from: stamp)
   }
 
   static func format(_ date: Date, _ template: String) -> String {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_GB")
-    formatter.dateFormat = template
+    let formatter: DateFormatter
+    if let existing = cachedFormatters[template] {
+      formatter = existing
+    } else {
+      let created = DateFormatter()
+      created.locale = Locale(identifier: "en_GB")
+      created.dateFormat = template
+      cachedFormatters[template] = created
+      formatter = created
+    }
     return formatter.string(from: date)
   }
 }

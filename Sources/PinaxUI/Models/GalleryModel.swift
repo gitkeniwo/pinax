@@ -102,6 +102,7 @@ public final class GalleryModel: ObservableObject {
     public var isFavorite = false
     public var labels: [AssetLabel] = []
     public var isArchived = false
+    public var backendSlug: String? = nil
   }
 
   /// One colour of the Label submenu: on for every member, off for every
@@ -2011,7 +2012,9 @@ public final class GalleryModel: ObservableObject {
           DownloadRequest(
             sha256: member.identifier, sourceURL: $0,
             filename: OriginalDownloader.downloadFilename(
-              member.copyFields.filename, key: member.copyFields.key))
+              member.copyFields.filename, key: member.copyFields.key),
+            backendSlug: member.backendSlug,
+            objectKey: member.copyFields.key)
         }
       )
     }
@@ -2478,6 +2481,13 @@ public final class GalleryModel: ObservableObject {
     return DeletionBanner.make(
       unfinishedDeletions,
       checking: isRestoringDeletions && unfinishedDeletions.contains { $0.phase == .deleteSent })
+  }
+
+  /// Drops cached thumbnail and Quick Look original bytes for `sha256` after
+  /// an asset's bytes are replaced in place.
+  public func forgetCachedImage(sha256: String) async {
+    await thumbnails.forget(sha256: sha256)
+    await quickLook.forgetOriginal(sha256: sha256)
   }
 
   /// Thumbnail, original and Share caches, by sha256: a deleted image's
@@ -3028,7 +3038,8 @@ public final class GalleryModel: ObservableObject {
         projects: (contextMenuMetadata[identifier]?.memberSlugs).map { $0.sorted() } ?? []),
       isFavorite: row.isFavorite,
       labels: row.labels,
-      isArchived: row.isArchived
+      isArchived: row.isArchived,
+      backendSlug: row.item.backend.slug
     )
   }
 

@@ -69,6 +69,8 @@ public struct OptimizeReport: Codable, Equatable, Sendable {
   public var other: OptimizeTotals
   /// Most selected bytes first.
   public var byName: [OptimizeNameRow]
+  /// First two directory levels, most selected bytes first.
+  public var byFolder: [OptimizeNameRow]
 
   public func count(_ outcome: OptimizeOutcome) -> Int { outcomes[outcome.rawValue] ?? 0 }
 
@@ -86,6 +88,20 @@ public struct OptimizeReport: Codable, Equatable, Sendable {
   /// More than a tenth of the sample is not what the catalog says it is.
   public var hasManyHashMismatches: Bool { count(.hashMismatch) * 10 > sampled }
 
+  public init(from decoder: Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    params = try values.decode(OptimizeRunParams.self, forKey: .params)
+    seed = try values.decode(UInt64.self, forKey: .seed)
+    selection = try values.decode(OptimizeTotals.self, forKey: .selection)
+    sampled = try values.decode(Int.self, forKey: .sampled)
+    savings = try values.decode(OptimizeSavings.self, forKey: .savings)
+    outcomes = try values.decode([String: Int].self, forKey: .outcomes)
+    png = try values.decode(OptimizeTotals.self, forKey: .png)
+    other = try values.decode(OptimizeTotals.self, forKey: .other)
+    byName = try values.decode([OptimizeNameRow].self, forKey: .byName)
+    byFolder = try values.decodeIfPresent([OptimizeNameRow].self, forKey: .byFolder) ?? []
+  }
+
   init(
     params: OptimizeRunParams, seed: UInt64, selection: OptimizeSelection, sample: [Asset],
     results: [ObjectMeasuredEvent]
@@ -98,30 +114,41 @@ public struct OptimizeReport: Codable, Equatable, Sendable {
     other = selection.other
     var savings = OptimizeSavings()
     var outcomes: [String: Int] = [:]
-    var rows: [Data: OptimizeNameRow] = [:]
-    func change(_ key: String, _ body: (inout OptimizeNameRow) -> Void) {
-      let name = OptimizeSelection.name(of: key)
+    var nameRows: [Data: OptimizeNameRow] = [:]
+    var folderRows: [Data: OptimizeNameRow] = [:]
+    func change(
+      _ map: inout [Data: OptimizeNameRow], label: String, _ body: (inout OptimizeNameRow) -> Void
+    ) {
+      let key = Data(label.utf8)
       var row =
-        rows[Data(name.utf8)]
+        map[key]
         ?? OptimizeNameRow(
-          name: name, selection: OptimizeTotals(), sampled: 0, savings: OptimizeSavings())
+          name: label, selection: OptimizeTotals(), sampled: 0, savings: OptimizeSavings())
       body(&row)
-      rows[Data(name.utf8)] = row
+      map[key] = row
     }
     for asset in selection.images {
-      change(asset.key) { $0.selection.add(asset.byteSize) }
+      change(&nameRows, label: OptimizeSelection.name(of: asset.key)) {
+        $0.selection.add(asset.byteSize)
+      }
+      change(&folderRows, label: OptimizeSelection.folder(of: asset.key)) {
+        $0.selection.add(asset.byteSize)
+      }
     }
     for asset in sample {
-      change(asset.key) { $0.sampled += 1 }
+      change(&nameRows, label: OptimizeSelection.name(of: asset.key)) { $0.sampled += 1 }
+      change(&folderRows, label: OptimizeSelection.folder(of: asset.key)) { $0.sampled += 1 }
     }
     for event in results {
       savings.add(event)
       outcomes[event.outcome.rawValue, default: 0] += 1
-      change(event.key) { $0.savings.add(event) }
+      change(&nameRows, label: OptimizeSelection.name(of: event.key)) { $0.savings.add(event) }
+      change(&folderRows, label: OptimizeSelection.folder(of: event.key)) { $0.savings.add(event) }
     }
     self.savings = savings
     self.outcomes = outcomes
-    byName = Self.limited(Array(rows.values))
+    byName = Self.limited(Array(nameRows.values))
+    byFolder = Self.limited(Array(folderRows.values))
   }
 
   private static func limited(_ rows: [OptimizeNameRow]) -> [OptimizeNameRow] {
@@ -144,9 +171,76 @@ public struct OptimizeReport: Codable, Equatable, Sendable {
     return sorted.prefix(OptimizeNameRow.limit) + [merged]
   }
 
+  /// Estimated saved bytes for a grouped row, falling back to `overallSavedRatio`
+  /// when the group has no measured sample.
+  public static func estimatedSavings(
+    for row: OptimizeNameRow, overallSavedRatio: Double?
+  ) -> (bytes: Int64, usesOverallRate: Bool) {
+    if let ratio = row.savings.savedRatio {
+      return (Int64((Double(row.selection.bytes) * ratio).rounded()), false)
+    }
+    let ratio = overallSavedRatio ?? 0
+    return (Int64((Double(row.selection.bytes) * ratio).rounded()), true)
+  }
+
+  /// Groups `selected` and `measured` by filename or by first two folder
+  /// levels, sorted by estimated saved bytes descending, capped at 20 rows +
+  /// `Other`. Also returns the total number of distinct groups before capping.
+  public static func groupedByEstimatedSavings(
+    selected: [OptimizeSelectedImage],
+    measured: [ObjectMeasuredEvent],
+    overallSavedRatio: Double?,
+    keyFor: (String) -> String
+  ) -> (rows: [OptimizeNameRow], totalGroups: Int) {
+    var map: [Data: OptimizeNameRow] = [:]
+    func change(_ label: String, _ body: (inout OptimizeNameRow) -> Void) {
+      let key = Data(label.utf8)
+      var row =
+        map[key]
+        ?? OptimizeNameRow(
+          name: label, selection: OptimizeTotals(), sampled: 0, savings: OptimizeSavings())
+      body(&row)
+      map[key] = row
+    }
+    for image in selected {
+      change(keyFor(image.key)) { $0.selection.add(image.bytes) }
+    }
+    for event in measured {
+      change(keyFor(event.key)) {
+        $0.sampled += 1
+        $0.savings.add(event)
+      }
+    }
+    let all = Array(map.values)
+    let sorted = all.sorted { lhs, rhs in
+      let leftEst = estimatedSavings(for: lhs, overallSavedRatio: overallSavedRatio).bytes
+      let rightEst = estimatedSavings(for: rhs, overallSavedRatio: overallSavedRatio).bytes
+      if leftEst != rightEst { return leftEst > rightEst }
+      if lhs.selection.bytes != rhs.selection.bytes { return lhs.selection.bytes > rhs.selection.bytes }
+      return lhs.name < rhs.name
+    }
+    guard sorted.count > OptimizeNameRow.limit else {
+      return (sorted, all.count)
+    }
+    let rest = sorted.dropFirst(OptimizeNameRow.limit)
+    var merged = OptimizeNameRow(
+      name: OptimizeNameRow.mergedName, mergedNames: rest.count, selection: OptimizeTotals(),
+      sampled: 0, savings: OptimizeSavings())
+    for row in rest {
+      merged.selection.images += row.selection.images
+      merged.selection.bytes += row.selection.bytes
+      merged.sampled += row.sampled
+      merged.savings.measured += row.savings.measured
+      merged.savings.bytesBefore += row.savings.bytesBefore
+      merged.savings.bytesAfter += row.savings.bytesAfter
+    }
+    return (Array(sorted.prefix(OptimizeNameRow.limit)) + [merged], all.count)
+  }
+
   enum CodingKeys: String, CodingKey {
     case params, seed, selection, sampled, savings, outcomes, png, other
     case byName = "by_name"
+    case byFolder = "by_folder"
   }
 }
 

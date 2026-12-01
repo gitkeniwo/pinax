@@ -444,7 +444,7 @@ private struct ActivityLog: View {
   /// Rows select like a list — click, ⇧ range, ⌘ add or remove —
   /// and ⌘C or the row's Copy copies them.
   private var events: some View {
-    let sections = model.eventSections
+    let sections = model.pagedEventSections
     return ScrollView {
       LazyVStack(spacing: 0) {
         ForEach(Array(sections.enumerated()), id: \.element.records.first?.seq) { sectionIndex, section in
@@ -464,6 +464,9 @@ private struct ActivityLog: View {
               .modifier(LogRowSelecting(model: model, seq: record.seq, focus: $logFocused))
           }
         }
+        if model.hasMoreEvents {
+          loadMoreRow(shown: model.pagedEvents.count, total: model.visibleEvents.count)
+        }
       }
       .padding(.top, 4)
     }
@@ -473,7 +476,7 @@ private struct ActivityLog: View {
   /// Raw scrolls sideways so a long line shows whole; every row is
   /// as wide as the longest, so a selected row's plate spans the line.
   private var raw: some View {
-    let rows = model.rawRows
+    let rows = model.pagedRawRows
     let rowSeqs = rows.map(\.seq)
     return GeometryReader { proxy in
       let width = max(proxy.size.width, Self.rawWidth(rows.map(\.line)) + 2 * 14)
@@ -494,11 +497,32 @@ private struct ActivityLog: View {
               .padding(.horizontal, 6)
               .modifier(LogRowSelecting(model: model, seq: row.seq, focus: $logFocused))
           }
+          if model.hasMoreRawRows {
+            loadMoreRow(shown: rows.count, total: model.rawRows.count)
+          }
         }
         .padding(.vertical, 4)
       }
     }
     .modifier(LogCopying(model: model, focus: $logFocused))
+  }
+
+  private func loadMoreRow(shown: Int, total: Int) -> some View {
+    HStack(spacing: 8) {
+      Text("Showing \(shown.formatted()) of \(total.formatted()) events")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .monospacedDigit()
+      Button("Show More") {
+        model.loadMoreEvents()
+      }
+      .buttonStyle(.plain)
+      .font(.caption.weight(.semibold))
+      .foregroundStyle(PinaxPalette.accent)
+      Spacer()
+    }
+    .padding(.horizontal, 14)
+    .frame(height: 26)
   }
 
   static let rawFont = Font.system(size: 11, design: .monospaced)
@@ -955,7 +979,7 @@ struct ActivityEventStyle {
     switch record.event {
     case .runStarted, .migrationStarted, .activityStarted:
       (symbol, color) = ("play.circle.fill", PinaxPalette.accent)
-    case .downloadFinished:
+    case .downloadFinished, .objectCommitted, .recoveredCommitted, .objectPlanned, .objectMeasured:
       (symbol, color) = ("arrow.down.circle.fill", PinaxPalette.accent)
     case .uploadFinished, .assetUploaded:
       (symbol, color) = ("arrow.up.circle.fill", PinaxPalette.accent)
@@ -997,6 +1021,7 @@ struct ActivityEventStyle {
     case .files: return "doc.circle.fill"
     case .refs: return "link.circle.fill"
     case .warnings: return "exclamationmark.circle.fill"
+    case .optimized: return "arrow.down.circle.fill"
     }
   }
 
@@ -1015,6 +1040,7 @@ struct ActivityEventStyle {
     case .files: return PinaxPalette.gray
     case .refs: return PinaxPalette.blue
     case .warnings: return .orange
+    case .optimized: return PinaxPalette.accent
     }
   }
 }

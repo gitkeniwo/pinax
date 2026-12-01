@@ -6,11 +6,21 @@ public struct DownloadRequest: Equatable, Sendable {
   public let sha256: String
   public let sourceURL: URL
   public let filename: String
+  public let backendSlug: String?
+  public let objectKey: String?
 
-  public init(sha256: String, sourceURL: URL, filename: String) {
+  public init(
+    sha256: String,
+    sourceURL: URL,
+    filename: String,
+    backendSlug: String? = nil,
+    objectKey: String? = nil
+  ) {
     self.sha256 = sha256
     self.sourceURL = sourceURL
     self.filename = filename
+    self.backendSlug = backendSlug
+    self.objectKey = objectKey
   }
 }
 
@@ -32,12 +42,21 @@ public enum OriginalDownloadError: LocalizedError, Equatable {
 /// sha256 before anything touches disk, and an existing file is never
 /// overwritten — a taken name gets Finder's " 2", " 3" suffix instead.
 public struct OriginalDownloader: Sendable {
+  public typealias SignedReaderFactory = @Sendable (_ backendSlug: String) async throws -> (any ObjectReading)?
+
   private let fetcher: any PublicObjectFetching
+  private let signedReader: SignedReaderFactory?
 
   /// The import's fetcher: Cloudflare in front of R2 403s unrecognised
   /// agents, so the same identifying User-Agent is needed here.
-  public init(fetcher: any PublicObjectFetching = URLSessionPublicObjectFetcher()) {
+  /// When a CDN serves stale bytes after in-place optimization, `signedReader`
+  /// allows retrying once with a signed GET.
+  public init(
+    fetcher: any PublicObjectFetching = URLSessionPublicObjectFetcher(),
+    signedReader: SignedReaderFactory? = nil
+  ) {
     self.fetcher = fetcher
+    self.signedReader = signedReader
   }
 
   public static var defaultFolder: URL {
@@ -71,13 +90,24 @@ public struct OriginalDownloader: Sendable {
   }
 
   public func download(_ request: DownloadRequest, to folder: URL) async throws -> URL {
-    let data: Data
+    let fetchedData: Data
     do {
-      data = try await fetcher.fetch(request.sourceURL).data
+      fetchedData = try await fetcher.fetch(request.sourceURL).data
     } catch let error as PublicObjectFetchError {
       throw OriginalDownloadError.fetch(Self.reason(error))
     }
-    guard Hashing.sha256(of: data) == request.sha256 else {
+    let data: Data
+    if Hashing.sha256(of: fetchedData) == request.sha256 {
+      data = fetchedData
+    } else if let signedReader,
+      let backendSlug = request.backendSlug,
+      let objectKey = request.objectKey,
+      let reader = try? await signedReader(backendSlug),
+      let stored = try? await reader.getObject(key: objectKey),
+      Hashing.sha256(of: stored.data) == request.sha256
+    {
+      data = stored.data
+    } else {
       throw OriginalDownloadError.checksumMismatch
     }
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
