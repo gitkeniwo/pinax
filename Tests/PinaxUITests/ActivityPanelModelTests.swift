@@ -1,7 +1,9 @@
+import AppKit
 import CatalogCore
 import Foundation
 import GRDB
-import PinaxUI
+@testable import PinaxUI
+import SwiftUI
 import Testing
 
 @Suite(.serialized) struct ActivityPanelModelTests {
@@ -121,5 +123,36 @@ import Testing
 
     // Opening and building the initial paged view for 3,000 events must stay well under 1 second.
     #expect(elapsed < .seconds(1), "3,000-event open + paged log build took \(elapsed)")
+  }
+
+  @Test @MainActor func longDetailRowFitsWithinContainerWithoutHorizontalOverflow() throws {
+    let (database, directory) = try makeUITestDatabase()
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let runID = try RunLog.start(
+      kind: .doctor, backendID: nil, dryRun: false, fromRunID: nil,
+      params: ActivityRunParams(subject: "catalog"), in: database)
+    let longDetail =
+      "/Users/example/Library/Application Support/Pinax/nested/very/long/path/to/catalog.sqlite — "
+      + String(repeating: "usage-membership warning detail ", count: 8)
+    let record = try RunLog.append(
+      .maintenanceItem(
+        MaintenanceItemEvent(
+          verb: "Passed",
+          object: "database-location",
+          detail: longDetail,
+          level: .info)),
+      to: runID, in: database)
+
+    let containerWidth: CGFloat = 360
+    let host = NSHostingView(
+      rootView: ActivityLogRow(record: record, selected: false)
+        .padding(.horizontal, 8)
+        .frame(width: containerWidth, height: 22))
+    host.frame = NSRect(x: 0, y: 0, width: containerWidth, height: 22)
+    host.layoutSubtreeIfNeeded()
+
+    #expect(host.fittingSize.width <= containerWidth + 1)
+    #expect(host.frame.width == containerWidth)
   }
 }

@@ -566,11 +566,12 @@ private struct ActivityLogHeading: View {
 
 /// One event on one line, in four layers — the verb (label),
 /// the object (monospaced, a size down, secondary; truncated first), the
-/// detail (tertiary, whole; a large size orange, a failed reason red) and
+/// detail (tertiary; truncated at the tail if it exceeds the available width;
+/// a large size orange, a failed reason red) and
 /// the time (monospaced, tertiary). A planned step is a level down; the
 /// summary's verb is the only bold one. Selected, the layers are white at
 /// falling opacity.
-private struct ActivityLogRow: View {
+struct ActivityLogRow: View {
   let record: RunEventRecord
   let selected: Bool
 
@@ -595,13 +596,14 @@ private struct ActivityLogRow: View {
           .monospacedDigit()
           .foregroundStyle(detailStyle)
           .lineLimit(1)
-          .fixedSize()
+          .truncationMode(.tail)
       }
       Text(ActivityPanelModel.eventTime(record.at))
         .font(.system(.caption2, design: .monospaced))
         .foregroundStyle(layer(0.6, .tertiary))
         .fixedSize()
     }
+    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
     .font(.callout)
     .help(record.event.summaryLine)
   }
