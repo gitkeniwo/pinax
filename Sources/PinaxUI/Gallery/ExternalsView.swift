@@ -791,7 +791,9 @@ struct ExternalsList: View {
     .listStyle(.plain)
     .scrollContentBackground(.hidden)
     .background(PinaxPalette.windowGround)
-    .environment(\.defaultMinListRowHeight, 1)
+    // The shortest row's height. AppKit fills the view by this estimate, so
+    // a tiny minimum would build every row at once and stall the switch.
+    .environment(\.defaultMinListRowHeight, DesignMetrics.externalsTable.hostRowHeight)
     // AppKit's blue highlight and inset row padding off: the plate and the
     // 8 + 8 insets are the rows' own.
     .background(ListHighlightOff(selectionCount: selection.count))
