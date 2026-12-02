@@ -174,6 +174,10 @@ final class MemoryCredentials: CredentialStorage, @unchecked Sendable {
         slug: "r2", credentials: new, replacingExisting: true, keychain: keychain, in: database)
       #expect(backend.keychainRef == "backend.r2")
       #expect(keychain.entries == ["backend.r2": new])
+      // Now the entry is the backend's own.
+      try CatalogConfiguration.setBackendCredentials(
+        slug: "r2", credentials: old, keychain: keychain, in: database)
+      #expect(keychain.entries == ["backend.r2": old])
     }
   }
 

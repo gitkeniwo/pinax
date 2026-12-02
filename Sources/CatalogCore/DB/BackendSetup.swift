@@ -58,8 +58,9 @@ extension CatalogConfiguration {
     }
   }
 
-  /// Stores the credentials of a backend that is already in the catalog,
-  /// under the same conditions as `addBackend`.
+  /// Stores the credentials of a backend that is already in the catalog. Its
+  /// own entry is replaced without `replacingExisting`: that is what changing
+  /// a backend's credentials means. One it does not refer to yet is not.
   @discardableResult
   public static func setBackendCredentials(
     slug: String,
@@ -70,8 +71,11 @@ extension CatalogConfiguration {
     now: Date = Date()
   ) throws -> Backend {
     let backend = try backend(slug: slug, in: database)
-    let reference =
-      backend.keychainRef.isEmpty ? keychainReference(forBackend: slug) : backend.keychainRef
+    guard backend.keychainRef.isEmpty else {
+      try keychain.store(credentials, for: backend.keychainRef)
+      return backend
+    }
+    let reference = keychainReference(forBackend: slug)
     return try keychain.storing(
       credentials, for: reference, replacingExisting: replacingExisting
     ) {

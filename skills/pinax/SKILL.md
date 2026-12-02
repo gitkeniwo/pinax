@@ -57,7 +57,7 @@ Colors: `red orange yellow green blue purple gray`.
 
 ## Safety
 
-- Keychain is shared by all libraries: `PINAX_DB` doesn't isolate it. `backend add`/`import-picgo`/`set-credentials` refuse (77, or ask on a TTY) when `backend.<slug>` exists; never pass `--replace-credentials` unless the user said to replace that backend's credentials. `backend rm --confirm` deletes `backend.<slug>` unless `--keep-credentials` is passed. Test libraries use a new slug.
+- Keychain is shared by all libraries: `PINAX_DB` doesn't isolate it. `backend add`/`import-picgo`/`set-credentials` refuse (77, or ask on a TTY) when `backend.<slug>` exists and this library's backend does not use it yet; `set-credentials` on a backend that has credentials replaces them; never pass `--replace-credentials` unless the user said to replace that backend's credentials. `backend rm --confirm` deletes `backend.<slug>` unless `--keep-credentials` is passed. Test libraries use a new slug.
 - `project rm`, `backend rm`, and `tag delete` refuse (77) unless `--confirm` is passed (`--dry-run` previews with exit 0). `backend set` with `--bucket` on a non-empty backend also requires `--confirm` (77).
 - `import bucket` joins no project, so right after it everything is an orphan. Orphan ≠ unused until every site is a project with ≥2 scans. Never archive or delete on that basis.
 - `import bucket --dry-run` still GETs every candidate (bandwidth, time). It claims non-images too. No prefix or limit flag.
