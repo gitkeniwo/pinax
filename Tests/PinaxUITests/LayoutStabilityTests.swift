@@ -195,16 +195,12 @@ import Testing
     await spin(0.5)
 
     // The inspector caps its rendered content at its 300 pt column even
-    // when a wider host proposes more. The block content excludes the root's
-    // 10 pt inset on each side.
-    let contentWidth = min(hostWidth, GalleryWidthBudget.inspectorWidth) - 20
-    // Tags sits in a band's value column, right of the 48 pt key
-    // column and its 8 pt gap (and the band's 2 pt insets); Note still
-    // spans the band.
-    let fields = DesignMetrics.inspectorFields.self
-    let valueColumn =
-      contentWidth - fields.keyWidth - fields.columnSpacing - 2 * fields.horizontalPadding
-    for (placeholder, available) in [("Add a note…", contentWidth), ("Add tag…", valueColumn)] {
+    // when a wider host proposes more. In Scheme B both Note and Tag Composer
+    // span the full card width inside the 16 pt column insets.
+    let columnWidth = min(hostWidth, GalleryWidthBudget.inspectorWidth) - 2 * DesignMetrics.inspector.padding
+    let noteWidth = columnWidth - 2 * DesignMetrics.inspectorCard.noteHorizontalPadding
+    let tagCardWidth = columnWidth - 2 * DesignMetrics.inspectorCard.rowHorizontalPadding
+    for (placeholder, available) in [("Add a note…", noteWidth), ("Add tag…", tagCardWidth)] {
       let minimumEditorWidth = available * 0.8
       guard let field = textField(withPlaceholder: placeholder, in: window.contentView) else {
         Issue.record("\(placeholder) field was not found in the hosted inspector")
