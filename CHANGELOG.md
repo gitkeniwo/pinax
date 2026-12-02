@@ -9,6 +9,7 @@ Entries marked **Upgrade note** need action before or after upgrading.
 **Upgrade note:** only `pinax init` and `pinax restore` create a catalog now. Scripts that relied on another command creating one must run `pinax init` first. Scripts that run `backend add` for a slug the Keychain already has an item for must pass `--replace-credentials`.
 
 ### Added
+- `pinax init` on a terminal offers to connect a bucket: it asks for the endpoint, bucket, public URL and keys, runs the connection check, and saves only after you agree. It can import PicGo's settings and create a first project. On an existing catalog it reports what is missing. `--no-input`, a non-terminal or `--format json` keep the old behavior: only the catalog is created.
 - `pinax backend check --slug S` checks a backend's endpoint, access key, bucket and public URL. It only reads.
 - `pinax project add` may omit `--backend` when there is only one backend. `upload` and `doctor` say how to add a backend when there is none.
 

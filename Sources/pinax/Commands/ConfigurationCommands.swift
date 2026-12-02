@@ -914,19 +914,32 @@ private func readPlain(prompt: String) throws -> String {
   return value
 }
 
-private func readSecret(prompt: String) throws -> String {
+/// What the terminal was before echo was turned off, for the interrupt
+/// handler, which can reach nothing else.
+private var terminalBeforeSecret = termios()
+
+private func restoreTerminalOnInterrupt(_ signal: Int32) {
+  tcsetattr(STDIN_FILENO, TCSAFLUSH, &terminalBeforeSecret)
+  _ = write(STDERR_FILENO, "\n", 1)
+  _exit(130)
+}
+
+func readSecret(prompt: String) throws -> String {
   FileHandle.standardError.write(Data(prompt.utf8))
   var settings = termios()
   guard tcgetattr(STDIN_FILENO, &settings) == 0 else {
     throw CLIError.failure("Could not read terminal settings.")
   }
-  let original = settings
+  terminalBeforeSecret = settings
   settings.c_lflag &= ~tcflag_t(ECHO)
   guard tcsetattr(STDIN_FILENO, TCSAFLUSH, &settings) == 0 else {
     throw CLIError.failure("Could not disable terminal echo.")
   }
+  // Ctrl-C ends the process; it must not leave the terminal silent.
+  let previousHandler = signal(SIGINT, restoreTerminalOnInterrupt)
   defer {
-    var restored = original
+    signal(SIGINT, previousHandler)
+    var restored = terminalBeforeSecret
     tcsetattr(STDIN_FILENO, TCSAFLUSH, &restored)
     FileHandle.standardError.write(Data("\n".utf8))
   }
