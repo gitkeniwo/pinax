@@ -147,8 +147,8 @@ extension PinaxPalette {
       nsColor: gui7Dynamic("pinax.settings.chipInk") { RGBA(hex: $0 ? 0xd1d1d6 : 0x3a3a3c) })
 
     /// Quality capsule slider: translucent track and hairline border, subtle
-    /// vertical fill gradient anchored on `accentFill`, unfilled tick notches,
-    /// knob hairline border, preset label ink, and focus ring.
+    /// vertical fill gradient anchored on `accentFill`, inner edge handle,
+    /// filled and unfilled tick notches, trailing preset label ink, and focus ring.
     public static let qualityTrack = Color(
       nsColor: gui7Dynamic("pinax.settings.quality.track") {
         $0 ? RGBA(255, 255, 255, 0.07) : RGBA(0, 0, 0, 0.05)
@@ -160,20 +160,21 @@ extension PinaxPalette {
     public static let qualityFillTop = Color(
       nsColor: gui7Dynamic("pinax.settings.quality.fillTop") { _ in RGBA(hex: 0x4a8c90) })
     public static let qualityFillBottom = PinaxPalette.accentFill
+    public static let qualityEdgeLine = Color.white.opacity(0.85)
     public static let qualityTick = Color(
       nsColor: gui7Dynamic("pinax.settings.quality.tick") {
         $0 ? RGBA(255, 255, 255, 0.28) : RGBA(0, 0, 0, 0.20)
       })
-    public static let qualityKnobBorder = Color(
-      nsColor: gui7Dynamic("pinax.settings.quality.knobBorder") {
-        $0 ? RGBA(0, 0, 0, 0.55) : RGBA(0, 0, 0, 0.25)
-      })
+    public static let qualityTickFilled = Color.white.opacity(0.40)
     public static let qualityFocusRing = Color(
       nsColor: gui7Dynamic("pinax.settings.quality.focusRing") {
         let accent = PinaxPalette.value(.accentFill, dark: $0)
         return RGBA(accent.r, accent.g, accent.b, 0.55)
       })
-    public static let qualityPresetText = Color.white.opacity(0.72)
+    public static let qualityPresetText = Color(
+      nsColor: gui7Dynamic("pinax.settings.quality.presetText") {
+        RGBA(hex: $0 ? 0xa0a0a5 : 0x6e6e73)
+      })
   }
 
   /// A status pill's ground (the status colour at 16 %).
