@@ -58,10 +58,30 @@ extension DesignMetrics.settings {
   public static let popUpIndicatorHeight: CGFloat = 18
   public static let popUpIndicatorRadius: CGFloat = 5
 
-  /// Projects ▸ Compression ▸ Quality: a small slider 140 wide; then, 8
-  /// after it (tier `s`), the percentage in a 36 wide column so the row never
-  /// shifts.
-  public static let qualitySliderWidth: CGFloat = 140
-  public static let qualityValueSpacing = DesignMetrics.spacing.s
-  public static let qualityValueWidth: CGFloat = 36
+  /// Projects ▸ Compression and Maintenance ▸ Optimize Images: the 220 × 24
+  /// quality capsule with a 6 × 32 knob (extending 4 pt above and below the
+  /// capsule inside the 40 pt row) and 12 pt end insets (196 pt usable track).
+  public static let qualityCapsuleWidth: CGFloat = 220
+  public static let qualityCapsuleHeight: CGFloat = 24
+  public static let qualityCapsuleRadius: CGFloat = 12
+  public static let qualityCapsuleStrokeWidth: CGFloat = 0.5
+  public static let qualityCapsuleInset: CGFloat = 12
+  public static var qualityTrackWidth: CGFloat {
+    qualityCapsuleWidth - qualityCapsuleInset * 2
+  }
+  public static let qualityKnobWidth: CGFloat = 6
+  public static let qualityKnobHeight: CGFloat = 32
+  public static let qualityKnobRadius: CGFloat = 3
+  public static let qualityKnobStrokeWidth: CGFloat = 0.5
+  public static let qualityKnobShadowRadius: CGFloat = 1.5
+  public static let qualityKnobShadowY: CGFloat = 1
+  public static let qualityTickWidth: CGFloat = 1
+  public static let qualityTickHeight: CGFloat = 8
+  public static let qualityLabelLeading: CGFloat = 10
+  public static let qualityLabelSpacing: CGFloat = 5
+  public static let qualityLabelFontSize: CGFloat = 12
+  public static let qualityFocusRingWidth: CGFloat = 3
+  public static var qualityRowVerticalOutset: CGFloat {
+    (qualityKnobHeight - qualityCapsuleHeight) / 2
+  }
 }

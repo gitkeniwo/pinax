@@ -149,15 +149,63 @@ import Testing
     #expect(store.writes.last?.options == expected.options)
   }
 
-  @Test("The quality slider spans 40 to 100 and rounds to a whole percent")
-  func qualitySlider() throws {
+  @Test("The quality capsule maps percentages and x coordinates without snapping")
+  func qualitySliderGeometryAndPresets() throws {
     #expect(SettingsQualitySlider.bounds == 40...100)
-    #expect(SettingsQualitySlider.quality(forSliderValue: 72.4) == 72)
-    #expect(SettingsQualitySlider.quality(forSliderValue: 72.6) == 73)
-    // A step that lands next to a common setting stays where it is.
-    #expect([59, 61, 84, 86].map { SettingsQualitySlider.quality(forSliderValue: $0).percent } == [59, 61, 84, 86])
-    #expect([39.6, 40, 12].map { SettingsQualitySlider.quality(forSliderValue: $0).percent } == [40, 40, 40])
-    #expect([99.6, 100, 130].map { SettingsQualitySlider.quality(forSliderValue: $0).percent } == [100, 100, 100])
+
+    // Endpoints and reference positions: x = 12 + (p - 40) * 196 / 60
+    #expect(SettingsQualitySlider.x(forPercent: 40) == 12)
+    #expect(abs(SettingsQualitySlider.x(forPercent: 60) - (12 + 20 * 196.0 / 60.0)) < 0.001)
+    #expect(abs(SettingsQualitySlider.x(forPercent: 75) - (12 + 35 * 196.0 / 60.0)) < 0.001)
+    #expect(SettingsQualitySlider.x(forPercent: 85) == 159)
+    #expect(SettingsQualitySlider.x(forPercent: 100) == 208)
+
+    // Out-of-bounds clamping on both directions
+    #expect(SettingsQualitySlider.x(forPercent: 12) == 12)
+    #expect(SettingsQualitySlider.x(forPercent: 130) == 208)
+    #expect(SettingsQualitySlider.percent(forX: -20) == 40)
+    #expect(SettingsQualitySlider.percent(forX: 0) == 40)
+    #expect(SettingsQualitySlider.percent(forX: 12) == 40)
+    #expect(SettingsQualitySlider.percent(forX: 208) == 100)
+    #expect(SettingsQualitySlider.percent(forX: 220) == 100)
+    #expect(SettingsQualitySlider.percent(forX: 300) == 100)
+
+    // Rounding and no magnetic snapping across the full 40...100 range
+    for p in CompressionQuality.range {
+      #expect(SettingsQualitySlider.percent(forX: SettingsQualitySlider.x(forPercent: p)) == p)
+    }
+    let neighbors = [59, 60, 61, 74, 75, 76, 84, 85, 86]
+    #expect(neighbors.map { SettingsQualitySlider.percent(forX: SettingsQualitySlider.x(forPercent: $0)) } == neighbors)
+
+    // Fractional x rounds to the nearest whole percent
+    let x72 = SettingsQualitySlider.x(forPercent: 72)
+    let x73 = SettingsQualitySlider.x(forPercent: 73)
+    #expect(SettingsQualitySlider.percent(forX: x72 + (x73 - x72) * 0.4) == 72)
+    #expect(SettingsQualitySlider.percent(forX: x72 + (x73 - x72) * 0.6) == 73)
+
+    // Preset labels only for 60 / 75 / 85, with 60 named Low
+    #expect(SettingsQualitySlider.presetLabel(for: 60) == "Low")
+    #expect(SettingsQualitySlider.presetLabel(for: 75) == "Medium")
+    #expect(SettingsQualitySlider.presetLabel(for: 85) == "High")
+    for nonPreset in [40, 59, 61, 74, 76, 84, 86, 100] {
+      #expect(SettingsQualitySlider.presetLabel(for: nonPreset) == nil)
+    }
+
+    // Accessibility value formatting
+    #expect(SettingsQualitySlider.accessibilityValue(for: 85) == "85%, High")
+    #expect(SettingsQualitySlider.accessibilityValue(for: 75) == "75%, Medium")
+    #expect(SettingsQualitySlider.accessibilityValue(for: 60) == "60%, Low")
+    #expect(SettingsQualitySlider.accessibilityValue(for: 74) == "74%")
+
+    // Tick notches appear only on the unfilled side and clear of the knob
+    #expect(!SettingsQualitySlider.isTickVisible(tickPercent: 60, currentPercent: 60))
+    #expect(SettingsQualitySlider.isTickVisible(tickPercent: 75, currentPercent: 60))
+    #expect(SettingsQualitySlider.isTickVisible(tickPercent: 85, currentPercent: 60))
+    #expect(!SettingsQualitySlider.isTickVisible(tickPercent: 60, currentPercent: 75))
+    #expect(!SettingsQualitySlider.isTickVisible(tickPercent: 75, currentPercent: 75))
+    #expect(SettingsQualitySlider.isTickVisible(tickPercent: 85, currentPercent: 75))
+    #expect(!SettingsQualitySlider.isTickVisible(tickPercent: 85, currentPercent: 84))
+    #expect(!SettingsQualitySlider.isTickVisible(tickPercent: 85, currentPercent: 85))
 
     // The row's slider writes through the section's binding.
     let store = MemoryStore(compression: ProjectCompression(isEnabled: true))
@@ -165,19 +213,6 @@ import Testing
     try make().quality.wrappedValue = 72
     #expect(store.writes.last?.options.quality == 72)
     #expect(try make().quality.wrappedValue == 72)
-  }
-
-  @Test("A drag settles on 60, 75 or 85 from within 1 of it")
-  func qualityDragSnaps() {
-    func dragged(_ values: [Double]) -> [Int] {
-      values.map { SettingsQualitySlider.quality(forDragValue: $0).percent }
-    }
-    #expect(dragged([59, 60, 61, 62]) == [60, 60, 60, 62])
-    #expect(dragged([73, 74, 75, 76, 77]) == [73, 75, 75, 75, 77])
-    #expect(dragged([83, 84, 85, 86, 87]) == [83, 85, 85, 85, 87])
-    // Rounded first, then snapped.
-    #expect(dragged([58.4, 58.6, 61.4, 61.6]) == [58, 60, 60, 62])
-    #expect(dragged([40, 41, 99, 100, 12, 130]) == [40, 41, 99, 100, 40, 100])
   }
 
   @Test("A longest edge set elsewhere is offered and marked in the menu")
