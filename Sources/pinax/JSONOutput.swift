@@ -673,6 +673,48 @@ struct BackendCredentialsDocument: Encodable {
   let stored: Bool
 }
 
+// MARK: - pinax backend check
+
+struct BackendCheckDocument: Encodable {
+  struct Check: Encodable {
+    let name: String
+    /// `pass`, `fail` or `not_checked`.
+    let status: String
+    let detail: String
+    /// What to do about a failure.
+    @ExplicitNull var fix: String?
+  }
+
+  let schema = "pinax.backend.check.v1"
+  let backend: String
+  let ok: Bool
+  let checks: [Check]
+  /// Null when the list did not tell.
+  @ExplicitNull var bucketHasImages: Bool?
+
+  init(backend: String, report: BackendCheckReport) {
+    self.backend = backend
+    ok = !report.hasFailures
+    checks = report.results.map { result in
+      let name = result.item.rawValue
+      switch result.outcome {
+      case let .passed(detail):
+        return Check(name: name, status: "pass", detail: detail, fix: nil)
+      case let .failed(reason, fix):
+        return Check(name: name, status: "fail", detail: reason, fix: fix)
+      case let .notChecked(reason):
+        return Check(name: name, status: "not_checked", detail: reason, fix: nil)
+      }
+    }
+    bucketHasImages = report.bucketHasImages
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case schema, backend, ok, checks
+    case bucketHasImages = "bucket_has_images"
+  }
+}
+
 // MARK: - pinax backend old-domain add, rm
 
 struct OldDomainMutationDocument: Encodable {

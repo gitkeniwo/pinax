@@ -49,7 +49,8 @@ enum CLIExit {
       case .backendNotFound, .projectNotFound, .sourceNotFound, .oldDomainNotFound:
         return notFound
       case .domainOfOtherBackend, .noBackendChanges, .invalidBackendEndpoint, .emptyBackendBucket,
-        .emptyBackendRegion:
+        .emptyBackendRegion, .invalidSlug, .invalidBackendURLPrefix, .invalidBackendBucket,
+        .invalidBackendRegion, .unsupportedURLParts, .endpointNamesOtherBucket:
         return usage
       case .backendInUse, .bucketChangeBlocked:
         return refused
@@ -84,6 +85,15 @@ enum CLIExit {
       }
     case is DeletionRemoteError:
       return credentials
+    case let error as CredentialStorageError:
+      if case .alreadyExists = error { return refused }
+      return nil
+    case let error as CatalogFileError:
+      switch error {
+      case .missing, .notSetUp: return notFound
+      case .notSQLite, .notPinax: return refused
+      case .unreadable: return failure
+      }
     case is DatabaseLocationError, is NewerCatalogError, is DomainKeyCollisionError:
       return refused
     case is RunCommandsRequired:

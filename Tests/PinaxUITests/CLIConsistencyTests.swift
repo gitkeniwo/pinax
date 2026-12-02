@@ -86,7 +86,7 @@ import Testing
   /// preparation that does (or writing to Keychain).
   private let networkDocuments = [
     "object", "object.get", "get", "optimize", "externals.migrate", "missing",
-    "backend.credentials",
+    "backend.credentials", "backend.check",
   ]
 
   @Test("Each JSON document has the schema listed for it")

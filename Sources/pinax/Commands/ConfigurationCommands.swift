@@ -15,6 +15,7 @@ struct BackendCommand: ParsableCommand {
       BackendRemove.self,
       BackendSetPrefix.self,
       BackendSetCredentials.self,
+      BackendCheckCommand.self,
       BackendImportPicGo.self,
       BackendOldDomainCommand.self,
       BackendMigrateDomain.self,
@@ -32,6 +33,10 @@ struct BackendAdd: ParsableCommand {
   @Option var region = "auto"
   @Flag(name: .long, help: "Register without credentials (read-only); add them later with set-credentials.")
   var noCredentials = false
+  @Flag(
+    name: .long,
+    help: "Replace credentials the Keychain already has for this backend without asking.")
+  var replaceCredentials = false
   @Option(name: .long)
   var format: OutputFormat = .table
 
@@ -43,6 +48,7 @@ struct BackendAdd: ParsableCommand {
       urlPrefix: urlPrefix,
       region: region,
       noCredentials: noCredentials,
+      replaceCredentials: replaceCredentials,
       format: format
     )
   }
@@ -222,11 +228,11 @@ struct BackendSetPrefix: ParsableCommand {
   var format: OutputFormat = .table
 
   mutating func run() throws {
-    try validateHTTPURL(newURLPrefix, name: "URL prefix")
+    let urlPrefix = try BackendValidation.urlPrefix(newURLPrefix)
     let database = try openCatalogDatabase()
     let backend = try CatalogConfiguration.setBackendURLPrefix(
       slug: slug,
-      urlPrefix: newURLPrefix,
+      urlPrefix: urlPrefix,
       in: database
     )
     if format == .json {
@@ -244,6 +250,10 @@ struct BackendSetCredentials: ParsableCommand {
   )
 
   @Option var slug: String
+  @Flag(
+    name: .long,
+    help: "Replace credentials the Keychain already has for this backend without asking.")
+  var replaceCredentials = false
   @Option(name: .long)
   var format: OutputFormat = .table
 
@@ -254,22 +264,16 @@ struct BackendSetCredentials: ParsableCommand {
 
   func perform(
     in database: CatalogDatabasePool,
+    keychain: any CredentialStorage = Keychain(),
     readCredentials: () throws -> BackendCredentials = readCredentials,
-    storeCredentials: (BackendCredentials, String) throws -> Void = {
-      try Keychain().store($0, for: $1)
-    }
+    confirmReplacing: (String) -> Bool? = confirmReplacingCredentials
   ) throws -> String {
-    guard let backend = try CatalogConfiguration.backends(in: database).first(where: {
-      $0.slug == slug
-    }) else {
-      throw CLIError.notFound("Backend '\(slug)' does not exist.")
-    }
+    _ = try CatalogConfiguration.backend(slug: slug, in: database)
     let credentials = try readCredentials()
-    let reference = backend.keychainRef.isEmpty ? "backend.\(slug)" : backend.keychainRef
-    try storeCredentials(credentials, reference)
-    if backend.keychainRef.isEmpty {
-      _ = try CatalogConfiguration.attachKeychainReference(
-        slug: slug, reference: reference, in: database)
+    try storingCredentials(replacing: replaceCredentials, confirm: confirmReplacing) { replacing in
+      _ = try CatalogConfiguration.setBackendCredentials(
+        slug: slug, credentials: credentials, replacingExisting: replacing, keychain: keychain,
+        in: database)
     }
     if format == .json {
       return try encodedJSON(BackendCredentialsDocument(backend: slug, stored: true))
@@ -301,6 +305,10 @@ struct BackendImportPicGo: ParsableCommand {
   @Option var path = "~/.picgo/config.json"
   @Flag(name: .long, help: "Register without credentials (read-only); add them later with set-credentials.")
   var noCredentials = false
+  @Flag(
+    name: .long,
+    help: "Replace credentials the Keychain already has for this backend without asking.")
+  var replaceCredentials = false
   @Option(name: .long)
   var format: OutputFormat = .table
 
@@ -315,6 +323,7 @@ struct BackendImportPicGo: ParsableCommand {
       region: config.region,
       meta: config.backendMeta,
       noCredentials: noCredentials,
+      replaceCredentials: replaceCredentials,
       format: format
     )
   }
@@ -340,12 +349,17 @@ struct ProjectAdd: ParsableCommand {
   @Option var keyPrefix: String
   @Option(help: "Object key template; the default is \(KeyTemplate.defaultTemplate).")
   var keyTemplate: String?
-  @Option var backend: String
+  @Option(help: "Backend to upload to. Not needed when there is only one.")
+  var backend: String?
   @Option(name: .long)
   var format: OutputFormat = .table
 
   func validate() throws {
-    try validateSlug(slug)
+    do {
+      try BackendValidation.slug(slug)
+    } catch {
+      throw ValidationError(String(describing: error))
+    }
     guard !name.isEmpty else { throw ValidationError("Project name must not be empty.") }
   }
 
@@ -363,7 +377,7 @@ struct ProjectAdd: ParsableCommand {
       name: name,
       keyPrefix: keyPrefix,
       keyTemplate: keyTemplate,
-      backendSlug: backend,
+      backendSlug: try backend ?? onlyBackendSlug(in: database),
       to: database
     )
     let warnings = keyTemplateWarnings(for: project)
@@ -371,6 +385,18 @@ struct ProjectAdd: ParsableCommand {
       return (try projectDocumentJSON(slug: project.slug, in: database), warnings)
     }
     return (project.slug, warnings)
+  }
+
+  private func onlyBackendSlug(in database: CatalogDatabasePool) throws -> String {
+    let slugs = try CatalogConfiguration.backends(in: database).map(\.slug)
+    guard let first = slugs.first else {
+      throw CLIError.notFound(CatalogConfiguration.noBackendsMessage)
+    }
+    guard slugs.count == 1 else {
+      throw ValidationError(
+        "Specify --backend. Available backends: \(slugs.joined(separator: ", ")).")
+    }
+    return first
   }
 }
 
@@ -701,9 +727,12 @@ private func writeWarnings(_ warnings: [String]) {
   }
 }
 
-func openCatalogDatabase() throws -> CatalogDatabasePool {
+/// Only `init` and `restore` create a catalog. For every other command a
+/// missing one means a wrong `PINAX_DB` or a library not set up yet.
+func openCatalogDatabase(createIfNeeded: Bool = false) throws -> CatalogDatabasePool {
   let database = try Database.open(
-    at: DBLocation.resolve(),
+    at: DBLocation.locate(),
+    createIfNeeded: createIfNeeded,
     onLocationWarning: writeDatabaseLocationWarning
   )
   try Database.migrate(database)
@@ -759,7 +788,7 @@ private func projectDocumentJSON(slug: String, in database: CatalogDatabasePool)
   return try encodedJSON(ProjectDocument(project: record))
 }
 
-private func addBackend(
+func addBackend(
   slug: String,
   endpoint: String,
   bucket: String,
@@ -767,67 +796,88 @@ private func addBackend(
   region: String,
   meta: String = "{}",
   noCredentials: Bool = false,
+  replaceCredentials: Bool = false,
   format: OutputFormat = .table
 ) throws {
-  try validateSlug(slug)
-  try validateHTTPURL(endpoint, name: "Endpoint")
-  try validateHTTPURL(urlPrefix, name: "URL prefix")
-  guard !bucket.isEmpty else { throw ValidationError("Bucket must not be empty.") }
-  guard !region.isEmpty else { throw ValidationError("Region must not be empty.") }
-
+  // Before the catalog is opened or anything is asked.
+  try BackendValidation.slug(slug)
+  let connection = try BackendConnection(
+    endpoint: endpoint, bucket: bucket, region: region, urlPrefix: urlPrefix
+  ).normalized()
   let database = try openCatalogDatabase()
-  if try CatalogConfiguration.backends(in: database).contains(where: { $0.slug == slug }) {
-    throw CLIError.failure("Backend '\(slug)' already exists.")
-  }
+  let backend = try addBackend(
+    slug: slug, connection: connection, meta: meta, noCredentials: noCredentials,
+    replaceCredentials: replaceCredentials, to: database)
+  print(format == .json ? try backendDocumentJSON(backend, in: database) : backend.slug)
+}
 
+func addBackend(
+  slug: String,
+  connection: BackendConnection,
+  meta: String = "{}",
+  noCredentials: Bool = false,
+  replaceCredentials: Bool = false,
+  to database: CatalogDatabasePool,
+  keychain: any CredentialStorage = Keychain(),
+  readCredentials: () throws -> BackendCredentials = readCredentials,
+  confirmReplacing: (String) -> Bool? = confirmReplacingCredentials
+) throws -> Backend {
+  if try CatalogConfiguration.backends(in: database).contains(where: { $0.slug == slug }) {
+    throw CatalogConfigurationError.backendAlreadyExists(slug)
+  }
   if noCredentials {
     // Read-only registration: an empty keychain_ref, nothing stored, nothing
     // prompted for. The importer and the gallery need no credentials at all.
-    let backend = try CatalogConfiguration.addBackend(
+    return try CatalogConfiguration.addBackend(
       slug: slug,
-      endpoint: endpoint,
-      bucket: bucket,
-      region: region,
-      urlPrefix: urlPrefix,
+      endpoint: connection.endpoint,
+      bucket: connection.bucket,
+      region: connection.region,
+      urlPrefix: connection.urlPrefix,
       keychainReference: "",
       meta: meta,
       to: database
     )
-    if format == .json {
-      print(try backendDocumentJSON(backend, in: database))
-    } else {
-      print(backend.slug)
-    }
-    return
   }
-
   let credentials = try readCredentials()
-  let reference = "backend.\(slug)"
-  let keychain = Keychain()
-  try keychain.store(credentials, for: reference)
-  do {
-    let backend = try CatalogConfiguration.addBackend(
-      slug: slug,
-      endpoint: endpoint,
-      bucket: bucket,
-      region: region,
-      urlPrefix: urlPrefix,
-      keychainReference: reference,
-      meta: meta,
-      to: database
-    )
-    if format == .json {
-      print(try backendDocumentJSON(backend, in: database))
-    } else {
-      print(backend.slug)
-    }
-  } catch {
-    try? keychain.delete(for: reference)
-    throw error
+  return try storingCredentials(replacing: replaceCredentials, confirm: confirmReplacing) {
+    try CatalogConfiguration.addBackend(
+      slug: slug, connection: connection, credentials: credentials, replacingExisting: $0,
+      keychain: keychain, meta: meta, to: database)
   }
 }
 
-private func readCredentials() throws -> BackendCredentials {
+/// Runs `store`, and once more, now allowed to replace, if the Keychain
+/// already has an entry and the user agrees to replace it.
+/// - Parameter confirm: takes the entry's name; nil when nobody can be asked.
+private func storingCredentials<T>(
+  replacing: Bool, confirm: (String) -> Bool?, store: (_ replacing: Bool) throws -> T
+) throws -> T {
+  do {
+    return try store(replacing)
+  } catch let error as CredentialStorageError {
+    guard case let .alreadyExists(reference) = error else { throw error }
+    switch confirm(reference) {
+    case true?: return try store(true)
+    case false?: throw CLIError.refused("Nothing was changed.")
+    case nil:
+      throw CLIError.refused(
+        "\(error) Nothing was changed. Pass --replace-credentials to replace them.")
+    }
+  }
+}
+
+func confirmReplacingCredentials(_ reference: String) -> Bool? {
+  guard isatty(STDIN_FILENO) == 1 else { return nil }
+  FileHandle.standardError.write(
+    Data(
+      ("The Keychain already has credentials for '\(reference)', possibly used by another "
+        + "Pinax library. Replace them? [y/N] ").utf8))
+  return ["y", "yes"].contains(
+    readLine()?.trimmingCharacters(in: .whitespaces).lowercased() ?? "")
+}
+
+func readCredentials() throws -> BackendCredentials {
   let environment = ProcessInfo.processInfo.environment
   let accessKeyID = environment["PINAX_ACCESS_KEY_ID"]
   let secretAccessKey = environment["PINAX_SECRET_ACCESS_KEY"]
@@ -884,28 +934,4 @@ private func readSecret(prompt: String) throws -> String {
     throw CLIError.credentials("Credential input ended unexpectedly.")
   }
   return value
-}
-
-private func validateSlug(_ slug: String) throws {
-  let scalars = slug.unicodeScalars
-  guard !scalars.isEmpty,
-    scalars.allSatisfy({
-      (97...122).contains($0.value)
-        || (48...57).contains($0.value)
-        || $0 == "-"
-    }),
-    scalars.first != "-",
-    scalars.last != "-"
-  else {
-    throw ValidationError("Slugs may contain lowercase ASCII letters, digits, and inner hyphens.")
-  }
-}
-
-private func validateHTTPURL(_ value: String, name: String) throws {
-  guard let components = URLComponents(string: value),
-    components.scheme == "https" || components.scheme == "http",
-    components.host != nil
-  else {
-    throw ValidationError("\(name) must be an absolute HTTP or HTTPS URL.")
-  }
 }

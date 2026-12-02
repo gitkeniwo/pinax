@@ -1,5 +1,6 @@
 import ArgumentParser
 import CatalogCore
+import Foundation
 
 struct Initialize: ParsableCommand {
   static let configuration = CommandConfiguration(
@@ -11,7 +12,7 @@ struct Initialize: ParsableCommand {
   var format: OutputFormat = .table
 
   mutating func run() throws {
-    try migrateDatabase(action: "init", format: format)
+    try migrateDatabase(action: "init", at: DBLocation.resolve(), createIfNeeded: true, format: format)
   }
 }
 
@@ -24,14 +25,17 @@ struct Migrate: ParsableCommand {
   var format: OutputFormat = .table
 
   mutating func run() throws {
-    try migrateDatabase(action: "migrate", format: format)
+    try migrateDatabase(
+      action: "migrate", at: DBLocation.locate(), createIfNeeded: false, format: format)
   }
 }
 
-private func migrateDatabase(action: String, format: OutputFormat) throws {
-  let databaseURL = try DBLocation.resolve()
+private func migrateDatabase(
+  action: String, at databaseURL: URL, createIfNeeded: Bool, format: OutputFormat
+) throws {
   let database = try Database.open(
     at: databaseURL,
+    createIfNeeded: createIfNeeded,
     onLocationWarning: writeDatabaseLocationWarning
   )
   try Database.migrate(database)

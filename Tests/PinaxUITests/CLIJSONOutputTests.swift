@@ -368,6 +368,8 @@ import Testing
         """
       try Data(picgoConfig.utf8).write(to: picgo)
       let picgoDB = directory.appendingPathComponent("picgo-db/catalog.sqlite").path
+      #expect(
+        try CLIProcess.run(["init"], in: directory, environment: ["PINAX_DB": picgoDB]).status == 0)
       let importResult = try CLIProcess.run(
         ["backend", "import-picgo", "--path", picgo.path, "--no-credentials", "--format", "json"],
         in: directory, environment: ["PINAX_DB": picgoDB])
@@ -398,12 +400,12 @@ import Testing
       let credCmd = try #require(
         try Pinax.parseAsRoot(["backend", "set-credentials", "--slug", "s3b", "--format", "json"])
           as? BackendSetCredentials)
-      var storedRef: String?
+      let keychain = StoreOnlyCredentials()
       let credOut = try credCmd.perform(
         in: database,
-        readCredentials: { BackendCredentials(accessKeyID: "AK", secretAccessKey: "SK") },
-        storeCredentials: { _, ref in storedRef = ref })
-      #expect(storedRef == "backend.s3b")
+        keychain: keychain,
+        readCredentials: { BackendCredentials(accessKeyID: "AK", secretAccessKey: "SK") })
+      #expect(keychain.storedReference == "backend.s3b")
       expect(
         try object(credOut),
         ["schema": "pinax.backend.credentials.v1", "backend": "s3b", "stored": true])
@@ -526,4 +528,14 @@ import Testing
         ])
     }
   }
+}
+
+private final class StoreOnlyCredentials: CredentialStorage, @unchecked Sendable {
+  private(set) var storedReference: String?
+  func contains(_ reference: String) throws -> Bool { false }
+  func load(for reference: String) throws -> BackendCredentials? { nil }
+  func store(_ credentials: BackendCredentials, for reference: String) throws {
+    storedReference = reference
+  }
+  func delete(for reference: String) throws {}
 }
