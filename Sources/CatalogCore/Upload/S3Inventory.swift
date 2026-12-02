@@ -146,20 +146,7 @@ public struct S3ObjectInventory: ObjectInventory, ObjectReading {
     var objects: [S3ObjectSummary] = []
     var continuationToken: String?
     repeat {
-      var request = URLRequest(url: try bucketURL(continuationToken: continuationToken))
-      request.httpMethod = "GET"
-      request.timeoutInterval = requestTimeout
-      request.setValue(Self.emptyPayloadHash, forHTTPHeaderField: "x-amz-content-sha256")
-      let signed = try signer.sign(request, payloadHash: Self.emptyPayloadHash)
-      let (data, response) = try await session.data(for: signed)
-      let http = try httpResponse(response)
-      guard (200..<300).contains(http.statusCode) else {
-        throw S3UploaderError.http(
-          statusCode: http.statusCode,
-          body: String(decoding: data, as: UTF8.self)
-        )
-      }
-      let page = try ListObjectsParser.parse(data)
+      let page = try await listPage(continuationToken: continuationToken)
       objects.append(contentsOf: page.objects)
       continuationToken = page.isTruncated ? page.nextContinuationToken : nil
       if page.isTruncated, continuationToken == nil {
@@ -167,6 +154,31 @@ public struct S3ObjectInventory: ObjectInventory, ObjectReading {
       }
     } while continuationToken != nil
     return objects
+  }
+
+  /// The start of the list, and whether there is more. Unlike `listObjects`,
+  /// an answer that is not an S3 list is refused, not read as an empty one.
+  func firstPage() async throws -> ObjectPage {
+    let page = try await listPage(continuationToken: nil)
+    guard page.isListResult else { throw S3UploaderError.invalidResponse }
+    return ObjectPage(objects: page.objects, isTruncated: page.isTruncated)
+  }
+
+  private func listPage(continuationToken: String?) async throws -> ListObjectsPage {
+    var request = URLRequest(url: try bucketURL(continuationToken: continuationToken))
+    request.httpMethod = "GET"
+    request.timeoutInterval = requestTimeout
+    request.setValue(Self.emptyPayloadHash, forHTTPHeaderField: "x-amz-content-sha256")
+    let signed = try signer.sign(request, payloadHash: Self.emptyPayloadHash)
+    let (data, response) = try await session.data(for: signed)
+    let http = try httpResponse(response)
+    guard (200..<300).contains(http.statusCode) else {
+      throw S3UploaderError.http(
+        statusCode: http.statusCode,
+        body: String(decoding: data, as: UTF8.self)
+      )
+    }
+    return try ListObjectsParser.parse(data)
   }
 
   public func headObject(key: String) async throws -> S3ObjectHead {
@@ -318,7 +330,13 @@ public struct S3ObjectInventory: ObjectInventory, ObjectReading {
     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 }
 
+struct ObjectPage {
+  let objects: [S3ObjectSummary]
+  let isTruncated: Bool
+}
+
 private struct ListObjectsPage {
+  let isListResult: Bool
   let objects: [S3ObjectSummary]
   let isTruncated: Bool
   let nextContinuationToken: String?
@@ -326,6 +344,7 @@ private struct ListObjectsPage {
 
 private final class ListObjectsParser: NSObject, XMLParserDelegate {
   private var objects: [S3ObjectSummary] = []
+  private var isListResult = false
   private var currentKey: String?
   private var currentSize: Int64?
   private var currentLastModified: String?
@@ -341,6 +360,7 @@ private final class ListObjectsParser: NSObject, XMLParserDelegate {
       throw parser.parserError ?? S3UploaderError.invalidResponse
     }
     return ListObjectsPage(
+      isListResult: delegate.isListResult,
       objects: delegate.objects,
       isTruncated: delegate.isTruncated,
       nextContinuationToken: delegate.nextContinuationToken
@@ -355,6 +375,7 @@ private final class ListObjectsParser: NSObject, XMLParserDelegate {
     attributes attributeDict: [String: String] = [:]
   ) {
     currentText = ""
+    if elementName == "ListBucketResult" { isListResult = true }
     if elementName == "Contents" {
       currentKey = nil
       currentSize = nil
