@@ -6,6 +6,18 @@ Entries marked **Upgrade note** need action before or after upgrading.
 
 ## Unreleased
 
+**Upgrade note:** only `pinax init` and `pinax restore` create a catalog now. Scripts that relied on another command creating one must run `pinax init` first. Scripts that replace stored credentials without a terminal must pass `--replace-credentials`.
+
+### Added
+- `pinax backend check --slug S` checks a backend's endpoint, access key, bucket and public URL. It only reads.
+- `pinax project add` may omit `--backend` when there is only one backend. `upload` and `doctor` say how to add a backend when there is none.
+
+### Changed
+- CLI commands other than `init` and `restore` exit 66 when the catalog is missing instead of creating an empty one.
+- A SQLite database that is not a Pinax catalog is refused and left unchanged.
+- `backend add`, `backend import-picgo` and `backend set-credentials` no longer replace an existing Keychain item without asking, and put the old one back if the catalog cannot be changed.
+- A backend's fields are validated the same way in the app and the CLI. A bucket at the end of a pasted R2 endpoint is taken off.
+
 ## 0.3.5 — 2026-11-29
 
 **Upgrade note:** adds catalog migrations `v6_asset_source_sha256`, `v7_domain` and `v8_domain_default_port`. Back up the catalog before upgrading (Settings › Maintenance › Backup); older versions cannot restore backups made after the upgrade. `ls --project` and the project image counts now include more images; scripts that need the old list pass `--members-only`. Domains of one backend that differ only by their default port (`https://img.example.com` and `https://img.example.com:443`) are merged on upgrade: the current domain is kept, otherwise the older entry in the list of old domains. If two backends have such a pair, the catalog does not open and the error names both; remove one of them before upgrading, with `pinax backend old-domain rm BACKEND URL`.
