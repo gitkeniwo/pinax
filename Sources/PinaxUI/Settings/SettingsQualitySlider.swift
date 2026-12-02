@@ -6,7 +6,7 @@ private typealias Metrics = DesignMetrics.settings
 /// Custom capsule-fill quality control over 40%–100%, shared between
 /// Projects ▸ Compression and Maintenance ▸ Optimize Images.
 ///
-/// The full 220 × 32 area accepts clicks and drags; drags update only local
+/// The full 220 × 24 area accepts clicks and drags; drags update only local
 /// state with implicit animations disabled and commit once on release.
 /// No magnetic snapping is applied. Arrow keys step by 1% and commit
 /// immediately.
@@ -27,25 +27,25 @@ struct SettingsQualitySlider: View {
 
   static let bounds = Double(CompressionQuality.range.lowerBound)...Double(CompressionQuality.range.upperBound)
 
-  /// Horizontal center (pt) of the knob and fill boundary for `percent` (clamped to 40...100).
-  /// Formula: `x = 12 + (p - 40) * 196 / 60`.
+  /// Horizontal fill width (pt) for `percent` (clamped to 40...100).
+  /// Formula: `x = (p - 40) * 220 / 60`.
   static func x(forPercent percent: Int) -> CGFloat {
     let clamped = CompressionQuality(percent).percent
     let lower = CompressionQuality.range.lowerBound
     let span = CGFloat(CompressionQuality.range.upperBound - lower)
-    return Metrics.qualityCapsuleInset + CGFloat(clamped - lower) * Metrics.qualityTrackWidth / span
+    return CGFloat(clamped - lower) * Metrics.qualityCapsuleWidth / span
   }
 
   /// Whole percentage (clamped to 40...100, rounded without snapping) for a horizontal point `x`.
   static func percent(forX x: CGFloat) -> Int {
     let lower = Double(CompressionQuality.range.lowerBound)
     let span = Double(CompressionQuality.range.upperBound - CompressionQuality.range.lowerBound)
-    let fraction = Double((x - Metrics.qualityCapsuleInset) / Metrics.qualityTrackWidth)
+    let fraction = Double(x / Metrics.qualityCapsuleWidth)
     let raw = lower + fraction * span
     return CompressionQuality(Int(raw.rounded())).percent
   }
 
-  /// Display preset label shown next to the percentage for exact reference values only.
+  /// Display preset label shown at the trailing edge for exact reference values only.
   static func presetLabel(for percent: Int) -> String? {
     switch percent {
     case 60: return "Low"
@@ -63,11 +63,14 @@ struct SettingsQualitySlider: View {
     return "\(quality.percent)%"
   }
 
-  /// A tick notch is drawn only on the unfilled side and only when clear of the knob.
-  static func isTickVisible(tickPercent: Int, currentPercent: Int) -> Bool {
-    let tickX = x(forPercent: tickPercent)
-    let knobX = x(forPercent: currentPercent)
-    return tickX - Metrics.qualityTickWidth / 2 > knobX + Metrics.qualityKnobWidth / 2
+  /// The inner edge handle is drawn only when the fill is at least 16 pt wide.
+  static func showsEdgeLine(forPercent percent: Int) -> Bool {
+    x(forPercent: percent) >= Metrics.qualityEdgeLineMinFillWidth
+  }
+
+  /// Whether a preset tick notch falls inside the filled portion of the capsule.
+  static func isTickInFill(tickPercent: Int, currentPercent: Int) -> Bool {
+    CompressionQuality(tickPercent).percent <= CompressionQuality(currentPercent).percent
   }
 
   private var shown: CompressionQuality {
@@ -112,9 +115,8 @@ struct SettingsQualitySlider: View {
 
   var body: some View {
     let current = shown
-    let knobX = Self.x(forPercent: current.percent)
+    let fillWidth = Self.x(forPercent: current.percent)
     let capsuleShape = Capsule()
-    let knobShape = RoundedRectangle(cornerRadius: Metrics.qualityKnobRadius, style: .continuous)
 
     ZStack(alignment: .leading) {
       if isFocused && isEnabled {
@@ -133,63 +135,55 @@ struct SettingsQualitySlider: View {
           startPoint: .top,
           endPoint: .bottom
         )
-        .frame(width: knobX, height: Metrics.qualityCapsuleHeight)
-        .frame(
-          width: Metrics.qualityCapsuleWidth,
-          height: Metrics.qualityCapsuleHeight,
-          alignment: .leading
-        )
-        .clipShape(capsuleShape)
-
-        capsuleShape
-          .strokeBorder(
-            PinaxPalette.Settings.qualityTrackBorder,
-            lineWidth: Metrics.qualityCapsuleStrokeWidth
-          )
+        .frame(width: fillWidth, height: Metrics.qualityCapsuleHeight)
 
         ForEach(CompressionQuality.ticks, id: \.self) { tick in
-          if Self.isTickVisible(tickPercent: tick, currentPercent: current.percent) {
-            Rectangle()
-              .fill(PinaxPalette.Settings.qualityTick)
-              .frame(width: Metrics.qualityTickWidth, height: Metrics.qualityTickHeight)
-              .position(x: Self.x(forPercent: tick), y: Metrics.qualityCapsuleHeight / 2)
-          }
+          Rectangle()
+            .fill(
+              Self.isTickInFill(tickPercent: tick, currentPercent: current.percent)
+                ? PinaxPalette.Settings.qualityTickFilled
+                : PinaxPalette.Settings.qualityTick
+            )
+            .frame(width: Metrics.qualityTickWidth, height: Metrics.qualityTickHeight)
+            .position(x: Self.x(forPercent: tick), y: Metrics.qualityCapsuleHeight / 2)
         }
 
-        HStack(spacing: Metrics.qualityLabelSpacing) {
+        if Self.showsEdgeLine(forPercent: current.percent) {
+          RoundedRectangle(cornerRadius: Metrics.qualityEdgeLineRadius, style: .continuous)
+            .fill(PinaxPalette.Settings.qualityEdgeLine)
+            .frame(width: Metrics.qualityEdgeLineWidth, height: Metrics.qualityEdgeLineHeight)
+            .position(
+              x: fillWidth - Metrics.qualityEdgeLineTrailingInset - Metrics.qualityEdgeLineWidth / 2,
+              y: Metrics.qualityCapsuleHeight / 2
+            )
+            .allowsHitTesting(false)
+        }
+
+        HStack {
           Text("\(current.percent)%")
             .font(.system(size: Metrics.qualityLabelFontSize, weight: .semibold))
             .monospacedDigit()
             .foregroundStyle(Color.white)
+          Spacer(minLength: 0)
           if let preset = Self.presetLabel(for: current.percent) {
             Text(preset)
               .font(.system(size: Metrics.qualityLabelFontSize, weight: .regular))
               .foregroundStyle(PinaxPalette.Settings.qualityPresetText)
           }
         }
-        .padding(.leading, Metrics.qualityLabelLeading)
+        .padding(.horizontal, Metrics.qualityLabelHorizontalInset)
         .allowsHitTesting(false)
+
+        capsuleShape
+          .strokeBorder(
+            PinaxPalette.Settings.qualityTrackBorder,
+            lineWidth: Metrics.qualityCapsuleStrokeWidth
+          )
       }
       .frame(width: Metrics.qualityCapsuleWidth, height: Metrics.qualityCapsuleHeight)
-
-      knobShape
-        .fill(Color.white)
-        .overlay(
-          knobShape.strokeBorder(
-            PinaxPalette.Settings.qualityKnobBorder,
-            lineWidth: Metrics.qualityKnobStrokeWidth
-          )
-        )
-        .frame(width: Metrics.qualityKnobWidth, height: Metrics.qualityKnobHeight)
-        .shadow(
-          color: .black.opacity(0.5),
-          radius: Metrics.qualityKnobShadowRadius,
-          y: Metrics.qualityKnobShadowY
-        )
-        .position(x: knobX, y: Metrics.qualityKnobHeight / 2)
-        .allowsHitTesting(false)
+      .clipShape(capsuleShape)
     }
-    .frame(width: Metrics.qualityCapsuleWidth, height: Metrics.qualityKnobHeight)
+    .frame(width: Metrics.qualityCapsuleWidth, height: Metrics.qualityHitHeight)
     .contentShape(Rectangle())
     .gesture(dragGesture)
     .focusable(isEnabled)
@@ -221,6 +215,5 @@ struct SettingsQualitySlider: View {
         break
       }
     }
-    .padding(.vertical, -Metrics.qualityRowVerticalOutset)
   }
 }

@@ -153,20 +153,19 @@ import Testing
   func qualitySliderGeometryAndPresets() throws {
     #expect(SettingsQualitySlider.bounds == 40...100)
 
-    // Endpoints and reference positions: x = 12 + (p - 40) * 196 / 60
-    #expect(SettingsQualitySlider.x(forPercent: 40) == 12)
-    #expect(abs(SettingsQualitySlider.x(forPercent: 60) - (12 + 20 * 196.0 / 60.0)) < 0.001)
-    #expect(abs(SettingsQualitySlider.x(forPercent: 75) - (12 + 35 * 196.0 / 60.0)) < 0.001)
-    #expect(SettingsQualitySlider.x(forPercent: 85) == 159)
-    #expect(SettingsQualitySlider.x(forPercent: 100) == 208)
+    // Endpoints and reference positions: x = (p - 40) * 220 / 60
+    #expect(SettingsQualitySlider.x(forPercent: 40) == 0)
+    #expect(abs(SettingsQualitySlider.x(forPercent: 60) - (20 * 220.0 / 60.0)) < 0.001)
+    #expect(abs(SettingsQualitySlider.x(forPercent: 75) - (35 * 220.0 / 60.0)) < 0.001)
+    #expect(SettingsQualitySlider.x(forPercent: 85) == 165)
+    #expect(SettingsQualitySlider.x(forPercent: 100) == 220)
 
     // Out-of-bounds clamping on both directions
-    #expect(SettingsQualitySlider.x(forPercent: 12) == 12)
-    #expect(SettingsQualitySlider.x(forPercent: 130) == 208)
+    #expect(SettingsQualitySlider.x(forPercent: 12) == 0)
+    #expect(SettingsQualitySlider.x(forPercent: 130) == 220)
     #expect(SettingsQualitySlider.percent(forX: -20) == 40)
     #expect(SettingsQualitySlider.percent(forX: 0) == 40)
-    #expect(SettingsQualitySlider.percent(forX: 12) == 40)
-    #expect(SettingsQualitySlider.percent(forX: 208) == 100)
+    #expect(SettingsQualitySlider.percent(forX: 165) == 85)
     #expect(SettingsQualitySlider.percent(forX: 220) == 100)
     #expect(SettingsQualitySlider.percent(forX: 300) == 100)
 
@@ -183,6 +182,14 @@ import Testing
     #expect(SettingsQualitySlider.percent(forX: x72 + (x73 - x72) * 0.4) == 72)
     #expect(SettingsQualitySlider.percent(forX: x72 + (x73 - x72) * 0.6) == 73)
 
+    // Inner edge line hides when fill width is narrower than 16 pt (40%...44%)
+    for p in 40...44 {
+      #expect(!SettingsQualitySlider.showsEdgeLine(forPercent: p))
+    }
+    for p in [45, 60, 75, 85, 100] {
+      #expect(SettingsQualitySlider.showsEdgeLine(forPercent: p))
+    }
+
     // Preset labels only for 60 / 75 / 85, with 60 named Low
     #expect(SettingsQualitySlider.presetLabel(for: 60) == "Low")
     #expect(SettingsQualitySlider.presetLabel(for: 75) == "Medium")
@@ -197,15 +204,23 @@ import Testing
     #expect(SettingsQualitySlider.accessibilityValue(for: 60) == "60%, Low")
     #expect(SettingsQualitySlider.accessibilityValue(for: 74) == "74%")
 
-    // Tick notches appear only on the unfilled side and clear of the knob
-    #expect(!SettingsQualitySlider.isTickVisible(tickPercent: 60, currentPercent: 60))
-    #expect(SettingsQualitySlider.isTickVisible(tickPercent: 75, currentPercent: 60))
-    #expect(SettingsQualitySlider.isTickVisible(tickPercent: 85, currentPercent: 60))
-    #expect(!SettingsQualitySlider.isTickVisible(tickPercent: 60, currentPercent: 75))
-    #expect(!SettingsQualitySlider.isTickVisible(tickPercent: 75, currentPercent: 75))
-    #expect(SettingsQualitySlider.isTickVisible(tickPercent: 85, currentPercent: 75))
-    #expect(!SettingsQualitySlider.isTickVisible(tickPercent: 85, currentPercent: 84))
-    #expect(!SettingsQualitySlider.isTickVisible(tickPercent: 85, currentPercent: 85))
+    // All three tick notches are drawn, classified as inside or outside the fill
+    #expect(!SettingsQualitySlider.isTickInFill(tickPercent: 60, currentPercent: 40))
+    #expect(!SettingsQualitySlider.isTickInFill(tickPercent: 75, currentPercent: 40))
+    #expect(!SettingsQualitySlider.isTickInFill(tickPercent: 85, currentPercent: 40))
+    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 60, currentPercent: 60))
+    #expect(!SettingsQualitySlider.isTickInFill(tickPercent: 75, currentPercent: 60))
+    #expect(!SettingsQualitySlider.isTickInFill(tickPercent: 85, currentPercent: 60))
+    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 60, currentPercent: 75))
+    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 75, currentPercent: 75))
+    #expect(!SettingsQualitySlider.isTickInFill(tickPercent: 85, currentPercent: 75))
+    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 60, currentPercent: 80))
+    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 75, currentPercent: 80))
+    #expect(!SettingsQualitySlider.isTickInFill(tickPercent: 85, currentPercent: 80))
+    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 60, currentPercent: 85))
+    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 75, currentPercent: 85))
+    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 85, currentPercent: 85))
+    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 85, currentPercent: 100))
 
     // The row's slider writes through the section's binding.
     let store = MemoryStore(compression: ProjectCompression(isEnabled: true))

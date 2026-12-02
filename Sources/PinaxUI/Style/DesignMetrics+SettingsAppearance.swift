@@ -58,30 +58,23 @@ extension DesignMetrics.settings {
   public static let popUpIndicatorHeight: CGFloat = 18
   public static let popUpIndicatorRadius: CGFloat = 5
 
-  /// Projects ▸ Compression and Maintenance ▸ Optimize Images: the 220 × 24
-  /// quality capsule with a 6 × 32 knob (extending 4 pt above and below the
-  /// capsule inside the 40 pt row) and 12 pt end insets (196 pt usable track).
+  /// Projects ▸ Compression and Maintenance ▸ Optimize Images: the 220 × 18
+  /// quality capsule (centered in a 220 × 24 hit area) with full-width fill,
+  /// an inner 2 × 12 edge handle inset 4 pt from the fill edge (hidden when
+  /// the fill is narrower than 16 pt), and 1 × 6 preset tick notches.
   public static let qualityCapsuleWidth: CGFloat = 220
-  public static let qualityCapsuleHeight: CGFloat = 24
-  public static let qualityCapsuleRadius: CGFloat = 12
+  public static let qualityCapsuleHeight: CGFloat = 18
+  public static let qualityHitHeight: CGFloat = 24
+  public static let qualityCapsuleRadius: CGFloat = 9
   public static let qualityCapsuleStrokeWidth: CGFloat = 0.5
-  public static let qualityCapsuleInset: CGFloat = 12
-  public static var qualityTrackWidth: CGFloat {
-    qualityCapsuleWidth - qualityCapsuleInset * 2
-  }
-  public static let qualityKnobWidth: CGFloat = 6
-  public static let qualityKnobHeight: CGFloat = 32
-  public static let qualityKnobRadius: CGFloat = 3
-  public static let qualityKnobStrokeWidth: CGFloat = 0.5
-  public static let qualityKnobShadowRadius: CGFloat = 1.5
-  public static let qualityKnobShadowY: CGFloat = 1
+  public static let qualityEdgeLineWidth: CGFloat = 2
+  public static let qualityEdgeLineHeight: CGFloat = 12
+  public static let qualityEdgeLineRadius: CGFloat = 1
+  public static let qualityEdgeLineTrailingInset: CGFloat = 4
+  public static let qualityEdgeLineMinFillWidth: CGFloat = 16
   public static let qualityTickWidth: CGFloat = 1
-  public static let qualityTickHeight: CGFloat = 8
-  public static let qualityLabelLeading: CGFloat = 10
-  public static let qualityLabelSpacing: CGFloat = 5
-  public static let qualityLabelFontSize: CGFloat = 12
+  public static let qualityTickHeight: CGFloat = 6
+  public static let qualityLabelHorizontalInset: CGFloat = 8
+  public static let qualityLabelFontSize: CGFloat = 11
   public static let qualityFocusRingWidth: CGFloat = 3
-  public static var qualityRowVerticalOutset: CGFloat {
-    (qualityKnobHeight - qualityCapsuleHeight) / 2
-  }
 }
