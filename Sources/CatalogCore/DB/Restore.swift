@@ -126,6 +126,12 @@ extension CatalogBackups {
     try validate(backup, applied: applied)
   }
 
+  /// The version check against a catalog this version would create, so a
+  /// backup can be refused before there is one.
+  public static func validateForNewCatalog(_ backup: CatalogBackup) throws {
+    try validate(backup, applied: Database.migrator.migrations)
+  }
+
   /// Rows per table in a catalog.
   public static func counts(in database: CatalogDatabasePool) throws -> CatalogTableCounts {
     try database.read { try counts($0) }
