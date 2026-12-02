@@ -372,14 +372,7 @@ struct OptimizeReportSheet: View {
     if let edge = report.params.longestEdge {
       compressionParts.append("\(edge) px")
     }
-    let qualityLabel: String
-    switch report.params.quality.percent {
-    case 85: qualityLabel = "High"
-    case 75: qualityLabel = "Medium"
-    case 60: qualityLabel = "Small"
-    default: qualityLabel = "Quality \(report.params.quality.percent)"
-    }
-    compressionParts.append(qualityLabel)
+    compressionParts.append(report.params.quality.description)
     compressionParts.append(report.params.keepMetadata ? "keep metadata" : "strip metadata")
     parts.append(compressionParts.joined(separator: ", "))
     if let measuredAt {

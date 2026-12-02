@@ -119,6 +119,7 @@ public protocol OptimizeOperating: Sendable {
   func measure(
     backendSlug: String,
     prefix: String,
+    options: CompressionOptions,
     sample: Int?,
     isCancelled: @escaping @Sendable () -> Bool,
     progress: @escaping @Sendable (_ completed: Int, _ total: Int) -> Void
@@ -177,6 +178,7 @@ public final class CatalogOptimizeOperator: OptimizeOperating, @unchecked Sendab
   public func measure(
     backendSlug: String,
     prefix: String,
+    options: CompressionOptions,
     sample: Int?,
     isCancelled: @escaping @Sendable () -> Bool,
     progress: @escaping @Sendable (_ completed: Int, _ total: Int) -> Void
@@ -190,7 +192,7 @@ public final class CatalogOptimizeOperator: OptimizeOperating, @unchecked Sendab
     return try await OptimizeDryRun.run(
       backend: backend,
       prefix: prefix,
-      options: .default,
+      options: options,
       sample: sample,
       reader: reader,
       database: database,
@@ -328,6 +330,7 @@ public final class OptimizeModel: ObservableObject {
   public nonisolated static let allImagesRowLimit = 200
   private static let originalsBookmarkKey = "pinax.optimize.originalsBookmark"
   private static let prefixKeyPrefix = "pinax.optimize.prefix."
+  private static let qualityKey = "pinax.optimize.quality"
 
   @Published public private(set) var backends: [OptimizeBackendOption] = []
   @Published public var selectedBackendSlug: String? {
@@ -346,6 +349,13 @@ public final class OptimizeModel: ObservableObject {
       if !isRestoringPrefix, let slug = selectedBackendSlug {
         defaults.set(prefix, forKey: Self.prefixKey(for: slug))
       }
+      clearMeasurement()
+    }
+  }
+  @Published public var quality: CompressionQuality {
+    didSet {
+      guard oldValue != quality else { return }
+      defaults.set(quality.percent, forKey: Self.qualityKey)
       clearMeasurement()
     }
   }
@@ -413,6 +423,13 @@ public final class OptimizeModel: ObservableObject {
     self.onCommittedSHA = onCommittedSHA
     self.onActivityRefresh = onActivityRefresh
     self.originalsFolderURL = Self.restoreOriginalsFolder(defaults: defaults, store: bookmarkStore)
+    if let stored = defaults.object(forKey: Self.qualityKey) as? Int,
+      let restored = CompressionQuality(exactly: stored)
+    {
+      self.quality = restored
+    } else {
+      self.quality = .default
+    }
 
     lockCancellable = lock.objectWillChange.sink { [weak self] _ in
       self?.objectWillChange.send()
@@ -555,6 +572,7 @@ public final class OptimizeModel: ObservableObject {
       let result = try await ops.measure(
         backendSlug: slug,
         prefix: prefix,
+        options: CompressionOptions(quality: quality),
         sample: sample,
         isCancelled: { flag.isCancelled },
         progress: { [weak self] completed, total in

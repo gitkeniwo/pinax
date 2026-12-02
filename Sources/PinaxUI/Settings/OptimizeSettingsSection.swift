@@ -18,6 +18,8 @@ struct OptimizeSettingsSection: View {
           backendRow
           SettingsRowDivider()
           prefixRow
+          SettingsRowDivider()
+          qualityRow
           if let last = model.lastApply {
             SettingsRowDivider()
             lastRunRow(last.result.report, finishedAt: last.finishedAt)
@@ -96,6 +98,15 @@ struct OptimizeSettingsSection: View {
         ) {
           prefixCompletionPopover
         }
+    }
+  }
+
+  private var qualityRow: some View {
+    let busy = model.isMeasuring || model.isApplying
+    return SettingsRow("Quality") {
+      SettingsQualitySlider("Quality", quality: $model.quality)
+        .disabled(busy)
+        .opacity(busy ? Metrics.disabledOpacity : 1)
     }
   }
 

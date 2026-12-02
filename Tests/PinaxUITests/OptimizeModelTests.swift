@@ -1,6 +1,6 @@
 import CatalogCore
 import Foundation
-import PinaxUI
+@testable import PinaxUI
 import Testing
 
 @Suite(.serialized) struct OptimizeModelTests {
@@ -20,6 +20,7 @@ import Testing
       ],
     ]
     var measureResult: OptimizeDryRunResult?
+    var lastMeasureOptions: CompressionOptions?
     var measureDetails = OptimizeMeasurementDetails(selected: [], measured: [])
     var planQueue: [OptimizeApplyPlan] = []
     var applyResult: OptimizeApplyResult?
@@ -38,10 +39,12 @@ import Testing
     func measure(
       backendSlug: String,
       prefix: String,
+      options: CompressionOptions,
       sample: Int?,
       isCancelled: @escaping @Sendable () -> Bool,
       progress: @escaping @Sendable (_ completed: Int, _ total: Int) -> Void
     ) async throws -> OptimizeDryRunResult {
+      lastMeasureOptions = options
       progress(0, 5)
       progress(2, 5)
       progress(5, 5)
@@ -94,11 +97,12 @@ import Testing
   private static func makeDryRunResult(
     backend: String = "pipeline",
     prefix: String = "media/",
+    options: CompressionOptions = .default,
     totalImages: Int = 137,
     totalBytes: Int64 = 137_000_000
   ) throws -> OptimizeDryRunResult {
     let params = OptimizeRunParams(
-      backend: backend, prefix: prefix, names: [], options: .default, sample: 50, seed: 1)
+      backend: backend, prefix: prefix, names: [], options: options, sample: 50, seed: 1)
     let json = """
       {
         "params": \(String(decoding: try JSONEncoder().encode(params), as: UTF8.self)),
@@ -335,5 +339,48 @@ import Testing
     #expect(activity.currentSource == .optimize)
     #expect(activity.current?.phase == .warnings)
     #expect(activity.currentShownLink == .showLog)
+  }
+
+  @Test @MainActor func qualityClearsMeasurementPersistsAndFormatsConditionLine() async throws {
+    let ops = StubOptimizeOperator()
+    ops.measureResult = try Self.makeDryRunResult(options: CompressionOptions(quality: 85))
+    let defaults = Self.makeIsolatedDefaults()
+
+    let model = OptimizeModel(operator: ops, defaults: defaults)
+    #expect(model.quality == .default)
+    await model.loadBackends()
+    await model.measure()
+    #expect(ops.lastMeasureOptions?.quality == 85)
+    #expect(model.measurement != nil)
+
+    // Changing quality clears the current measurement and persists to defaults
+    model.quality = 75
+    #expect(model.measurement == nil)
+    #expect(defaults.integer(forKey: "pinax.optimize.quality") == 75)
+
+    // Subsequent measure forwards the selected quality
+    ops.measureResult = try Self.makeDryRunResult(options: CompressionOptions(quality: 75))
+    await model.measure()
+    #expect(ops.lastMeasureOptions?.quality == 75)
+
+    // Restores persisted quality in a new model instance
+    let restored = OptimizeModel(operator: ops, defaults: defaults)
+    #expect(restored.quality == 75)
+
+    // Out-of-range stored value falls back to default (85%)
+    let badDefaults = Self.makeIsolatedDefaults()
+    badDefaults.set(15, forKey: "pinax.optimize.quality")
+    let fallback = OptimizeModel(operator: ops, defaults: badDefaults)
+    #expect(fallback.quality == .default)
+
+    // Report condition line displays quality directly as a percentage
+    let report75 = try Self.makeDryRunResult(options: CompressionOptions(quality: 75)).report
+    #expect(
+      OptimizeReportSheet.conditionLine(report75, measuredAt: nil)
+        == "pipeline · media/ · 2048 px, 75%, strip metadata")
+    let report60 = try Self.makeDryRunResult(options: CompressionOptions(quality: 60)).report
+    #expect(
+      OptimizeReportSheet.conditionLine(report60, measuredAt: nil)
+        == "pipeline · media/ · 2048 px, 60%, strip metadata")
   }
 }
