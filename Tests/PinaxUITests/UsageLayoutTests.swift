@@ -220,12 +220,12 @@ import Testing
           == ["alpha.md|blog › posts|3", "alpha.md|blog › posts|9", "beta.md|blog › posts|5"])
       #expect(AssetInspectorView(model: model).usedInCount == "3")
 
-      // The library's inspector keeps its one-line rows and the old order.
+      // The library's inspector keeps the library band order and uses the unified two-line rows.
       model.select(.all, in: .library)
       await model.reload()
       await until { model.shownSelection == .all && !model.rows.isEmpty }
       let libraryGroups = collectViews(AssetInspectorView(model: model).body, as: UsedInGroup.self)
-      #expect(libraryGroups.first?.showsReferenceDetail == false)
+      #expect(libraryGroups.first?.showsReferenceDetail == true)
       #expect(AssetInspectorView.bandOrder(on: .all).first == .sourceLink)
     }
   }

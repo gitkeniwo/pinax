@@ -40,40 +40,61 @@ struct UsedInGroup: View {
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: DesignMetrics.inspector.rowSpacing) {
-      if !inBand {
-        Text("Used In")
-          .pinaxSectionTitle()
-      }
-      if case .used = state, !isMultiple {
-        if showsReferenceDetail {
-          ForEach(Array(referenceRows.enumerated()), id: \.offset) { _, row in
+    if inBand {
+      VStack(alignment: .leading, spacing: DesignMetrics.spacing.none) {
+        if case .used = state, !isMultiple {
+          ForEach(Array(referenceRows.enumerated()), id: \.offset) { index, row in
+            if index > 0 {
+              InspectorCardDivider()
+            }
             referenceRow(row)
-          }
-        } else if inBand {
-          ForEach(Array(referenceRows.enumerated()), id: \.offset) { _, row in
-            UsedInLineRow(row: row)
+              .inspectorCardRow()
           }
         } else {
-          ForEach(rowTexts, id: \.self) { line in
-            Text(line)
-              .pinaxBody()
-              .lineLimit(1)
-              .truncationMode(.middle)
-              .help(line)
-          }
+          Text(rowTexts.joined())
+            .pinaxFieldValue()
+            .foregroundStyle(.tertiary)
+            .inspectorCardRow()
         }
-      } else {
-        Text(rowTexts.joined())
-          .pinaxBody()
-          .foregroundStyle(.tertiary)
+        if let showAllTitle {
+          InspectorCardDivider()
+          Button(showAllTitle, action: showAll)
+            .buttonStyle(.link)
+            .pinaxFieldValue()
+            .inspectorCardRow()
+        }
       }
-      if let showAllTitle {
-        Button(showAllTitle, action: showAll)
-          .buttonStyle(.link)
+      .frame(maxWidth: .infinity, alignment: .leading)
+    } else {
+      VStack(alignment: .leading, spacing: DesignMetrics.inspector.rowSpacing) {
+        Text("Used In")
+          .pinaxSectionTitle()
+        if case .used = state, !isMultiple {
+          if showsReferenceDetail {
+            ForEach(Array(referenceRows.enumerated()), id: \.offset) { _, row in
+              referenceRow(row)
+            }
+          } else {
+            ForEach(rowTexts, id: \.self) { line in
+              Text(line)
+                .pinaxBody()
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(line)
+            }
+          }
+        } else {
+          Text(rowTexts.joined())
+            .pinaxBody()
+            .foregroundStyle(.tertiary)
+        }
+        if let showAllTitle {
+          Button(showAllTitle, action: showAll)
+            .buttonStyle(.link)
+        }
       }
+      .frame(maxWidth: .infinity, alignment: .leading)
     }
-    .frame(maxWidth: .infinity, alignment: .leading)
   }
 
   /// The Usage page's row: a document glyph, the file over

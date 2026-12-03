@@ -75,10 +75,10 @@ private func failing() -> BackendCheckReport {
     func next() -> BackendCheckReport { reports.count > 1 ? reports.removeFirst() : reports[0] }
   }
 
-  /// y, R2, endpoint, bucket, public URL, region, key, secret, name
+  /// y, R2, endpoint, bucket, public URL, key, secret, name
   private let connectAnswers = [
     "y", "1", "https://acct.r2.cloudflarestorage.com/images", "", "https://img.example.com/",
-    "", "AKIA1", "s3cret", "",
+    "AKIA1", "s3cret", "",
   ]
 
   @Test("A new catalog gets a backend after the check and a yes")
@@ -132,7 +132,7 @@ private func failing() -> BackendCheckReport {
     try await withDatabase { database in
       let keychain = FakeKeychain()
       // edit: everything again with the old values as defaults; new secret
-      let again = ["1", "", "", "", "", "", "", ""]
+      let again = ["1", "", "", "", "", "", ""]
       let terminal = ScriptedTerminal(connectAnswers + ["e"] + again + ["s", "n"])
       let outcome = try await conversation(
         terminal, keychain: keychain, reports: [failing(), failing()]
@@ -161,7 +161,7 @@ private func failing() -> BackendCheckReport {
   func inputEnds() async throws {
     try await withDatabase { database in
       let keychain = FakeKeychain()
-      let terminal = ScriptedTerminal(Array(connectAnswers.prefix(7)))
+      let terminal = ScriptedTerminal(Array(connectAnswers.prefix(6)))
       let outcome = try await conversation(terminal, keychain: keychain)
         .run(database: database, created: true)
       #expect(outcome == .inputEnded)
@@ -261,6 +261,21 @@ private func failing() -> BackendCheckReport {
       #expect(backend.bucket == "pics")
       #expect(backend.region == "eu-west-1")
       #expect(backend.slug == "pics")
+    }
+  }
+
+  @Test("Other S3 has no default region")
+  func otherS3Region() async throws {
+    try await withDatabase { database in
+      let terminal = ScriptedTerminal([
+        "y", "2", "https://s3.example.com", "images", "https://img.example.com", "", "eu-west-1",
+        "AKIA1", "s3cret", "", "s", "n",
+      ])
+      _ = try await conversation(terminal, reports: [passing(images: true)])
+        .run(database: database, created: true)
+      #expect(try CatalogConfiguration.backends(in: database).first?.region == "eu-west-1")
+      #expect(terminal.prompts.filter { $0 == "Region: " }.count == 2)
+      #expect(terminal.output.contains("pinax import bucket --backend images --dry-run"))
     }
   }
 

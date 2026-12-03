@@ -44,6 +44,36 @@ struct InspectorField<Value: View>: View {
 
 // MARK: - Collapsible sections
 
+/// 16 × 16 corner 4 source icon square matching the grid caption's hue & symbol.
+struct InspectorSourceSquare: View {
+  let source: AssetSource
+
+  static func symbol(for source: AssetSource) -> String {
+    if let icon = SourceCaption.icon(of: source) {
+      return icon
+    }
+    switch source {
+    case .pinax: return "arrow.up.circle.fill"
+    case .otherImport: return "square.and.arrow.down"
+    case .picgo, .bucket, .migrated: return "photo.on.rectangle"
+    }
+  }
+
+  var body: some View {
+    let shape = RoundedRectangle(
+      cornerRadius: DesignMetrics.inspectorSource.squareRadius, style: .continuous)
+    ZStack {
+      shape.fill(PinaxPalette.color(AssetInspectorView.sourceToken(source)))
+      Image(systemName: Self.symbol(for: source))
+        .pinaxGlyph(DesignMetrics.inspectorSource.squareGlyph, weight: .semibold)
+        .foregroundStyle(.white)
+    }
+    .frame(
+      width: DesignMetrics.inspectorSource.squareSide,
+      height: DesignMetrics.inspectorSource.squareSide)
+  }
+}
+
 /// A collapsible inspector section: a `SectionBand` over its rows.
 /// Each band remembers whether it is open per window (`@SceneStorage`,
 /// under `storageKey`), so a band closed once stays closed across
@@ -165,6 +195,7 @@ struct LabelBand: View {
 
   var body: some View {
     let anyOn = Self.anyOn(states)
+    let shape = RoundedRectangle(cornerRadius: DesignMetrics.labelBand.radius, style: .continuous)
     HStack(spacing: DesignMetrics.spacing.none) {
       ForEach(AssetLabel.allCases, id: \.self) { label in
         let state = states[label] ?? false
@@ -190,7 +221,11 @@ struct LabelBand: View {
     }
     .frame(maxWidth: .infinity)
     .frame(height: DesignMetrics.labelBand.height)
-    .clipShape(RoundedRectangle(cornerRadius: DesignMetrics.labelBand.radius, style: .continuous))
+    .clipShape(shape)
+    .overlay {
+      shape.strokeBorder(
+        PinaxPalette.inspectorLabelBandRing, lineWidth: DesignMetrics.labelBand.ringWidth)
+    }
   }
 }
 

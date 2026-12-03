@@ -135,9 +135,9 @@ struct InitConversation {
       }
       terminal.say("Saved backend '\(backend.slug)'.")
       if report.bucketHasImages == true {
-        terminal.say(
-          "The bucket already has images. Add them to the catalog with: "
-            + "pinax reindex --backend \(backend.slug)")
+        terminal.say("The bucket already has images. To add them to the catalog, preview with:")
+        terminal.say("  pinax reindex --backend \(backend.slug) --dry-run (uploaded by Pinax)")
+        terminal.say("  pinax import bucket --backend \(backend.slug) --dry-run (any others)")
       }
       return backend
     }
@@ -179,9 +179,14 @@ struct InitConversation {
     draft.urlPrefix = try ask(
       "Public URL (https://img.example.com)", default: previous.urlPrefix
     ) { try BackendValidation.urlPrefix($0) }
-    draft.region = try ask(
-      "Region", default: draft.isR2 ? "auto" : previous.region
-    ) { try BackendValidation.region($0) }
+    if draft.isR2 {
+      draft.region = "auto"
+    } else {
+      // "auto" is only R2's region; elsewhere it would fail the signature.
+      draft.region = try ask("Region", default: previous.isR2 ? "" : previous.region) {
+        try BackendValidation.region($0)
+      }
+    }
 
     draft.accessKeyID = try ask("Access key ID", default: previous.accessKeyID) {
       $0.trimmingCharacters(in: .whitespacesAndNewlines)

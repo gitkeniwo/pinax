@@ -1,6 +1,6 @@
 ---
 name: pinax
-description: Drive the `pinax` CLI for a Pinax image catalog (macOS, S3-compatible bucket). Use to set up a library, import an existing bucket, measure JPEG savings, list/search images, get URLs or Markdown links, upload, tag/label/archive, check where an image is used, or clean up unused images.
+description: Drive the `pinax` CLI for a Pinax image catalog (macOS, S3-compatible bucket). Use to set up a library, import an existing bucket, measure or apply JPEG recompression, list/search images, get URLs or Markdown links, upload, tag/label/archive, check where an image is used, or clean up unused images.
 ---
 
 # pinax
@@ -29,7 +29,7 @@ Local SQLite catalog of objects in the user's own bucket. Flags: `pinax <cmd> --
 | Run history | `runs ls` · `runs show ID --format table\|json\|jsonl` |
 | Raw object | `object head --backend B KEY` · `object get --backend B KEY -o FILE` |
 | PicGo | `backend import-picgo` · `import picgo-gallery --backend B --dry-run` |
-| Measure savings | `optimize --backend B --dry-run` |
+| Optimize JPEGs | `optimize --backend B --dry-run` · `--apply --from-run ID --originals-dir DIR [--confirm]` |
 | Maintenance | `doctor` · `backup -o FILE` · `restore FILE` (empty catalog only) · `migrate` · `reindex --backend B` |
 | Delete for good | `delete` (below) |
 
@@ -38,21 +38,21 @@ Colors: `red orange yellow green blue purple gray`.
 ## Recipe: empty library → imported, measured bucket
 
 1. Test library: `export PINAX_DB=/tmp/x/catalog.sqlite`, then `pinax init`. Without `PINAX_DB` every command uses the user's real library. Only `init` and `restore` create one. `init` asks questions only on a TTY: always pass `--no-input` (or run without a TTY) so it never waits, then use the commands below; 66 "no Pinax catalog" means a wrong `PINAX_DB` or no `init` yet.
-2. `pinax backend add --slug NEW --endpoint URL --bucket NAME --url-prefix URL [--region auto]`. Slug must be unused (see Safety). Secrets: the user runs it in their own terminal (prompts), or exports both `PINAX_ACCESS_KEY_ID` and `PINAX_SECRET_ACCESS_KEY` first; else exit 78. Read-only: `--no-credentials`, later `backend set-credentials --slug NEW`. Then `backend check --slug NEW --format json` (only reads; 69 = a check failed, read `checks[].fix`).
+2. `pinax backend add --slug NEW --endpoint URL --bucket NAME --url-prefix URL [--region auto]`. Slug must be unused (see Safety). Secrets: the user runs it in their own terminal (prompts), or exports both `PINAX_ACCESS_KEY_ID` and `PINAX_SECRET_ACCESS_KEY` first; else exit 78. Read-only: `--no-credentials`, later `[PINAX_DB=...] pinax backend set-credentials --slug NEW` (test libraries must also pass `PINAX_DB=...`, or another terminal targets the real library's DB). Then `backend check --slug NEW --format json` (only reads; 69 = a check failed, read `checks[].fix`).
 3. If sites use the bucket, for each: `project add --slug P --name N --key-prefix K --backend NEW` (`--backend` optional with only one) → `project source add P /abs/folder` → `usage scan --project P --dry-run` → `usage scan --project P`.
 4. `externals import --all --dry-run --format json` → show user → `externals import --all` (attaches assets to projects).
 5. If Pinax uploaded these objects before: `reindex --backend NEW --dry-run` → `reindex --backend NEW`.
 6. `import bucket --backend NEW --dry-run --format json` → show `claimed_count`, `skipped_counts`, `referenced`, `cdn_check` → `import bucket --backend NEW --format json`.
-7. `optimize --backend NEW --dry-run --format json` (`--sample all` for every image). Read `selection`, `sample.saved_ratio`, `estimate`, `hash_mismatch`, `read_failures`.
+7. `optimize --backend NEW --dry-run --format json [--prefix P] [--name N]... [--match GLOB]... [--sample N|all] [--quality 40..100|high|medium|small] [--longest-edge PX|none] [--keep-metadata] [--seed N]`. Read `run_id`, `selection`, `sample.saved_ratio`, `estimate`, `by_name`, `skipped.not_smaller`, `hash_mismatch`, `read_failures`. Apply only after explicit user confirmation: `optimize --apply --from-run ID --originals-dir DIR [--limit N] --confirm`.
 8. `doctor --format json`; `backup -o FILE` (imported rows can't be rebuilt by `reindex`).
 
 ## Rules
 
 1. JSON: add `--format json`, except `reindex`, `backup`, `export`, `rewrite-map`, `usage scan --dry-run`: these print JSON with no flag, and `--format` exits 64. stdout = the document; progress, `WARN` and errors go to stderr.
-2. Preview with `--dry-run` (or the preview run) and show the user before any write. Preview→apply commands: `rewrite`, `backend migrate-domain`, `externals migrate` print a run ID; apply with `--apply --from-run ID`.
+2. Preview with `--dry-run` (or the preview run) and show the user before any write. Preview→apply commands: `rewrite`, `backend migrate-domain`, `externals migrate`, `optimize` (apply also needs `--originals-dir DIR` and `--confirm`) print a run ID; apply with `--apply --from-run ID`.
 3. Never pass secrets as arguments. Credentials come from Keychain (keyed `backend.<slug>`). `import bucket`, `optimize`, `reindex`, `object`, `backend check` fall back to the two env vars; `upload`, `delete --confirm|--resume`, `externals migrate --apply`, `import picgo-gallery --backfill-object-metadata` need Keychain.
 4. Ask before `--run-commands` (command sources run shell). Without it, a scan with command sources exits 77.
-5. Never `delete --confirm` unless the user named those assets and said to delete them for good, in this conversation.
+5. Never `delete --confirm` unless the user named those assets and said to delete them for good, in this conversation. Never `optimize --apply --confirm` without previewing `--dry-run` and getting explicit user confirmation in this conversation (it overwrites remote bucket objects in place).
 6. Decide on exit code, not message text.
 
 ## Safety
@@ -60,8 +60,8 @@ Colors: `red orange yellow green blue purple gray`.
 - Keychain is shared by all libraries: `PINAX_DB` doesn't isolate it. `backend add`/`import-picgo`/`set-credentials` refuse (77, or ask on a TTY) when `backend.<slug>` exists and this library's backend does not use it yet; `set-credentials` on a backend that has credentials replaces them; never pass `--replace-credentials` unless the user said to replace that backend's credentials. `backend rm --confirm` deletes `backend.<slug>` unless `--keep-credentials` is passed. Test libraries use a new slug.
 - `project rm`, `backend rm`, and `tag delete` refuse (77) unless `--confirm` is passed (`--dry-run` previews with exit 0). `backend set` with `--bucket` on a non-empty backend also requires `--confirm` (77).
 - `import bucket` joins no project, so right after it everything is an orphan. Orphan ≠ unused until every site is a project with ≥2 scans. Never archive or delete on that basis.
-- `import bucket --dry-run` still GETs every candidate (bandwidth, time). It claims non-images too. No prefix or limit flag.
-- `optimize` only measures (`--dry-run` is required) and reads active JPEGs already in the catalog: import first, else 66. Defaults (`--longest-edge 2048 --quality 85`) ignore project settings.
+- `import bucket --dry-run` still GETs every candidate, so running `--dry-run` followed by `import bucket` GETs every object twice (bandwidth, time). It claims non-images too. No prefix or limit flag.
+- `optimize` reads active JPEGs already in the catalog (import first, else 66); defaults (`--longest-edge 2048 --quality 85`, strips metadata) ignore project settings. `--dry-run` only measures. `--apply --from-run ID --originals-dir DIR [--limit 1..100]` previews the batch and exits 77; adding `--confirm` overwrites remote bucket objects in place (saves originals to `--originals-dir` first, conditional `If-Match`, ≤100 per call, largest first; CDN/Cloudflare cache still needs purging). Never pass `--confirm` without explicit user approval.
 
 ## `ls`
 
@@ -100,7 +100,7 @@ Named `pinax.<name>.v1` (e.g. `asset`, `curation`, `delete`, `optimize`, `doctor
 | 66 | Not found (catalog, asset, backend, project, source, file, run); any bad ID in a batch; `optimize` with no JPEGs | Check names; import first |
 | 69 | Store or public URL failed; `import bucket` list 401/403 = no list permission | Check endpoint/permissions, then retry |
 | 77 | Safeguard refused | Read stderr; ask user before overriding |
-| 78 | Credentials missing | User runs `pinax backend set-credentials --slug B` in their terminal |
+| 78 | Credentials missing | User runs `[PINAX_DB=...] pinax backend set-credentials --slug B` in their terminal |
 
 ## Examples
 

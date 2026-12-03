@@ -16,9 +16,7 @@ import Testing
 ///    default renames them.
 /// 3. One asset shows its own values — the date through `PinaxFormat`, the
 ///    projects it is in switched on — and two show the multiple-selection state: no link,
-///    no note, the tag composer and the project switches still there. The
-///    switches are drawn by `PinaxMembershipToggleStyle`, not
-///    AppKit, so what each shows is read from the view's `switchIsOn`.
+///    no note, the tag composer and the native project switches still there.
 ///
 /// The fixture's values are none of the defaults: the default format is a
 /// custom one, the asset is in one of two projects, the two selected assets
@@ -91,6 +89,7 @@ import Testing
   private struct Drawn {
     var buttons: [NSButton] = []
     var fields: [NSTextField] = []
+    var switches: [NSSwitch] = []
     var copyButtons: [NSSegmentedControl] = []
     var scrollView: NSScrollView?
 
@@ -106,6 +105,8 @@ import Testing
       guard !view.isHiddenOrHasHiddenAncestor else { continue }
       if let control = view as? NSSegmentedControl {
         result.copyButtons.append(control)
+      } else if let toggle = view as? NSSwitch {
+        result.switches.append(toggle)
       } else if let button = view as? NSButton {
         result.buttons.append(button)
       } else if let field = view as? NSTextField, field.superview is NSSegmentedControl == false {
@@ -233,6 +234,8 @@ import Testing
     #expect(
       names.map(AssetInspectorView(model: gallery).switchIsOn) == names.map { $0 == "notes" },
       "\(names)")
+    #expect(one.switches.count == names.count)
+    #expect(one.switches.filter { $0.state == .on }.count == 1)
 
     // Both: blog and notes are each only partly checked, so neither is.
     gallery.select(gallery.rows[0], mode: .toggle)
