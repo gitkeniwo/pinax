@@ -199,6 +199,40 @@ import Testing
     ])
   }
 
+  // MARK: - Lazy rows
+
+  @Test("A long table builds only the rows near the visible ones, at their own heights")
+  func longTableIsLazy() async throws {
+    let rows = (0..<300).map { Self.row("posts/\(100 + $0 / 10).md#L\($0 + 1)", "\($0).png") }
+    let model = ExternalsModel(reader: StaticExternals(rows: rows), groupsByFile: true)
+    await model.selectProject("blog")
+    model.viewMode = .table
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+      styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = NSHostingView(rootView: ExternalsView(model: model))
+    window.orderFront(nil)
+    defer { window.close() }
+
+    func table(in view: NSView) -> NSTableView? {
+      if let table = view as? NSTableView { return table }
+      return view.subviews.lazy.compactMap { table(in: $0) }.first
+    }
+    let content = try #require(window.contentView)
+    await until { (table(in: content)?.numberOfRows ?? 0) == 330 }
+    await spin(0.3)
+    let list = try #require(table(in: content))
+    #expect(list.numberOfRows == 330)
+    let built = (0..<list.numberOfRows).filter {
+      list.rowView(atRow: $0, makeIfNecessary: false) != nil
+    }
+    #expect(!built.isEmpty)
+    #expect(built.count < 100, "\(built.count) of 330 rows built")
+    #expect(list.rect(ofRow: 0).height == DesignMetrics.externalsTable.hostRowHeight)
+    #expect(list.rect(ofRow: 1).height == DesignMetrics.externalsTable.childRowHeight)
+  }
+
   private func spin(_ seconds: TimeInterval) async {
     await until(seconds: seconds) { false }
   }
