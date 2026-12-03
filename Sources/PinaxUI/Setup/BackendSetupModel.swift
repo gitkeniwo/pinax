@@ -167,6 +167,22 @@ public final class BackendSetupModel: ObservableObject, Identifiable {
       accessKeyID: trimmed(.accessKeyID), secretAccessKey: trimmed(.secretAccessKey))
   }
 
+  /// Clears the form back to an empty state (e.g. leaving a PicGo prefill for
+  /// a manual connection).
+  public func reset() {
+    cancelCheck()
+    step = .form
+    provider = .r2
+    values = [:]
+    errors = [:]
+    isBucketFromEndpoint = false
+    isFromPicGo = false
+    isNameEdited = false
+    isNameExpanded = false
+    saveError = nil
+    backendMeta = "{}"
+  }
+
   /// PicGo's connection in the form. It is read without its keys.
   public func fill(from config: PicGoS3Config) {
     cancelCheck()

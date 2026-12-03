@@ -78,15 +78,21 @@ public final class FirstRunModel: ObservableObject {
 
   public func connect() {
     guard presence == .none, stage != .connect else { return }
-    stage = .connect
-    if setup[.endpoint].isEmpty { setup.focusRequest = .endpoint }
-    Task { await setup.prepare() }
+    if setup.isFromPicGo { setup.reset() }
+    openConnect()
   }
 
   public func importFromPicGo() {
     guard let picGoConfig, presence == .none else { return }
     setup.fill(from: picGoConfig)
-    connect()
+    openConnect()
+  }
+
+  private func openConnect() {
+    guard presence == .none, stage != .connect else { return }
+    stage = .connect
+    if setup[.endpoint].isEmpty { setup.focusRequest = .endpoint }
+    Task { await setup.prepare() }
   }
 
   /// Saving a backend or creating the first project: the sheet stays open.

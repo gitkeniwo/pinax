@@ -209,6 +209,16 @@ import Testing
       fixture.flow.importFromPicGo()
       #expect(fixture.flow.stage == .connect)
       #expect(fixture.flow.setup.isFromPicGo)
+
+      // Cancelling PicGo and opening Connect a Bucket… starts a clean form.
+      fixture.flow.cancel()
+      fixture.flow.connect()
+      #expect(fixture.flow.stage == .connect)
+      #expect(!fixture.flow.setup.isFromPicGo)
+      #expect(fixture.flow.setup[.endpoint].isEmpty)
+      #expect(fixture.flow.setup[.bucket].isEmpty)
+      #expect(fixture.flow.setup[.publicURL].isEmpty)
+      #expect(fixture.flow.setup[.accessKeyID].isEmpty)
     }
   }
 
