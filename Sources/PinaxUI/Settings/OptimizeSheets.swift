@@ -1,8 +1,8 @@
 import CatalogCore
 import SwiftUI
 
-/// Measurement Report sheet (width 700, fixed header/summary/footer, scrollable
-/// grouped tables and lazy-loaded collapsible All Images list).
+/// Measurement Report sheet (width 700, fixed header/summary/group switcher/footer,
+/// scrollable grouped table and lazy-loaded collapsible All Images list).
 struct OptimizeReportSheet: View {
   enum GroupMode: String, CaseIterable {
     case byFilename = "By Filename"
@@ -18,18 +18,24 @@ struct OptimizeReportSheet: View {
   var body: some View {
     if let measurement = model.measurement {
       let report = measurement.report
+      let isFolder = groupMode == .byFolder
+      let grouped = model.reportGroups(byFolder: isFolder)
       VStack(alignment: .leading, spacing: DesignMetrics.spacing.m) {
         header(report)
         summaryGrid(report)
 
-        ScrollView {
-          VStack(alignment: .leading, spacing: DesignMetrics.spacing.m) {
-            groupedSection(report)
-            allImagesSection(report)
+        VStack(alignment: .leading, spacing: DesignMetrics.spacing.xs) {
+          groupHeader(totalGroups: grouped.totalGroups, isFolder: isFolder)
+
+          ScrollView {
+            VStack(alignment: .leading, spacing: DesignMetrics.spacing.m) {
+              groupedTableSection(report, rows: grouped.rows, isFolder: isFolder)
+              allImagesSection(report)
+            }
+            .padding(.vertical, 2)
           }
-          .padding(.vertical, 2)
+          .frame(maxHeight: .infinity)
         }
-        .frame(maxHeight: .infinity)
 
         footer
       }
@@ -135,28 +141,30 @@ struct OptimizeReportSheet: View {
     .frame(height: 32)
   }
 
-  private func groupedSection(_ report: OptimizeReport) -> some View {
-    let isFolder = groupMode == .byFolder
-    let grouped = model.reportGroups(byFolder: isFolder)
-    let noun = isFolder ? (grouped.totalGroups == 1 ? "folder" : "folders") : (grouped.totalGroups == 1 ? "name" : "names")
+  private func groupHeader(totalGroups: Int, isFolder: Bool) -> some View {
+    let noun = isFolder ? (totalGroups == 1 ? "folder" : "folders") : (totalGroups == 1 ? "name" : "names")
 
-    return VStack(alignment: .leading, spacing: DesignMetrics.spacing.xs) {
-      HStack {
-        Picker("Group", selection: $groupMode) {
-          ForEach(GroupMode.allCases, id: \.self) { mode in
-            Text(mode.rawValue).tag(mode)
-          }
+    return HStack {
+      Picker("Group", selection: $groupMode) {
+        ForEach(GroupMode.allCases, id: \.self) { mode in
+          Text(mode.rawValue).tag(mode)
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .frame(width: 220)
-        Spacer()
-        Text("\(grouped.totalGroups.formatted()) \(noun)")
-          .pinaxCaption()
-          .foregroundStyle(.secondary)
-          .monospacedDigit()
       }
+      .pickerStyle(.segmented)
+      .labelsHidden()
+      .frame(width: 220)
+      Spacer()
+      Text("\(totalGroups.formatted()) \(noun)")
+        .pinaxCaption()
+        .foregroundStyle(.secondary)
+        .monospacedDigit()
+    }
+  }
 
+  private func groupedTableSection(
+    _ report: OptimizeReport, rows: [OptimizeNameRow], isFolder: Bool
+  ) -> some View {
+    VStack(alignment: .leading, spacing: DesignMetrics.spacing.xs) {
       VStack(spacing: 0) {
         groupTableRow(
           col1: isFolder ? "Folder" : "Name",
@@ -166,7 +174,7 @@ struct OptimizeReportSheet: View {
           col5: "Est. Savings",
           isHeader: true,
           isGreyEstimated: false)
-        ForEach(Array(grouped.rows.enumerated()), id: \.offset) { _, row in
+        ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
           Divider().opacity(0.35)
           let est = OptimizeReport.estimatedSavings(
             for: row, overallSavedRatio: report.savings.savedRatio)
