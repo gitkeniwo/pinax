@@ -163,9 +163,9 @@ public struct ExternalImportConfirmation: Equatable, Sendable {
 
   public static let finePrintText = "Objects stay where they are; nothing is uploaded or deleted."
   static let explanation =
-    "Pinax downloads each image once to fingerprint it, then adds it to the catalog at the address it already has."
+    "Pinax downloads each image once to fingerprint it, then adds it to this library at the address it already has."
   static let cdnWarningText =
-    "Pinax can’t check whether the CDN changes bytes on this domain: none of your catalog’s images were uploaded by Pinax yet."
+    "Pinax can’t check whether the CDN changes bytes on this domain: none of this library’s images were uploaded by Pinax yet."
 
   /// - Parameters:
   ///   - rows: the rows to import (any number per URL).
@@ -184,7 +184,7 @@ public struct ExternalImportConfirmation: Equatable, Sendable {
       rows.filter { preparation.fetchURLs[$0.rawURL] != nil }.compactMap(\.match?.backendSlug))
     let uncheckable = !targets.isDisjoint(with: preparation.uncheckableBackends)
     return ExternalImportConfirmation(
-      title: "Import \(count.formatted()) \(count == 1 ? "Image" : "Images") into the Catalog?",
+      title: "Import \(count.formatted()) \(count == 1 ? "Image" : "Images") into the Library?",
       subtitle: "From \(host). \(explanation)",
       lines: [
         Line(label: "Images", value: count.formatted()),
@@ -317,9 +317,9 @@ public enum ExternalImportFailure: Equatable, Sendable {
   public var inspectorSubtitle: String {
     switch self {
     case .notFound: "On your domain, not in the bucket"
-    case .sameImage: "Same image is already in the catalog"
+    case .sameImage: "Same image is already in this library"
     case .otherBackend: "On another backend’s domain"
-    case .skipped: "On your domain, not in the catalog"
+    case .skipped: "On your domain, not in this library"
     }
   }
 
@@ -333,7 +333,7 @@ public enum ExternalImportFailure: Equatable, Sendable {
     case .notFound:
       "The bucket has no object at this key. If the file name has a space, write the link as ![](<…>) so the whole name is kept."
     case let .sameImage(key):
-      "Same image as \(key), which is already in the catalog. Pinax keeps one record per image."
+      "Same image as \(key), which is already in this library. Pinax keeps one record per image."
     case let .otherBackend(slug):
       "The link is on \(slug ?? "another backend")’s domain, but its project uses another backend. Pinax imports an image only into a project on the backend that serves it."
     case let .skipped(cause):
@@ -390,7 +390,7 @@ public struct ExternalImportSummary: Equatable, Sendable {
   public let offersUsage: Bool
 
   static let doneDetail =
-    "Find them in Usage. Reindex can’t rebuild imported images from the bucket; catalog backups keep them."
+    "Find them in Usage. Reindex can’t rebuild imported images from the bucket; library backups keep them."
 
   /// - Parameters:
   ///   - imported: images claimed.

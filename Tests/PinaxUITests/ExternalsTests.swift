@@ -72,7 +72,7 @@ import Testing
           == ReportNote(
             heading: "Your Domains",
             lines: [
-              "On your backends' domains but not in the catalog: a typo, an object removed "
+              "On your backends' domains but not in this library: a typo, an object removed "
                 + "outside Pinax, or one uploaded by another tool."
             ]))
     }

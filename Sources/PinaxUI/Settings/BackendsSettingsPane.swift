@@ -9,7 +9,7 @@ struct BackendsSettingsPane: View {
     if let model = app.backends {
       BackendsSettingsContent(model: model)
     } else {
-      Text("The catalog is not open yet.")
+      Text("The library is not open yet.")
         .pinaxSecondary()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -114,7 +114,7 @@ struct BackendsSettingsContent: View {
       credentialNote =
         " Its stored Keychain entry (\(summary.keychainReference)) will also be removed."
     }
-    return "Remote bucket ‘\(summary.bucket)’ and any objects in it stay untouched. Removing this backend deletes its catalog configuration and \(domains).\(credentialNote)"
+    return "Remote bucket ‘\(summary.bucket)’ and any objects in it stay untouched. Removing this backend deletes its library configuration and \(domains).\(credentialNote)"
   }
 
   /// A backend's kind in words (`S3-compatible`).
@@ -431,7 +431,7 @@ private struct PicGoImportResultView: View {
 /// Reindex under it.
 struct BackendReindexControls: View {
   static let title = "Reindex bucket"
-  static let description = "Rebuilds the catalog from the bucket."
+  static let description = "Rebuilds the library from the bucket."
   static let missingCredentialsText = "Set credentials first."
 
   let details: BackendDetails

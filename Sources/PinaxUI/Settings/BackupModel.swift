@@ -357,7 +357,7 @@ public final class BackupModel: ObservableObject {
 
   private static func message(for error: Error) -> String {
     if error is DecodingError {
-      return "This file is not a Pinax catalog backup, or it is damaged."
+      return "This file is not a Pinax library backup, or it is damaged."
     }
     return UserFacingErrorMessage.resolve(error)
   }
@@ -370,7 +370,7 @@ public enum BackupSavePanel {
     panel.nameFieldStringValue = defaultFilename
     panel.allowedContentTypes = [.json]
     panel.canCreateDirectories = true
-    panel.message = "Save catalog backup"
+    panel.message = "Save library backup"
     return panel.runModal() == .OK ? panel.url : nil
   }
 }
@@ -383,7 +383,7 @@ public enum BackupOpenPanel {
     panel.allowedContentTypes = [.json]
     panel.canChooseDirectories = false
     panel.allowsMultipleSelection = false
-    panel.message = "Choose a catalog backup"
+    panel.message = "Choose a library backup"
     return panel.runModal() == .OK ? panel.url : nil
   }
 }

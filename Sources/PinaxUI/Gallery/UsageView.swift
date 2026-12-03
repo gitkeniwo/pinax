@@ -669,8 +669,8 @@ struct UsageDomainEmptyView: View {
 
   static func notInCatalog(_ links: Int) -> String {
     links == 1
-      ? "1 link points to an image not in the catalog."
-      : "\(links.formatted()) links point to images not in the catalog."
+      ? "1 link points to an image not in this library."
+      : "\(links.formatted()) links point to images not in this library."
   }
 
   var body: some View {

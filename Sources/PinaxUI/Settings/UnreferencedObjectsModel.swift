@@ -107,7 +107,7 @@ public struct UnreferencedObjectsSectionContent: Equatable, Sendable {
   public static let missingCredentialsText =
     "Configure credentials before finding objects in this backend."
   public static let reindexNote =
-    "Reindex can’t rebuild imported images from the bucket; catalog backups keep them."
+    "Reindex can’t rebuild imported images from the bucket; library backups keep them."
 
   public var status: String
   /// Lines under the status, in order.
@@ -128,7 +128,7 @@ public struct UnreferencedObjectsSectionContent: Equatable, Sendable {
     canImport: Bool
   ) -> Self {
     let footer =
-      "Objects in \(bucket) that aren’t in the catalog and that no project’s pages use. Imported images show up in Orphans. Objects stay in the bucket."
+      "Objects in \(bucket) that aren’t in this library and that no project’s pages use. Imported images show up in Orphans. Objects stay in the bucket."
     var content = Self(status: "Not checked yet", footer: footer)
     let canFind = canImport && credentialsConfigured
     switch state {
@@ -186,9 +186,9 @@ public struct UnreferencedObjectsSectionContent: Equatable, Sendable {
 
   static func notInCatalog(_ n: Int) -> String {
     switch n {
-    case 0: return "Every object is in the catalog"
-    case 1: return "1 object isn’t in the catalog"
-    default: return "\(n) objects aren’t in the catalog"
+    case 0: return "Every object is in this library"
+    case 1: return "1 object isn’t in this library"
+    default: return "\(n) objects aren’t in this library"
     }
   }
 
@@ -204,7 +204,7 @@ public struct UnreferencedObjectsSectionContent: Equatable, Sendable {
       (ExternalsClaimSkipReason.forbidden, "refused by the server"),
       (ExternalsClaimSkipReason.fetchFailed, "couldn’t be downloaded"),
       (ExternalsClaimSkipReason.lengthMismatch, "downloaded incompletely"),
-      (ExternalsClaimSkipReason.sameContent, "already in the catalog under another name"),
+      (ExternalsClaimSkipReason.sameContent, "already in this library under another name"),
       (ExternalsClaimSkipReason.pendingDeletion, "being deleted"),
       (ExternalsClaimSkipReason.badKey, "not images"),
     ]
@@ -240,9 +240,9 @@ public struct ImportObjectsSheetContent: Equatable, Sendable {
   public static func make(count n: Int, bucket: String, cdnSamples: Int) -> Self {
     Self(
       title:
-        "Import \(UnreferencedObjectsSectionContent.count(n, "Object", "Objects")) into the Catalog?",
+        "Import \(UnreferencedObjectsSectionContent.count(n, "Object", "Objects")) into the Library?",
       message:
-        "From \(bucket). Pinax downloads each object once to fingerprint it, then adds it to the catalog at the address it already has.",
+        "From \(bucket). Pinax downloads each object once to fingerprint it, then adds it to this library at the address it already has.",
       rows: [
         Row(label: "Objects", value: "\(n)"),
         Row(

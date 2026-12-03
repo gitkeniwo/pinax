@@ -41,7 +41,7 @@ private struct LibraryNotOpenView: View {
   var body: some View {
     switch app.openState {
     case .opening, .open:
-      ProgressView("Opening catalog…")
+      ProgressView("Opening library…")
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     case let .confirming(confirmation):
       ContentUnavailableView(

@@ -17,7 +17,7 @@ struct BackendUnreferencedObjectsControls: View {
   /// `header` is the old Form section's).
   static let title = "Unreferenced objects"
   /// The row's subtitle, in place of the content's three-sentence footer.
-  static let subtitle = "Objects in the bucket that aren't in the catalog."
+  static let subtitle = "Objects in the bucket that aren't in this library."
 
   /// The status line under the row: from the first Find on, or when the
   /// content has something to say before it.

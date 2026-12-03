@@ -71,7 +71,7 @@ public struct ExternalsInfo: Equatable, Sendable {
 
 /// The first-visit card's words.
 public enum ExternalsTip {
-  public static let title = "These images aren’t in your catalog yet"
+  public static let title = "These images aren’t in your library yet"
   public static let message =
     "They’re on your own domain, so Pinax can add them where they are. "
     + "Other Domains only lists links to other sites."
@@ -158,7 +158,7 @@ extension ExternalsModel {
         ReportNote(
           heading: "Your Domains",
           lines: [
-            "On your backends’ domains but not in the catalog — usually uploaded by another "
+            "On your backends’ domains but not in this library — usually uploaded by another "
               + "tool, removed outside Pinax, or mistyped. Import them to track their usage."
           ]),
         ReportNote(

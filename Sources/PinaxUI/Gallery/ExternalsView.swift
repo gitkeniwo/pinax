@@ -1417,7 +1417,7 @@ struct ExternalInspector: View {
   /// import left it — why.
   static func subtitle(_ row: ExternalReference, failure: ExternalImportFailure?) -> String {
     if let failure { return failure.inspectorSubtitle }
-    return row.domain == .yours ? "On your domain, not in the catalog" : "On another host"
+    return row.domain == .yours ? "On your domain, not in this library" : "On another host"
   }
 
   /// "Markdown image" / "HTML reference": the reference's syntax.

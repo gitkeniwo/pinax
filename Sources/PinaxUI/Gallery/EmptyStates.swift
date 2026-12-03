@@ -55,7 +55,7 @@ public enum EmptyStates {
     case .noReferences:
       return ("No References", "The latest completed scan found no references.")
     case .noExternalReferences:
-      return ("No External References", "Every scanned URL matches a catalog asset.")
+      return ("No External References", "Every scanned URL matches a library asset.")
     case .noBackends:
       return ("No Backends", "Add a backend to start uploading.")
     case .noProjects:
