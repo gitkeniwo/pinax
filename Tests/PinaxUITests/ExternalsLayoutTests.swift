@@ -124,6 +124,11 @@ import Testing
     #expect(table.usedInWidth == 176 && table.kindWidth == 34 && table.refsWidth == 34)
     #expect(table.selectionRadius == 7)
     #expect(DesignMetrics.externalsInspector.previewHeight == 130)
+    #expect(DesignMetrics.externalsInspector.remoteDot == 6)
+    #expect(DesignMetrics.externalsInspector.kvRowVerticalPadding == 7.5)
+    #expect(DesignMetrics.externalsInspector.compactHostVerticalPadding == 5.5)
+    #expect(DesignMetrics.externalsInspector.compactUsedInVerticalPadding == 5)
+    #expect(DesignMetrics.externalsInspector.compactHostSquareSide == 16)
     #expect(DesignMetrics.assetTable.formatBlock == 13)
     #expect(DesignMetrics.assetTable.selectedSecondaryOpacity == 0.75)
     #expect(ExternalHostRow.stackOpacity(dark: false) == 0.58)
@@ -137,7 +142,7 @@ import Testing
     #expect(ExternalsView.kindMark("html") == "HTML")
     #expect(ExternalsView.kindMark("astro") == "ASTR")
     #expect(ExternalInspector.syntax(other) == "Markdown image")
-    #expect(ExternalInspector.domain(other) == "Other · not yours")
+    #expect(ExternalInspector.domain(other) == "External")
     #expect(ExternalInspector.domain(Self.rows[0]) == "r2 · current domain")
     #expect(
       ExternalsView.headerSubtitle(other, failure: nil)
@@ -147,6 +152,71 @@ import Testing
     #expect(ExternalInspector.canLoadPreview(nil))
     #expect(ExternalInspector.canLoadPreview(.failed("404 · not found")))
     #expect(!ExternalInspector.canLoadPreview(.loading))
+  }
+
+  @Test("Single and multi-selection Externals inspectors use Scheme B cards and S3 stat badges")
+  func inspectorCardsAndBadges() async throws {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("pinaxui-inspector-cards-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let thumbnails = ThumbnailCache(
+      cacheDirectory: directory,
+      fetcher: { _ in pngData(width: 16, height: 12) })
+    let model = ExternalsModel(reader: StaticExternals(rows: Self.rows), thumbnails: thumbnails)
+    await model.selectProject("blog")
+    let singleRows = model.groups.flatMap(\.rows)
+    let first = try #require(singleRows.first)
+    model.loadThumbnail(first)
+    await until { model.imageInfo(first) != nil }
+
+    @MainActor func pinaxBody<V: View>(_ view: V) -> Any? {
+      guard String(reflecting: V.self).hasPrefix("PinaxUI."), V.Body.self != Never.self else {
+        return nil
+      }
+      return view.body
+    }
+
+    func cardTitles(in root: Any) -> [String] {
+      var titles: [String] = []
+      var stack: [Any] = [root]
+      while let value = stack.popLast() {
+        let name = String(describing: Swift.type(of: value))
+        if name.hasPrefix("InspectorCardSection<"),
+          let title = Mirror(reflecting: value).children.first(where: { $0.label == "title" })?.value as? String
+        {
+          titles.append(title)
+        }
+        if Swift.type(of: value) is AnyClass { continue }
+        if let view = value as? any View, let body = pinaxBody(view) {
+          stack.append(body)
+        }
+        stack.append(contentsOf: Mirror(reflecting: value).children.map(\.value))
+      }
+      return titles
+    }
+
+    model.selection = [first.id]
+    let singleBody = ExternalInspector(model: model).body
+    #expect(collectViews(singleBody, as: StatPill.self).isEmpty)
+    #expect(collectViews(singleBody, as: InspectorFieldGrid<AnyView>.self).isEmpty)
+    #expect(!collectViews(singleBody, as: InspectorCardDivider.self).isEmpty)
+    let singleBadges = collectViews(singleBody, as: InspectorStatBadge.self)
+    #expect(singleBadges.count == 2)
+    #expect(singleBadges.reversed().map(\.systemImage) == ["internaldrive", "aspectratio"])
+    #expect(singleBadges.reversed().map(\.style) == [.neutral, .accent])
+    #expect(Set(cardTitles(in: singleBody)) == ["Link", "Used In", "Details"])
+
+    model.domain = .other
+    let otherRows = model.groups.flatMap(\.rows)
+    model.selection = Set(otherRows.map(\.id))
+    let multiBody = ExternalInspector(model: model).body
+    #expect(collectViews(multiBody, as: ExternalSelectionInspector.self).count == 1)
+    #expect(collectViews(multiBody, as: StatPill.self).isEmpty)
+    let multiBadges = collectViews(multiBody, as: InspectorStatBadge.self)
+    #expect(multiBadges.count == 1)
+    #expect(multiBadges.first?.figure == "2 not loaded")
+    #expect(multiBadges.first?.style == .muted)
+    #expect(Set(cardTitles(in: multiBody)) == ["Hosts", "Used In"])
   }
 
   // MARK: - Load preview
