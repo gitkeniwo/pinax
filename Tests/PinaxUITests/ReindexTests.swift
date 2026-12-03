@@ -6,6 +6,17 @@ import Testing
 
 @MainActor
 @Suite struct ReindexTests {
+  @Test("The report text has the counts, then one line per key")
+  func reportText() {
+    let result = ReindexResult(
+      scanned: 2, reconstructed: 1, existing: 1,
+      missingMetadata: [ReindexMissingMetadata(key: "202409/a.jpeg", missing: ["sha256", "width"])],
+      dryRun: true)
+    let lines = result.reportText.split(separator: "\n", omittingEmptySubsequences: false)
+    #expect(lines.contains("Scanned: 2"))
+    #expect(lines.last == "202409/a.jpeg: sha256, width")
+  }
+
   @Test("Reindex is disabled with a specific explanation when credentials are absent")
   func missingCredentialsDisableReindex() async throws {
     let (database, directory) = try makeUITestDatabase()

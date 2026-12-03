@@ -8,12 +8,13 @@ import SwiftUI
 /// once and went blank past the drawable size; the text view lays out
 /// only what it shows.
 struct ChangesDiffSheet: View {
+  var title = "Changes"
   let text: String
   let close: () -> Void
 
   var body: some View {
     VStack(alignment: .leading, spacing: DesignMetrics.spacing.m) {
-      Text("Changes")
+      Text(title)
         .pinaxTitle()
       ReadOnlyTextView(text: text)
         .background(PinaxPalette.band, in: RoundedRectangle(cornerRadius: 8, style: .continuous))

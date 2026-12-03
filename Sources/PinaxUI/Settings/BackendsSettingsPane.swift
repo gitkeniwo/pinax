@@ -442,6 +442,7 @@ struct BackendReindexControls: View {
 
   let details: BackendDetails
   @ObservedObject var model: BackendsModel
+  @State private var report: ReindexReport?
 
   var body: some View {
     SettingsRow(
@@ -450,6 +451,9 @@ struct BackendReindexControls: View {
     ) {
       Button("Dry Run…") { Task { await model.runReindexDryRun() } }
         .disabled(!model.canRunReindex)
+    }
+    .sheet(item: $report) { report in
+      ChangesDiffSheet(title: report.title, text: report.text) { self.report = nil }
     }
 
     if model.isReindexing || model.reindexDryRunResult != nil
@@ -463,6 +467,9 @@ struct BackendReindexControls: View {
         if let result = model.reindexDryRunResult {
           ReindexResultView(title: "Dry-run result", result: result)
           HStack {
+            Button(ReindexResult.viewReportTitle) {
+              report = ReindexReport(title: "Dry-run report", text: result.reportText)
+            }
             Spacer()
             Button("Apply Reindex", role: .destructive) {
               Task { await model.applyReindex() }
@@ -472,6 +479,9 @@ struct BackendReindexControls: View {
         }
         if let result = model.reindexAppliedResult {
           ReindexResultView(title: "Applied result", result: result)
+          Button(ReindexResult.viewReportTitle) {
+            report = ReindexReport(title: "Reindex report", text: result.reportText)
+          }
         }
         if let reindexError = model.reindexError {
           Text(reindexError)
@@ -485,6 +495,34 @@ struct BackendReindexControls: View {
   }
 }
 
+private struct ReindexReport: Identifiable {
+  let id = UUID()
+  let title: String
+  let text: String
+}
+
+extension ReindexResult {
+  static let viewReportTitle = "View Report…"
+
+  /// The full log for the report sheet: the counts, then one line per key.
+  var reportText: String {
+    var lines = [
+      "Schema: \(schema)",
+      "Dry run: \(dryRun ? "Yes" : "No")",
+      "Scanned: \(scanned)",
+      "Reconstructed: \(reconstructed)",
+      "Existing: \(existing)",
+      "Missing metadata: \(missingMetadata.count)",
+    ]
+    if let skippedPendingDeletion {
+      lines.append("Skipped, pending deletion: \(skippedPendingDeletion)")
+    }
+    if !missingMetadata.isEmpty { lines.append("") }
+    lines += missingMetadata.map { "\($0.key): \($0.missing.joined(separator: ", "))" }
+    return lines.joined(separator: "\n")
+  }
+}
+
 private struct ReindexResultView: View {
   let title: String
   let result: ReindexResult
@@ -493,16 +531,10 @@ private struct ReindexResultView: View {
     VStack(alignment: .leading, spacing: DesignMetrics.spacing.xs) {
       Text(title)
         .pinaxSectionTitle()
-      Text("Schema: \(result.schema)")
-      Text("Dry run: \(result.dryRun ? "Yes" : "No")")
       Text("Scanned: \(result.scanned)")
       Text("Reconstructed: \(result.reconstructed)")
       Text("Existing: \(result.existing)")
       Text("Missing metadata: \(result.missingMetadata.count)")
-      ForEach(Array(result.missingMetadata.enumerated()), id: \.offset) { _, item in
-        Text("\(item.key): \(item.missing.joined(separator: ", "))")
-          .pinaxCaption()
-      }
     }
     .pinaxBody()
     .monospacedDigit()
