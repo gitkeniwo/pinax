@@ -6,6 +6,35 @@ Entries marked **Upgrade note** need action before or after upgrading.
 
 ## Unreleased
 
+## 0.4.0 — 2026-12-03
+
+### Added
+- **In-place image optimization:**
+  - Settings › Maintenance › Optimize Images measures eligible JPEG images per backend and prefix with a quality slider, summarizes estimated savings by filename, folder and individual image in a Measurement Report sheet, and overwrites objects in place after saving originals to a chosen folder.
+  - `pinax optimize --apply --from-run ID --originals-dir DIR [--limit N] --confirm` overwrites selected JPEGs in place using conditional `If-Match` uploads, saves the originals first, and recovers interrupted runs on the next launch or command.
+- **Missing objects reconciliation:**
+  - Settings › Backends › Tools › Missing objects checks a backend's bucket for objects deleted outside Pinax, shows removable records, still-used document references and unverified errors in a review sheet, and cleans up stale local records and unfinished deletions without deleting remote objects.
+  - `pinax missing [--backend SLUG] [--apply]` previews or removes confirmed-missing unused records from the local catalog.
+- **Public link health checks:**
+  - Settings › Backends › Domains shows whether the backend's current public URL opens, with error-specific guidance (DNS, TLS, 403, 404, timeout or 5xx) and Check / Check Again.
+  - Drop Zone cards, the Gallery Inspector and a dismissible Gallery banner surface unreachable public links; thumbnails and original downloads fall back to signed S3 reads when public links fail or serve stale bytes.
+- **Catalog management operations:** delete projects (`pinax project rm`, Settings › Projects `−`), delete unused backends (`pinax backend rm`, Settings › Backends `−`), edit backend connection settings (`pinax backend set`, Settings › Backends › Connection `Edit…`), rename projects in Settings › Projects, and rename, merge or delete tags (`pinax tag rename`, `pinax tag delete`, Sidebar › Tags).
+- **Activity Panel expansion and log export:**
+  - Run logging now covers Maintenance (`usage scan`, `usage sync`, command source tests, `missing`, `doctor`, `reindex`, `backup`, `restore`, schema upgrades) and Library operations (uploads, imports, permanent deletions), coalescing single-file uploads into a daily run per backend.
+  - Filter runs by category, previews or warnings in the Activity Panel and with `--category`, `--kind`, `--state`, `--warnings-only` and `--no-previews` in `pinax runs ls` / `pinax runs show`.
+  - Export any run's full log as `.log` or `.jsonl` from the Activity Panel or run row context menu.
+- **Complete `--format json` coverage:** all remaining `pinax` CLI commands (`usage scan`, `usage sync`, `get`, `object get`, `url`, `init`, `backend`, `project`, `note`, `tag`, `missing` and `runs`) now support structured JSON output.
+
+### Changed
+- **Library Inspector redesign:** reorganized into grouped floating cards with a single-line size and dimensions strip under the preview, full-width Source & Link fields with a split Copy button, inline Note editor, native project switches, and copy buttons for Key and SHA-256.
+- **Quality slider:** Settings › Projects › Compression and Settings › Maintenance › Optimize Images share a slim capsule quality slider (`40–100%`) with preset ticks (`60 / 75 / 85`, Low / Medium / High).
+- **Plaintext Access key ID:** `Access key ID` is shown in plain text when entered in Settings › Backends › Credentials and `pinax backend set-credentials` (Secret access key remains hidden).
+- **S3 deletion diagnostics:** unexpected `HEAD` errors during deletion probe the S3 XML error code and message so the Archived deletion banner shows actionable reasons.
+
+### Fixed
+- Long event details in the Activity Panel truncate cleanly instead of overflowing log rows, and the panel adapts at minimum window width with improved selection, empty states and pagination for large runs.
+- Domain `HEAD` health probes in the Inspector only run after a signed thumbnail fallback succeeds.
+
 ## 0.3.5 — 2026-11-29
 
 **Upgrade note:** adds catalog migrations `v6_asset_source_sha256`, `v7_domain` and `v8_domain_default_port`. Back up the catalog before upgrading (Settings › Maintenance › Backup); older versions cannot restore backups made after the upgrade. `ls --project` and the project image counts now include more images; scripts that need the old list pass `--members-only`. Domains of one backend that differ only by their default port (`https://img.example.com` and `https://img.example.com:443`) are merged on upgrade: the current domain is kept, otherwise the older entry in the list of old domains. If two backends have such a pair, the catalog does not open and the error names both; remove one of them before upgrading, with `pinax backend old-domain rm BACKEND URL`.
