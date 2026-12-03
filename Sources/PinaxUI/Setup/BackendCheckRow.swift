@@ -15,14 +15,9 @@ enum SetupCopy {
   static let readOnly = "Read-only. Nothing is written to the bucket."
   static let emptyBucket = "The bucket is empty, so there’s no file to open."
   static let couldNotAdd = "The backend could not be added."
-  static let replaceTitle = "Replace the saved keys?"
   static let bucketHasImages = "This bucket already has images"
   static let reindexHint = "Reindex bucket adds the ones Pinax uploaded."
   static let picGoHint = "Import PicGo gallery adds its uploads."
-
-  static func replaceMessage(_ name: String) -> String {
-    "Keys for “\(name)” are already in your Keychain. Another library may use them."
-  }
 }
 
 /// One line of the check as it is drawn.

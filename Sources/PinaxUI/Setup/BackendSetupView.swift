@@ -22,20 +22,6 @@ struct BackendSetupView: View {
       }
     }
     .frame(maxWidth: Metrics.columnWidth)
-    .alert(
-      SetupCopy.replaceTitle,
-      isPresented: Binding(
-        get: { setup.conflictingName != nil },
-        set: { if !$0 { setup.cancelReplacing() } }),
-      presenting: setup.conflictingName
-    ) { name in
-      Button("Use Another Name") { Task { await setup.useAnotherName(insteadOf: name) } }
-        .keyboardShortcut(.defaultAction)
-      Button("Replace Keys", role: .destructive) { Task { await setup.replaceKeys() } }
-      Button("Cancel", role: .cancel) { setup.cancelReplacing() }
-    } message: { name in
-      Text(SetupCopy.replaceMessage(name))
-    }
   }
 }
 
