@@ -328,8 +328,7 @@ public struct OptimizeOriginalsBookmarkStore: Sendable {
 public final class OptimizeModel: ObservableObject {
   public nonisolated static let defaultSampleSize = 50
   public nonisolated static let allImagesRowLimit = 200
-  private static let originalsBookmarkKey = "pinax.optimize.originalsBookmark"
-  private static let prefixKeyPrefix = "pinax.optimize.prefix."
+  private static let originalsBookmarkKey = LibraryDefaults.optimizeOriginalsBookmarkKey
   private static let qualityKey = "pinax.optimize.quality"
 
   @Published public private(set) var backends: [OptimizeBackendOption] = []
@@ -347,7 +346,7 @@ public final class OptimizeModel: ObservableObject {
     didSet {
       guard oldValue != prefix else { return }
       if !isRestoringPrefix, let slug = selectedBackendSlug {
-        defaults.set(prefix, forKey: Self.prefixKey(for: slug))
+        library.set(prefix, forKey: Self.prefixKey(for: slug))
       }
       clearMeasurement()
     }
@@ -390,6 +389,9 @@ public final class OptimizeModel: ObservableObject {
   public let migrationLock: MigrationLock
   private let ops: any OptimizeOperating
   private let defaults: UserDefaults
+  /// Prefixes and the Originals folder go with the library, the quality with
+  /// this Mac.
+  private let library: LibraryDefaults
   private let bookmarkStore: OptimizeOriginalsBookmarkStore
   private let chooseOriginalsFolder: @MainActor () -> URL?
   private let activityCenter: ActivityCenter?
@@ -406,6 +408,7 @@ public final class OptimizeModel: ObservableObject {
     migrationLock: MigrationLock? = nil,
     activityCenter: ActivityCenter? = nil,
     defaults: UserDefaults = .standard,
+    library: LibraryDefaults? = nil,
     bookmarkStore: OptimizeOriginalsBookmarkStore = OptimizeOriginalsBookmarkStore(),
     chooseOriginalsFolder: (@MainActor () -> URL?)? = nil,
     now: @escaping () -> Date = Date.init,
@@ -417,12 +420,14 @@ public final class OptimizeModel: ObservableObject {
     self.migrationLock = lock
     self.activityCenter = activityCenter
     self.defaults = defaults
+    let library = library ?? LibraryDefaults(defaults)
+    self.library = library
     self.bookmarkStore = bookmarkStore
     self.chooseOriginalsFolder = chooseOriginalsFolder ?? OptimizeModel.presentOriginalsOpenPanel
     self.now = now
     self.onCommittedSHA = onCommittedSHA
     self.onActivityRefresh = onActivityRefresh
-    self.originalsFolderURL = Self.restoreOriginalsFolder(defaults: defaults, store: bookmarkStore)
+    self.originalsFolderURL = Self.restoreOriginalsFolder(defaults: library, store: bookmarkStore)
     if let stored = defaults.object(forKey: Self.qualityKey) as? Int,
       let restored = CompressionQuality(exactly: stored)
     {
@@ -642,7 +647,7 @@ public final class OptimizeModel: ObservableObject {
     guard let measurement else { return }
     isReportPresented = false
     errorMessage = nil
-    originalsFolderURL = Self.restoreOriginalsFolder(defaults: defaults, store: bookmarkStore)
+    originalsFolderURL = Self.restoreOriginalsFolder(defaults: library, store: bookmarkStore)
     do {
       let plan = try await ops.planApply(
         fromRunID: measurement.runID, limit: CatalogOptimize.maxPerConfirmation)
@@ -662,7 +667,7 @@ public final class OptimizeModel: ObservableObject {
     guard let url = chooseOriginalsFolder() else { return }
     do {
       let data = try bookmarkStore.createBookmark(url)
-      defaults.set(data, forKey: Self.originalsBookmarkKey)
+      library.set(data, forKey: Self.originalsBookmarkKey)
       originalsFolderURL = url
     } catch {
       errorMessage = UserFacingErrorMessage.resolve(error)
@@ -800,15 +805,15 @@ public final class OptimizeModel: ObservableObject {
 
   private func savedPrefix(for slug: String?) -> String {
     guard let slug else { return "" }
-    return defaults.string(forKey: Self.prefixKey(for: slug)) ?? ""
+    return library.string(forKey: Self.prefixKey(for: slug)) ?? ""
   }
 
   private static func prefixKey(for slug: String) -> String {
-    prefixKeyPrefix + slug
+    LibraryDefaults.optimizePrefixKeyPrefix + slug
   }
 
   private static func restoreOriginalsFolder(
-    defaults: UserDefaults, store: OptimizeOriginalsBookmarkStore
+    defaults: LibraryDefaults, store: OptimizeOriginalsBookmarkStore
   ) -> URL? {
     guard let data = defaults.data(forKey: originalsBookmarkKey) else { return nil }
     guard let resolved = try? store.resolveBookmark(data) else { return nil }

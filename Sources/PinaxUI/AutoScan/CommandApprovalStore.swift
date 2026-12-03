@@ -4,18 +4,22 @@ import Foundation
 
 /// Which source commands have been allowed to run on this Mac. A command
 /// travels with the catalog, so the answer lives in this machine's
-/// preferences: a catalog restored from a backup or copied from elsewhere
+/// preferences for one library: a catalog restored from a backup or copied from elsewhere
 /// starts with nothing allowed. An approval covers one project's source with
 /// one label, command and working directory; changing any of them asks again.
-public struct CommandApprovalStore: @unchecked Sendable {
+public struct CommandApprovalStore: Sendable {
   /// Project slug → the hashes of its approved commands.
   static let defaultsKey = "approvedSourceCommands"
 
-  /// `UserDefaults` is safe to read from any thread.
-  private let defaults: UserDefaults
+  private let defaults: LibraryDefaults
+
+  /// - Parameter defaults: the open library's.
+  public init(_ defaults: LibraryDefaults) {
+    self.defaults = defaults
+  }
 
   public init(defaults: UserDefaults) {
-    self.defaults = defaults
+    self.init(LibraryDefaults(defaults))
   }
 
   public func isApproved(project: String, source: ProjectSource) -> Bool {

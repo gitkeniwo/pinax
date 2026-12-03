@@ -2,16 +2,20 @@ import Foundation
 
 /// Which scan of each project an automatic scan last made, so the Projects
 /// page can say so while it is still the latest one. Kept in this machine's
-/// preferences: the catalog does not record who asked for a scan.
-public struct AutomaticScanMarks: @unchecked Sendable {
+/// preferences for the open library: the catalog does not record who asked for a scan.
+public struct AutomaticScanMarks: Sendable {
   /// Project slug → the scan's id.
   static let defaultsKey = "automaticScanIDs"
 
-  /// `UserDefaults` is safe to read from any thread.
-  private let defaults: UserDefaults
+  private let defaults: LibraryDefaults
+
+  /// - Parameter defaults: the open library's.
+  public init(_ defaults: LibraryDefaults) {
+    self.defaults = defaults
+  }
 
   public init(defaults: UserDefaults) {
-    self.defaults = defaults
+    self.init(LibraryDefaults(defaults))
   }
 
   public func record(project: String, scanID: Int64) {
