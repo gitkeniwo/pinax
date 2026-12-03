@@ -275,6 +275,48 @@ import Testing
     #expect(showDropZoneEnabled(app) == true)
   }
 
+  @Test("Menu bar ▸ Show Pinax Gallery (⌘D) opens the gallery, and is clickable once it exists")
+  func menuBarShowGallery() async throws {
+    let (database, directory) = try makeUITestDatabase()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let app = PinaxAppModel(dockIcon: inertDockIcon, defaults: try makeDefaults(), databaseOpener: { database })
+    let summary = MenuBarSummary(app: app, clipboard: nil)
+    #expect(summary.footer == [.dropZoneWhileDragging, .showDropZone, .showGallery, .quit])
+    #expect(galleryRowEnabled(app, open: {}) == false)
+    await app.start()
+    var opened = 0
+    #expect(galleryRowEnabled(app, open: { opened += 1 }) == true)
+    let footer = MenuBarFooter(
+      app: app, preferences: app.preferences, summary: summary, openGallery: { opened += 1 })
+    let action = try #require(buttonAction(in: footer.body, label: { "\($0)".contains("Show Pinax Gallery") }))
+    action()
+    #expect(opened == 1)
+    // The row shows its shortcut.
+    #expect("\(footer.body)".contains("⌘D"))
+  }
+
+  @Test("Menu bar footer rows wash in the teal under the pointer, and no divider remains")
+  func menuBarFooterHover() async throws {
+    #expect(MenuBarRowButtonStyle.showsWash(hovered: true, pressed: false))
+    #expect(MenuBarRowButtonStyle.showsWash(hovered: false, pressed: true))
+    #expect(!MenuBarRowButtonStyle.showsWash(hovered: false, pressed: false))
+    let (database, directory) = try makeUITestDatabase()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let app = PinaxAppModel(dockIcon: inertDockIcon, defaults: try makeDefaults(), databaseOpener: { database })
+    let summary = MenuBarSummary(app: app, clipboard: nil)
+    let body = "\(MenuBarFooter(app: app, preferences: app.preferences, summary: summary).body)"
+    // Show Drop Zone, Show Pinax Gallery and Quit all take the hover style.
+    #expect(body.components(separatedBy: "MenuBarRowButtonStyle").count - 1 >= 3, "\(body.prefix(400))")
+    #expect(!body.contains("Divider"))
+  }
+
+  private func galleryRowEnabled(_ app: PinaxAppModel, open: @escaping () -> Void) -> Bool? {
+    let summary = MenuBarSummary(app: app, clipboard: nil)
+    let footer = MenuBarFooter(
+      app: app, preferences: app.preferences, summary: summary, openGallery: open)
+    return buttonIsEnabled(in: footer.body, label: { "\($0)".contains("Show Pinax Gallery") })
+  }
+
   private func showDropZoneEnabled(_ app: PinaxAppModel) -> Bool? {
     let summary = MenuBarSummary(app: app, clipboard: nil)
     let footer = MenuBarFooter(app: app, preferences: app.preferences, summary: summary)

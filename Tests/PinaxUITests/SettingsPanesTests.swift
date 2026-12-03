@@ -57,9 +57,9 @@ import Testing
   func menuBarSwitch() async throws {
     let (app, directory) = try await makeApp()
     defer { try? FileManager.default.removeItem(at: directory) }
-    // The footer the panel installs: the switch, the command, a divider, Quit.
+    // The footer the panel installs: the switch, the command, the gallery, Quit.
     let summary = MenuBarSummary(app: app, clipboard: nil)
-    #expect(summary.footer == [.dropZoneWhileDragging, .showDropZone, .divider, .quit])
+    #expect(summary.footer == [.dropZoneWhileDragging, .showDropZone, .showGallery, .quit])
     let settings = allViews(
       in: DropZoneSettingsPane(preferences: app.preferences).body, typePrefix: "SettingsRowSwitch"
     ).compactMap { ($0 as? SettingsRowSwitch)?.title }

@@ -349,7 +349,6 @@ public enum DesignMetrics {
     /// Zone, Quit Pinax; the divider's inset.
     public static let footerRowHeight: CGFloat = 26
     public static let footerRowPadding: CGFloat = 6
-    public static let footerDividerInset: CGFloat = 4
     /// A number over its label, in the card and on the page.
     public static let labelSpacing: CGFloat = 1
     public static let cellHorizontalPadding: CGFloat = 10
