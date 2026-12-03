@@ -13,7 +13,7 @@ import Testing
 /// The reload is held by a GRDB barrier, so "before the rows arrive" is a
 /// real state of the running model, not a guess about timing.
 @MainActor
-@Suite struct SwitchCommitTests {
+@Suite(.serialized) struct SwitchCommitTests {
   typealias Place = NavigationHistory.Place
 
   /// What the centre column, the jump bar and the title area draw.
@@ -140,6 +140,17 @@ import Testing
     }
   }
 
+  /// Pumps the main run loop in short steps until `condition` holds or
+  /// `timeout` elapses, without burning a fixed chunk of `slowSwitchDelay`.
+  func waitUntil(timeout: TimeInterval = 5, _ condition: () -> Bool) async -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while !condition() && Date() < deadline {
+      pumpRunLoop(until: Date().addingTimeInterval(0.005))
+      await Task.yield()
+    }
+    return condition()
+  }
+
   /// The jump bar's path and the title area, through the views' own reads.
   func chrome(_ model: GalleryModel) -> (path: [String], title: WindowTitle) {
     (JumpBar(model: model).path.map(\.id), GalleryView(model: model).windowTitle)
@@ -159,9 +170,13 @@ import Testing
     defer { recorder.stop() }
     let gate = ReadGate()
     gate.close(f.database)
+    defer { gate.open() }
     model.select(.archived, in: .library)
+    let clock = ContinuousClock()
+    let reloadStarted = clock.now
     let reload = Task { await model.reload() }
-    await spin(0.15)
+    let awaiting = await waitUntil { model.isAwaitingRows && !recorder.frames.isEmpty }
+    #expect(awaiting, "reload entered the read gate and drew a frame")
 
     // The sidebar moved; nothing the centre column draws did.
     #expect(model.sidebarSelection == .archived)
@@ -173,7 +188,11 @@ import Testing
     #expect(chrome(model).path == oldChrome.path)
     #expect(chrome(model).title == oldChrome.title)
     #expect(!model.showsEmptyAssets)
-    #expect(!model.showsLoadingActivity, "no spinner before the slow-switch delay")
+    // Only assert the pre-delay spinner state when the test runner itself did
+    // not stall past `slowSwitchDelay` before reaching this line.
+    if reloadStarted.duration(to: clock.now) < GalleryModel.slowSwitchDelay {
+      #expect(!model.showsLoadingActivity, "no spinner before the slow-switch delay")
+    }
 
     gate.open()
     await reload.value
@@ -211,15 +230,38 @@ import Testing
     let model = f.model
     let gate = ReadGate()
     gate.close(f.database)
-    model.select(.archived, in: .library)
-    let reload = Task { await model.reload() }
-    await spin(0.2)
-    #expect(!model.showsLoadingActivity, "inside 300 ms: no spinner")
-    // Past the delay — waited for, not timed: the parallel suite is slow.
-    let deadline = Date().addingTimeInterval(10)
-    while !model.showsLoadingActivity && Date() < deadline { await spin(0.05) }
+    defer { gate.open() }
 
-    #expect(model.showsLoadingActivity, "past 300 ms: the spinner")
+    let clock = ContinuousClock()
+    var awaitingStartedAt: ContinuousClock.Instant?
+    var slowShownAt: ContinuousClock.Instant?
+    var bag: Set<AnyCancellable> = []
+    model.$isAwaitingRows.dropFirst().sink { awaiting in
+      if awaiting && awaitingStartedAt == nil { awaitingStartedAt = clock.now }
+    }.store(in: &bag)
+    model.$isSlowToShow.dropFirst().sink { slow in
+      if slow && slowShownAt == nil { slowShownAt = clock.now }
+    }.store(in: &bag)
+    defer { bag.removeAll() }
+
+    model.select(.archived, in: .library)
+    let reloadStarted = clock.now
+    let reload = Task { await model.reload() }
+    let awaiting = await waitUntil { model.isAwaitingRows }
+    #expect(awaiting, "reload entered the read gate")
+    if reloadStarted.duration(to: clock.now) < GalleryModel.slowSwitchDelay {
+      #expect(!model.showsLoadingActivity, "inside 300 ms: no spinner")
+    }
+
+    // Past the delay — waited for, not timed: the parallel suite is slow.
+    let spun = await waitUntil(timeout: 10) { model.showsLoadingActivity }
+
+    #expect(spun && model.showsLoadingActivity, "past 300 ms: the spinner")
+    let startedAt = try #require(awaitingStartedAt)
+    let shownAt = try #require(slowShownAt)
+    #expect(
+      startedAt.duration(to: shownAt) >= GalleryModel.slowSwitchDelay - .milliseconds(20),
+      "spinner waited for the slow-switch delay before appearing")
     #expect(model.shownSelection == .all)
     #expect(model.rows.map(\.id) == f.all, "the centre column is not cleared")
 

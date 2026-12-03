@@ -10,6 +10,7 @@ Entries marked **Upgrade note** need action before or after upgrading.
 
 ### Added
 - First-run setup in the main window: connect an R2 or other S3 bucket, enter its keys, check the connection, then optionally create a first project. The connection can be filled in from PicGo's config. The menu bar's and the Drop Zone's Set Up Backend… open it.
+- `pinax init` on a terminal offers to connect a bucket: it asks for the endpoint, bucket, public URL and keys, runs the connection check, and saves only after you agree. It can import PicGo's settings and create a first project. On an existing catalog it reports what is missing. `--no-input`, a non-terminal or `--format json` keep the old behavior: only the catalog is created.
 - `pinax backend check --slug S` checks a backend's endpoint, access key, bucket and public URL. It only reads.
 - `pinax project add` may omit `--backend` when there is only one backend. `upload` and `doctor` say how to add a backend when there is none.
 
@@ -23,6 +24,35 @@ Entries marked **Upgrade note** need action before or after upgrading.
 
 ### Fixed
 - The menu bar's first-run panel shows on a first launch, and follows backends as they are added and removed.
+
+## 0.4.0 — 2026-12-03
+
+### Added
+- **In-place image optimization:**
+  - Settings › Maintenance › Optimize Images measures eligible JPEG images per backend and prefix with a quality slider, summarizes estimated savings by filename, folder and individual image in a Measurement Report sheet, and overwrites objects in place after saving originals to a chosen folder.
+  - `pinax optimize --apply --from-run ID --originals-dir DIR [--limit N] --confirm` overwrites selected JPEGs in place using conditional `If-Match` uploads, saves the originals first, and recovers interrupted runs on the next launch or command.
+- **Missing objects reconciliation:**
+  - Settings › Backends › Tools › Missing objects checks a backend's bucket for objects deleted outside Pinax, shows removable records, still-used document references and unverified errors in a review sheet, and cleans up stale local records and unfinished deletions without deleting remote objects.
+  - `pinax missing [--backend SLUG] [--apply]` previews or removes confirmed-missing unused records from the local catalog.
+- **Public link health checks:**
+  - Settings › Backends › Domains shows whether the backend's current public URL opens, with error-specific guidance (DNS, TLS, 403, 404, timeout or 5xx) and Check / Check Again.
+  - Drop Zone cards, the Gallery Inspector and a dismissible Gallery banner surface unreachable public links; thumbnails and original downloads fall back to signed S3 reads when public links fail or serve stale bytes.
+- **Catalog management operations:** delete projects (`pinax project rm`, Settings › Projects `−`), delete unused backends (`pinax backend rm`, Settings › Backends `−`), edit backend connection settings (`pinax backend set`, Settings › Backends › Connection `Edit…`), rename projects in Settings › Projects, and rename, merge or delete tags (`pinax tag rename`, `pinax tag delete`, Sidebar › Tags).
+- **Activity Panel expansion and log export:**
+  - Run logging now covers Maintenance (`usage scan`, `usage sync`, command source tests, `missing`, `doctor`, `reindex`, `backup`, `restore`, schema upgrades) and Library operations (uploads, imports, permanent deletions), coalescing single-file uploads into a daily run per backend.
+  - Filter runs by category, previews or warnings in the Activity Panel and with `--category`, `--kind`, `--state`, `--warnings-only` and `--no-previews` in `pinax runs ls` / `pinax runs show`.
+  - Export any run's full log as `.log` or `.jsonl` from the Activity Panel or run row context menu.
+- **Complete `--format json` coverage:** all remaining `pinax` CLI commands (`usage scan`, `usage sync`, `get`, `object get`, `url`, `init`, `backend`, `project`, `note`, `tag`, `missing` and `runs`) now support structured JSON output.
+
+### Changed
+- **Library Inspector redesign:** reorganized into grouped floating cards with a single-line size and dimensions strip under the preview, full-width Source & Link fields with a split Copy button, inline Note editor, native project switches, and copy buttons for Key and SHA-256.
+- **Quality slider:** Settings › Projects › Compression and Settings › Maintenance › Optimize Images share a slim capsule quality slider (`40–100%`) with preset ticks (`60 / 75 / 85`, Low / Medium / High).
+- **Plaintext Access key ID:** `Access key ID` is shown in plain text when entered in Settings › Backends › Credentials and `pinax backend set-credentials` (Secret access key remains hidden).
+- **S3 deletion diagnostics:** unexpected `HEAD` errors during deletion probe the S3 XML error code and message so the Archived deletion banner shows actionable reasons.
+
+### Fixed
+- Long event details in the Activity Panel truncate cleanly instead of overflowing log rows, and the panel adapts at minimum window width with improved selection, empty states and pagination for large runs.
+- Domain `HEAD` health probes in the Inspector only run after a signed thumbnail fallback succeeds.
 
 ## 0.3.5 — 2026-11-29
 

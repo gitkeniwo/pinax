@@ -3,13 +3,17 @@ import CoreGraphics
 // The inspector's numbers.
 
 extension DesignMetrics.inspector {
-  /// The preview: never shorter than the canvas's 160 pt box (option 2:
-  /// "预览图加高到 160"), still capped by `previewMaxHeight`; corner 8.
+  /// The preview: never shorter than the canvas's 160 pt box, still capped by
+  /// `previewMaxHeight`; corner 8 with a 0.5 pt hairline border.
   public static let previewMinHeight: CGFloat = 160
   public static let previewRadius: CGFloat = 8
-  /// The gap between the header, the preview, the stat pills and each band
-  /// (`margin-top:12px`).
-  public static let bandSpacing: CGFloat = DesignMetrics.spacing.m
+  public static let previewRingWidth: CGFloat = 0.5
+  /// The gap between the preview thumbnail and the S4 quiet metadata row.
+  public static let heroSpacing: CGFloat = DesignMetrics.spacing.s
+  /// Optical horizontal inset for the S4 metadata row under the 8 pt radius preview.
+  public static let metaHorizontalInset: CGFloat = 1
+  /// The vertical gap between sections in the inspector column (`14 pt`).
+  public static let bandSpacing: CGFloat = 14
 }
 
 extension DesignMetrics {
@@ -20,23 +24,46 @@ extension DesignMetrics {
     public static let spacing: CGFloat = DesignMetrics.spacing.s
     /// The title over its subtitle: flush, as the canvas's column.
     public static let titleSpacing: CGFloat = DesignMetrics.spacing.none
-    /// The title item's width in the toolbar's inspector section: the
-    /// 300 pt column less the toggle's item and the toolbar's insets
-    /// (inferred; the canvas's 286 column draws 14 + 18 + 12 around it).
+    /// The title item's width in the toolbar's inspector section.
     public static let width: CGFloat = 220
-    /// From the column's leading edge (canvas 14).
-    public static let leadingInset: CGFloat = 14
+    /// From the column's leading edge, aligned flush with preview and cards (`16 pt`).
+    public static let leadingInset: CGFloat = 16
   }
 
-  /// The two stat pills under the preview: 6 apart, widths 1 : 1.35.
+  /// Scheme B collapsible section + floating grouped card.
+  public enum inspectorCard {
+    public static let headerHorizontalPadding: CGFloat = 3
+    public static let headerSpacing: CGFloat = 5
+    public static let headerTitleSpacing: CGFloat = 6
+    public static let chevron: CGFloat = 10
+    public static let countHorizontalPadding: CGFloat = 5.5
+    public static let countVerticalPadding: CGFloat = 1
+    public static let radius: CGFloat = DesignMetrics.radius.panel
+    public static let ringWidth: CGFloat = 0.5
+    public static let focusedRingWidth: CGFloat = 1
+    public static let dividerHeight: CGFloat = 0.5
+    public static let dividerLeadingInset: CGFloat = 11
+    public static let rowHorizontalPadding: CGFloat = 11
+    public static let rowVerticalPadding: CGFloat = 9
+    public static let noteHorizontalPadding: CGFloat = 10
+    public static let noteVerticalPadding: CGFloat = 8
+  }
+
+  /// Source row inside Source & Link card: 16×16 corner 4 icon square + 7 pt gap.
+  public enum inspectorSource {
+    public static let squareSide: CGFloat = 16
+    public static let squareRadius: CGFloat = 4
+    public static let squareGlyph: CGFloat = 9.5
+    public static let spacing: CGFloat = 7
+  }
+
+  /// The two stat pills under the preview (retained for ExternalsInspector).
   public enum inspectorStats {
     public static let spacing: CGFloat = 6
     public static let dimensionsShare: CGFloat = 1.35
   }
 
-  /// A band's content: the key column (48, right-aligned, with a colon) and
-  /// its rows (`grid-template-columns:48px …; column-gap:8px; row-gap:7px;
-  /// padding:8px 2px 0`).
+  /// A band's two-column rows (retained for ExternalsInspector).
   public enum inspectorFields {
     public static let keyWidth: CGFloat = 48
     public static let columnSpacing: CGFloat = DesignMetrics.spacing.s
@@ -46,14 +73,23 @@ extension DesignMetrics {
     public static let horizontalPadding: CGFloat = 2
     /// The link's name over its "host › path": flush (`line-height:1.25`).
     public static let linkLineSpacing: CGFloat = DesignMetrics.spacing.none
-    /// Source's colour square before its sentence (canvas 14, 5 apart: the
-    /// 13 pt caption square and the xs rung).
+    /// Source's colour square before its sentence.
     public static let sourceSpacing: CGFloat = DesignMetrics.spacing.xs
   }
 
-  /// The link row's second line: the format pop-up (22 high, corner 6,
-  /// 8 across, a 10 pt chevron 3 after the name) and the icon buttons.
+  /// The link row's action bar: split primary copy button + Download & Open buttons.
   public enum inspectorLink {
+    public static let blockSpacing: CGFloat = DesignMetrics.spacing.s
+    public static let actionHeight: CGFloat = 24
+    public static let actionRadius: CGFloat = 6
+    public static let actionRingWidth: CGFloat = 0.5
+    public static let splitMainHorizontalPadding: CGFloat = 8
+    public static let splitMainSpacing: CGFloat = 5
+    public static let splitDropHorizontalPadding: CGFloat = 5
+    public static let splitDividerWidth: CGFloat = 0.5
+    public static let splitDividerHeight: CGFloat = 13
+    public static let iconButtonWidth: CGFloat = 26
+    public static let iconButtonSpacing: CGFloat = 4
     public static let popupHeight: CGFloat = 22
     public static let popupRadius: CGFloat = 6
     public static let popupHorizontalPadding: CGFloat = DesignMetrics.spacing.s
@@ -61,50 +97,53 @@ extension DesignMetrics {
     public static let popupSpacing: CGFloat = 3
   }
 
-  /// Projects rows: letter square, name, the live dot and the switch.
+  /// Projects rows: 20×20 letter square, name, 6 pt live dot and native small switch.
   public enum inspectorProjects {
-    /// Canvas 7: the s rung.
     public static let spacing: CGFloat = DesignMetrics.spacing.s
-    public static let liveDot: CGFloat = 7
+    public static let liveDot: CGFloat = 6
     public static let liveSpacing: CGFloat = DesignMetrics.spacing.xs
   }
 
-  /// Labels: the heart, then seven
-  /// seamless equal segments, 18 high, corner 6; the chosen one full with a
-  /// check, the rest at 35 %.
+  /// Labels: 24×20 favorite button, then seven seamless equal segments, 19 high, corner 6.
   public enum labelBand {
-    public static let height: CGFloat = 18
+    public static let height: CGFloat = 19
     public static let radius: CGFloat = 6
+    public static let ringWidth: CGFloat = 0.5
     public static let dimmedOpacity: Double = 0.35
     public static let check: CGFloat = 11
-    public static let heart: CGFloat = 13
-    /// Canvas 7: the s rung.
+    public static let heart: CGFloat = 12
+    public static let favWidth: CGFloat = 24
+    public static let favHeight: CGFloat = 20
+    public static let favRadius: CGFloat = 5
     public static let spacing: CGFloat = DesignMetrics.spacing.s
+  }
+
+  /// Identity card rows: Key & SHA-256 with unified 20×18 copy buttons.
+  public enum inspectorIdentity {
+    public static let headerSpacing: CGFloat = 3
+    public static let copyWidth: CGFloat = 20
+    public static let copyHeight: CGFloat = 18
+    public static let copyRadius: CGFloat = 4
+    public static let copyGlyph: CGFloat = 10.5
   }
 }
 
 extension DesignMetrics {
-  /// The inspector's text fields: the note 26 high,
-  /// 8 across, 12 pt; "+ Add tag…" 22 high, 7 across, 11.5 pt, the plus 4
-  /// before it; both corner 6 on fieldbg with a 0.5 pt fieldline. A
-  /// focused field's line is the accent at 1 pt (inferred: the canvas draws
-  /// no focus).
+  /// The inspector's text fields: recessed Tag Composer (24 high, corner 6, 0.5 pt border).
   public enum inspectorField {
     public static let radius: CGFloat = 6
     public static let lineWidth: CGFloat = 0.5
     public static let focusedLineWidth: CGFloat = 1
     public static let noteHeight: CGFloat = 26
     public static let notePadding: CGFloat = DesignMetrics.spacing.s
-    /// A wrapped note's lines keep a little air top and bottom (inferred).
     public static let noteVerticalPadding: CGFloat = DesignMetrics.spacing.xs
-    public static let tagHeight: CGFloat = 22
-    public static let tagPadding: CGFloat = 7
-    public static let tagIconSpacing: CGFloat = DesignMetrics.spacing.xs
+    public static let tagHeight: CGFloat = 24
+    public static let tagPadding: CGFloat = 8
+    public static let tagIconSpacing: CGFloat = 5
     public static let tagIcon: CGFloat = 10
   }
 
-  /// A project's membership switch: 34 × 18, corner 5, green, a white
-  /// 11 pt check 5 in from the right. Off is the count ground with no mark.
+  /// A project's membership switch (retained for compatibility).
   public enum membershipSwitch {
     public static let width: CGFloat = 34
     public static let height: CGFloat = 18
@@ -113,10 +152,9 @@ extension DesignMetrics {
     public static let checkInset: CGFloat = 5
   }
 
-  /// Used In's rows: 6 between the leading mark (the library's line
-  /// capsule, Usage's 13 pt document glyph) and the text.
+  /// Used In's rows: 8 between the leading 13 pt document glyph and the two-line text.
   public enum inspectorUsedIn {
-    public static let spacing: CGFloat = 6
+    public static let spacing: CGFloat = DesignMetrics.spacing.s
     public static let glyph: CGFloat = 13
   }
 }

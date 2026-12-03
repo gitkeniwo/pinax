@@ -12,7 +12,9 @@ struct TagComposer: View {
   @State private var draft = ""
 
   var body: some View {
-    // "+ Add tag…": a 22 pt field, the plus 4 before it.
+    // "+ Add tag…": a 24 pt recessed field inside the Tags & Labels card.
+    let focused = focus.wrappedValue == .tag
+    let shape = RoundedRectangle(cornerRadius: DesignMetrics.inspectorField.radius, style: .continuous)
     HStack(spacing: DesignMetrics.inspectorField.tagIconSpacing) {
       Image(systemName: "plus")
         .pinaxGlyph(DesignMetrics.inspectorField.tagIcon, weight: .semibold)
@@ -36,10 +38,18 @@ struct TagComposer: View {
           }
         }
     }
-    .pinaxFieldChrome(
-      focused: focus.wrappedValue == .tag,
-      minHeight: DesignMetrics.inspectorField.tagHeight,
-      horizontalPadding: DesignMetrics.inspectorField.tagPadding)
+    .padding(.horizontal, DesignMetrics.inspectorField.tagPadding)
+    .frame(maxWidth: .infinity, minHeight: DesignMetrics.inspectorField.tagHeight, alignment: .leading)
+    .background(PinaxPalette.inspectorFieldCard, in: shape)
+    .overlay {
+      shape.strokeBorder(
+        focused
+          ? AnyShapeStyle(PinaxPalette.accentFill)
+          : AnyShapeStyle(PinaxPalette.inspectorFieldLine),
+        lineWidth: focused
+          ? DesignMetrics.inspectorField.focusedLineWidth
+          : DesignMetrics.inspectorField.lineWidth)
+    }
     .contentShape(Rectangle())
     .onTapGesture { focus.wrappedValue = .tag }
     .help("Add a tag and press Return")

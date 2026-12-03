@@ -43,6 +43,8 @@ struct AssetInspectorView: View {
 
   @State private var pendingUnlink: PendingUnlink?
   @State private var presentationIdentity = UUID()
+  @State private var copiedFeedback: CopiedFeedback?
+  @State private var copyFeedbackTask: Task<Void, Never>?
   /// The text field being edited. Escape, a click on the column's empty
   /// space or a new selection ends the edit, so a note never keeps its
   /// focus with no way out.
@@ -50,6 +52,10 @@ struct AssetInspectorView: View {
 
   enum EditedField: Hashable {
     case note, tag
+  }
+
+  private enum CopiedFeedback: Equatable {
+    case link, key, sha
   }
 
   struct PendingUnlink: Identifiable {
@@ -193,13 +199,15 @@ struct AssetInspectorView: View {
     // tests pin.
     let leadsWithUsedIn = Self.bandOrder(on: model.shownSelection).first == .usedIn
     return VStack(alignment: .leading, spacing: DesignMetrics.inspector.bandSpacing) {
-      preview
-      if let details {
-        statPills(details)
+      VStack(alignment: .leading, spacing: DesignMetrics.inspector.heroSpacing) {
+        preview
+        if let details {
+          metadataRow(details)
+        }
       }
       if leadsWithUsedIn { usedInBand }
       band(.sourceLink) { sourceLinkFields }
-      band(.note) { noteField }
+      band(.note, isFocused: focusedField == .note) { noteField }
       band(.tagsLabels) { tagsLabelsFields }
       if !leadsWithUsedIn { usedInBand }
       band(.projects) { projectsRows }
@@ -212,16 +220,18 @@ struct AssetInspectorView: View {
         .contentShape(Rectangle())
         .onTapGesture { focusedField = nil }
     }
-    .onChange(of: model.selectedIDs) { focusedField = nil }
+    .onChange(of: model.selectedIDs) {
+      focusedField = nil
+      copiedFeedback = nil
+    }
   }
 
-  /// Usage shows the file over "project › directory" and the line's
-  /// capsule; the library's rows are one line behind the capsule.
+  /// Both Library and Usage share the cleaner two-line reference row inside the Used In card.
   private var usedInBand: some View {
     band(.usedIn, count: usedInCount) {
       UsedInGroup(
         state: model.usedIn, isMultiple: multiCount != nil, inBand: true,
-        showsReferenceDetail: model.shownSelection == .usage
+        showsReferenceDetail: true
       ) { [model] in
         guard let id = model.selectedID else { return }
         Task { await model.showAllUsage(of: id) }
@@ -237,11 +247,12 @@ struct AssetInspectorView: View {
   }
 
   private func band<Content: View>(
-    _ band: Band, count: String? = nil, @ViewBuilder content: () -> Content
+    _ band: Band, count: String? = nil, isFocused: Bool = false,
+    @ViewBuilder content: () -> Content
   ) -> some View {
-    InspectorBandSection(
+    InspectorCardSection(
       band.title, storageKey: band.storageKey, expandedByDefault: band.expandedByDefault,
-      count: count, content: content)
+      count: count, isFocused: isFocused, content: content)
   }
 
   /// An empty field once something is selected.
@@ -287,6 +298,10 @@ struct AssetInspectorView: View {
         .frame(height: Self.previewHeight(width: details.item.asset.width, height: details.item.asset.height))
         .background(.quaternary, in: shape)
         .clipShape(shape)
+        .overlay {
+          shape.strokeBorder(
+            PinaxPalette.inspectorPreviewRing, lineWidth: DesignMetrics.inspector.previewRingWidth)
+        }
     }
   }
 
@@ -303,26 +318,38 @@ struct AssetInspectorView: View {
     return min(maxHeight, max(DesignMetrics.inspector.previewMinHeight, aspect))
   }
 
-  // MARK: - 2. Stat pills
+  // MARK: - 2. S4 Quiet Metadata Row
 
-  /// The size pill and the dimensions pill share the column 1 : 1.35.
-  static var statPillWidths: (size: CGFloat, dimensions: CGFloat) {
-    let share = DesignMetrics.inspectorStats.dimensionsShare
-    let unit = (columnWidth - DesignMetrics.inspectorStats.spacing) / (1 + share)
-    return (unit, unit * share)
+  /// S4 single-line quiet metadata strip under the preview: file size on the
+  /// left (highlighted in orange when large) and pixel dimensions on the right
+  /// (omitted cleanly when absent).
+  struct MetadataStrip: Equatable {
+    let size: String
+    let isLarge: Bool
+    let dimensions: String?
   }
 
-  private func statPills(_ details: CatalogAssetDetails) -> some View {
-    let asset = details.item.asset
-    let widths = Self.statPillWidths
-    return HStack(spacing: DesignMetrics.inspectorStats.spacing) {
-      StatPill.size(PinaxFormat.fileSize(asset.byteSize))
-        .frame(width: widths.size)
+  static func metadataStrip(_ asset: Asset) -> MetadataStrip {
+    MetadataStrip(
+      size: PinaxFormat.fileSize(asset.byteSize),
+      isLarge: PinaxFormat.isLarge(asset.byteSize),
+      dimensions: PinaxFormat.dimensions(width: asset.width, height: asset.height))
+  }
+
+  private func metadataRow(_ details: CatalogAssetDetails) -> some View {
+    let meta = Self.metadataStrip(details.item.asset)
+    return HStack(alignment: .firstTextBaseline, spacing: DesignMetrics.spacing.s) {
+      Text(meta.size)
+        .pinaxInspectorMetaSize(isLarge: meta.isLarge)
         .help("File size")
-      StatPill.dimensions(PinaxFormat.dimensions(width: asset.width, height: asset.height) ?? "—")
-        .frame(width: widths.dimensions)
-        .help("Dimensions")
+      Spacer(minLength: 0)
+      if let dimensions = meta.dimensions {
+        Text(dimensions)
+          .pinaxInspectorMetaDimensions()
+          .help("Dimensions")
+      }
     }
+    .padding(.horizontal, DesignMetrics.inspector.metaHorizontalInset)
   }
 
   // MARK: - 3. Source & Link
@@ -356,76 +383,94 @@ struct AssetInspectorView: View {
   }
 
   private var sourceLinkFields: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      InspectorFieldGrid {
-        InspectorFieldRow("Source") {
-          if let details {
-            let text = Self.sourceText(details)
-            let original = Self.sourceOriginalURL(details)
-            HStack(spacing: DesignMetrics.inspectorFields.sourceSpacing) {
-              ColorSquare(
-                size: .caption,
-                color: PinaxPalette.color(Self.sourceToken(AssetSource.of(meta: details.item.asset.meta))),
-                content: .letters(""))
-              if let original {
-                // Migrated from <host> opens the
-                // image where it was copied from.
-                Button {
-                  NSWorkspace.shared.open(original)
-                } label: {
-                  Text(text)
-                    .pinaxFieldValue()
-                    .lineLimit(2)
-                }
-                .buttonStyle(.plain)
-                .help(original.absoluteString)
-              } else {
-                Text(text)
-                  .pinaxFieldValue()
-                  .lineLimit(2)
-                  .help(text)
-              }
-            }
-          } else {
-            placeholder()
+    VStack(alignment: .leading, spacing: DesignMetrics.spacing.none) {
+      sourceRow
+        .inspectorCardRow()
+      InspectorCardDivider()
+      linkRow
+        .inspectorCardRow()
+    }
+  }
+
+  @ViewBuilder
+  private var sourceRow: some View {
+    if let details {
+      let text = Self.sourceText(details)
+      let original = Self.sourceOriginalURL(details)
+      let source = AssetSource.of(meta: details.item.asset.meta)
+      HStack(spacing: DesignMetrics.inspectorSource.spacing) {
+        InspectorSourceSquare(source: source)
+        if let original {
+          // Migrated from <host> opens the image where it was copied from.
+          Button {
+            NSWorkspace.shared.open(original)
+          } label: {
+            sourceLabel(text)
+              .lineLimit(2)
+              .multilineTextAlignment(.leading)
           }
+          .buttonStyle(.plain)
+          .help(original.absoluteString)
+        } else {
+          sourceLabel(text)
+            .lineLimit(2)
+            .help(text)
         }
-        InspectorFieldRow("Link") {
-          if let url = details?.item.url {
-            let parts = Self.linkParts(url)
-            // Not selectable: a selectable Text drops its truncation. The copy button and ⌘C carry the link instead.
-            VStack(alignment: .leading, spacing: DesignMetrics.inspectorFields.linkLineSpacing) {
-              Text(parts.name)
-                .pinaxLinkName()
-                .lineLimit(1)
-                .truncationMode(.middle)
+      }
+    } else {
+      placeholder()
+    }
+  }
+
+  private func sourceLabel(_ text: String) -> Text {
+    if let range = text.range(of: " · ") {
+      let head = String(text[..<range.lowerBound])
+      let tail = String(text[range.lowerBound...])
+      return Text(head).font(.callout)
+        + Text(tail).font(.callout).foregroundStyle(.secondary)
+    }
+    return Text(text).font(.callout)
+  }
+
+  @ViewBuilder
+  private var linkRow: some View {
+    if let details, !details.item.url.isEmpty {
+      let url = details.item.url
+      let parts = Self.linkParts(url)
+      VStack(alignment: .leading, spacing: DesignMetrics.spacing.none) {
+        VStack(alignment: .leading, spacing: DesignMetrics.inspectorLink.blockSpacing) {
+          // Not selectable: a selectable Text drops its truncation. The copy button and ⌘C carry the link instead.
+          VStack(alignment: .leading, spacing: DesignMetrics.inspectorFields.linkLineSpacing) {
+            Text(parts.name)
+              .pinaxLinkName()
+              .lineLimit(1)
+              .truncationMode(.middle)
+            if !parts.location.isEmpty {
               Text(parts.location)
                 .pinaxLinkPath()
                 .lineLimit(1)
                 .truncationMode(.middle)
             }
-            .help(url)
-          } else {
-            placeholder()
           }
+          .help(url)
+          linkActions
         }
-        if details?.item.url != nil {
-          InspectorFieldRow(nil) { linkActions }
+        if let linkHealth = model.linkHealth {
+          InspectorLinkHealthNotice(
+            linkHealth: linkHealth,
+            details: details,
+            onOpenBackendSettings: { [model] in
+              model.onOpenBackendSettings?(details.item.backend.slug)
+            }
+          )
         }
       }
-      if let details, let linkHealth = model.linkHealth {
-        InspectorLinkHealthNotice(
-          linkHealth: linkHealth,
-          details: details,
-          onOpenBackendSettings: { [model] in
-            model.onOpenBackendSettings?(details.item.backend.slug)
-          }
-        )
-      }
+    } else {
+      placeholder()
     }
   }
 
-  /// The link row's buttons, left to right after the format pop-up.
+  /// The link row's actions: copy (split primary button), download, open in browser.
   enum LinkAction: String, CaseIterable, Identifiable {
     case copy, download, openInBrowser
 
@@ -466,7 +511,9 @@ struct AssetInspectorView: View {
   /// hands the public URL to the default browser.
   func perform(_ action: LinkAction) async {
     switch action {
-    case .copy: copyInDefaultFormat()
+    case .copy:
+      copyInDefaultFormat()
+      triggerCopyFeedback(.link)
     case .download: await model.downloadSelection()
     case .openInBrowser:
       if let browserURL { openURL(browserURL) }
@@ -474,39 +521,101 @@ struct AssetInspectorView: View {
   }
 
   private var linkActions: some View {
-    HStack(spacing: DesignMetrics.iconButton.spacing) {
-      formatMenu
+    HStack(spacing: DesignMetrics.inspectorLink.iconButtonSpacing) {
+      splitCopyButton
       Spacer(minLength: 0)
-      ForEach(LinkAction.allCases) { action in
-        Button {
-          Task { await perform(action) }
-        } label: {
-          Label(action.title, systemImage: action.systemImage)
+      HStack(spacing: DesignMetrics.inspectorLink.iconButtonSpacing) {
+        ForEach([LinkAction.download, .openInBrowser]) { action in
+          Button {
+            Task { await perform(action) }
+          } label: {
+            Label(action.title, systemImage: action.systemImage)
+          }
+          .buttonStyle(InspectorActionIconButtonStyle())
+          .disabled(!isEnabled(action))
+          .help(action.title)
         }
-        .buttonStyle(.pinaxIcon)
-        .disabled(!isEnabled(action))
-        .help(action == .copy ? "Copy as \(copyButtonFormat?.name ?? "") (⌘C)" : action.title)
       }
     }
   }
 
-  /// The format ⌘C writes, by name; its items copy in Copy As's
-  /// other formats, as the old split button's arrow did.
+  /// Split primary copy button: left half copies in the default format (⌘C),
+  /// right half chevron menu lists the remaining Copy As formats.
   @ViewBuilder
-  private var formatMenu: some View {
+  private var splitCopyButton: some View {
     if let format = copyButtonFormat {
-      Menu {
-        ForEach(model.copyFormats.filter { $0.id != format.id }) { other in
-          Button(other.name) { copy(as: other) }
+      let otherFormats = model.copyFormats.filter { $0.id != format.id }
+      let shape = RoundedRectangle(
+        cornerRadius: DesignMetrics.inspectorLink.actionRadius, style: .continuous)
+      let isCopied = copiedFeedback == .link
+      HStack(spacing: DesignMetrics.spacing.none) {
+        Button {
+          copyInDefaultFormat()
+          triggerCopyFeedback(.link)
+        } label: {
+          HStack(spacing: DesignMetrics.inspectorLink.splitMainSpacing) {
+            Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
+              .pinaxGlyph(11, weight: isCopied ? .semibold : .regular)
+            Text(isCopied ? "Copied" : format.name)
+              .font(.subheadline.weight(.medium))
+              .lineLimit(1)
+          }
+          .foregroundStyle(isCopied ? AnyShapeStyle(PinaxPalette.accent) : AnyShapeStyle(.primary))
+          .padding(.horizontal, DesignMetrics.inspectorLink.splitMainHorizontalPadding)
+          .frame(height: DesignMetrics.inspectorLink.actionHeight)
+          .contentShape(Rectangle())
         }
-      } label: {
-        PinaxPopupLabel(format.name)
+        .buttonStyle(.plain)
+        .disabled(!isEnabled(.copy))
+        .help("Copy as \(format.name) (⌘C)")
+
+        if !otherFormats.isEmpty {
+          Rectangle()
+            .fill(PinaxPalette.inspectorButtonSep)
+            .frame(
+              width: DesignMetrics.inspectorLink.splitDividerWidth,
+              height: DesignMetrics.inspectorLink.splitDividerHeight)
+
+          Menu {
+            ForEach(otherFormats) { other in
+              Button(other.name) {
+                copy(as: other)
+                triggerCopyFeedback(.link)
+              }
+            }
+          } label: {
+            Image(systemName: "chevron.down")
+              .pinaxGlyph(DesignMetrics.inspectorLink.popupChevron, weight: .semibold)
+              .foregroundStyle(.secondary)
+              .padding(.horizontal, DesignMetrics.inspectorLink.splitDropHorizontalPadding)
+              .frame(height: DesignMetrics.inspectorLink.actionHeight)
+              .contentShape(Rectangle())
+          }
+          .menuStyle(.button)
+          .buttonStyle(.plain)
+          .menuIndicator(.hidden)
+          .fixedSize()
+          .help("Copy As")
+        }
       }
-      .menuStyle(.button)
-      .buttonStyle(.plain)
-      .menuIndicator(.hidden)
-      .fixedSize()
-      .help("Copy As")
+      .background(PinaxPalette.grp, in: shape)
+      .clipShape(shape)
+      .overlay {
+        shape.strokeBorder(
+          PinaxPalette.inspectorButtonRing, lineWidth: DesignMetrics.inspectorLink.actionRingWidth)
+      }
+    }
+  }
+
+  private func triggerCopyFeedback(_ target: CopiedFeedback) {
+    copiedFeedback = target
+    copyFeedbackTask?.cancel()
+    copyFeedbackTask = Task { @MainActor in
+      try? await Task.sleep(nanoseconds: 1_000_000_000)
+      guard !Task.isCancelled else { return }
+      if copiedFeedback == target {
+        copiedFeedback = nil
+      }
     }
   }
 
@@ -539,13 +648,9 @@ struct AssetInspectorView: View {
         )
           .textFieldStyle(.plain)
           .pinaxFieldValue()
+          .frame(maxWidth: .infinity, alignment: .leading)
           .focused($focusedField, equals: .note)
           .onExitCommand { focusedField = nil }
-          .pinaxFieldChrome(
-            focused: focusedField == .note,
-            minHeight: DesignMetrics.inspectorField.noteHeight,
-            horizontalPadding: DesignMetrics.inspectorField.notePadding,
-            verticalPadding: DesignMetrics.inspectorField.noteVerticalPadding)
           .onSubmit { Task { await model.saveNote() } }
           .disabled(model.isSavingEdit)
         if model.isSavingEdit {
@@ -565,15 +670,26 @@ struct AssetInspectorView: View {
         placeholder(details == nil ? "—" : "No note")
       }
     }
+    .padding(.horizontal, DesignMetrics.inspectorCard.noteHorizontalPadding)
+    .padding(.vertical, DesignMetrics.inspectorCard.noteVerticalPadding)
     .frame(maxWidth: .infinity, alignment: .leading)
+    .contentShape(Rectangle())
+    .onTapGesture {
+      if editable, details != nil {
+        focusedField = .note
+      }
+    }
   }
 
   // MARK: - 8. Tags & Labels
 
   private var tagsLabelsFields: some View {
-    InspectorFieldGrid {
-      InspectorFieldRow("Tags") { tagsValue }
-      InspectorFieldRow("Labels") { labelsValue }
+    VStack(alignment: .leading, spacing: DesignMetrics.spacing.none) {
+      tagsValue
+        .inspectorCardRow()
+      InspectorCardDivider()
+      labelsValue
+        .inspectorCardRow()
     }
   }
 
@@ -631,6 +747,8 @@ struct AssetInspectorView: View {
   private var labelsValue: some View {
     if editable, let target = model.selectionTargetIfAny {
       let favorite = model.favoriteState(of: target) == true
+      let favShape = RoundedRectangle(
+        cornerRadius: DesignMetrics.labelBand.favRadius, style: .continuous)
       HStack(spacing: DesignMetrics.labelBand.spacing) {
         Button {
           Task { await model.toggleFavorite(target) }
@@ -639,9 +757,16 @@ struct AssetInspectorView: View {
             .labelStyle(.iconOnly)
             .pinaxGlyph(DesignMetrics.labelBand.heart)
             .symbolRenderingMode(.monochrome)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(favorite ? AnyShapeStyle(PinaxPalette.red) : AnyShapeStyle(.secondary))
+            .frame(
+              width: DesignMetrics.labelBand.favWidth,
+              height: DesignMetrics.labelBand.favHeight)
+            .background(
+              favorite ? PinaxPalette.inspectorFavOnFill : PinaxPalette.grp,
+              in: favShape)
+            .contentShape(favShape)
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
         .help(favorite ? "Unfavorite" : "Favorite")
         labelBand(for: target)
       }
@@ -690,25 +815,33 @@ struct AssetInspectorView: View {
       isMember: details?.memberSlugs.contains(slug) ?? false)
   }
 
-  /// Membership and per-asset live counts share one band. The counts come
+  /// Membership and per-asset live counts share one card. The counts come
   /// only from `details.projects`; `model.projects` carries project-wide
   /// usage, which is exactly the bug `d27b939` fixed and must not return.
   private var projectsRows: some View {
-    VStack(alignment: .leading, spacing: DesignMetrics.inspector.rowSpacing) {
+    VStack(alignment: .leading, spacing: DesignMetrics.spacing.none) {
       if model.projects.isEmpty {
         if let projects = details?.projects, !projects.isEmpty {
-          ForEach(projects, id: \.slug) { project in
+          ForEach(Array(projects.enumerated()), id: \.element.slug) { index, project in
+            if index > 0 {
+              InspectorCardDivider()
+            }
             let facts = projectRowFacts(project.slug)
             projectRow(project.name, note: facts.note) {
               liveCount(facts.live)
               membershipMark(facts.isMember)
             }
+            .inspectorCardRow()
           }
         } else {
           placeholder(details == nil ? "—" : "Not in any project")
+            .inspectorCardRow()
         }
       } else {
-        ForEach(model.projects, id: \.slug) { project in
+        ForEach(Array(model.projects.enumerated()), id: \.element.slug) { index, project in
+          if index > 0 {
+            InspectorCardDivider()
+          }
           let facts = projectRowFacts(project.slug)
           projectRow(project.name, note: multiCount == nil ? facts.note : nil) {
             if multiCount != nil {
@@ -746,6 +879,7 @@ struct AssetInspectorView: View {
               membershipMark(facts.isMember)
             }
           }
+          .inspectorCardRow()
         }
       }
     }
@@ -757,7 +891,7 @@ struct AssetInspectorView: View {
   ) -> some View {
     HStack(spacing: DesignMetrics.inspectorProjects.spacing) {
       ColorSquare(
-        size: .folder, color: SidebarIconTint.project.color,
+        size: .sidebar, color: SidebarIconTint.project.color,
         content: .letters(Self.projectLetter(name)))
       VStack(alignment: .leading, spacing: DesignMetrics.spacing.none) {
         Text(name)
@@ -782,12 +916,12 @@ struct AssetInspectorView: View {
   }
 
   private func membershipSwitch(_ name: String, isOn: Binding<Bool>) -> some View {
-    Toggle(isOn: isOn) {
-      Text(name)
-    }
-    .labelsHidden()
-    .toggleStyle(.pinaxMembership)
-    .disabled(model.isSavingEdit)
+    Toggle(name, isOn: isOn)
+      .labelsHidden()
+      .toggleStyle(.switch)
+      .controlSize(.small)
+      .tint(PinaxPalette.accentFill)
+      .disabled(model.isSavingEdit)
   }
 
   private func liveCount(_ count: Int) -> some View {
@@ -810,40 +944,43 @@ struct AssetInspectorView: View {
 
   // MARK: - 12. Identity
 
+  /// Copies the selected asset's storage key to `pasteboard`.
+  func copyKey() {
+    guard let key = details?.item.asset.key else { return }
+    PasteboardWriter.copy(key, to: pasteboard)
+  }
+
+  /// Copies the selected asset's SHA-256 digest to `pasteboard`.
+  func copySHA256() {
+    guard let sha = details?.item.asset.sha256 else { return }
+    PasteboardWriter.copy(sha, to: pasteboard)
+  }
+
   private var identityGroup: some View {
     let asset = details?.item.asset
     return band(.identity) {
-      VStack(alignment: .leading, spacing: DesignMetrics.inspector.rowSpacing) {
-        fieldRow("Key") {
-          if let key = asset?.key {
-            Text(key)
-              .pinaxMono()
-              .textSelection(.enabled)
-          } else {
-            placeholder()
-          }
+      VStack(alignment: .leading, spacing: DesignMetrics.spacing.none) {
+        identityRow(
+          "Key",
+          value: asset?.key,
+          copyTitle: "Copy Key",
+          copied: copiedFeedback == .key
+        ) {
+          copyKey()
+          triggerCopyFeedback(.key)
         }
-        fieldRow("SHA-256") {
-          if let sha = asset?.sha256 {
-            HStack(alignment: .firstTextBaseline) {
-              Text(sha)
-                .pinaxMono()
-                .lineLimit(2)
-                .truncationMode(.middle)
-              Spacer(minLength: 0)
-              Button {
-                PasteboardWriter.copy(sha)
-              } label: {
-                Label("Copy SHA-256", systemImage: "doc.on.doc")
-                  .labelStyle(.iconOnly)
-              }
-              .buttonStyle(.borderless)
-              .help("Copy SHA-256")
-            }
-          } else {
-            placeholder()
-          }
+        .inspectorCardRow()
+        InspectorCardDivider()
+        identityRow(
+          "SHA-256",
+          value: asset?.sha256,
+          copyTitle: "Copy SHA-256",
+          copied: copiedFeedback == .sha
+        ) {
+          copySHA256()
+          triggerCopyFeedback(.sha)
         }
+        .inspectorCardRow()
       }
     }
     .background(
@@ -855,12 +992,31 @@ struct AssetInspectorView: View {
     )
   }
 
-  /// A label over its value; an absent value is the placeholder dash, so
-  /// the row keeps its shape loaded and unloaded.
-  private func fieldRow<Value: View>(
-    _ title: String, @ViewBuilder value: () -> Value
+  private func identityRow(
+    _ title: String,
+    value: String?,
+    copyTitle: String,
+    copied: Bool,
+    onCopy: @escaping () -> Void
   ) -> some View {
-    InspectorField(title, value: value)
+    VStack(alignment: .leading, spacing: DesignMetrics.inspectorIdentity.headerSpacing) {
+      HStack(spacing: DesignMetrics.spacing.s) {
+        Text(title)
+          .pinaxIdentityLabel()
+        Spacer(minLength: 0)
+        if value != nil {
+          InspectorMiniCopyButton(title: copyTitle, copied: copied, action: onCopy)
+        }
+      }
+      if let value {
+        Text(value)
+          .pinaxMono()
+          .textSelection(.enabled)
+          .fixedSize(horizontal: false, vertical: true)
+      } else {
+        placeholder()
+      }
+    }
   }
 }
 

@@ -168,6 +168,14 @@ Refused (77) unless every asset is archived, at most 100 per call, and unused (o
 
 An R2 address pasted with its bucket (`https://ACCOUNT.r2.cloudflarestorage.com/BUCKET`) is accepted as `--endpoint`; the bucket is taken off and must match `--bucket`.
 
+### `init` on a terminal
+
+`init` asks questions only when stdin and stderr are both terminals, the format is `table`, and `--no-input` is absent. Anything else only creates the catalog: stdout and the exit status are the same as always, and nothing waits for input. The catalog's path stays alone on stdout; questions and messages go to stderr.
+
+The questions, each with its default in brackets (Enter takes it; a wrong answer re-asks that question with the reason): connect a bucket now (default no) → use PicGo's settings, if `~/.picgo/config.json` has an S3 block → Cloudflare R2 or other S3 → endpoint → bucket (taken from a pasted R2 address) → public URL → region (other S3 only; R2 uses `auto`) → access key ID → secret (not shown) → a name for the backend. Then it runs `backend check` and shows each line. Nothing is saved until the check ran and you choose `save`; after a failed check `save anyway`, `edit answers` and `cancel` are offered. If the Keychain already has `backend.NAME`, choose another name, replace it, or cancel. Last, it offers a first project and prints an upload command.
+
+On a catalog that already exists, `init` prints its path, counts backends and projects, and names what is missing with the command for it; it changes nothing. With no backend it asks the questions above. With `PINAX_S3_ENDPOINT` set it does not ask. Ctrl-D ends the questions: nothing half-added is saved, the terminal's echo is restored, exit 130.
+
 ## Usage scans and reports
 
 | Command | Does | Flags |
@@ -196,9 +204,10 @@ An R2 address pasted with its bucket (`https://ACCOUNT.r2.cloudflarestorage.com/
 |---|---|---|
 | `object head --backend B KEY` | Object headers | `--format` |
 | `object get --backend B KEY -o FILE` | Save object bytes; never overwrites | `--format` |
-| `optimize --backend B --dry-run` | Measure JPEG recompression savings; changes nothing | `--prefix` `--name` `--match GLOB` `--sample` `--longest-edge` `--quality` `--keep-metadata` `--seed` `--format` |
+| `optimize` | Measure (`--dry-run`) or apply (`--apply`) in-place JPEG recompression | dry-run: `--backend B` `--prefix` `--name` `--match GLOB` `--sample` `--longest-edge` `--quality` `--keep-metadata` `--seed` `--format`; apply: `--from-run ID` `--originals-dir DIR` `--limit` `--confirm` (else 77) `--format` |
 | `missing` | Check catalog records against the bucket; `--apply` removes confirmed-missing unused records | `--backend` `--apply` `--format` |
-| `init` · `migrate` | Create / migrate the database | `--format` |
+| `init` | Create the database, print its path; on a terminal, offer to connect a bucket (see below) | `--format` `--no-input` |
+| `migrate` | Migrate the database | `--format` |
 | `doctor` | Integrity and location checks; without a catalog, one failed `catalog` check (exit 1) | `--format` |
 | `backup` | Whole database as JSON | `-o FILE` |
 | `restore FILE` | Into an empty catalog, created if missing | `--format` |
