@@ -153,9 +153,9 @@ import Testing
     #expect(preview.replacing == current)
     #expect(backup.isConfirmationPresented(by: .gallery))
     let sheet = RestoreConfirmationSheet(preview: preview, cancel: {}, restore: {})
-    #expect(sheet.title == "Replace Catalog with Backup?")
+    #expect(sheet.title == "Replace Library with Backup?")
     #expect(sheet.restoreTitle == "Replace…")
-    #expect(sheet.summary.contains("This replaces everything in the current catalog"))
+    #expect(sheet.summary.contains("This replaces everything in the current library"))
 
     // Replace… is the first question; nothing is written yet.
     await backup.confirmRestore()
@@ -418,7 +418,7 @@ import Testing
     #expect(sheet.rows.first { $0.label == "Projects" }?.value == "2 · blog, notes")
     #expect(sheet.rows.first { $0.label == "Backends" }?.value == "2 · r2, b2")
     #expect(sheet.summary.hasPrefix("pinax-backup-2026-10-07.json, saved "))
-    #expect(sheet.title == "Restore Catalog from Backup?")
+    #expect(sheet.title == "Restore Library from Backup?")
     #expect(app.catalogRestoreReloads == 0)
     #expect(try CatalogBackups.counts(in: database).isEmpty)
 
@@ -484,7 +484,7 @@ import Testing
     await backup.beginRestore(presenter: .settings)
     #expect(backup.pendingRestore == nil)
     #expect(backup.isErrorPresented(by: .settings))
-    #expect(backup.restoreError == "This file is not a Pinax catalog backup, or it is damaged.")
+    #expect(backup.restoreError == "This file is not a Pinax library backup, or it is damaged.")
 
     #expect(panel.calls == 2)
     #expect(app.catalogRestoreReloads == 0)

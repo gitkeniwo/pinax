@@ -140,7 +140,7 @@ import Testing
     let zero = MissingObjectsReport(
       backendSlug: "r2", bucket: "image-hosting", checkedCount: 0,
       removable: [], skippedUsed: [], unverified: [])
-    #expect(row(.checked(zero)).statusLines == [.init(tone: .success, text: "No catalog records for image-hosting.")])
+    #expect(row(.checked(zero)).statusLines == [.init(tone: .success, text: "No library records for image-hosting.")])
   }
 
   @Test("State D (checked, findings): warning summary, Review… + Check Again")
@@ -222,7 +222,7 @@ import Testing
       content.subtitle
         == "The bucket says these files are gone (HEAD 404). Removing only cleans up the library; the bucket isn’t touched.")
     #expect(!content.isNothingToRemove)
-    #expect(content.willRemoveDetail == "2 catalog, 1 unfinished deletion")
+    #expect(content.willRemoveDetail == "2 library, 1 unfinished deletion")
     #expect(content.removeButtonTitle == "Remove 3 Records")
     #expect(
       content.copyPathsText

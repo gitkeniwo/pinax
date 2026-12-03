@@ -19,7 +19,7 @@ struct ProjectsSettingsPane: View {
       ProjectsSettingsContent(model: model)
         .usageEmptyScanConfirmation(app.usageSync, presenter: .settings)
     } else {
-      Text("The catalog is not open yet.")
+      Text("The library is not open yet.")
         .pinaxSecondary()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -77,7 +77,7 @@ struct ProjectsSettingsContent: View {
             .pinaxError()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-          Text("The catalog is not open yet.")
+          Text("The library is not open yet.")
             .pinaxSecondary()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -146,7 +146,7 @@ struct ProjectsSettingsContent: View {
     let memberships = PinaxFormat.count(summary.memberAssetCount, singular: "project membership")
     let scans = PinaxFormat.count(summary.scanCount, singular: "scan")
     let references = PinaxFormat.count(summary.usageCount, singular: "usage reference")
-    return "Assets and remote files are kept. Deleting this project removes \(memberships), \(scans), and \(references) from the catalog."
+    return "Assets and remote files are kept. Deleting this project removes \(memberships), \(scans), and \(references) from the library."
   }
 
   static func nextSlugAfterDeleting(_ slug: String, in rows: [ProjectSettingsRow]) -> String? {

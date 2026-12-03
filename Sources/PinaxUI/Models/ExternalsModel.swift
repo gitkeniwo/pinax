@@ -633,7 +633,7 @@ public enum ExternalMenuItem: Identifiable, Equatable, Sendable {
     // singular names.
     switch self {
     case let .title(count): return PinaxFormat.count(count, singular: "Image")
-    case .importIntoCatalog: return "Import into Catalog"
+    case .importIntoCatalog: return "Import into Library"
     case let .loadPreviews(urls): return urls.count > 1 ? "Load Previews" : "Load Preview"
     case .migrateToBucket: return "Migrate to Bucket…"
     case let .copyURL(text): return text.contains("\n") ? "Copy URLs" : "Copy URL"

@@ -48,7 +48,7 @@ import Testing
 
   @Test("The popover's words, from one pure function")
   func infoWords() {
-    let yours = "On your backends’ domains but not in the catalog — usually uploaded by another "
+    let yours = "On your backends’ domains but not in this library — usually uploaded by another "
       + "tool, removed outside Pinax, or mistyped. Import them to track their usage."
     let other = "Hosted elsewhere. Pinax lists them and never loads them."
     let one = ExternalsModel.info(scope: "astro", hosts: 1, notFound: 1)

@@ -114,7 +114,7 @@ public struct MissingObjectsRowContent: Equatable, Sendable {
   }
 
   public static let title = "Missing objects"
-  public static let subtitle = "Catalog records whose files are no longer in the bucket."
+  public static let subtitle = "Library records whose files are no longer in the bucket."
   public static let missingCredentialsText =
     "Configure credentials before checking objects in this backend."
 
@@ -192,7 +192,7 @@ public struct MissingObjectsRowContent: Equatable, Sendable {
   static func allPresentSummary(_ checkedCount: Int, bucket: String) -> String {
     switch checkedCount {
     case 0:
-      return "No catalog records for \(bucket)."
+      return "No library records for \(bucket)."
     case 1:
       return "1 record is in \(bucket)."
     default:
@@ -278,7 +278,7 @@ public struct MissingObjectsReviewContent: Equatable, Sendable {
 
     var detailParts: [String] = []
     if report.removableCatalogCount > 0 {
-      detailParts.append("\(report.removableCatalogCount.formatted()) catalog")
+      detailParts.append("\(report.removableCatalogCount.formatted()) library")
     }
     if report.removablePendingCount > 0 {
       detailParts.append("\(report.removablePendingCount.formatted()) unfinished deletion")

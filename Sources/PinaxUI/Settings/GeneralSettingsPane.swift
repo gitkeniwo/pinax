@@ -25,7 +25,7 @@ struct GeneralSettingsPane: View {
       }
       CopyFormatsSection(preferences: preferences)
       DownloadFolderSection(preferences: preferences, chooseFolder: chooseFolder)
-      SettingsSection("Catalog") {
+      SettingsSection("Library") {
         SettingsGroup {
           HStack(spacing: Metrics.rowSpacing) {
             Image(systemName: "cylinder")

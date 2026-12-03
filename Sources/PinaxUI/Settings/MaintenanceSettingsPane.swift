@@ -13,7 +13,7 @@ struct MaintenanceSettingsPane: View {
         model: model, backup: app.backup, usageSync: app.usageSync, optimize: app.optimize)
         .catalogRestoreSheets(app, presenter: .settings)
     } else {
-      Text("The catalog is not open yet.")
+      Text("The library is not open yet.")
         .pinaxSecondary()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -64,7 +64,7 @@ struct MaintenanceSettingsContent: View {
             BackupSection(model: backup)
           } else {
             SettingsSection("Backup") {
-              SettingsGroup { SettingsRow("The catalog is not open yet.") }
+              SettingsGroup { SettingsRow("The library is not open yet.") }
             }
           }
           SettingsSection("Usage sync") {
@@ -72,7 +72,7 @@ struct MaintenanceSettingsContent: View {
               if let usageSync {
                 UsageSyncControls(model: usageSync)
               } else {
-                SettingsRow("The catalog is not open yet.")
+                SettingsRow("The library is not open yet.")
               }
             }
           }

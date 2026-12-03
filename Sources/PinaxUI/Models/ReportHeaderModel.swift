@@ -183,12 +183,12 @@ public enum ReportHeaderModel {
           heading: "External references — read-only",
           lines: [
             "URLs found in the latest completed usage scans that do not match any asset in "
-              + "this catalog. This report does not change the catalog."
+              + "this library. This report does not change the library."
           ]),
         ReportNote(
           heading: "Your Domains",
           lines: [
-            "On your backends' domains but not in the catalog: a typo, an object removed "
+            "On your backends' domains but not in this library: a typo, an object removed "
               + "outside Pinax, or one uploaded by another tool."
           ]),
       ],

@@ -12,7 +12,7 @@ import Testing
 @MainActor
 @Suite struct UnreferencedObjectsTests {
   static let footer =
-    "Objects in image-hosting that aren’t in the catalog and that no project’s pages use. Imported images show up in Orphans. Objects stay in the bucket."
+    "Objects in image-hosting that aren’t in this library and that no project’s pages use. Imported images show up in Orphans. Objects stay in the bucket."
 
   // MARK: - Section content
 
@@ -31,14 +31,14 @@ import Testing
   @Test("② After the List: the count, Find Again, Import N Objects…; singular and zero read right")
   func found() {
     let many = section(.found(found(23)))
-    #expect(many.status == "23 objects aren’t in the catalog")
+    #expect(many.status == "23 objects aren’t in this library")
     #expect(many.findTitle == "Find Again" && many.findEnabled)
     #expect(many.importTitle == "Import 23 Objects…")
     let one = section(.found(found(1)))
-    #expect(one.status == "1 object isn’t in the catalog")
+    #expect(one.status == "1 object isn’t in this library")
     #expect(one.importTitle == "Import 1 Object…")
     let none = section(.found(found(0)))
-    #expect(none.status == "Every object is in the catalog")
+    #expect(none.status == "Every object is in this library")
     #expect(none.importTitle == nil)
     let finding = section(.finding)
     #expect(finding.status == "Listing objects in image-hosting…")
@@ -61,7 +61,7 @@ import Testing
     #expect(clean.showsOrphansLink)
     #expect(
       clean.details == [
-        "Reindex can’t rebuild imported images from the bucket; catalog backups keep them."
+        "Reindex can’t rebuild imported images from the bucket; library backups keep them."
       ])
     #expect(clean.findTitle == "Find Again" && clean.importTitle == nil && !clean.isError)
 
@@ -73,7 +73,7 @@ import Testing
     #expect(mixed.status == "Imported 21 objects")
     #expect(
       mixed.details.first
-        == "1 not found · 2 couldn’t be downloaded · 1 already in the catalog under another name")
+        == "1 not found · 2 couldn’t be downloaded · 1 already in this library under another name")
 
     let cancelled = section(.imported(result(claimed: 9, candidates: 23, cancelled: 14)))
     #expect(cancelled.status == "Imported 9 of 23 objects")
@@ -93,10 +93,10 @@ import Testing
   @Test("The sheet: title, From <bucket>, three rows, the Orphans and objects-stay lines, Cancel / Import")
   func sheet() {
     let sheet = ImportObjectsSheetContent.make(count: 23, bucket: "image-hosting", cdnSamples: 11)
-    #expect(sheet.title == "Import 23 Objects into the Catalog?")
+    #expect(sheet.title == "Import 23 Objects into the Library?")
     #expect(
       sheet.message
-        == "From image-hosting. Pinax downloads each object once to fingerprint it, then adds it to the catalog at the address it already has.")
+        == "From image-hosting. Pinax downloads each object once to fingerprint it, then adds it to this library at the address it already has.")
     #expect(
       sheet.rows == [
         .init(label: "Objects", value: "23"),
@@ -108,7 +108,7 @@ import Testing
     #expect(sheet.cancelTitle == "Cancel" && sheet.confirmTitle == "Import")
 
     let unchecked = ImportObjectsSheetContent.make(count: 1, bucket: "image-hosting", cdnSamples: 0)
-    #expect(unchecked.title == "Import 1 Object into the Catalog?")
+    #expect(unchecked.title == "Import 1 Object into the Library?")
     #expect(unchecked.rows.map(\.value) == ["1", "about 1 download", "none — it’ll appear in Orphans"])
     #expect(unchecked.cdnWarning == "Pinax can’t check whether the CDN changes bytes on this domain.")
     #expect(NSImage(systemSymbolName: ImportObjectsSheet.symbol, accessibilityDescription: nil) != nil)
@@ -143,7 +143,7 @@ import Testing
     #expect(model.state == .found(found(3)))
     #expect(importer.imports == 0)
     model.requestImport(bucket: "image-hosting")
-    #expect(model.confirmation?.title == "Import 3 Objects into the Catalog?")
+    #expect(model.confirmation?.title == "Import 3 Objects into the Library?")
     #expect(model.confirmation?.cdnWarning == nil)
     model.dismissConfirmation()
     #expect(model.confirmation == nil)
@@ -202,7 +202,7 @@ import Testing
         inventoryFactory: { _, _ in StubInventory(keys: ["2024/a.png", "2024/b.png"]) },
         fetcher: fetcher))
     await model.find(backendSlug: "r2")
-    #expect(section(model.state).status == "2 objects aren’t in the catalog")
+    #expect(section(model.state).status == "2 objects aren’t in this library")
     #expect(fetcher.count == 0)
     model.requestImport(bucket: "images")
     // No Pinax-uploaded asset to sample: the no-sample line is on the sheet.
@@ -222,7 +222,7 @@ import Testing
     #expect(rows.allSatisfy { ($0["meta"] as String) == "{\"imported_from\":\"bucket\"}" })
     #expect(rows.allSatisfy { ($0["links"] as Int) == 0 })
     await model.find(backendSlug: "r2")
-    #expect(section(model.state).status == "Every object is in the catalog")
+    #expect(section(model.state).status == "Every object is in this library")
     #expect(fetcher.count == 2)
   }
 

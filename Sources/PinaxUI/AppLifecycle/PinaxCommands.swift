@@ -115,7 +115,7 @@ public struct PinaxCommands: Commands {
 
       backupItems
 
-      Button("Reveal Catalog in Finder…") {
+      Button("Reveal Library in Finder…") {
         app.revealCatalogInFinder()
       }
       .keyboardShortcut("c", modifiers: [.command, .shift])
@@ -383,9 +383,9 @@ struct CatalogBackupMenuItems: View {
 
   var body: some View {
     Divider()
-    Button("Import Catalog Backup…") { Task { await importBackup() } }
+    Button("Import Library Backup…") { Task { await importBackup() } }
       .disabled(!canImport)
-    Button("Export Catalog Backup…") { Task { await exportBackup() } }
+    Button("Export Library Backup…") { Task { await exportBackup() } }
       .disabled(!canExport)
     Divider()
   }

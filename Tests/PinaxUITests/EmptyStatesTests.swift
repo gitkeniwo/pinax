@@ -25,7 +25,7 @@ import Testing
      "No Completed Scan", "Add a source folder for astro to scan it."),
     (.noReferences, "link", "No References", "The latest completed scan found no references."),
     (.noExternalReferences, "link", "No External References",
-     "Every scanned URL matches a catalog asset."),
+     "Every scanned URL matches a library asset."),
     (.noBackends, "externaldrive", "No Backends", "Add a backend to start uploading."),
     (.noProjects, "folder.badge.plus", "No Projects", "Create a project to group uploads."),
     (.libraryNotOpen(title: "Could Not Open Library", message: "disk I/O error"),

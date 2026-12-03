@@ -92,7 +92,7 @@ struct RestoreConfirmationSheet: View {
   let restore: () -> Void
 
   var title: String {
-    preview.replacing == nil ? "Restore Catalog from Backup?" : "Replace Catalog with Backup?"
+    preview.replacing == nil ? "Restore Library from Backup?" : "Replace Library with Backup?"
   }
 
   /// "pinax-backup-2026-10-08.json, saved 8 Oct 2026 at 21:14. …"
@@ -100,9 +100,9 @@ struct RestoreConfirmationSheet: View {
     let saved =
       "\(preview.fileName), saved \(PinaxFormat.date(preview.generatedAt, style: .dayTime)). "
     guard let current = preview.replacing else {
-      return saved + "This catalog is empty, so nothing is replaced."
+      return saved + "This library is empty, so nothing is replaced."
     }
-    return saved + "This replaces everything in the current catalog (\(Self.briefly(current))); "
+    return saved + "This replaces everything in the current library (\(Self.briefly(current))); "
       + "it can't be undone."
   }
 
@@ -191,10 +191,10 @@ struct SaveBeforeReplacingSheet: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: DesignMetrics.spacing.m) {
-      Text("Save the Current Catalog First?")
+      Text("Save the Current Library First?")
         .pinaxTitle()
       Text(
-        "Save a backup of the catalog you are replacing, so you can restore it if you need it."
+        "Save a backup of the library you are replacing, so you can restore it if you need it."
       )
       .pinaxSecondary()
       .fixedSize(horizontal: false, vertical: true)
@@ -272,7 +272,7 @@ struct CatalogRestoredSheet: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: DesignMetrics.spacing.m) {
-      Text("Catalog Restored")
+      Text("Library Restored")
         .pinaxTitle()
       Text(summary)
         .pinaxSecondary()
@@ -339,14 +339,14 @@ struct BackupSection: View {
   var body: some View {
     SettingsSection("Backup") {
       SettingsGroup {
-        SettingsRow("Back up the catalog", subtitle: "Saves a copy to a file you choose.") {
+        SettingsRow("Back up the library", subtitle: "Saves a copy to a file you choose.") {
           if model.isCreating { ProgressView().controlSize(.small) }
           Button("Save Backup…") { Task { await model.create() } }
             .disabled(model.isCreating)
         }
         SettingsRowDivider()
         SettingsRow(
-          "Restore from a backup", subtitle: "Replaces the current catalog. Pinax asks before it does."
+          "Restore from a backup", subtitle: "Replaces the current library. Pinax asks before it does."
         ) {
           if model.isRestoring { ProgressView().controlSize(.small) }
           Button("Restore…") { Task { await restoreAction() } }

@@ -17,7 +17,7 @@ import Testing
 
   // MARK: - Entry points
 
-  @Test("Import into Catalog leads the menu on Your Domains only, once per URL; none without a claimer")
+  @Test("Import into Library leads the menu on Your Domains only, once per URL; none without a claimer")
   func menuItem() async throws {
     try await withImportCatalog { database, fetcher in
       try sync(
@@ -33,7 +33,7 @@ import Testing
       // Several rows lead with their "N Images" title; Import follows it.
       #expect(items.first == .title(2))
       #expect(items.dropFirst().first == .importIntoCatalog(["\(Self.prefix)/2020/a.png", "\(Self.prefix)/2020/b.png"]))
-      #expect(items.dropFirst().first?.title == "Import into Catalog")
+      #expect(items.dropFirst().first?.title == "Import into Library")
       #expect(items.map(\.id) == ["title", "importIntoCatalog", "copyURL", "openURL"])
 
       model.domain = .other
@@ -91,10 +91,10 @@ import Testing
     let three = ExternalImportConfirmation.make(
       rows: [row("blog", a), row("blog", b), row("blog", c), row("blog", a)], importAll: true,
       preparation: preparation)
-    #expect(three.title == "Import 3 Images into the Catalog?")
+    #expect(three.title == "Import 3 Images into the Library?")
     #expect(
       three.subtitle
-        == "From img.pinax.invalid. Pinax downloads each image once to fingerprint it, then adds it to the catalog at the address it already has.")
+        == "From img.pinax.invalid. Pinax downloads each image once to fingerprint it, then adds it to this library at the address it already has.")
     #expect(three.lines.map { "\($0.label)=\($0.value)" } == [
       "Images=3", "Downloads=about 3 downloads", "Project=Blog",
     ])
@@ -105,7 +105,7 @@ import Testing
 
     let selection = ExternalImportConfirmation.make(
       rows: [row("blog", a), row("notes", b)], importAll: false, preparation: preparation)
-    #expect(selection.title == "Import 2 Images into the Catalog?")
+    #expect(selection.title == "Import 2 Images into the Library?")
     #expect(selection.lines.last?.value == "the projects that use them")
     #expect(selection.urls == [a, b])
 
@@ -113,11 +113,11 @@ import Testing
     unchecked.uncheckableBackends = ["r2"]
     let warned = ExternalImportConfirmation.make(
       rows: [row("blog", a)], importAll: true, preparation: unchecked)
-    #expect(warned.title == "Import 1 Image into the Catalog?")
+    #expect(warned.title == "Import 1 Image into the Library?")
     #expect(warned.lines[1].value == "about 1 download")
     #expect(
       warned.cdnWarning
-        == "Pinax can’t check whether the CDN changes bytes on this domain: none of your catalog’s images were uploaded by Pinax yet.")
+        == "Pinax can’t check whether the CDN changes bytes on this domain: none of this library’s images were uploaded by Pinax yet.")
   }
 
   @Test("A catalog with no image Pinax uploaded gets the no-sample line; one with a sample does not")
@@ -247,7 +247,7 @@ import Testing
       #expect(model.importSummary?.title == "Imported 3")
       #expect(
         model.importSummary?.detail
-          == "Find them in Usage. Reindex can’t rebuild imported images from the bucket; catalog backups keep them.")
+          == "Find them in Usage. Reindex can’t rebuild imported images from the bucket; library backups keep them.")
       #expect(model.importSummary?.offersUsage == true)
     }
   }
@@ -328,7 +328,7 @@ import Testing
         Issue.record("no sheet")
         return
       }
-      #expect(again.title == "Import 2 Images into the Catalog?")
+      #expect(again.title == "Import 2 Images into the Library?")
       fetcher.gated = false
       await model.confirmImport()
       #expect(model.items?.isEmpty == true)
@@ -381,28 +381,28 @@ import Testing
      "The bucket has no object at this key. If the file name has a space, write the link as ![](<…>) so the whole name is kept."),
     (ExternalsClaimSkipReason.sameContent, "blog/2026/known.png", nil, "sameImage", "square.on.square",
      "Same image as blog/2026/known.png", "Same image as blog/2026/known.png", "Skipped",
-     "Same image is already in the catalog",
-     "Same image as blog/2026/known.png, which is already in the catalog. Pinax keeps one record per image."),
+     "Same image is already in this library",
+     "Same image as blog/2026/known.png, which is already in this library. Pinax keeps one record per image."),
     (ExternalsClaimSkipReason.otherBackend, nil, nil, "otherBackend", "externaldrive",
      "On another backend (r2)", "On another backend (r2)", "Skipped", "On another backend’s domain",
      "The link is on r2’s domain, but its project uses another backend. Pinax imports an image only into a project on the backend that serves it."),
     (ExternalsClaimSkipReason.badKey, nil, "cdn-cgi/image/w=80/a.png", "skipped", "xmark",
-     "Skipped: Cloudflare path", "Skipped: Cloudflare path", "Skipped", "On your domain, not in the catalog",
+     "Skipped: Cloudflare path", "Skipped: Cloudflare path", "Skipped", "On your domain, not in this library",
      "The link is a Cloudflare image transform, not an object’s address. Link the original image to import it."),
     (ExternalsClaimSkipReason.badKey, nil, "/a.png", "skipped", "xmark",
-     "Skipped: not an object key", "Skipped: not an object key", "Skipped", "On your domain, not in the catalog",
+     "Skipped: not an object key", "Skipped: not an object key", "Skipped", "On your domain, not in this library",
      "The link’s path starts with a slash or is empty, so it names no object Pinax could import."),
     (ExternalsClaimSkipReason.pendingDeletion, nil, "a.png", "skipped", "xmark",
-     "Skipped: being deleted", "Skipped: being deleted", "Skipped", "On your domain, not in the catalog",
+     "Skipped: being deleted", "Skipped: being deleted", "Skipped", "On your domain, not in this library",
      "An image at this key is being deleted permanently. Finish or undo that in Archived first."),
     (ExternalsClaimSkipReason.forbidden, nil, "a.png", "skipped", "xmark",
-     "Skipped: access denied", "Skipped: access denied", "Skipped", "On your domain, not in the catalog",
+     "Skipped: access denied", "Skipped: access denied", "Skipped", "On your domain, not in this library",
      "The host refused the download (403). Make the object public, then import again."),
     (ExternalsClaimSkipReason.fetchFailed, nil, "a.png", "skipped", "xmark",
-     "Skipped: download failed", "Skipped: download failed", "Skipped", "On your domain, not in the catalog",
+     "Skipped: download failed", "Skipped: download failed", "Skipped", "On your domain, not in this library",
      "The download failed: timed out. Import again to retry."),
     (ExternalsClaimSkipReason.lengthMismatch, nil, "a.png", "skipped", "xmark",
-     "Skipped: download incomplete", "Skipped: download incomplete", "Skipped", "On your domain, not in the catalog",
+     "Skipped: download incomplete", "Skipped: download incomplete", "Skipped", "On your domain, not in this library",
      "The download was shorter than the host said. Import again to retry."),
   ])
   func failureMapping(

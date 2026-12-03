@@ -129,7 +129,7 @@ struct MenuBarLibraryPage: View {
           HStack(
             alignment: .firstTextBaseline, spacing: DesignMetrics.menuBarLibrary.bigNumberSpacing
           ) {
-            bigNumber(library.images.formatted(), "images in catalog")
+            bigNumber(library.images.formatted(), "images in library")
             bigNumber(PinaxFormat.fileSize(library.bytes), library.storedLine)
           }
           let segments = library.segments(preferences.menuBarStorageSplit)
