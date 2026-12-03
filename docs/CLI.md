@@ -4,7 +4,7 @@ Checked against `pinax --help` of the current `main`. Every command takes `-h, -
 
 - **ID**: an exact object key, or a SHA-256 prefix of at least 6 characters. `ID...` takes several; nothing is written unless all resolve.
 - **Catalog**: `~/Library/Application Support/tech.gitkeniwo.pinax/catalog.sqlite`, or `PINAX_DB`. Only `init` and `restore` create it; every other command exits 66 when it is missing or empty. A database of another program, or a file that is not SQLite, is refused (77) and left unchanged.
-- **Credentials**: Keychain item `backend.<slug>`, shared by every catalog (`PINAX_DB` does not isolate it). `import bucket`, `optimize`, `reindex`, `object` and `backend check` fall back to `PINAX_ACCESS_KEY_ID` and `PINAX_SECRET_ACCESS_KEY`; `upload`, `delete --confirm`/`--resume`, `externals migrate --apply` and `import picgo-gallery --backfill-object-metadata` need Keychain. `backend add` and `set-credentials` store the env vars, or prompt on a TTY (exit 78 otherwise). Never arguments. If Keychain already has an item the backend does not use yet, `backend add`, `import-picgo` and `set-credentials` ask on a TTY and otherwise exit 77, unless `--replace-credentials` is given; a refused or failed command leaves the old item.
+- **Credentials**: Keychain item `backend.<slug>.<random>`, one for each backend of each library. Backends saved by older versions use `backend.<slug>`, which every library with that slug shares; it keeps working. `import bucket`, `optimize`, `reindex`, `object` and `backend check` fall back to `PINAX_ACCESS_KEY_ID` and `PINAX_SECRET_ACCESS_KEY`; `upload`, `delete --confirm`/`--resume`, `externals migrate --apply` and `import picgo-gallery --backfill-object-metadata` need Keychain. `backend add` and `set-credentials` store the env vars, or prompt on a TTY (exit 78 otherwise). Never arguments. `set-credentials` replaces a backend's own item; for one with an old-format name it writes a new item, keeps the old one for other libraries and says so on stderr. A failed command leaves Keychain as it was. `--replace-credentials` is still accepted and changes nothing. A copied or restored library uses the same items as the original until you change its credentials: the CLI cannot see that, so pass `--keep-credentials` to `backend rm` there, and note that `set-credentials` there changes the new-format item for both.
 
 ## Output
 
@@ -147,7 +147,7 @@ Refused (77) unless every asset is archived, at most 100 per call, and unused (o
 | `project set --slug S` | Change settings | `--name` `--key-prefix` `--backend` `--no-backend` (deprecated) `--usage-tracking tracked\|not-tracked` `--key-template` `--reset-key-template` `--compress/--no-compress` `--longest-edge` `--quality high\|medium\|small` `--remove-metadata/--keep-metadata` `--watch on\|off` `--schedule off\|hourly\|daily` `--format` |
 | `project rm SLUG` | Remove project; assets and remote objects stay | `--confirm` (else 77) `--dry-run` `--format` |
 | `project source ls SLUG` | Usage-scan sources | `--format` |
-| `project source add SLUG [PATH]` | Folder or command source | `--command` `--in` `--label` `--include` `--exclude` `--format` |
+| `project source add SLUG [PATH]` | Folder or command source. A command gets `PINAX_PROJECT`, `PINAX_SOURCE`, `PINAX_URL_PREFIXES` and `PINAX_DB` (the open catalog) | `--command` `--in` `--label` `--include` `--exclude` `--format` |
 | `project source set SLUG LABEL` | Change one source | `--path` `--include` `--exclude` `--clear-include` `--clear-exclude` `--command` `--in` `--format` |
 | `project source rm SLUG LABEL` | Remove a source | `--format` |
 | `project link P ID...` | Add assets to a project | `--dry-run` `--format` |
@@ -156,7 +156,7 @@ Refused (77) unless every asset is archived, at most 100 per call, and unused (o
 | `backend add` | New backend | `--slug` `--endpoint` `--bucket` `--url-prefix` `--region` (default `auto`) `--no-credentials` `--replace-credentials` `--format` |
 | `backend ls` · `backend show SLUG` | Read; credentials redacted | `--format` |
 | `backend set SLUG` | Update endpoint, bucket, or region; public URLs and objects stay | `--endpoint` `--bucket` `--region` `--confirm` (needed for bucket change if assets or pending deletions exist, else 77) `--dry-run` `--format` |
-| `backend rm SLUG` | Remove an unused backend | `--confirm` (else 77) `--keep-credentials` `--dry-run` `--format` |
+| `backend rm SLUG` | Remove an unused backend and its Keychain item; an old-format item is kept, with a note on stderr | `--confirm` (else 77) `--keep-credentials` `--dry-run` `--format` |
 | `backend set-credentials --slug S` | Store credentials (prompted) | `--replace-credentials` `--format` |
 | `backend check --slug S` | Check endpoint, access key, bucket and public URL; only reads; any failure exits 69 | `--format` |
 | `backend set-prefix SLUG URL` | Change the URL prefix; old one is kept | `--format` |
@@ -172,7 +172,7 @@ An R2 address pasted with its bucket (`https://ACCOUNT.r2.cloudflarestorage.com/
 
 `init` asks questions only when stdin and stderr are both terminals, the format is `table`, and `--no-input` is absent. Anything else only creates the catalog: stdout and the exit status are the same as always, and nothing waits for input. The catalog's path stays alone on stdout; questions and messages go to stderr.
 
-The questions, each with its default in brackets (Enter takes it; a wrong answer re-asks that question with the reason): connect a bucket now (default no) → use PicGo's settings, if `~/.picgo/config.json` has an S3 block → Cloudflare R2 or other S3 → endpoint → bucket (taken from a pasted R2 address) → public URL → region (other S3 only; R2 uses `auto`) → access key ID → secret (not shown) → a name for the backend. Then it runs `backend check` and shows each line. Nothing is saved until the check ran and you choose `save`; after a failed check `save anyway`, `edit answers` and `cancel` are offered. If the Keychain already has `backend.NAME`, choose another name, replace it, or cancel. Last, it offers a first project and prints an upload command.
+The questions, each with its default in brackets (Enter takes it; a wrong answer re-asks that question with the reason): connect a bucket now (default no) → use PicGo's settings, if `~/.picgo/config.json` has an S3 block → Cloudflare R2 or other S3 → endpoint → bucket (taken from a pasted R2 address) → public URL → region (other S3 only; R2 uses `auto`) → access key ID → secret (not shown) → a name for the backend. Then it runs `backend check` and shows each line. Nothing is saved until the check ran and you choose `save`; after a failed check `save anyway`, `edit answers` and `cancel` are offered. Last, it offers a first project and prints an upload command.
 
 On a catalog that already exists, `init` prints its path, counts backends and projects, and names what is missing with the command for it; it changes nothing. With no backend it asks the questions above. With `PINAX_S3_ENDPOINT` set it does not ask. Ctrl-D ends the questions: nothing half-added is saved, the terminal's echo is restored, exit 130.
 
@@ -211,6 +211,6 @@ On a catalog that already exists, `init` prints its path, counts backends and pr
 | `doctor` | Integrity and location checks; without a catalog, one failed `catalog` check (exit 1) | `--format` |
 | `backup` | Whole database as JSON | `-o FILE` |
 | `restore FILE` | Into an empty catalog, created if missing | `--format` |
-| `reindex --backend B` | Rebuild asset rows from object metadata | `--dry-run` |
+| `reindex --backend B` | Rebuild asset rows from object metadata. A missing backend is rebuilt from `PINAX_S3_*` with a new Keychain item that has no credentials yet; while it has no assets, credentials come from the env vars, else from an old-format item. Afterwards run `backend set-credentials` | `--dry-run` |
 | `import picgo-gallery --backend B` | Import PicGo's gallery | `--path` `--dry-run` `--backfill-object-metadata` `--yes` `--allow-acl-reset` |
 | `import bucket --backend B` | Claim unknown, unused bucket objects | `--dry-run` `--format` |

@@ -146,7 +146,7 @@ pinax project source set blog site --path ~/sites/blog
 
 `project source set` changes one source in place. A folder source takes `--path`,
 `--include`, `--exclude`, `--clear-include`, and `--clear-exclude`. A command source takes
-`--command` and `--in`.
+`--command` and `--in`. The command runs with `PINAX_DB` set to the open catalog.
 
 ## Upload images
 
@@ -324,7 +324,9 @@ pinax init && pinax reindex --backend r2
 
 Pinax recreates the backend and all recoverable asset rows. You can use
 `PINAX_ACCESS_KEY_ID` and `PINAX_SECRET_ACCESS_KEY` as temporary credential values. Pinax
-never writes these values to the database.
+never writes these values to the database. Without them, reindex can read the Keychain item an
+older version made (`backend.r2`). The recreated backend has no credentials of its own: store them
+with `pinax backend set-credentials --slug r2`.
 
 ## S3 integration test
 
