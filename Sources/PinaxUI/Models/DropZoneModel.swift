@@ -177,6 +177,7 @@ public final class DropZoneModel: ObservableObject {
   /// The cards held for review, dropped or still preparing, until Upload or
   /// Cancel. Several ⇧ drops make one batch.
   @Published public private(set) var reviewBatch: Set<UUID> = []
+  private var uploadsUnderWay = 0
   /// Cards Upload already sent on while they were still preparing: each
   /// goes the moment it is ready.
   private var sendsWhenPrepared: Set<UUID> = []
@@ -489,6 +490,12 @@ public final class DropZoneModel: ObservableObject {
 
   public var isReviewing: Bool { !reviewBatch.isEmpty }
 
+  /// Whether anything is on its way to a bucket or still being recorded. What
+  /// is only prepared for review does not count.
+  var isUploading: Bool {
+    uploadsUnderWay > 0 || cards.contains { $0.phase.isPending && !reviewBatch.contains($0.id) }
+  }
+
   /// One card's switch. A card with no copy to choose stays on its original.
   public func setCompresses(_ id: UUID, _ compresses: Bool) {
     guard !isPreview else { return }
@@ -625,7 +632,9 @@ public final class DropZoneModel: ObservableObject {
       items.count >= 2
       ? service.beginUploadBatch(projectSlug: items.first?.projectSlug, fileCount: items.count)
       : nil
+    uploadsUnderWay += 1
     Task { [weak self] in
+      defer { self?.uploadsUnderWay -= 1 }
       let counter = UploadBatchCounter()
       await boundedForEach(items) { item in
         await MainActor.run { self?.setPhase(.compressing, for: item.id) }
@@ -716,7 +725,9 @@ public final class DropZoneModel: ObservableObject {
       beginUploading(item.useOriginal ? nil : item.prepared.compression, for: item.id)
     }
     restartCountdown()
+    uploadsUnderWay += 1
     Task { [weak self] in
+      defer { self?.uploadsUnderWay -= 1 }
       await boundedForEach(items) { item in
         let result: Result<UploadOutcome, Error>
         do {

@@ -271,6 +271,13 @@ public final class UnreferencedObjectsModel: ObservableObject {
   private var found: UnreferencedObjects?
   private var cancellation: ExternalsClaimCancellation?
   private var generation = 0
+  private var finds = 0
+  private var imports = 0
+
+  /// Whether one has not returned yet. `state` forgets one that was left
+  /// behind for another backend.
+  var isFinding: Bool { finds > 0 }
+  var isImporting: Bool { imports > 0 }
 
   public init(importer: BucketImporting?) {
     self.importer = importer
@@ -300,6 +307,8 @@ public final class UnreferencedObjectsModel: ObservableObject {
     generation += 1
     let current = generation
     state = .finding
+    finds += 1
+    defer { finds -= 1 }
     do {
       let result = try await importer.find(backendSlug: backendSlug)
       guard current == generation else { return }
@@ -331,6 +340,8 @@ public final class UnreferencedObjectsModel: ObservableObject {
     let cancellation = ExternalsClaimCancellation()
     self.cancellation = cancellation
     state = .importing(completed: 0, total: total)
+    imports += 1
+    defer { imports -= 1 }
     do {
       let result = try await importer.importObjects(
         found, backendSlug: backendSlug, cancellation: cancellation,

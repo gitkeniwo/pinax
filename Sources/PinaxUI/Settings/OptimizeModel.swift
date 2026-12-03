@@ -385,6 +385,8 @@ public final class OptimizeModel: ObservableObject {
   @Published public private(set) var originalsFolderURL: URL?
   @Published public private(set) var isApplying = false
   @Published public private(set) var applyProgress: (completed: Int, total: Int)?
+  /// Crash recovery is resolving what an earlier run left behind.
+  @Published public private(set) var isRecovering = false
 
   public let migrationLock: MigrationLock
   private let ops: any OptimizeOperating
@@ -770,6 +772,8 @@ public final class OptimizeModel: ObservableObject {
   /// any pending optimize objects were resolved or deferred.
   @discardableResult
   public func runStartupRecovery() async -> OptimizeRecoveryReport? {
+    isRecovering = true
+    defer { isRecovering = false }
     guard let report = try? await ops.resumePending() else { return nil }
     let touched = report.resolvedCount + report.deferred.count
     guard touched > 0 else { return report }
