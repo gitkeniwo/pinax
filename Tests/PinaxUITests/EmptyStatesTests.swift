@@ -28,8 +28,8 @@ import Testing
      "Every scanned URL matches a catalog asset."),
     (.noBackends, "externaldrive", "No Backends", "Add a backend to start uploading."),
     (.noProjects, "folder.badge.plus", "No Projects", "Create a project to group uploads."),
-    (.couldNotOpenCatalog(error: "disk I/O error"), "exclamationmark.triangle",
-     "Could Not Open Catalog", "disk I/O error"),
+    (.libraryNotOpen(title: "Could Not Open Library", message: "disk I/O error"),
+     "exclamationmark.triangle", "Could Not Open Library", "disk I/O error"),
     // The inspector's three, each with a hint line.
     (.noSelection, "photo", "No Selection", "Select an image to see its details."),
     (.nothingToInspect, "chart.bar.xaxis", "Nothing to Inspect", "Overview summarizes the whole project."),

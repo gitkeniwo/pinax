@@ -345,6 +345,11 @@ public final class MissingObjectsModel: ObservableObject {
   private var checkTask: Task<Void, Never>?
   private var generation = 0
   private var stateBeforeCheck: MissingObjectsState = .notChecked
+  private var runs = 0
+
+  /// Whether a check or a removal has not returned yet. `state` forgets one
+  /// that was cancelled or left behind for another backend.
+  var isRunning: Bool { runs > 0 }
 
   public init(checker: (any MissingObjectsChecking)?) {
     self.checker = checker
@@ -377,6 +382,8 @@ public final class MissingObjectsModel: ObservableObject {
     generation += 1
     let current = generation
     state = .checking(completed: 0, total: 0)
+    runs += 1
+    defer { runs -= 1 }
 
     let task = Task { [weak self] in
       guard let self else { return }
@@ -442,7 +449,11 @@ public final class MissingObjectsModel: ObservableObject {
     removalError = nil
     generation += 1
     let current = generation
-    defer { isRemoving = false }
+    runs += 1
+    defer {
+      runs -= 1
+      isRemoving = false
+    }
 
     do {
       let result = try await checker.remove(report.removable)

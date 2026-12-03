@@ -31,6 +31,8 @@ public enum LibraryListError: Error, Equatable, LocalizedError {
   /// Another library in the list is at that path.
   case pathInUse(name: String)
   case isCurrent
+  /// Libraries are listed, but none was ever opened or chosen.
+  case noCurrent
 
   public var errorDescription: String? {
     switch self {
@@ -39,6 +41,7 @@ public enum LibraryListError: Error, Equatable, LocalizedError {
     case .emptyName: "A library needs a name."
     case let .pathInUse(name): "“\(name)” is already at that place."
     case .isCurrent: "The current library can't be removed from the list."
+    case .noCurrent: "No library has been chosen yet."
     }
   }
 }
@@ -65,11 +68,23 @@ public struct LibraryBookmarks: Sendable {
 
 /// The library this process works on and where its preferences are.
 public struct LibrarySession: Sendable {
+  enum Origin: Equatable, Sendable {
+    case environment
+    /// On the list, or the default one after everything was removed from it.
+    case listed
+    /// The default library, and nothing was ever listed: a first launch, or
+    /// the first one with a list. Only now may a missing one be created.
+    case firstLaunch
+    /// The list does not say what to open, so nothing is opened.
+    case unknown(LibraryListError)
+  }
+
   public let list: LibraryList
   public let catalogURL: URL
   /// nil when `PINAX_DB` named the library: it is neither listed nor current.
   public let libraryID: UUID?
   public let preferences: LibraryDefaults
+  let origin: Origin
 
   public var isSetByEnvironment: Bool { libraryID == nil }
 }
@@ -116,9 +131,12 @@ public struct LibraryList: @unchecked Sendable {
   }
 
   public var current: Library? {
-    let id = defaults.string(forKey: Self.currentKey)
+    let id = currentID
     return (try? libraries())?.first { $0.id.uuidString == id }
   }
+
+  /// As stored, whether or not it is listed.
+  var currentID: String? { defaults.string(forKey: Self.currentKey) }
 
   public func isDefault(_ library: Library) -> Bool {
     Self.isSamePath(library.path, defaultCatalogURL.path)
@@ -196,30 +214,62 @@ public struct LibraryList: @unchecked Sendable {
     defaults.set(id.uuidString, forKey: Self.currentKey)
   }
 
+  /// Takes back a `setCurrent`.
+  func restoreCurrent(_ id: String?) {
+    defaults.set(id, forKey: Self.currentKey)
+  }
+
+  /// Hands over what was written, for a process about to read it.
+  func synchronize() { defaults.synchronize() }
+
   // MARK: - Sessions
 
-  /// What to open at launch: the library `PINAX_DB` names, else the default
-  /// one. Nothing is listed until `noteOpened`.
+  /// What to open at launch: the library `PINAX_DB` names, else the current
+  /// one. Without one it is the last one opened, and the default library only
+  /// when nothing is listed. Nothing is listed until `noteOpened`.
   public func startupSession(
     environment: [String: String] = ProcessInfo.processInfo.environment
   ) -> LibrarySession {
-    guard environment["PINAX_DB"]?.isEmpty == false else {
-      return session(id: defaultLibraryID(), catalogURL: defaultCatalogURL)
-    }
+    guard environment["PINAX_DB"]?.isEmpty == false else { return currentSession() }
     let url = DBLocation.locate(environment: environment)
     let scope = "path-\(DBLocation.pathHash(of: url.path))"
     return LibrarySession(
       list: self, catalogURL: url, libraryID: nil,
-      preferences: LibraryDefaults(defaults, scope: scope))
+      preferences: LibraryDefaults(defaults, scope: scope), origin: .environment)
+  }
+
+  private func currentSession() -> LibrarySession {
+    func defaultSession(_ origin: LibrarySession.Origin) -> LibrarySession {
+      session(id: defaultLibraryID(), catalogURL: defaultCatalogURL, origin: origin)
+    }
+    let libraries: [Library]
+    do {
+      libraries = try self.libraries()
+    } catch {
+      return defaultSession(.unknown(.unreadable))
+    }
+    if let current { return session(for: current) }
+    if let last = libraries.filter({ $0.lastOpened != nil })
+      .max(by: { $0.lastOpened! < $1.lastOpened! })
+    {
+      return session(for: last)
+    }
+    if !libraries.isEmpty { return defaultSession(.unknown(.noCurrent)) }
+    // An empty list is stored once its last library was removed.
+    return defaultSession(
+      defaults.object(forKey: Self.librariesKey) == nil ? .firstLaunch : .listed)
   }
 
   public func session(for library: Library) -> LibrarySession {
-    session(id: library.id, catalogURL: library.catalogURL)
+    session(id: library.id, catalogURL: library.catalogURL, origin: .listed)
   }
 
-  private func session(id: UUID, catalogURL: URL) -> LibrarySession {
+  private func session(
+    id: UUID, catalogURL: URL, origin: LibrarySession.Origin
+  ) -> LibrarySession {
     LibrarySession(
-      list: self, catalogURL: catalogURL, libraryID: id, preferences: preferences(of: id))
+      list: self, catalogURL: catalogURL, libraryID: id, preferences: preferences(of: id),
+      origin: origin)
   }
 
   /// The session's catalog has opened: lists it if it is not, and makes it

@@ -7,7 +7,7 @@ import Testing
 
 /// A folder for libraries, preferences of its own and a default library in
 /// the folder: nothing of this Mac is read or written.
-private struct LibraryFixture {
+struct LibraryFixture {
   let root: URL
   let defaults: UserDefaults
   let list: LibraryList
@@ -29,7 +29,7 @@ private struct LibraryFixture {
   func makeLibrary(at url: URL, references: [String] = []) throws -> DatabasePool {
     try FileManager.default.createDirectory(
       at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-    let database = try PinaxAppModel.openCatalog(at: url)
+    let database = try PinaxAppModel.openCatalog(at: url, createIfNeeded: true)
     for (index, reference) in references.enumerated() {
       _ = try CatalogConfiguration.addBackend(
         slug: index == 0 ? "r2" : "r2-\(index)", endpoint: "https://s3.example.invalid",
@@ -283,7 +283,8 @@ private struct LibraryFixture {
     // Not even after the default library left the list.
     try fixture.list.setCurrent(try fixture.list.register(fixture.url("Other")).id)
     try fixture.list.remove(try #require(first.libraryID))
-    let back = fixture.list.startupSession(environment: [:])
+    let back = fixture.list.session(
+      for: try fixture.list.register(fixture.list.defaultCatalogURL))
     #expect(back.preferences.object(forKey: "pinax.currentProject") == nil)
   }
 
@@ -296,7 +297,11 @@ private struct LibraryFixture {
     try fixture.list.noteOpened(session)
     try fixture.list.relocate(try #require(session.libraryID), to: fixture.url("Moved"))
 
-    let new = fixture.list.startupSession(environment: [:])
+    let moved = fixture.list.startupSession(environment: [:])
+    #expect(moved.libraryID == session.libraryID)
+    #expect(moved.catalogURL.path == fixture.url("Moved").path)
+    let new = fixture.list.session(
+      for: try fixture.list.register(fixture.list.defaultCatalogURL))
     #expect(new.libraryID != session.libraryID)
     #expect(new.preferences.object(forKey: "pinax.currentProject") == nil)
     #expect(session.preferences.string(forKey: "pinax.currentProject") == "blog")

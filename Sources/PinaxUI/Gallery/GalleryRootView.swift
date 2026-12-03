@@ -18,13 +18,8 @@ public struct GalleryRootView: View {
           .usageEmptyScanConfirmation(app.usageSync, presenter: .gallery)
           .commandApprovalSheet(app.usageSync, presenter: .gallery)
           .catalogRestoreSheets(app, presenter: .gallery)
-      } else if let openError = app.openError {
-        ContentUnavailableView(.couldNotOpenCatalog(error: openError)) {
-          Button("Reveal in Finder") { app.revealCatalogInFinder() }
-        }
       } else {
-        ProgressView("Opening catalog…")
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
+        LibraryNotOpenView(app: app)
       }
     }
     // No minimum width here: SwiftUI's minimum follows the visible columns
@@ -35,6 +30,36 @@ public struct GalleryRootView: View {
       // The drop zone's panel is outside every scene and cannot open one.
       app.openGalleryWindow = { [openWindow] in openWindow(id: "gallery") }
       await app.start()
+    }
+  }
+}
+
+/// What the window shows in place of a library that is not open.
+private struct LibraryNotOpenView: View {
+  @ObservedObject var app: PinaxAppModel
+
+  var body: some View {
+    switch app.openState {
+    case .opening, .open:
+      ProgressView("Opening catalog…")
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    case let .confirming(confirmation):
+      ContentUnavailableView(
+        .libraryNotOpen(
+          title: confirmation.title(app.libraryName), message: confirmation.message)
+      ) {
+        Button(confirmation.acceptTitle) { Task { await app.confirmOpening() } }
+        Button("Cancel") { app.declineOpening() }
+      }
+    case let .failed(failure):
+      ContentUnavailableView(
+        .libraryNotOpen(title: failure.title, message: failure.message(app.libraryName))
+      ) {
+        Button("Try Again") { Task { await app.retryOpening() } }
+        if failure != .previousStillClosing, failure != .problem(.missing) {
+          Button("Show in Finder") { app.revealCatalogInFinder() }
+        }
+      }
     }
   }
 }

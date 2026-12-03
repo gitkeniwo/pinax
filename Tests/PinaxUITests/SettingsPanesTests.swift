@@ -73,7 +73,8 @@ import Testing
     defer { try? FileManager.default.removeItem(at: directory) }
     let preferences = app.preferences
     let panes: [(String, AnyView)] = [
-      ("General", AnyView(GeneralSettingsPane(preferences: preferences))),
+      ("General", AnyView(GeneralSettingsPane(
+        preferences: preferences, catalogURL: directory.appendingPathComponent("catalog.sqlite")))),
       ("Appearance", AnyView(AppearanceSettingsPane(preferences: preferences))),
       ("Drop Zone", AnyView(DropZoneSettingsPane(preferences: preferences))),
       ("Gallery", AnyView(GallerySettingsPane(preferences: preferences))),

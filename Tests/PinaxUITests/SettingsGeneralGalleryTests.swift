@@ -65,7 +65,9 @@ import Testing
 
     // Choose… goes through the pane's chooser, here a stub, never a panel.
     let chosen = FileManager.default.temporaryDirectory.appendingPathComponent("pinax-s2-chosen")
-    let stubbed = GeneralSettingsPane(preferences: preferences, chooseFolder: { _ in chosen })
+    let stubbed = GeneralSettingsPane(
+      preferences: preferences, catalogURL: chosen.appendingPathComponent("catalog.sqlite"),
+      chooseFolder: { _ in chosen })
     let downloads = try #require(
       firstView(in: stubbed.body, typePrefix: "DownloadFolderSection") as? DownloadFolderSection)
     downloads.choice.wrappedValue = .choose
