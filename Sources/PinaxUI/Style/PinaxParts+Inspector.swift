@@ -121,6 +121,80 @@ public struct PinaxPopupLabel: View {
 
 // MARK: - Scheme B Inspector Cards & Controls
 
+/// S3 restrained dual stat pill under the preview: centered semantic glyph and
+/// tabular figure (`26 pt` high, corner `6`). Uses the card's neutral surface
+/// for normal sizes, soft orange for large files (≥ 1 MB), and Pinax's soft
+/// teal surface for dimensions.
+struct InspectorStatBadge: View {
+  enum Style {
+    case neutral, muted, large, accent
+  }
+
+  let figure: String
+  let systemImage: String
+  let style: Style
+
+  init(_ figure: String, systemImage: String, style: Style) {
+    self.figure = figure
+    self.systemImage = systemImage
+    self.style = style
+  }
+
+  var body: some View {
+    let shape = RoundedRectangle(cornerRadius: DesignMetrics.inspectorStats.radius, style: .continuous)
+    HStack(spacing: DesignMetrics.inspectorStats.itemSpacing) {
+      Image(systemName: systemImage)
+        .pinaxGlyph(DesignMetrics.inspectorStats.icon, weight: .medium)
+        .foregroundStyle(iconStyle)
+      Text(figure)
+        .font(.callout.weight(.semibold))
+        .monospacedDigit()
+        .lineLimit(1)
+        .foregroundStyle(textStyle)
+    }
+    .padding(.horizontal, DesignMetrics.spacing.s)
+    .frame(maxWidth: .infinity)
+    .frame(height: DesignMetrics.inspectorStats.height)
+    .background(backgroundStyle, in: shape)
+    .overlay {
+      if showsRing {
+        shape.strokeBorder(
+          PinaxPalette.inspectorCardRing, lineWidth: DesignMetrics.inspectorStats.ringWidth)
+      }
+    }
+  }
+
+  private var showsRing: Bool {
+    style == .neutral || style == .muted
+  }
+
+  private var backgroundStyle: AnyShapeStyle {
+    switch style {
+    case .neutral, .muted: return AnyShapeStyle(PinaxPalette.inspectorCard)
+    case .large: return AnyShapeStyle(PinaxPalette.inspectorLargeStatFill)
+    case .accent: return AnyShapeStyle(PinaxPalette.soft)
+    }
+  }
+
+  private var iconStyle: AnyShapeStyle {
+    switch style {
+    case .neutral: return AnyShapeStyle(.secondary)
+    case .muted: return AnyShapeStyle(.tertiary)
+    case .large: return AnyShapeStyle(PinaxPalette.ink(.orange))
+    case .accent: return AnyShapeStyle(PinaxPalette.accent)
+    }
+  }
+
+  private var textStyle: AnyShapeStyle {
+    switch style {
+    case .neutral: return AnyShapeStyle(.primary)
+    case .muted: return AnyShapeStyle(.tertiary)
+    case .large: return AnyShapeStyle(PinaxPalette.ink(.orange))
+    case .accent: return AnyShapeStyle(PinaxPalette.accent)
+    }
+  }
+}
+
 /// Scheme B collapsible inspector section: lightweight header outside above
 /// a floating grouped card (corner 10, `inspectorCard` fill, 0.5 pt hairline
 /// ring). Opening and closing is immediate (no animation) and persisted per

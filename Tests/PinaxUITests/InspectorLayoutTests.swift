@@ -178,6 +178,8 @@ import Testing
   func configurationValues() {
     #expect(DesignMetrics.inspectorHeader.leadingInset == 16)
     #expect(DesignMetrics.inspector.bandSpacing == 14)
+    #expect(DesignMetrics.inspectorStats.height == 26 && DesignMetrics.inspectorStats.radius == 6)
+    #expect(DesignMetrics.inspectorStats.sizeWidth == 110)
     #expect(DesignMetrics.inspectorCard.radius == 10)
     #expect(DesignMetrics.inspectorCard.headerSpacing == 5)
     #expect(DesignMetrics.inspectorCard.rowHorizontalPadding == 11)
@@ -289,6 +291,7 @@ import Testing
       + AssetSource.allCases.map(InspectorSourceSquare.symbol(for:))
       + [
         "sidebar.right", "arrow.up.and.down", "arrow.up.left.and.arrow.down.right",
+        "internaldrive", "aspectratio",
         "checkmark", "minus", "chevron.down", "chevron.right", "heart", "heart.fill",
       ]
     for name in names {

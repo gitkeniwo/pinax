@@ -82,6 +82,12 @@ extension PinaxPalette {
     $0 ? RGBA(255, 255, 255, 0.13) : RGBA(0, 0, 0, 0.095)
   }
 
+  /// Soft orange tint behind the S3 size pill when an image is large (≥ 1 MB).
+  public static let inspectorLargeStatFill = inspectorDynamic("pinax.inspector.largeStatFill") { dark in
+    let orange = value(.orange, dark: dark)
+    return RGBA(orange.r, orange.g, orange.b, dark ? 0.18 : 0.14)
+  }
+
   /// Soft red tint behind the active Favorite heart button.
   public static let inspectorFavOnFill = inspectorDynamic("pinax.inspector.favOnFill") { dark in
     let red = value(.red, dark: dark)
