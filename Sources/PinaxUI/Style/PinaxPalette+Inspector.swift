@@ -26,15 +26,15 @@ extension PinaxPalette {
   }
 
   static func inspectorCardValue(dark: Bool) -> RGBA {
-    dark ? RGBA(255, 255, 255, 0.055) : RGBA(255, 255, 255, 0.78)
+    dark ? RGBA(255, 255, 255, 0.055) : RGBA(255, 255, 255, 0.42)
   }
 
   static func inspectorCardRingValue(dark: Bool) -> RGBA {
-    dark ? RGBA(255, 255, 255, 0.085) : RGBA(0, 0, 0, 0.085)
+    dark ? RGBA(255, 255, 255, 0.085) : RGBA(0, 0, 0, 0.07)
   }
 
   static func inspectorCardDividerValue(dark: Bool) -> RGBA {
-    dark ? RGBA(255, 255, 255, 0.07) : RGBA(0, 0, 0, 0.065)
+    dark ? RGBA(255, 255, 255, 0.07) : RGBA(0, 0, 0, 0.06)
   }
 
   /// Grouped floating card surface over `SidebarMaterialBackground`.
@@ -54,7 +54,7 @@ extension PinaxPalette {
 
   /// Recessed field ground inside a card (e.g. Tag Composer).
   public static let inspectorFieldCard = inspectorDynamic("pinax.inspector.fieldCard") {
-    $0 ? RGBA(0, 0, 0, 0.22) : RGBA(0, 0, 0, 0.032)
+    $0 ? RGBA(0, 0, 0, 0.22) : RGBA(0, 0, 0, 0.035)
   }
 
   /// Hairline border for recessed fields inside a card.
