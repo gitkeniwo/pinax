@@ -1,6 +1,7 @@
 import ArgumentParser
 import CatalogCore
 import Foundation
+import GRDB
 
 struct DoctorCommand: ParsableCommand {
   static let configuration = CommandConfiguration(
@@ -153,7 +154,9 @@ struct ReindexCommand: AsyncParsableCommand {
       persistIfMissing: !dryRun,
       in: database
     )
-    let credentials = try reindexCredentials(for: selectedBackend)
+    let credentials = try reindexCredentials(
+      for: selectedBackend,
+      usingLegacyEntry: try isWithoutAssets(selectedBackend, in: database))
     let inventory = S3ObjectInventory(backend: selectedBackend, credentials: credentials)
     let result = try await CatalogReindex.run(
       backend: selectedBackend,
@@ -168,19 +171,33 @@ struct ReindexCommand: AsyncParsableCommand {
         Data("WARNING: \(item.key) is missing metadata: \(fields)\n".utf8)
       )
     }
+    if !dryRun, !selectedBackend.keychainRef.isEmpty,
+      (try? Keychain().contains(selectedBackend.keychainRef)) == false
+    {
+      FileHandle.standardError.write(
+        Data((credentialMissingMessage(for: selectedBackend) + "\n").utf8))
+    }
   }
 }
 
-private func resolveReindexBackend(
+/// Whether a backend's assets are still to be recovered.
+func isWithoutAssets(_ backend: Backend, in database: CatalogDatabasePool) throws -> Bool {
+  guard let id = backend.id else { return true }
+  return try database.read { try Asset.filter(Column("backend_id") == id).isEmpty($0) }
+}
+
+/// The backend to reindex. One that is gone is rebuilt from the environment,
+/// with a new Keychain reference that has no credentials yet.
+func resolveReindexBackend(
   slug: String,
   persistIfMissing: Bool,
-  in database: CatalogDatabasePool
+  in database: CatalogDatabasePool,
+  environment: [String: String] = ProcessInfo.processInfo.environment
 ) throws -> Backend {
   if let backend = try CatalogConfiguration.backends(in: database).first(where: { $0.slug == slug })
   {
     return backend
   }
-  let environment = ProcessInfo.processInfo.environment
   guard let endpoint = environment["PINAX_S3_ENDPOINT"],
     let bucket = environment["PINAX_S3_BUCKET"],
     let urlPrefix = environment["PINAX_S3_URL_PREFIX"]
@@ -195,7 +212,7 @@ private func resolveReindexBackend(
     endpoint: endpoint, bucket: bucket, region: environment["PINAX_S3_REGION"] ?? "auto",
     urlPrefix: urlPrefix
   ).normalized()
-  let keychainReference = CatalogConfiguration.keychainReference(forBackend: slug)
+  let keychainReference = CatalogConfiguration.newKeychainReference(forBackend: slug)
   guard persistIfMissing else {
     let timestamp = ISO8601DateFormatter().string(from: Date())
     return Backend(
@@ -221,19 +238,33 @@ private func resolveReindexBackend(
   )
 }
 
-func reindexCredentials(for backend: Backend) throws -> BackendCredentials {
+/// The backend's own credentials, else the environment's.
+/// - Parameter usingLegacyEntry: after those, reads the entry an older version
+///   kept for this slug. It may be another library's, so only a recovery asks
+///   for it.
+func reindexCredentials(
+  for backend: Backend,
+  usingLegacyEntry: Bool = false,
+  keychain: any CredentialStorage = Keychain(),
+  environment: [String: String] = ProcessInfo.processInfo.environment
+) throws -> BackendCredentials {
   if !backend.keychainRef.isEmpty,
-    let credentials = try Keychain().load(for: backend.keychainRef)
+    let credentials = try keychain.load(for: backend.keychainRef)
   {
     return credentials
   }
-  let environment = ProcessInfo.processInfo.environment
   if let accessKeyID = environment["PINAX_ACCESS_KEY_ID"],
     let secretAccessKey = environment["PINAX_SECRET_ACCESS_KEY"],
     !accessKeyID.isEmpty,
     !secretAccessKey.isEmpty
   {
     return BackendCredentials(accessKeyID: accessKeyID, secretAccessKey: secretAccessKey)
+  }
+  if usingLegacyEntry, !backend.keychainRef.isEmpty,
+    let credentials = try keychain.load(
+      for: CatalogConfiguration.legacyKeychainReference(forBackend: backend.slug))
+  {
+    return credentials
   }
   throw CLIError.credentials(credentialMissingMessage(for: backend))
 }

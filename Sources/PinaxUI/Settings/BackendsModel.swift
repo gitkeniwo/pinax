@@ -144,10 +144,18 @@ public struct CatalogBackendsReader: BackendsReading, BackendsWriting, BackendCr
 {
   private let database: DatabasePool
   private let keychain: any CredentialStorage
+  /// Whether another library may use a Keychain reference.
+  private let mayBeShared: @Sendable (String) -> Bool
 
-  public init(database: DatabasePool, keychain: any CredentialStorage = Keychain()) {
+  public init(
+    database: DatabasePool, keychain: any CredentialStorage = Keychain(),
+    mayBeShared: @escaping @Sendable (String) -> Bool = {
+      CatalogConfiguration.isLegacyKeychainReference($0)
+    }
+  ) {
     self.database = database
     self.keychain = keychain
+    self.mayBeShared = mayBeShared
   }
 
   public func backends() async throws -> [BackendListRow] {
@@ -203,10 +211,11 @@ public struct CatalogBackendsReader: BackendsReading, BackendsWriting, BackendCr
   public func deleteBackend(slug: String, dryRun: Bool) async throws -> BackendDeletionSummary {
     let database = database
     let keychain = keychain
+    let mayBeShared = mayBeShared
     return try await Task.detached {
       let summary = try CatalogConfiguration.deleteBackend(
-        slug: slug, dryRun: dryRun, in: database)
-      if !dryRun, !summary.keychainReference.isEmpty {
+        slug: slug, dryRun: dryRun, mayBeShared: mayBeShared, in: database)
+      if !dryRun, !summary.keychainReference.isEmpty, !summary.credentialsMayBeShared {
         try? keychain.delete(for: summary.keychainReference)
       }
       return summary
@@ -242,9 +251,11 @@ public struct CatalogBackendsReader: BackendsReading, BackendsWriting, BackendCr
   ) async throws {
     let database = database
     let keychain = keychain
+    let mayBeShared = mayBeShared
     try await Task.detached {
       _ = try CatalogConfiguration.setBackendCredentials(
-        slug: slug, credentials: credentials, keychain: keychain, in: database)
+        slug: slug, credentials: credentials, isShared: mayBeShared, keychain: keychain,
+        in: database)
     }.value
   }
 
@@ -794,7 +805,10 @@ public final class BackendsModel: ObservableObject {
       }
       credentialsSaveError = nil
       isCredentialsFormPresented = false
-      operationMessage = "Credentials saved."
+      operationMessage =
+        refreshedDetails.keychainReference == details.keychainReference
+        ? "Credentials saved."
+        : "Credentials saved in a new Keychain entry. The old one was kept for other libraries."
     } catch {
       // Credential-path errors are deliberately opaque: even a localized or
       // printable error may carry the submitted secret as an associated value.

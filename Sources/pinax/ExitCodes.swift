@@ -52,7 +52,7 @@ enum CLIExit {
         .emptyBackendRegion, .invalidSlug, .invalidBackendURLPrefix, .invalidBackendBucket,
         .invalidBackendRegion, .unsupportedURLParts, .endpointNamesOtherBucket:
         return usage
-      case .backendInUse, .bucketChangeBlocked:
+      case .backendInUse, .bucketChangeBlocked, .backendCredentialsChanged:
         return refused
       default: return nil
       }

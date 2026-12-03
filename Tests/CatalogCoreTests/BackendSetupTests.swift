@@ -46,11 +46,13 @@ final class MemoryCredentials: CredentialStorage, @unchecked Sendable {
   }
 
   private func add(
-    _ keychain: MemoryCredentials, replacing: Bool = false, to database: DatabasePool
+    _ keychain: MemoryCredentials, replacing: Bool = false,
+    newReference: (String) -> String = CatalogConfiguration.newKeychainReference(forBackend:),
+    to database: DatabasePool
   ) throws -> Backend {
     try CatalogConfiguration.addBackend(
       slug: "r2", connection: connection, credentials: new, replacingExisting: replacing,
-      keychain: keychain, to: database)
+      keychain: keychain, newReference: newReference, to: database)
   }
 
   /// Makes the catalog refuse the backend after the Keychain was written.
@@ -72,8 +74,8 @@ final class MemoryCredentials: CredentialStorage, @unchecked Sendable {
       #expect(backend.endpoint == "https://s3.example.com")
       #expect(backend.bucket == "images")
       #expect(backend.urlPrefix == "https://img.example.com")
-      #expect(backend.keychainRef == "backend.r2")
-      #expect(keychain.entries == ["backend.r2": new])
+      #expect(backend.keychainRef.hasPrefix("backend.r2."))
+      #expect(keychain.entries == [backend.keychainRef: new])
     }
   }
 
@@ -83,14 +85,14 @@ final class MemoryCredentials: CredentialStorage, @unchecked Sendable {
       let keychain = MemoryCredentials()
       keychain.entries = ["backend.r2": old]
       #expect {
-        try add(keychain, to: database)
+        try add(keychain, newReference: { _ in "backend.r2" }, to: database)
       } throws: { error in
         guard case CredentialStorageError.alreadyExists("backend.r2") = error else { return false }
         return true
       }
       #expect(keychain.changes == 0)
       #expect(try CatalogConfiguration.backends(in: database).isEmpty)
-      _ = try add(keychain, replacing: true, to: database)
+      _ = try add(keychain, replacing: true, newReference: { _ in "backend.r2" }, to: database)
       #expect(keychain.entries == ["backend.r2": new])
     }
   }
@@ -100,10 +102,10 @@ final class MemoryCredentials: CredentialStorage, @unchecked Sendable {
     try withDatabase { database in
       try refuseBackends(in: database)
       let keychain = MemoryCredentials()
-      #expect(throws: DatabaseError.self) { try add(keychain, to: database) }
+      #expect(throws: DatabaseError.self) { try add(keychain, newReference: { _ in "backend.r2" }, to: database) }
       #expect(keychain.entries.isEmpty)
       keychain.entries = ["backend.r2": old]
-      #expect(throws: DatabaseError.self) { try add(keychain, replacing: true, to: database) }
+      #expect(throws: DatabaseError.self) { try add(keychain, replacing: true, newReference: { _ in "backend.r2" }, to: database) }
       #expect(keychain.entries == ["backend.r2": old])
     }
   }
@@ -116,7 +118,7 @@ final class MemoryCredentials: CredentialStorage, @unchecked Sendable {
       keychain.entries = ["backend.r2": old]
       keychain.storeFailsAfter = 1
       #expect {
-        try add(keychain, replacing: true, to: database)
+        try add(keychain, replacing: true, newReference: { _ in "backend.r2" }, to: database)
       } throws: { error in
         guard case CredentialStorageError.rollbackFailed = error else { return false }
         return !String(describing: error).contains("secret")
@@ -131,7 +133,7 @@ final class MemoryCredentials: CredentialStorage, @unchecked Sendable {
       keychain.entries = ["backend.r2": old]
       keychain.loadFails = true
       #expect(throws: CredentialStorageError.self) {
-        try add(keychain, replacing: true, to: database)
+        try add(keychain, replacing: true, newReference: { _ in "backend.r2" }, to: database)
       }
       #expect(keychain.changes == 0)
       let backends = try CatalogConfiguration.backends(in: database)
@@ -157,27 +159,169 @@ final class MemoryCredentials: CredentialStorage, @unchecked Sendable {
     }
   }
 
-  @Test("Credentials for a saved backend follow the same rules")
-  func setCredentials() throws {
-    try withDatabase { database in
-      _ = try CatalogConfiguration.addBackend(
-        slug: "r2", endpoint: "https://s3.example.com", bucket: "images", region: "auto",
-        urlPrefix: "https://img.example.com", keychainReference: "", to: database)
+  private func withTwoDatabases(_ body: (DatabasePool, DatabasePool) throws -> Void) throws {
+    try withDatabase { first in try withDatabase { second in try body(first, second) } }
+  }
+
+  /// A backend as an older version saved it.
+  private func addLegacy(reference: String = "backend.r2", to database: DatabasePool) throws {
+    _ = try CatalogConfiguration.addBackend(
+      slug: "r2", endpoint: "https://s3.example.com", bucket: "images", region: "auto",
+      urlPrefix: "https://img.example.com", keychainReference: reference, to: database)
+  }
+
+  private func reference(in database: DatabasePool) throws -> String {
+    try CatalogConfiguration.backend(slug: "r2", in: database).keychainRef
+  }
+
+  @Test("A new reference is told from an old one by its form")
+  func referenceFormats() {
+    let reference = CatalogConfiguration.newKeychainReference(forBackend: "my-r2")
+    #expect(reference.hasPrefix("backend.my-r2."))
+    #expect(reference != CatalogConfiguration.newKeychainReference(forBackend: "my-r2"))
+    #expect(!CatalogConfiguration.isLegacyKeychainReference(reference))
+    #expect(!CatalogConfiguration.isLegacyKeychainReference(""))
+    for old in ["backend.r2", "backend.my.r2", "custom", "backend.r2.abc", reference + "0"] {
+      #expect(CatalogConfiguration.isLegacyKeychainReference(old), "\(old)")
+    }
+  }
+
+  @Test("Two libraries with the same slug keep their own keys through a change and a removal")
+  func twoLibraries() throws {
+    try withTwoDatabases { first, second in
+      let keychain = MemoryCredentials()
+      // An older library's entry does not get in the way, and is left alone.
+      keychain.entries = ["backend.r2": old]
+      func add(_ credentials: BackendCredentials, to database: DatabasePool) throws -> String {
+        try CatalogConfiguration.addBackend(
+          slug: "r2", connection: connection, credentials: credentials, keychain: keychain,
+          to: database
+        ).keychainRef
+      }
+      let one = try add(old, to: first)
+      let two = try add(new, to: second)
+      #expect(keychain.entries == ["backend.r2": old, one: old, two: new])
+
+      let changed = BackendCredentials(accessKeyID: "changed", secretAccessKey: "s")
+      try CatalogConfiguration.setBackendCredentials(
+        slug: "r2", credentials: changed, keychain: keychain, in: first)
+      #expect(try reference(in: first) == one)
+      #expect(keychain.entries == ["backend.r2": old, one: changed, two: new])
+
+      let summary = try CatalogConfiguration.deleteBackend(slug: "r2", in: first)
+      #expect(summary.keychainReference == one)
+      #expect(!summary.credentialsMayBeShared)
+      #expect(try reference(in: second) == two)
+    }
+  }
+
+  @Test("An old reference is read as it is; changing its keys moves only this library to a new entry")
+  func changesLegacy() throws {
+    try withTwoDatabases { first, second in
+      try addLegacy(to: first)
+      try addLegacy(to: second)
       let keychain = MemoryCredentials()
       keychain.entries = ["backend.r2": old]
-      #expect(throws: CredentialStorageError.self) {
+      #expect(try keychain.load(for: reference(in: first)) == old)
+      #expect(keychain.changes == 0)
+
+      let backend = try CatalogConfiguration.setBackendCredentials(
+        slug: "r2", credentials: new, keychain: keychain, in: first)
+      #expect(!CatalogConfiguration.isLegacyKeychainReference(backend.keychainRef))
+      #expect(try reference(in: second) == "backend.r2")
+      #expect(keychain.entries == ["backend.r2": old, backend.keychainRef: new])
+      // An older version reads the column as it is and looks that name up.
+      let stored = try first.read {
+        try String.fetchOne($0, sql: "SELECT keychain_ref FROM backend WHERE slug = 'r2'")
+      }
+      #expect(try keychain.load(for: try #require(stored)) == new)
+    }
+  }
+
+  @Test("A new-format entry the caller says is shared is left, and a backend without one gets one")
+  func changesSharedOrMissing() throws {
+    try withDatabase { database in
+      let keychain = MemoryCredentials()
+      let shared = try add(keychain, to: database).keychainRef
+      var asked: [String] = []
+      let moved = try CatalogConfiguration.setBackendCredentials(
+        slug: "r2", credentials: old,
+        isShared: {
+          asked.append($0)
+          return true
+        }, keychain: keychain, in: database)
+      #expect(asked == [shared])
+      #expect(moved.keychainRef != shared)
+      #expect(keychain.entries == [shared: new, moved.keychainRef: old])
+    }
+    try withDatabase { database in
+      try addLegacy(reference: "", to: database)
+      let keychain = MemoryCredentials()
+      keychain.entries = ["backend.r2": old]
+      let backend = try CatalogConfiguration.setBackendCredentials(
+        slug: "r2", credentials: new, keychain: keychain, in: database)
+      #expect(keychain.entries == ["backend.r2": old, backend.keychainRef: new])
+    }
+  }
+
+  @Test("When the backend's row cannot be changed, the new entry goes and nothing else changed")
+  func changeRollback() throws {
+    try withDatabase { database in
+      try addLegacy(to: database)
+      try database.write {
+        try $0.execute(
+          sql: """
+            CREATE TRIGGER refuse BEFORE UPDATE ON backend
+            BEGIN SELECT RAISE(ABORT, 'refused'); END
+            """)
+      }
+      let keychain = MemoryCredentials()
+      keychain.entries = ["backend.r2": old]
+      #expect(throws: DatabaseError.self) {
         try CatalogConfiguration.setBackendCredentials(
           slug: "r2", credentials: new, keychain: keychain, in: database)
       }
       #expect(keychain.entries == ["backend.r2": old])
-      let backend = try CatalogConfiguration.setBackendCredentials(
-        slug: "r2", credentials: new, replacingExisting: true, keychain: keychain, in: database)
-      #expect(backend.keychainRef == "backend.r2")
-      #expect(keychain.entries == ["backend.r2": new])
-      // Now the entry is the backend's own.
-      try CatalogConfiguration.setBackendCredentials(
-        slug: "r2", credentials: old, keychain: keychain, in: database)
-      #expect(keychain.entries == ["backend.r2": old])
+      #expect(try reference(in: database) == "backend.r2")
+    }
+  }
+
+  @Test("A change made meanwhile is not overwritten")
+  func concurrentChange() throws {
+    try withDatabase { database in
+      try addLegacy(to: database)
+      let keychain = MemoryCredentials()
+      #expect(throws: CatalogConfigurationError.backendCredentialsChanged("r2")) {
+        try CatalogConfiguration.setBackendCredentials(
+          slug: "r2", credentials: new, keychain: keychain,
+          newReference: { slug in
+            try? database.write {
+              try $0.execute(sql: "UPDATE backend SET keychain_ref = 'theirs'")
+            }
+            return CatalogConfiguration.newKeychainReference(forBackend: slug)
+          }, in: database)
+      }
+      #expect(keychain.entries.isEmpty)
+      #expect(try reference(in: database) == "theirs")
+    }
+  }
+
+  @Test("Removing a backend reports whether its entry may be shared")
+  func deletionSharing() throws {
+    try withDatabase { database in
+      try addLegacy(to: database)
+      func preview(_ mayBeShared: Bool?) throws -> Bool {
+        guard let mayBeShared else {
+          return try CatalogConfiguration.deleteBackend(slug: "r2", dryRun: true, in: database)
+            .credentialsMayBeShared
+        }
+        return try CatalogConfiguration.deleteBackend(
+          slug: "r2", dryRun: true, mayBeShared: { _ in mayBeShared }, in: database
+        ).credentialsMayBeShared
+      }
+      #expect(try preview(nil))
+      #expect(try preview(true))
+      #expect(try !preview(false))
     }
   }
 

@@ -405,7 +405,7 @@ import Testing
         in: database,
         keychain: keychain,
         readCredentials: { BackendCredentials(accessKeyID: "AK", secretAccessKey: "SK") })
-      #expect(keychain.storedReference == "backend.s3b")
+      #expect(keychain.storedReference?.hasPrefix("backend.s3b.") == true)
       expect(
         try object(credOut),
         ["schema": "pinax.backend.credentials.v1", "backend": "s3b", "stored": true])

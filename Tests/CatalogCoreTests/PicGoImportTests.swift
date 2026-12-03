@@ -414,18 +414,6 @@ import UniformTypeIdentifiers
     }
   }
 
-  @Test("attachKeychainReference fills an empty reference and keeps a set one")
-  func attachReference() throws {
-    try withImportCatalog { database, backend, _ in
-      let attached = try CatalogConfiguration.attachKeychainReference(
-        slug: backend.slug, reference: "backend.r2", in: database)
-      #expect(attached.keychainRef == "backend.r2")
-      let again = try CatalogConfiguration.attachKeychainReference(
-        slug: backend.slug, reference: "backend.other", in: database)
-      #expect(again.keychainRef == "backend.r2")
-    }
-  }
-
   // MARK: - Fixtures and doubles
 
   private func importFixture(

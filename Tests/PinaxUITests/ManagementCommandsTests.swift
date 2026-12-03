@@ -155,7 +155,7 @@ import Testing
         bucket: "spare3-bucket",
         region: "us-west-2",
         urlPrefix: "https://spare3-cdn.example.invalid",
-        keychainReference: "backend.spare-warn",
+        keychainReference: CatalogConfiguration.newKeychainReference(forBackend: "spare-warn"),
         to: database
       )
       let warnReport = try parse(
@@ -169,13 +169,13 @@ import Testing
       #expect(warnBackend["credentials_removed"] as? Bool == false)
       #expect(try CatalogConfiguration.backends(in: database).map(\.slug) == ["r2"])
 
-      _ = try CatalogConfiguration.addBackend(
+      let clean = try CatalogConfiguration.addBackend(
         slug: "spare-clean",
         endpoint: "https://spare4.example.invalid",
         bucket: "spare4-bucket",
         region: "us-west-2",
         urlPrefix: "https://spare4-cdn.example.invalid",
-        keychainReference: "backend.spare-clean",
+        keychainReference: CatalogConfiguration.newKeychainReference(forBackend: "spare-clean"),
         to: database
       )
       let cleanReport = try parse(
@@ -184,9 +184,27 @@ import Testing
       ).perform(in: database) { ref in
         deletedRefs.append(ref)
       }
-      #expect(deletedRefs == ["backend.spare-clean"])
+      #expect(deletedRefs == [clean.keychainRef])
       let cleanBackend = try #require(try parseJSON(cleanReport.output)["backend"] as? [String: Any])
       #expect(cleanBackend["credentials_removed"] as? Bool == true)
+
+      // An old-format entry may be another library's: kept, and said so
+      _ = try CatalogConfiguration.addBackend(
+        slug: "spare-old",
+        endpoint: "https://spare5.example.invalid",
+        bucket: "spare5-bucket",
+        region: "us-west-2",
+        urlPrefix: "https://spare5-cdn.example.invalid",
+        keychainReference: "backend.spare-old",
+        to: database
+      )
+      let oldReport = try parse(
+        ["backend", "rm", "spare-old", "--confirm", "--format", "json"], as: BackendRemove.self
+      ).perform(in: database) { deletedRefs.append($0) }
+      #expect(deletedRefs == [clean.keychainRef])
+      #expect(oldReport.notes.contains { $0.contains("'backend.spare-old' are kept") })
+      let oldBackend = try #require(try parseJSON(oldReport.output)["backend"] as? [String: Any])
+      #expect(oldBackend["credentials_removed"] as? Bool == false)
     }
   }
 
