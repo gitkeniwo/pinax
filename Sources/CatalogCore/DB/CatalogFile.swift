@@ -65,7 +65,60 @@ public enum CatalogFile {
     let direct = Result { try contents(of: databaseURL, immutable: true, reportedAs: path) }
     if case .success(.catalog) = direct { return .catalog }
     guard hasWAL(databaseURL) else { return try direct.get().state(path: path) }
-    return try contentsOfCopy(of: databaseURL, reportedAs: path).state(path: path)
+    return try withCopy(of: databaseURL, reportedAs: path) {
+      try contents(of: $0, immutable: false, reportedAs: path)
+    }.state(path: path)
+  }
+
+  /// The Keychain entries the catalog's backends use, without writing to the
+  /// file, its -wal or its -shm. Throws when that cannot be read for certain,
+  /// also while another program is changing the catalog.
+  public static func keychainReferences(at databaseURL: URL) throws -> Set<String> {
+    let path = databaseURL.path
+    let databaseURL = databaseURL.resolvingSymlinksInPath()
+    for _ in 0..<3 {
+      let before = try fingerprint(of: databaseURL, reportedAs: path)
+      // A rollback journal left behind: the file alone may be half-written.
+      guard size(databaseURL, "-journal") == 0 else {
+        throw CatalogFileError.unreadable(path: path, reason: "it was not closed properly")
+      }
+      let references = Result {
+        hasWAL(databaseURL)
+          ? try withCopy(of: databaseURL, reportedAs: path) {
+            try keychainReferences(of: $0, immutable: false, reportedAs: path)
+          }
+          : try keychainReferences(of: databaseURL, immutable: true, reportedAs: path)
+      }
+      if try fingerprint(of: databaseURL, reportedAs: path) == before { return try references.get() }
+    }
+    throw CatalogFileError.unreadable(path: path, reason: "it is being changed")
+  }
+
+  private static func keychainReferences(
+    of url: URL, immutable: Bool, reportedAs path: String
+  ) throws -> Set<String> {
+    try withStrings(in: url, immutable: immutable, reportedAs: path) { strings in
+      guard try contents(strings) == .catalog else { throw CatalogFileError.notPinax(path: path) }
+      return try strings("SELECT keychain_ref FROM backend")
+    }
+  }
+
+  /// Changes whenever the database or its -wal is written or replaced.
+  private static func fingerprint(of databaseURL: URL, reportedAs path: String) throws -> [Int64] {
+    var parts: [Int64] = []
+    for suffix in ["", "-wal"] {
+      var info = stat()
+      guard stat(databaseURL.path + suffix, &info) == 0 else {
+        if suffix.isEmpty { throw CatalogFileError.missing(path: path) }
+        parts.append(-1)
+        continue
+      }
+      parts += [
+        Int64(info.st_dev), Int64(bitPattern: info.st_ino), Int64(info.st_size),
+        Int64(info.st_mtimespec.tv_sec), Int64(info.st_mtimespec.tv_nsec),
+      ]
+    }
+    return parts
   }
 
   private enum Contents {
@@ -87,13 +140,17 @@ public enum CatalogFile {
   }
 
   private static func hasWAL(_ databaseURL: URL) -> Bool {
-    let attributes = try? FileManager.default.attributesOfItem(atPath: walURL(databaseURL).path)
-    return ((attributes?[.size] as? NSNumber)?.int64Value ?? 0) > 0
+    size(databaseURL, "-wal") > 0
   }
 
-  private static func contentsOfCopy(
-    of databaseURL: URL, reportedAs path: String
-  ) throws -> Contents {
+  private static func size(_ databaseURL: URL, _ suffix: String) -> Int64 {
+    let attributes = try? FileManager.default.attributesOfItem(atPath: databaseURL.path + suffix)
+    return (attributes?[.size] as? NSNumber)?.int64Value ?? 0
+  }
+
+  private static func withCopy<T>(
+    of databaseURL: URL, reportedAs path: String, _ body: (URL) throws -> T
+  ) throws -> T {
     let directory = FileManager.default.temporaryDirectory
       .appendingPathComponent("pinax-inspect-\(UUID().uuidString)", isDirectory: true)
     let copy = directory.appendingPathComponent("copy.sqlite")
@@ -108,12 +165,20 @@ public enum CatalogFile {
       throw CatalogFileError.unreadable(path: path, reason: error.localizedDescription)
     }
     defer { try? FileManager.default.removeItem(at: directory) }
-    return try contents(of: copy, immutable: false, reportedAs: path)
+    return try body(copy)
   }
 
   private static func contents(
     of url: URL, immutable: Bool, reportedAs path: String
   ) throws -> Contents {
+    try withStrings(in: url, immutable: immutable, reportedAs: path) { try contents($0) }
+  }
+
+  /// Opens `url` and hands over a query for one column of text.
+  private static func withStrings<T>(
+    in url: URL, immutable: Bool, reportedAs path: String,
+    _ body: ((String) throws -> Set<String>) throws -> T
+  ) throws -> T {
     var connection: OpaquePointer?
     defer { sqlite3_close_v2(connection) }
     func check(_ code: Int32) throws {
@@ -138,7 +203,10 @@ public enum CatalogFile {
     let flags = (immutable ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) | SQLITE_OPEN_URI
     let name = url.absoluteString + (immutable ? "?immutable=1" : "")
     try check(sqlite3_open_v2(name, &connection, flags, nil))
+    return try body(strings)
+  }
 
+  private static func contents(_ strings: (String) throws -> Set<String>) throws -> Contents {
     let names = try strings("SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite^_%' ESCAPE '^'")
     if names.isEmpty { return .empty }
     guard names.contains("grdb_migrations") else { return .other }
