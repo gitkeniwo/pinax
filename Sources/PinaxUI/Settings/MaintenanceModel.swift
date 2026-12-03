@@ -9,9 +9,11 @@ public protocol MaintenanceReading: Sendable {
 public struct CatalogMaintenanceReader: MaintenanceReading {
   private let database: DatabasePool
   private let databaseURL: URL
-  private let keychain: Keychain
+  private let keychain: any CredentialStorage
 
-  public init(database: DatabasePool, databaseURL: URL, keychain: Keychain = Keychain()) {
+  public init(
+    database: DatabasePool, databaseURL: URL, keychain: any CredentialStorage = Keychain()
+  ) {
     self.database = database
     self.databaseURL = databaseURL
     self.keychain = keychain

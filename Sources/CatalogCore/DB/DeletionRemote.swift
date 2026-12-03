@@ -16,8 +16,10 @@ public enum DeletionRemoteError: Error, Equatable, CustomStringConvertible {
 extension CatalogDeletion {
   /// The real remote: the backend's Keychain credentials, one
   /// `S3ObjectDeleter` per backend.
-  public static func keychainRemote(_ backend: Backend) throws -> any ObjectDeleting {
-    guard let credentials = try Keychain().load(for: backend.keychainRef) else {
+  public static func keychainRemote(
+    _ backend: Backend, keychain: any CredentialStorage = Keychain()
+  ) throws -> any ObjectDeleting {
+    guard let credentials = try keychain.load(for: backend.keychainRef) else {
       throw DeletionRemoteError.missingCredentials(backend.slug)
     }
     return S3ObjectDeleter(backend: backend, credentials: credentials)
