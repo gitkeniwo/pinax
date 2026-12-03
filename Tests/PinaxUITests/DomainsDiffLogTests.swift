@@ -198,8 +198,8 @@ import Testing
       #expect(gallery.usageBrowser?.images.isEmpty == true)
       let item = try #require(gallery.usageDomainItem)
       #expect(!item.isUnused)
-      #expect(UsageDomainEmptyView.notInCatalog(item.links) == "1 link points to an image not in the catalog.")
-      #expect(UsageDomainEmptyView.notInCatalog(3) == "3 links point to images not in the catalog.")
+      #expect(UsageDomainEmptyView.notInCatalog(item.links) == "1 link points to an image not in this library.")
+      #expect(UsageDomainEmptyView.notInCatalog(3) == "3 links point to images not in this library.")
       #expect(gallery.usageMoveTitle == "Move 1 Link to Current…")
     }
   }
