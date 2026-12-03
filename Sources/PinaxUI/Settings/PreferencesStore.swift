@@ -20,7 +20,6 @@ public final class PreferencesStore: ObservableObject {
   private static let dropZoneAlwaysReviewsKey = "pinax.dropZone.alwaysReviews"
   private static let dropZoneAppearanceKey = "pinax.dropZone.appearance"
   private static let dropZoneLayoutKey = "pinax.dropZone.layout"
-  private static let dropZoneUploadIntoKey = "pinax.dropZone.uploadInto"
   private static let dropZoneWidthKey = "pinax.dropZone.width"
   private static let dropZoneHeightKey = "pinax.dropZone.height"
   private static let gridColumnsKey = "pinax.grid.columns"
@@ -50,7 +49,6 @@ public final class PreferencesStore: ObservableObject {
   private static let copyFormatsKey = "pinax.copy.formats"
   private static let defaultCopyFormatKey = "pinax.copy.defaultFormat"
   private static let downloadFolderKey = "pinax.download.folder"
-  private static let currentProjectKey = "pinax.currentProject"
   private static let dockIconKey = "pinax.appearance.dockIcon"
   private static let dockIconMatchesSystemKey = "pinax.appearance.dockIcon.matchesSystem"
   private static let dockIconLightKey = "pinax.appearance.dockIcon.light"
@@ -58,11 +56,10 @@ public final class PreferencesStore: ObservableObject {
   private static let menuBarIconKey = "pinax.appearance.menuBarIcon"
   private static let menuBarChartUnitKey = "pinax.menuBar.chartUnit"
   private static let menuBarStorageSplitKey = "pinax.menuBar.storageSplit"
-  /// The drop zone's former project key; read once, moved to
-  /// `currentProjectKey`, and removed.
-  private static let legacyDropZoneProjectKey = "pinax.dropZone.projectSlug"
 
   private let defaults: UserDefaults
+  /// For the current project and Upload into, which go with the library.
+  private let library: LibraryDefaults
 
   @Published public var isDropZoneEnabled: Bool {
     didSet {
@@ -121,7 +118,7 @@ public final class PreferencesStore: ObservableObject {
   /// `PinaxAppModel` applies it; the controller never reads it.
   @Published public var dropZoneUploadInto: DropZoneUploadInto {
     didSet {
-      defaults.set(dropZoneUploadInto.rawValue, forKey: Self.dropZoneUploadIntoKey)
+      library.set(dropZoneUploadInto.rawValue, forKey: LibraryDefaults.dropZoneUploadIntoKey)
       onDropZoneUploadIntoChange?(dropZoneUploadInto)
     }
   }
@@ -337,7 +334,7 @@ public final class PreferencesStore: ObservableObject {
   @Published public var currentProjectSlug: String? {
     didSet {
       guard oldValue != currentProjectSlug else { return }
-      defaults.set(currentProjectSlug, forKey: Self.currentProjectKey)
+      library.set(currentProjectSlug, forKey: LibraryDefaults.currentProjectKey)
       onCurrentProjectChange?(currentProjectSlug)
     }
   }
@@ -433,8 +430,12 @@ public final class PreferencesStore: ObservableObject {
   public var onDropZoneUploadIntoChange: ((DropZoneUploadInto) -> Void)?
   public var onDockIconChange: (() -> Void)?
 
-  public init(defaults: UserDefaults = .standard) {
+  /// - Parameter library: the open library's preferences; without it they
+  ///   are kept under the plain keys.
+  public init(defaults: UserDefaults = .standard, library: LibraryDefaults? = nil) {
     self.defaults = defaults
+    let library = library ?? LibraryDefaults(defaults)
+    self.library = library
     _isDropZoneEnabled = Published(
       wrappedValue: defaults.object(forKey: Self.dropZoneEnabledKey) as? Bool ?? true)
     _dropZoneCorner = Published(
@@ -462,7 +463,7 @@ public final class PreferencesStore: ObservableObject {
         rawValue: defaults.string(forKey: Self.dropZoneLayoutKey) ?? "") ?? .list)
     _dropZoneUploadInto = Published(
       wrappedValue: DropZoneUploadInto(
-        rawValue: defaults.string(forKey: Self.dropZoneUploadIntoKey) ?? ""))
+        rawValue: library.string(forKey: LibraryDefaults.dropZoneUploadIntoKey) ?? ""))
     _dropZoneSize = Published(
       wrappedValue: DropZoneSize.clamped(
         CGSize(
@@ -524,14 +525,18 @@ public final class PreferencesStore: ObservableObject {
     _downloadFolderPath = Published(wrappedValue: defaults.string(forKey: Self.downloadFolderKey))
     // One-time move of the drop zone's project: the old key goes, so
     // choosing All Projects (which removes the new key) is not undone by a
-    // second migration on the next launch.
-    if defaults.object(forKey: Self.currentProjectKey) == nil,
-      let legacy = defaults.string(forKey: Self.legacyDropZoneProjectKey)
-    {
-      defaults.set(legacy, forKey: Self.currentProjectKey)
+    // second migration on the next launch. A library's own preferences got
+    // it when the plain ones were copied, which stay as they are.
+    if !library.isScoped {
+      if defaults.object(forKey: LibraryDefaults.currentProjectKey) == nil,
+        let former = defaults.string(forKey: LibraryDefaults.formerProjectKey)
+      {
+        defaults.set(former, forKey: LibraryDefaults.currentProjectKey)
+      }
+      defaults.removeObject(forKey: LibraryDefaults.formerProjectKey)
     }
-    defaults.removeObject(forKey: Self.legacyDropZoneProjectKey)
-    _currentProjectSlug = Published(wrappedValue: defaults.string(forKey: Self.currentProjectKey))
+    _currentProjectSlug = Published(
+      wrappedValue: library.string(forKey: LibraryDefaults.currentProjectKey))
     _dockIconID = Published(
       wrappedValue: DockIconCatalog.known(defaults.string(forKey: Self.dockIconKey))
         ?? DockIconCatalog.bundleID)

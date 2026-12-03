@@ -354,7 +354,7 @@ import Testing
         commandRunner: runner, scanClock: ManualScanClock(),
         wakeNotifications: NotificationCenter(),
         chooseSourceFolder: { _ in chosenFolder.map { URL(fileURLWithPath: $0) } },
-        chooseRunFolder: { _ in chosenRunFolder.map { URL(fileURLWithPath: $0) } })
+        chooseRunFolder: { _ in chosenRunFolder.map { URL(fileURLWithPath: $0) } }, keychain: MemoryKeychain())
       await app.start()
       settings = try #require(app.projectSettings)
       settings.load()

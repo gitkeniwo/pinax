@@ -83,11 +83,15 @@ public final class PinaxAppModel: ObservableObject {
   /// Machine-local preferences. Views that bind to a preference observe
   /// the store directly; this model only wires its side effects.
   public let preferences: PreferencesStore
+  /// The library this app works on, for the list and the preferences that go
+  /// with it.
+  public let library: LibrarySession?
   /// What the menu bar icon shows besides the chosen
   /// image — upload progress, unseen failures, the ✓ after a copy.
   public let menuBarActivity = MenuBarActivity()
 
   private let defaults: UserDefaults
+  private let libraryDefaults: LibraryDefaults
   /// Opening the catalog is injected so tests can hand over a seeded
   /// temporary database; production keeps the real `Database.open()`.
   private let databaseOpener: () throws -> DatabasePool
@@ -127,9 +131,14 @@ public final class PinaxAppModel: ObservableObject {
 
   /// - Parameter dockIcon: builds the Dock icon applier. The default sets
   ///   the real tile and follows the system; tests pass their own setter.
+  /// - Parameter library: the library that `databaseOpener` opens. Without
+  ///   one nothing is listed and all preferences are under the plain keys.
+  /// - Parameter credentialExists: asks `keychain` by default, as does
+  ///   `deletionRemote`.
   public init(
     dockIcon: @MainActor (PreferencesStore) -> DockIconApplier = DockIconApplier.system,
     defaults: UserDefaults = .standard,
+    library: LibrarySession? = nil,
     databaseOpener: @escaping () throws -> DatabasePool = { try PinaxAppModel.openCatalog() },
     usageSynchronizer: ((DatabasePool) -> UsageSyncing)? = nil,
     commandRunner: CommandSourceRunning = ShellCommandRunner(),
@@ -141,10 +150,8 @@ public final class PinaxAppModel: ObservableObject {
     chooseBackupFile: @escaping @MainActor () -> URL? = BackupOpenPanel.choose,
     chooseBackupDestination: @escaping @MainActor (String) -> URL? = BackupSavePanel.choose(
       defaultFilename:),
-    credentialExists: @escaping @Sendable (String) throws -> Bool = {
-      try Keychain().load(for: $0) != nil
-    },
-    deletionRemote: @escaping DeletionRemote = { try CatalogDeletion.keychainRemote($0) },
+    credentialExists: (@Sendable (String) throws -> Bool)? = nil,
+    deletionRemote: DeletionRemote? = nil,
     keychain: any CredentialStorage = Keychain(),
     backendSetup: ((DatabasePool) -> any BackendSetupServing)? = nil,
     loadPicGoConfig: @escaping @Sendable () -> PicGoS3Config? = FirstRunModel.homePicGoConfig
@@ -152,20 +159,24 @@ public final class PinaxAppModel: ObservableObject {
     self.keychain = keychain
     self.backendSetup = backendSetup
     self.loadPicGoConfig = loadPicGoConfig
-    self.deletionRemote = deletionRemote
+    self.deletionRemote =
+      deletionRemote ?? { try CatalogDeletion.keychainRemote($0, keychain: keychain) }
     self.chooseBackupFile = chooseBackupFile
     self.chooseBackupDestination = chooseBackupDestination
-    self.credentialExists = credentialExists
+    self.credentialExists = credentialExists ?? { try keychain.load(for: $0) != nil }
     self.defaults = defaults
+    self.library = library
+    let libraryDefaults = library?.preferences ?? LibraryDefaults(defaults)
+    self.libraryDefaults = libraryDefaults
     self.databaseOpener = databaseOpener
     self.usageSynchronizer = usageSynchronizer
-    self.commandApprovals = CommandApprovalStore(defaults: defaults)
+    self.commandApprovals = CommandApprovalStore(libraryDefaults)
     self.commandRunner = commandRunner
     self.scanClock = scanClock
     self.wakeNotifications = wakeNotifications
     self.chooseSourceFolder = chooseSourceFolder
     self.chooseRunFolder = chooseRunFolder
-    let preferences = PreferencesStore(defaults: defaults)
+    let preferences = PreferencesStore(defaults: defaults, library: libraryDefaults)
     self.preferences = preferences
     Clipboard.onCopy = { [weak self] in self?.menuBarActivity.noteCopy() }
     preferences.onDropZoneEnabledChange = { [weak self] enabled in
@@ -196,6 +207,12 @@ public final class PinaxAppModel: ObservableObject {
     guard gallery == nil, openError == nil else { return }
     do {
       let database = try databaseOpener()
+      // A list that cannot be changed is no reason to keep the library closed.
+      if let library { try? library.list.noteOpened(library) }
+      let keychain = keychain
+      let loadCredentials: @Sendable (Backend) throws -> BackendCredentials? = {
+        $0.keychainRef.isEmpty ? nil : try keychain.load(for: $0.keychainRef)
+      }
       let healthStore = PublicLinkHealthStore(
         sampleKeyProvider: { slug in
           try? await Task.detached {
@@ -211,7 +228,8 @@ public final class PinaxAppModel: ObservableObject {
       )
       linkHealth = healthStore
       let thumbnails = ThumbnailCache(
-        signedFallback: Self.makeSignedThumbnailFallback(database: database),
+        signedFallback: Self.makeSignedThumbnailFallback(
+          database: database, loadCredentials: loadCredentials),
         onFallback: { request, result in
           guard let slug = request.backendSlug, let key = request.objectKey else { return }
           let outcome: PublicLinkHealthStore.SignedReadOutcome
@@ -248,7 +266,8 @@ public final class PinaxAppModel: ObservableObject {
         quickLook: quickLook,
         externalsClaimer: CatalogExternalsClaimer(database: database),
         externalsMigrator: CatalogExternalsMigrator(
-          database: database, commands: commandApprovals.policy, runner: commandRunner),
+          database: database, credentialsLoader: loadCredentials,
+          commands: commandApprovals.policy, runner: commandRunner),
         domainMigrator: CatalogDomainMigrator(
           database: database, commands: commandApprovals.policy, runner: commandRunner),
         manifestExport: manifestExport,
@@ -337,7 +356,7 @@ public final class PinaxAppModel: ObservableObject {
         galleryModel?.downloadFolder = folder
       }
       let zoneModel = DropZoneModel(
-        service: UploadCatalog(database: database),
+        service: UploadCatalog(database: database, credentialsLoader: loadCredentials),
         thumbnails: thumbnails,
         quickLook: quickLook,
         linkHealth: healthStore
@@ -436,14 +455,18 @@ public final class PinaxAppModel: ObservableObject {
       maintenance = MaintenanceModel(
         reader: CatalogMaintenanceReader(
           database: database,
-          databaseURL: URL(fileURLWithPath: database.path)))
+          databaseURL: URL(fileURLWithPath: database.path), keychain: keychain))
       galleryModel.downloader = OriginalDownloader(
-        signedReader: Self.makeSignedOriginalReader(database: database))
+        signedReader: Self.makeSignedOriginalReader(
+          database: database, loadCredentials: loadCredentials))
       let optimizeModel = OptimizeModel(
-        operator: CatalogOptimizeOperator(database: database),
+        operator: CatalogOptimizeOperator(
+          database: database,
+          loadCredentials: { $0.isEmpty ? nil : try keychain.load(for: $0) }),
         migrationLock: galleryModel.migrationLock,
         activityCenter: galleryModel.activity,
         defaults: defaults,
+        library: libraryDefaults,
         onCommittedSHA: { [weak galleryModel] sha in
           await galleryModel?.forgetCachedImage(sha256: sha)
         },
@@ -473,7 +496,7 @@ public final class PinaxAppModel: ObservableObject {
         await backupModel?.beginRestore(presenter: .gallery)
       }
       backup = backupModel
-      let scanMarks = AutomaticScanMarks(defaults: defaults)
+      let scanMarks = AutomaticScanMarks(libraryDefaults)
       let usageSyncModel = UsageSyncModel(
         synchronizer: usageSynchronizer?(database)
           ?? CatalogUsageSynchronizer(
@@ -547,13 +570,21 @@ public final class PinaxAppModel: ObservableObject {
       }
       let setupService = backendSetup?(database)
         ?? CatalogBackendSetupService(database: database, keychain: keychain)
+      let library = library
+      let openPath = DBLocation.path(of: database)
+      let mayBeShared: @Sendable (String) -> Bool = {
+        guard let library else { return CatalogConfiguration.isLegacyKeychainReference($0) }
+        return library.list.mayShare($0, with: library, openAt: openPath)
+      }
       let backendsModel = BackendsModel(
-        reader: CatalogBackendsReader(database: database, keychain: keychain),
+        reader: CatalogBackendsReader(
+          database: database, keychain: keychain, mayBeShared: mayBeShared),
         setupService: setupService,
-        reindexer: CatalogReindexRunner(database: database),
+        reindexer: CatalogReindexRunner(database: database, keychain: keychain),
         picGoImporter: CatalogPicGoGalleryImporter(database: database),
-        bucketImporter: CatalogBucketImporter(database: database),
-        missingObjectsChecker: CatalogMissingObjectsChecker(database: database),
+        bucketImporter: CatalogBucketImporter(database: database, loadCredentials: loadCredentials),
+        missingObjectsChecker: CatalogMissingObjectsChecker(
+          database: database, loadCredentials: loadCredentials),
         linkHealth: healthStore)
       backends = backendsModel
       backends?.onBackendsChanged = { [weak self, weak galleryModel, weak settings] in
@@ -890,16 +921,15 @@ public final class PinaxAppModel: ObservableObject {
   /// Builds the signed S3 GET fallback used by `OriginalDownloader` when a
   /// public URL serves stale bytes (checksum mismatch) after in-place optimize.
   nonisolated private static func makeSignedOriginalReader(
-    database: DatabasePool
+    database: DatabasePool,
+    loadCredentials: @escaping @Sendable (Backend) throws -> BackendCredentials?
   ) -> OriginalDownloader.SignedReaderFactory {
     let session = OptimizeDryRun.uncachedSession()
     return { backendSlug in
       let backend = try await Task.detached {
         try CatalogConfiguration.backend(slug: backendSlug, in: database)
       }.value
-      guard !backend.keychainRef.isEmpty,
-        let credentials = try Keychain().load(for: backend.keychainRef)
-      else {
+      guard let credentials = try loadCredentials(backend) else {
         return nil
       }
       return S3ObjectInventory(backend: backend, credentials: credentials, session: session)
@@ -909,7 +939,8 @@ public final class PinaxAppModel: ObservableObject {
   /// Builds the signed S3 GET fallback used by `ThumbnailCache` when an
   /// asset's public URL fails to load.
   nonisolated private static func makeSignedThumbnailFallback(
-    database: DatabasePool
+    database: DatabasePool,
+    loadCredentials: @escaping @Sendable (Backend) throws -> BackendCredentials?
   ) -> @Sendable (_ backendSlug: String, _ objectKey: String) async throws -> Data {
     { backendSlug, objectKey in
       let backend: Backend
@@ -920,9 +951,7 @@ public final class PinaxAppModel: ObservableObject {
       } catch CatalogConfigurationError.backendNotFound {
         throw SignedThumbnailFallbackError.backendNotFound(backendSlug)
       }
-      guard !backend.keychainRef.isEmpty,
-        let credentials = try Keychain().load(for: backend.keychainRef)
-      else {
+      guard let credentials = try loadCredentials(backend) else {
         throw SignedThumbnailFallbackError.noCredentials(backendSlug: backendSlug)
       }
       let inventory = S3ObjectInventory(backend: backend, credentials: credentials)

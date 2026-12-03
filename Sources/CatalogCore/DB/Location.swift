@@ -35,14 +35,21 @@ public enum DBLocation {
   }
 
   /// Names a library in folders that all libraries share: the SHA-256 of its
-  /// database's path, the same however symbolic links lead there.
+  /// database's path, the same however symbolic links lead there and whether
+  /// or not the database exists yet.
   public static func pathHash(of databasePath: String) -> String {
-    let real = realpath(databasePath, nil)
-    defer { free(real) }
-    let path =
-      real.map { String(cString: $0) }
-      ?? URL(fileURLWithPath: databasePath).standardizedFileURL.path
-    return Hashing.sha256(of: Data(path.utf8))
+    Hashing.sha256(of: Data(realPath(of: databasePath).utf8))
+  }
+
+  private static func realPath(of path: String) -> String {
+    if let real = realpath(path, nil) {
+      defer { free(real) }
+      return String(cString: real)
+    }
+    let url = URL(fileURLWithPath: path).standardizedFileURL
+    guard url.path != "/" else { return "/" }
+    let parent = realPath(of: url.deletingLastPathComponent().path)
+    return (parent as NSString).appendingPathComponent(url.lastPathComponent)
   }
 
   public static func resolve(

@@ -19,7 +19,9 @@ Entries marked **Upgrade note** need action before or after upgrading.
 - Without a backend the Drop Zone says so and takes no drops.
 - CLI commands other than `init` and `restore` exit 66 when the catalog is missing instead of creating an empty one.
 - A SQLite database that is not a Pinax catalog is refused and left unchanged.
-- Each new backend gets its own Keychain item, `backend.<slug>.<random>`, so libraries with the same slug no longer share keys. Existing items keep working. Changing the credentials of a backend with an old item writes a new one and keeps the old one; removing such a backend keeps its item. If the catalog cannot be changed, the Keychain stays as it was. `--replace-credentials` is accepted and no longer needed.
+- Each new backend gets its own Keychain item, `backend.<slug>.<random>`, so libraries with the same slug no longer share keys. Existing items keep working. Changing the credentials of a backend with an old item writes a new one and keeps the old one; removing such a backend with the CLI keeps its item. If the catalog cannot be changed, the Keychain stays as it was. `--replace-credentials` is accepted and no longer needed.
+- The current project, the Drop Zone's Upload into, automatic scan marks, allowed command sources, and Optimize Images' prefixes and Originals folder are kept per library. The values so far go to the default library; the app started with `PINAX_DB` keeps its own for that path, so command sources there must be allowed again.
+- Removing a backend in the app also removes its old-format Keychain item when no other library on this Mac's list uses it. Started with `PINAX_DB`, the app keeps such items.
 - After `pinax reindex` recreates a lost backend, store its credentials with `pinax backend set-credentials`.
 - Command sources run with `PINAX_DB` set to the open catalog.
 - A backend's fields are validated the same way in the app and the CLI. A bucket at the end of a pasted R2 endpoint is taken off.

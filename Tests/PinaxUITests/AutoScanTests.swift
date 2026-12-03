@@ -180,7 +180,7 @@ import Testing
     let app = PinaxAppModel(
       dockIcon: inertDockIcon, defaults: defaults, databaseOpener: { database },
       usageSynchronizer: { _ in scanner }, scanClock: clock, wakeNotifications: wake,
-      chooseSourceFolder: { _ in nil })
+      chooseSourceFolder: { _ in nil }, keychain: MemoryKeychain())
     await app.start()
     let usageSync = try #require(app.usageSync)
     let engine = try #require(app.autoScan)

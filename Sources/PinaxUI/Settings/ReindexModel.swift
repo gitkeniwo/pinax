@@ -22,12 +22,12 @@ public struct CatalogReindexRunner: ReindexRunning {
     @Sendable (Backend, BackendCredentials) -> any ObjectInventory
 
   private let database: DatabasePool
-  private let keychain: Keychain
+  private let keychain: any CredentialStorage
   private let inventoryFactory: InventoryFactory
 
   public init(
     database: DatabasePool,
-    keychain: Keychain = Keychain(),
+    keychain: any CredentialStorage = Keychain(),
     inventoryFactory: @escaping InventoryFactory = { backend, credentials in
       S3ObjectInventory(backend: backend, credentials: credentials)
     }
