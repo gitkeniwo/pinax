@@ -20,7 +20,7 @@ public enum EmptyStateKind: Equatable, Sendable {
   case noExternalReferences
   case noBackends
   case noProjects
-  case couldNotOpenCatalog(error: String)
+  case libraryNotOpen(title: String, message: String)
   /// The inspector with nothing selected on an asset surface:
   /// Grid / Table / Usage / Orphans.
   case noSelection
@@ -60,8 +60,8 @@ public enum EmptyStates {
       return ("No Backends", "Add a backend to start uploading.")
     case .noProjects:
       return ("No Projects", "Create a project to group uploads.")
-    case .couldNotOpenCatalog(let error):
-      return ("Could Not Open Catalog", error)
+    case let .libraryNotOpen(title, message):
+      return (title, message)
     case .noSelection:
       return ("No Selection", "Select an image to see its details.")
     case .nothingToInspect:
@@ -81,7 +81,7 @@ public enum EmptyStates {
     case .noReferences, .noExternalReferences: return "link"
     case .noBucket, .noBackends: return "externaldrive"
     case .noProjects: return "folder.badge.plus"
-    case .couldNotOpenCatalog: return "exclamationmark.triangle"
+    case .libraryNotOpen: return "exclamationmark.triangle"
     case .noSelection, .noReferenceSelected: return "photo"
     case .nothingToInspect: return "chart.bar.xaxis"
     }

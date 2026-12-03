@@ -84,7 +84,7 @@ public struct PinaxSettingsView: View {
   /// The selected page only: the others are not built until chosen.
   @ViewBuilder private var page: some View {
     switch app.settingsTab {
-    case .general: GeneralSettingsPane(preferences: preferences)
+    case .general: GeneralSettingsPane(preferences: preferences, catalogURL: app.catalogURL)
     case .appearance: AppearanceSettingsPane(preferences: preferences)
     case .dropZone: DropZoneSettingsPane(preferences: preferences, projects: app.projects)
     case .gallery: GallerySettingsPane(preferences: preferences)

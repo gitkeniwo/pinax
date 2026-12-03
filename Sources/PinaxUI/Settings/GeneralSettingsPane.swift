@@ -9,6 +9,7 @@ private typealias Metrics = DesignMetrics.settings
 /// CatalogCore sets it.
 struct GeneralSettingsPane: View {
   @ObservedObject var preferences: PreferencesStore
+  let catalogURL: URL
   /// Downloads' Choose…: the open panel; tests hand in a folder instead.
   var chooseFolder: (URL) -> URL? = DownloadFolderSection.runOpenPanel
 
@@ -62,8 +63,6 @@ struct GeneralSettingsPane: View {
     return (path as NSString).abbreviatingWithTildeInPath
   }
 
-  /// Pure path computation — no database is opened to display it.
-  private var catalogURL: URL { DBLocation.locate() }
   private var appVersion: String {
     let bundle = Bundle.main
     let short = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String

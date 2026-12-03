@@ -59,7 +59,7 @@ public final class PinaxAppModel: ObservableObject {
   /// Opens or brings back the main window; its own view sets it.
   public var openGalleryWindow: (() -> Void)?
   @Published public private(set) var linkHealth: PublicLinkHealthStore?
-  @Published public private(set) var openError: String?
+  @Published public internal(set) var openState: LibraryOpenState = .opening
   @Published public private(set) var recentUploads: [RecentUpload] = []
   /// The menu bar's statistics card and Library page: the
   /// current project's numbers, read wherever `recentUploads` is.
@@ -85,16 +85,27 @@ public final class PinaxAppModel: ObservableObject {
   public let preferences: PreferencesStore
   /// The library this app works on, for the list and the preferences that go
   /// with it.
-  public let library: LibrarySession?
+  public internal(set) var library: LibrarySession?
+  /// The catalog this process has open, from the moment it does.
+  var openFile: OpenCatalogFile?
+  private var openPath: String?
+  var openingTask: Task<Void, Never>?
+  /// From a switch's first check to its refusal, or to the end of the process.
+  var isSwitching = false
+  /// The new process has been asked for.
+  var isRelaunching = false
+  let libraryChecks: LibraryChecks
+  let relauncher: any AppRelaunching
+  let previousInstance: PreviousInstance?
   /// What the menu bar icon shows besides the chosen
   /// image — upload progress, unseen failures, the ✓ after a copy.
   public let menuBarActivity = MenuBarActivity()
 
   private let defaults: UserDefaults
   private let libraryDefaults: LibraryDefaults
-  /// Opening the catalog is injected so tests can hand over a seeded
-  /// temporary database; production keeps the real `Database.open()`.
-  private let databaseOpener: () throws -> DatabasePool
+  /// Injected so tests can hand over a seeded temporary database. Without it
+  /// the library is checked, then opened.
+  let databaseOpener: (() throws -> DatabasePool)?
   /// Scan Now's synchronizer and the Sources table's folder chooser are
   /// injected so tests record the scan and never open a panel.
   private let usageSynchronizer: ((DatabasePool) -> UsageSyncing)?
@@ -131,15 +142,20 @@ public final class PinaxAppModel: ObservableObject {
 
   /// - Parameter dockIcon: builds the Dock icon applier. The default sets
   ///   the real tile and follows the system; tests pass their own setter.
-  /// - Parameter library: the library that `databaseOpener` opens. Without
-  ///   one nothing is listed and all preferences are under the plain keys.
+  /// - Parameter library: the library to open, or that `databaseOpener`
+  ///   opens. Without one nothing is listed and all preferences are under the
+  ///   plain keys.
+  /// - Parameter previousInstance: the process to wait for before opening.
   /// - Parameter credentialExists: asks `keychain` by default, as does
   ///   `deletionRemote`.
   public init(
     dockIcon: @MainActor (PreferencesStore) -> DockIconApplier = DockIconApplier.system,
     defaults: UserDefaults = .standard,
     library: LibrarySession? = nil,
-    databaseOpener: @escaping () throws -> DatabasePool = { try PinaxAppModel.openCatalog() },
+    databaseOpener: (() throws -> DatabasePool)? = nil,
+    libraryChecks: LibraryChecks = LibraryChecks(),
+    relauncher: any AppRelaunching = AppRelauncher(),
+    previousInstance: PreviousInstance? = nil,
     usageSynchronizer: ((DatabasePool) -> UsageSyncing)? = nil,
     commandRunner: CommandSourceRunning = ShellCommandRunner(),
     scanClock: ScanClock = SystemScanClock(),
@@ -169,6 +185,9 @@ public final class PinaxAppModel: ObservableObject {
     let libraryDefaults = library?.preferences ?? LibraryDefaults(defaults)
     self.libraryDefaults = libraryDefaults
     self.databaseOpener = databaseOpener
+    self.libraryChecks = libraryChecks
+    self.relauncher = relauncher
+    self.previousInstance = previousInstance
     self.usageSynchronizer = usageSynchronizer
     self.commandApprovals = CommandApprovalStore(libraryDefaults)
     self.commandRunner = commandRunner
@@ -197,428 +216,431 @@ public final class PinaxAppModel: ObservableObject {
   /// command does: launching the app is an implicit `migrate`. A catalog created before a new
   /// migration — `v2_favorite_label`, say — otherwise opens without its tables, and the
   /// first query that reads them fails.
-  nonisolated public static func openCatalog(at url: URL? = nil) throws -> DatabasePool {
-    let database = try Database.open(at: url)
+  /// A missing one is created only when the caller says so.
+  nonisolated public static func openCatalog(
+    at url: URL, createIfNeeded: Bool = false
+  ) throws -> DatabasePool {
+    let database = try Database.open(at: url, createIfNeeded: createIfNeeded)
     try Database.migrate(database)
     return database
   }
 
+  /// Opens the library and builds everything on top of it, once: a window that
+  /// comes back joins it, and a failure waits for `retryOpening`.
   public func start() async {
-    guard gallery == nil, openError == nil else { return }
-    do {
-      let database = try databaseOpener()
-      // A list that cannot be changed is no reason to keep the library closed.
-      if let library { try? library.list.noteOpened(library) }
-      let keychain = keychain
-      let loadCredentials: @Sendable (Backend) throws -> BackendCredentials? = {
-        $0.keychainRef.isEmpty ? nil : try keychain.load(for: $0.keychainRef)
-      }
-      let healthStore = PublicLinkHealthStore(
-        sampleKeyProvider: { slug in
-          try? await Task.detached {
-            try CatalogConfiguration.latestAssetKey(backendSlug: slug, in: database)
-          }.value
-        },
-        backendInfoProvider: { slug in
-          try? await Task.detached {
-            let backend = try CatalogConfiguration.backend(slug: slug, in: database)
-            return (bucket: backend.bucket, urlPrefix: backend.urlPrefix)
-          }.value
-        }
-      )
-      linkHealth = healthStore
-      let thumbnails = ThumbnailCache(
-        signedFallback: Self.makeSignedThumbnailFallback(
-          database: database, loadCredentials: loadCredentials),
-        onFallback: { request, result in
-          guard let slug = request.backendSlug, let key = request.objectKey else { return }
-          let outcome: PublicLinkHealthStore.SignedReadOutcome
-          switch result {
-          case .success:
-            outcome = .loadedWithAccessKey
-          case let .failure(error):
-            outcome = .failed(
-              PublicLinkHealthStore.SignedReadFailure.classify(error, backendSlug: slug))
-          }
-          Task { @MainActor in
-            healthStore.recordSignedFallback(
-              sha256: request.sha256,
-              backendSlug: slug,
-              objectKey: key,
-              outcome: outcome
-            )
-          }
-        }
-      )
-      let quickLook = QuickLookController(thumbnails: thumbnails)
-      let manifestExport = ManifestExportModel(
-        exporter: CatalogManifestExporter(database: database),
-        chooseDestination: ManifestSavePanel.choose(defaultFilename:))
-      let settings = ProjectSettingsModel(
-        store: CatalogProjectSettingsStore(database: database),
-        chooseFolder: chooseSourceFolder, chooseRunFolder: chooseRunFolder)
-      settings.load()
-      let galleryModel = GalleryModel(
-        catalog: ReadOnlyCatalog(database: database),
-        editor: EditableCatalog(database: database),
-        deleter: DeletingCatalog(database: database, remote: deletionRemote),
-        thumbnails: thumbnails,
-        quickLook: quickLook,
-        externalsClaimer: CatalogExternalsClaimer(database: database),
-        externalsMigrator: CatalogExternalsMigrator(
-          database: database, credentialsLoader: loadCredentials,
-          commands: commandApprovals.policy, runner: commandRunner),
-        domainMigrator: CatalogDomainMigrator(
-          database: database, commands: commandApprovals.policy, runner: commandRunner),
-        manifestExport: manifestExport,
-        projectSettings: settings,
-        linkHealth: healthStore,
-        gridOverlays: preferences.gridOverlays,
-        gridThumbnailSizing: preferences.gridThumbnailSizing,
-        gridColumns: preferences.gridColumns,
-        tableRowHeight: preferences.tableRowHeight,
-        groupsByMonth: preferences.gridGroupsByMonth,
-        libraryShortcuts: preferences.libraryShortcuts,
-        sort: preferences.gallerySort,
-        navigator: preferences.sidebarNavigator,
-        externalsSort: preferences.externalsSort,
-        externalsGroupsByFile: preferences.externalsGroupsByFile,
-        externalsTipDismissed: preferences.externalsTipDismissed
-      )
-      // Same writeback shape as the zoom rung — the window owns
-      // the navigator while running, the store remembers it for next launch.
-      galleryModel.onNavigatorChange = { [preferences] navigator in
-        preferences.sidebarNavigator = navigator
-      }
-      // The gallery owns the rung while running; every change writes
-      // back to the one store, so the next launch resumes at the same zoom.
-      galleryModel.onGridColumnsChange = { [preferences] columns in
-        preferences.gridColumns = columns
-      }
-      galleryModel.onRequestUpload = { [weak self] in
-        self?.pickFilesAndUpload()
-      }
-      // The table's row rung, the same way and apart from it.
-      galleryModel.onTableRowHeightChange = { [preferences] height in
-        preferences.tableRowHeight = height
-      }
-      galleryModel.onGroupsByMonthChange = { [preferences] groups in
-        preferences.gridGroupsByMonth = groups
-      }
-      // The header menu writes the gallery,
-      // Settings writes the store; each carries it to the other.
-      galleryModel.onLibraryShortcutsChange = { [preferences] shortcuts in
-        preferences.libraryShortcuts = shortcuts
-      }
-      preferences.onLibraryShortcutsChange = { [weak galleryModel] shortcuts in
-        galleryModel?.libraryShortcuts = shortcuts
-      }
-      // Externals' order, Group by File and the
-      // card's ✕, written back the same way.
-      galleryModel.externals.onSortChange = { [preferences] sort in
-        preferences.externalsSort = sort
-      }
-      galleryModel.externals.onGroupsByFileChange = { [preferences] groups in
-        preferences.externalsGroupsByFile = groups
-      }
-      galleryModel.externals.onTipDismissed = { [preferences] in
-        preferences.externalsTipDismissed = true
-      }
-      galleryModel.onGridOverlaysChange = { [preferences] overlays in
-        preferences.gridOverlays = overlays
-      }
-      galleryModel.onGridThumbnailSizingChange = { [preferences] sizing in
-        preferences.gridThumbnailSizing = sizing
-      }
-      preferences.onGridOverlaysChange = { [weak galleryModel] overlays in
-        galleryModel?.gridOverlays = overlays
-      }
-      preferences.onGridThumbnailSizingChange = { [weak galleryModel] sizing in
-        galleryModel?.gridThumbnailSizing = sizing
-      }
-      // One order, mirrored both ways like the overlays —
-      // View ▸ Sort By writes the store, the jump bar and the table
-      // headers write the gallery, and the store carries it to next launch.
-      galleryModel.onSortChange = { [preferences] sort in
-        preferences.gallerySort = sort
-      }
-      preferences.onGallerySortChange = { [weak galleryModel] sort in
-        galleryModel?.sort = sort
-      }
-      galleryModel.copyFormats = preferences.copyFormats
-      galleryModel.defaultCopyFormat = preferences.defaultCopyFormat
-      preferences.onCopyFormatsChange = { [weak galleryModel] formats, defaultFormat in
-        galleryModel?.copyFormats = formats
-        galleryModel?.defaultCopyFormat = defaultFormat
-      }
-      galleryModel.downloadFolder = preferences.downloadFolder
-      preferences.onDownloadFolderChange = { [weak galleryModel] folder in
-        galleryModel?.downloadFolder = folder
-      }
-      let zoneModel = DropZoneModel(
-        service: UploadCatalog(database: database, credentialsLoader: loadCredentials),
-        thumbnails: thumbnails,
-        quickLook: quickLook,
-        linkHealth: healthStore
-      )
-      zoneModel.onOpenBackendSettings = { [weak self] slug in
-        self?.openBackendSettings(slug: slug)
-      }
-      zoneModel.onUploadsSettled = { [weak galleryModel, weak self] in
-        guard let galleryModel else { return }
-        Task {
-          await galleryModel.loadInitialData()
-          await self?.refreshRecentUploads()
-          await self?.backup?.refreshCatalogState()
-        }
-      }
-      zoneModel.urlCopier = { Clipboard.copy($0) }
-      zoneModel.onUploadCountsChange = { [weak self] counts in
-        self?.menuBarActivity.setUploads(counts)
-      }
-      zoneModel.onUploadFailed = { [weak self] in
-        self?.menuBarActivity.noteFailure()
-      }
-      zoneModel.onWindowDidShow = { [weak self] in
-        self?.menuBarActivity.markFailuresSeen()
-      }
-      // A permanent delete takes the images' cards out
-      // of the drop zone, and the menu bar's Recent Uploads re-reads.
-      galleryModel.onAssetsDeleted = { [weak zoneModel, weak self] sha256s in
-        zoneModel?.removeCards(for: sha256s)
-        Task { await self?.refreshRecentUploads() }
-      }
-      // The drop zone's uploads show in the main window's status bar.
-      zoneModel.onUploadProgressChange = { [weak galleryModel] progress in
-        galleryModel?.uploadProgress = progress
-      }
-      let controller = DropZoneController(model: zoneModel, preferences: preferences)
-      // One current project. The store holds it; the drop
-      // zone's picker and the gallery's report scope mirror it, and the
-      // picker writes back. Loading the projects turns a deleted project
-      // into All Projects through the same write-back.
-      zoneModel.selectedProjectSlug = preferences.currentProjectSlug
-      galleryModel.currentProjectSlug = preferences.currentProjectSlug
-      // Upload into: with Current Project (the default) all of the
-      // above holds; with a fixed choice the panel starts there each time
-      // it appears and its picker changes only that appearance.
-      zoneModel.onSelectedProjectChange = { [weak self, preferences] slug in
-        guard self?.dropZoneMirrorsCurrentProject ?? true else { return }
-        preferences.currentProjectSlug = slug
-      }
-      preferences.onCurrentProjectChange = { [weak self, weak zoneModel, weak galleryModel] slug in
-        if self?.dropZoneMirrorsCurrentProject ?? true {
-          zoneModel?.selectedProjectSlug = slug
-        }
-        galleryModel?.currentProjectSlug = slug
-        Task { await self?.refreshMenuBarStats() }
-      }
-      zoneModel.onWindowWillShow = { [weak self] in self?.startDropZoneAppearance() }
-      // Back to Current Project: the zone mirrors it again at once. A new
-      // fixed choice waits for the panel's next appearance.
-      preferences.onDropZoneUploadIntoChange = { [weak self, weak zoneModel, preferences] _ in
-        guard self?.dropZoneMirrorsCurrentProject ?? false else { return }
-        zoneModel?.selectedProjectSlug = preferences.currentProjectSlug
-      }
-      zoneModel.loadProjects()
-      zoneModel.$projects
-        .sink { [weak self, weak zoneModel, preferences] projects in
-          // Before the zone drops a vanished selection: a fixed project
-          // that is gone reads as Current Project from here on, so the
-          // zone goes back to mirroring the current project first.
-          let wasMirroring = self?.dropZoneMirrorsCurrentProject ?? true
-          self?.projects = projects
-          if !wasMirroring, self?.dropZoneMirrorsCurrentProject == true {
-            zoneModel?.selectedProjectSlug = preferences.currentProjectSlug
-          }
-        }
-        .store(in: &projectCancellables)
-      // A project added in Settings joins the menu and the picker; one
-      // removed leaves them (and stops being current).
-      galleryModel.$projects
-        .map { $0.map(\.slug) }
-        .removeDuplicates()
-        .dropFirst()
-        .sink { [weak zoneModel] _ in zoneModel?.loadProjects() }
-        .store(in: &projectCancellables)
-      galleryModel.$sourcedProjects
-        .sink { [weak self] sourced in self?.sourcedProjects = sourced }
-        .store(in: &projectCancellables)
-      // Project ▸ Scan Now reads which projects have sources from launch,
-      // whether or not the gallery window has loaded or shown a report.
-      await galleryModel.refreshSourcedProjects()
-      // The settings pane reads and writes project rows through the same
-      // CatalogConfiguration calls the CLI makes. Backend and prefix changes
-      // take effect on the next upload without further wiring — the upload
-      // path re-resolves projects per request.
-      projectSettings = settings
-      maintenance = MaintenanceModel(
-        reader: CatalogMaintenanceReader(
-          database: database,
-          databaseURL: URL(fileURLWithPath: database.path), keychain: keychain))
-      galleryModel.downloader = OriginalDownloader(
-        signedReader: Self.makeSignedOriginalReader(
-          database: database, loadCredentials: loadCredentials))
-      let optimizeModel = OptimizeModel(
-        operator: CatalogOptimizeOperator(
-          database: database,
-          loadCredentials: { $0.isEmpty ? nil : try keychain.load(for: $0) }),
-        migrationLock: galleryModel.migrationLock,
-        activityCenter: galleryModel.activity,
-        defaults: defaults,
-        library: libraryDefaults,
-        onCommittedSHA: { [weak galleryModel] sha in
-          await galleryModel?.forgetCachedImage(sha256: sha)
-        },
-        onActivityRefresh: { [weak galleryModel] in
-          await galleryModel?.activityPanel.refresh()
-        })
-      optimize = optimizeModel
-      Task { await optimizeModel.runStartupRecovery() }
-      // One model behind Settings ▸ Backup, File ▸ Import /
-      // Export Catalog Backup… and the empty catalog's Restore from Backup….
-      let backupModel = BackupModel(
-        creator: CatalogBackupWriter(database: database),
-        restorer: CatalogRestorer(database: database, credentialExists: credentialExists),
-        chooseBackupFile: chooseBackupFile,
-        isBusy: { [weak self] in
-          self?.dropZone?.model.cards.contains { $0.phase.isPending } == true
-            || self?.usageSync?.isSyncing == true
-        },
-        chooseDestination: chooseBackupDestination)
-      backupModel.onRestored = { [weak self] in await self?.reloadAfterCatalogRestore() }
-      backupCancellable = backupModel.$isCatalogEmpty
-        .sink { [weak self, weak galleryModel] empty in
-          self?.isCatalogEmpty = empty
-          galleryModel?.showsCatalogRestore = empty == true
-        }
-      galleryModel.onRequestRestore = { [weak backupModel] in
-        await backupModel?.beginRestore(presenter: .gallery)
-      }
-      backup = backupModel
-      let scanMarks = AutomaticScanMarks(libraryDefaults)
-      let usageSyncModel = UsageSyncModel(
-        synchronizer: usageSynchronizer?(database)
-          ?? CatalogUsageSynchronizer(
-            database: database, approvals: commandApprovals, runner: commandRunner),
-        approvals: commandApprovals,
-        scanMarks: scanMarks,
-        chooseSource: UsageDocumentOpenPanel.choose)
-      usageSync = usageSyncModel
-      // One Scan Now. The Projects page and the reports'
-      // empty states all reach `scanNow`; its activity goes to the status
-      // bar, and a finished scan reloads the report being shown and the
-      // Projects page's last-scan line.
-      settings.scanNow = { [weak usageSyncModel] slug in
-        Task { await usageSyncModel?.scanNow(projects: [slug], presenter: .settings) }
-      }
-      settings.testCommand = { [weak usageSyncModel] slug, source in
-        Task {
-          await usageSyncModel?.testCommand(project: slug, source: source, presenter: .settings)
-        }
-      }
-      usageSyncModel.onCommandTestsChange = { [weak settings] tests in
-        settings?.commandTests = tests
-      }
-      settings.automaticScanID = { scanMarks.scanID(project: $0) }
-      galleryModel.onScanNow = { [weak usageSyncModel] slugs in
-        Task { await usageSyncModel?.scanNow(projects: slugs, presenter: .gallery) }
-      }
-      usageSyncModel.onScanActivityChange = { [weak galleryModel, weak settings] activity in
-        galleryModel?.usageScanActivity = activity
-        settings?.scanActivity = activity
-      }
-      usageSyncModel.onScanCompleted = { [weak self, weak galleryModel, weak settings] in
-        settings?.load()
-        await galleryModel?.reloadAfterUsageScan()
-        await self?.backends?.loadDomainLinks()
-      }
-      settings.onSourcesChange = { [weak galleryModel] in
-        Task { await galleryModel?.refreshSourcedProjects() }
-      }
-      settings.onUsageTrackingChange = { [weak galleryModel] in
-        Task { await galleryModel?.reloadAfterUsageScan() }
-      }
-      galleryModel.onOpenProjectSettings = { [weak self, weak settings] slug in
-        settings?.requestedSlug = slug
-        self?.settingsTab = .projects
-      }
-      // The title-area picker writes the one current
-      // project the Project menu and the drop zone write; its New Project…
-      // and Manage Projects… land on Settings ▸ Projects.
-      galleryModel.onChooseProject = { [preferences] slug in
-        preferences.currentProjectSlug = slug
-      }
-      galleryModel.onNewProject = { [weak self, weak settings] in
-        self?.settingsTab = .projects
-        settings?.beginAddition(presenter: .settings)
-      }
-      galleryModel.onManageProjects = { [weak self] in
-        self?.showCurrentProjectSettings()
-      }
-      galleryModel.onProjectsChanged = { [weak self, weak zoneModel] in
-        zoneModel?.loadProjects()
-        if let slug = self?.preferences.currentProjectSlug,
-          let projects = zoneModel?.projects,
-          !projects.contains(where: { $0.slug == slug })
-        {
-          self?.preferences.currentProjectSlug = nil
-        }
-        await self?.usageSync?.loadProjects()
-        await self?.refreshMenuBarStats()
-        await self?.backup?.refreshCatalogState()
-      }
-      let setupService = backendSetup?(database)
-        ?? CatalogBackendSetupService(database: database, keychain: keychain)
-      let library = library
-      let openPath = DBLocation.path(of: database)
-      let mayBeShared: @Sendable (String) -> Bool = {
-        guard let library else { return CatalogConfiguration.isLegacyKeychainReference($0) }
-        return library.list.mayShare($0, with: library, openAt: openPath)
-      }
-      let backendsModel = BackendsModel(
-        reader: CatalogBackendsReader(
-          database: database, keychain: keychain, mayBeShared: mayBeShared),
-        setupService: setupService,
-        reindexer: CatalogReindexRunner(database: database, keychain: keychain),
-        picGoImporter: CatalogPicGoGalleryImporter(database: database),
-        bucketImporter: CatalogBucketImporter(database: database, loadCredentials: loadCredentials),
-        missingObjectsChecker: CatalogMissingObjectsChecker(
-          database: database, loadCredentials: loadCredentials),
-        linkHealth: healthStore)
-      backends = backendsModel
-      backends?.onBackendsChanged = { [weak self, weak galleryModel, weak settings] in
-        settings?.load()
-        await galleryModel?.refreshDomainBackends()
-        await galleryModel?.reload()
-        await self?.backup?.refreshCatalogState()
-      }
-      backends?.unreferenced.onShowOrphans = { [weak galleryModel] in
-        galleryModel?.openOverview(.orphans)
-      }
-      backends?.missingObjects.onRemoved = { [weak galleryModel, weak self] sha256s in
-        Task {
-          await galleryModel?.handleExternalRemoval(sha256s: sha256s)
-          await self?.backup?.refreshCatalogState()
-        }
-      }
-      wireDomains(gallery: galleryModel, settings: settings)
-      wireFirstRun(
-        FirstRunModel(
-          setup: BackendSetupModel(service: setupService), loadPicGoConfig: loadPicGoConfig),
-        backends: backendsModel, gallery: galleryModel, zone: zoneModel, settings: settings)
-      // Before any surface is up, so that none has to guess.
-      await backendsModel.loadRows()
-      gallery = galleryModel
-      dropZone = controller
-      await backupModel.refreshCatalogState()
-      controller.setEnabled(preferences.isDropZoneEnabled)
-      syncDropZoneBehaviour()
-      await refreshRecentUploads()
-      startAutoScan(database: database, usageSync: usageSyncModel, settings: settings)
-    } catch {
-      openError = error.localizedDescription
+    if openingTask == nil { openingTask = Task { await openLibrary(confirmed: []) } }
+    await openingTask?.value
+  }
+
+  /// Builds the models over the open catalog.
+  func load(_ database: DatabasePool) async {
+    let keychain = keychain
+    let loadCredentials: @Sendable (Backend) throws -> BackendCredentials? = {
+      $0.keychainRef.isEmpty ? nil : try keychain.load(for: $0.keychainRef)
     }
+    let healthStore = PublicLinkHealthStore(
+      sampleKeyProvider: { slug in
+        try? await Task.detached {
+          try CatalogConfiguration.latestAssetKey(backendSlug: slug, in: database)
+        }.value
+      },
+      backendInfoProvider: { slug in
+        try? await Task.detached {
+          let backend = try CatalogConfiguration.backend(slug: slug, in: database)
+          return (bucket: backend.bucket, urlPrefix: backend.urlPrefix)
+        }.value
+      }
+    )
+    linkHealth = healthStore
+    let thumbnails = ThumbnailCache(
+      signedFallback: Self.makeSignedThumbnailFallback(
+        database: database, loadCredentials: loadCredentials),
+      onFallback: { request, result in
+        guard let slug = request.backendSlug, let key = request.objectKey else { return }
+        let outcome: PublicLinkHealthStore.SignedReadOutcome
+        switch result {
+        case .success:
+          outcome = .loadedWithAccessKey
+        case let .failure(error):
+          outcome = .failed(
+            PublicLinkHealthStore.SignedReadFailure.classify(error, backendSlug: slug))
+        }
+        Task { @MainActor in
+          healthStore.recordSignedFallback(
+            sha256: request.sha256,
+            backendSlug: slug,
+            objectKey: key,
+            outcome: outcome
+          )
+        }
+      }
+    )
+    let quickLook = QuickLookController(thumbnails: thumbnails)
+    let manifestExport = ManifestExportModel(
+      exporter: CatalogManifestExporter(database: database),
+      chooseDestination: ManifestSavePanel.choose(defaultFilename:))
+    let settings = ProjectSettingsModel(
+      store: CatalogProjectSettingsStore(database: database),
+      chooseFolder: chooseSourceFolder, chooseRunFolder: chooseRunFolder)
+    settings.load()
+    let galleryModel = GalleryModel(
+      catalog: ReadOnlyCatalog(database: database),
+      editor: EditableCatalog(database: database),
+      deleter: DeletingCatalog(database: database, remote: deletionRemote),
+      thumbnails: thumbnails,
+      quickLook: quickLook,
+      externalsClaimer: CatalogExternalsClaimer(database: database),
+      externalsMigrator: CatalogExternalsMigrator(
+        database: database, credentialsLoader: loadCredentials,
+        commands: commandApprovals.policy, runner: commandRunner),
+      domainMigrator: CatalogDomainMigrator(
+        database: database, commands: commandApprovals.policy, runner: commandRunner),
+      manifestExport: manifestExport,
+      projectSettings: settings,
+      linkHealth: healthStore,
+      gridOverlays: preferences.gridOverlays,
+      gridThumbnailSizing: preferences.gridThumbnailSizing,
+      gridColumns: preferences.gridColumns,
+      tableRowHeight: preferences.tableRowHeight,
+      groupsByMonth: preferences.gridGroupsByMonth,
+      libraryShortcuts: preferences.libraryShortcuts,
+      sort: preferences.gallerySort,
+      navigator: preferences.sidebarNavigator,
+      externalsSort: preferences.externalsSort,
+      externalsGroupsByFile: preferences.externalsGroupsByFile,
+      externalsTipDismissed: preferences.externalsTipDismissed
+    )
+    // Same writeback shape as the zoom rung — the window owns
+    // the navigator while running, the store remembers it for next launch.
+    galleryModel.onNavigatorChange = { [preferences] navigator in
+      preferences.sidebarNavigator = navigator
+    }
+    // The gallery owns the rung while running; every change writes
+    // back to the one store, so the next launch resumes at the same zoom.
+    galleryModel.onGridColumnsChange = { [preferences] columns in
+      preferences.gridColumns = columns
+    }
+    galleryModel.onRequestUpload = { [weak self] in
+      self?.pickFilesAndUpload()
+    }
+    // The table's row rung, the same way and apart from it.
+    galleryModel.onTableRowHeightChange = { [preferences] height in
+      preferences.tableRowHeight = height
+    }
+    galleryModel.onGroupsByMonthChange = { [preferences] groups in
+      preferences.gridGroupsByMonth = groups
+    }
+    // The header menu writes the gallery,
+    // Settings writes the store; each carries it to the other.
+    galleryModel.onLibraryShortcutsChange = { [preferences] shortcuts in
+      preferences.libraryShortcuts = shortcuts
+    }
+    preferences.onLibraryShortcutsChange = { [weak galleryModel] shortcuts in
+      galleryModel?.libraryShortcuts = shortcuts
+    }
+    // Externals' order, Group by File and the
+    // card's ✕, written back the same way.
+    galleryModel.externals.onSortChange = { [preferences] sort in
+      preferences.externalsSort = sort
+    }
+    galleryModel.externals.onGroupsByFileChange = { [preferences] groups in
+      preferences.externalsGroupsByFile = groups
+    }
+    galleryModel.externals.onTipDismissed = { [preferences] in
+      preferences.externalsTipDismissed = true
+    }
+    galleryModel.onGridOverlaysChange = { [preferences] overlays in
+      preferences.gridOverlays = overlays
+    }
+    galleryModel.onGridThumbnailSizingChange = { [preferences] sizing in
+      preferences.gridThumbnailSizing = sizing
+    }
+    preferences.onGridOverlaysChange = { [weak galleryModel] overlays in
+      galleryModel?.gridOverlays = overlays
+    }
+    preferences.onGridThumbnailSizingChange = { [weak galleryModel] sizing in
+      galleryModel?.gridThumbnailSizing = sizing
+    }
+    // One order, mirrored both ways like the overlays —
+    // View ▸ Sort By writes the store, the jump bar and the table
+    // headers write the gallery, and the store carries it to next launch.
+    galleryModel.onSortChange = { [preferences] sort in
+      preferences.gallerySort = sort
+    }
+    preferences.onGallerySortChange = { [weak galleryModel] sort in
+      galleryModel?.sort = sort
+    }
+    galleryModel.copyFormats = preferences.copyFormats
+    galleryModel.defaultCopyFormat = preferences.defaultCopyFormat
+    preferences.onCopyFormatsChange = { [weak galleryModel] formats, defaultFormat in
+      galleryModel?.copyFormats = formats
+      galleryModel?.defaultCopyFormat = defaultFormat
+    }
+    galleryModel.downloadFolder = preferences.downloadFolder
+    preferences.onDownloadFolderChange = { [weak galleryModel] folder in
+      galleryModel?.downloadFolder = folder
+    }
+    let zoneModel = DropZoneModel(
+      service: UploadCatalog(database: database, credentialsLoader: loadCredentials),
+      thumbnails: thumbnails,
+      quickLook: quickLook,
+      linkHealth: healthStore
+    )
+    zoneModel.onOpenBackendSettings = { [weak self] slug in
+      self?.openBackendSettings(slug: slug)
+    }
+    zoneModel.onUploadsSettled = { [weak galleryModel, weak self] in
+      guard let galleryModel else { return }
+      Task {
+        await galleryModel.loadInitialData()
+        await self?.refreshRecentUploads()
+        await self?.backup?.refreshCatalogState()
+      }
+    }
+    zoneModel.urlCopier = { Clipboard.copy($0) }
+    zoneModel.onUploadCountsChange = { [weak self] counts in
+      self?.menuBarActivity.setUploads(counts)
+    }
+    zoneModel.onUploadFailed = { [weak self] in
+      self?.menuBarActivity.noteFailure()
+    }
+    zoneModel.onWindowDidShow = { [weak self] in
+      self?.menuBarActivity.markFailuresSeen()
+    }
+    // A permanent delete takes the images' cards out
+    // of the drop zone, and the menu bar's Recent Uploads re-reads.
+    galleryModel.onAssetsDeleted = { [weak zoneModel, weak self] sha256s in
+      zoneModel?.removeCards(for: sha256s)
+      Task { await self?.refreshRecentUploads() }
+    }
+    // The drop zone's uploads show in the main window's status bar.
+    zoneModel.onUploadProgressChange = { [weak galleryModel] progress in
+      galleryModel?.uploadProgress = progress
+    }
+    let controller = DropZoneController(model: zoneModel, preferences: preferences)
+    // One current project. The store holds it; the drop
+    // zone's picker and the gallery's report scope mirror it, and the
+    // picker writes back. Loading the projects turns a deleted project
+    // into All Projects through the same write-back.
+    zoneModel.selectedProjectSlug = preferences.currentProjectSlug
+    galleryModel.currentProjectSlug = preferences.currentProjectSlug
+    // Upload into: with Current Project (the default) all of the
+    // above holds; with a fixed choice the panel starts there each time
+    // it appears and its picker changes only that appearance.
+    zoneModel.onSelectedProjectChange = { [weak self, preferences] slug in
+      guard self?.dropZoneMirrorsCurrentProject ?? true else { return }
+      preferences.currentProjectSlug = slug
+    }
+    preferences.onCurrentProjectChange = { [weak self, weak zoneModel, weak galleryModel] slug in
+      if self?.dropZoneMirrorsCurrentProject ?? true {
+        zoneModel?.selectedProjectSlug = slug
+      }
+      galleryModel?.currentProjectSlug = slug
+      Task { await self?.refreshMenuBarStats() }
+    }
+    zoneModel.onWindowWillShow = { [weak self] in self?.startDropZoneAppearance() }
+    // Back to Current Project: the zone mirrors it again at once. A new
+    // fixed choice waits for the panel's next appearance.
+    preferences.onDropZoneUploadIntoChange = { [weak self, weak zoneModel, preferences] _ in
+      guard self?.dropZoneMirrorsCurrentProject ?? false else { return }
+      zoneModel?.selectedProjectSlug = preferences.currentProjectSlug
+    }
+    zoneModel.loadProjects()
+    zoneModel.$projects
+      .sink { [weak self, weak zoneModel, preferences] projects in
+        // Before the zone drops a vanished selection: a fixed project
+        // that is gone reads as Current Project from here on, so the
+        // zone goes back to mirroring the current project first.
+        let wasMirroring = self?.dropZoneMirrorsCurrentProject ?? true
+        self?.projects = projects
+        if !wasMirroring, self?.dropZoneMirrorsCurrentProject == true {
+          zoneModel?.selectedProjectSlug = preferences.currentProjectSlug
+        }
+      }
+      .store(in: &projectCancellables)
+    // A project added in Settings joins the menu and the picker; one
+    // removed leaves them (and stops being current).
+    galleryModel.$projects
+      .map { $0.map(\.slug) }
+      .removeDuplicates()
+      .dropFirst()
+      .sink { [weak zoneModel] _ in zoneModel?.loadProjects() }
+      .store(in: &projectCancellables)
+    galleryModel.$sourcedProjects
+      .sink { [weak self] sourced in self?.sourcedProjects = sourced }
+      .store(in: &projectCancellables)
+    // Project ▸ Scan Now reads which projects have sources from launch,
+    // whether or not the gallery window has loaded or shown a report.
+    await galleryModel.refreshSourcedProjects()
+    // The settings pane reads and writes project rows through the same
+    // CatalogConfiguration calls the CLI makes. Backend and prefix changes
+    // take effect on the next upload without further wiring — the upload
+    // path re-resolves projects per request.
+    projectSettings = settings
+    maintenance = MaintenanceModel(
+      reader: CatalogMaintenanceReader(
+        database: database,
+        databaseURL: URL(fileURLWithPath: database.path), keychain: keychain))
+    galleryModel.downloader = OriginalDownloader(
+      signedReader: Self.makeSignedOriginalReader(
+        database: database, loadCredentials: loadCredentials))
+    let optimizeModel = OptimizeModel(
+      operator: CatalogOptimizeOperator(
+        database: database,
+        loadCredentials: { $0.isEmpty ? nil : try keychain.load(for: $0) }),
+      migrationLock: galleryModel.migrationLock,
+      activityCenter: galleryModel.activity,
+      defaults: defaults,
+      library: libraryDefaults,
+      onCommittedSHA: { [weak galleryModel] sha in
+        await galleryModel?.forgetCachedImage(sha256: sha)
+      },
+      onActivityRefresh: { [weak galleryModel] in
+        await galleryModel?.activityPanel.refresh()
+      })
+    optimize = optimizeModel
+    Task { await optimizeModel.runStartupRecovery() }
+    // One model behind Settings ▸ Backup, File ▸ Import /
+    // Export Catalog Backup… and the empty catalog's Restore from Backup….
+    let backupModel = BackupModel(
+      creator: CatalogBackupWriter(database: database),
+      restorer: CatalogRestorer(database: database, credentialExists: credentialExists),
+      chooseBackupFile: chooseBackupFile,
+      isBusy: { [weak self] in
+        self?.dropZone?.model.cards.contains { $0.phase.isPending } == true
+          || self?.usageSync?.isSyncing == true
+      },
+      chooseDestination: chooseBackupDestination)
+    backupModel.onRestored = { [weak self] in await self?.reloadAfterCatalogRestore() }
+    backupCancellable = backupModel.$isCatalogEmpty
+      .sink { [weak self, weak galleryModel] empty in
+        self?.isCatalogEmpty = empty
+        galleryModel?.showsCatalogRestore = empty == true
+      }
+    galleryModel.onRequestRestore = { [weak backupModel] in
+      await backupModel?.beginRestore(presenter: .gallery)
+    }
+    backup = backupModel
+    let scanMarks = AutomaticScanMarks(libraryDefaults)
+    let usageSyncModel = UsageSyncModel(
+      synchronizer: usageSynchronizer?(database)
+        ?? CatalogUsageSynchronizer(
+          database: database, approvals: commandApprovals, runner: commandRunner),
+      approvals: commandApprovals,
+      scanMarks: scanMarks,
+      chooseSource: UsageDocumentOpenPanel.choose)
+    usageSync = usageSyncModel
+    // One Scan Now. The Projects page and the reports'
+    // empty states all reach `scanNow`; its activity goes to the status
+    // bar, and a finished scan reloads the report being shown and the
+    // Projects page's last-scan line.
+    settings.scanNow = { [weak usageSyncModel] slug in
+      Task { await usageSyncModel?.scanNow(projects: [slug], presenter: .settings) }
+    }
+    settings.testCommand = { [weak usageSyncModel] slug, source in
+      Task {
+        await usageSyncModel?.testCommand(project: slug, source: source, presenter: .settings)
+      }
+    }
+    usageSyncModel.onCommandTestsChange = { [weak settings] tests in
+      settings?.commandTests = tests
+    }
+    settings.automaticScanID = { scanMarks.scanID(project: $0) }
+    galleryModel.onScanNow = { [weak usageSyncModel] slugs in
+      Task { await usageSyncModel?.scanNow(projects: slugs, presenter: .gallery) }
+    }
+    usageSyncModel.onScanActivityChange = { [weak galleryModel, weak settings] activity in
+      galleryModel?.usageScanActivity = activity
+      settings?.scanActivity = activity
+    }
+    usageSyncModel.onScanCompleted = { [weak self, weak galleryModel, weak settings] in
+      settings?.load()
+      await galleryModel?.reloadAfterUsageScan()
+      await self?.backends?.loadDomainLinks()
+    }
+    settings.onSourcesChange = { [weak galleryModel] in
+      Task { await galleryModel?.refreshSourcedProjects() }
+    }
+    settings.onUsageTrackingChange = { [weak galleryModel] in
+      Task { await galleryModel?.reloadAfterUsageScan() }
+    }
+    galleryModel.onOpenProjectSettings = { [weak self, weak settings] slug in
+      settings?.requestedSlug = slug
+      self?.settingsTab = .projects
+    }
+    // The title-area picker writes the one current
+    // project the Project menu and the drop zone write; its New Project…
+    // and Manage Projects… land on Settings ▸ Projects.
+    galleryModel.onChooseProject = { [preferences] slug in
+      preferences.currentProjectSlug = slug
+    }
+    galleryModel.onNewProject = { [weak self, weak settings] in
+      self?.settingsTab = .projects
+      settings?.beginAddition(presenter: .settings)
+    }
+    galleryModel.onManageProjects = { [weak self] in
+      self?.showCurrentProjectSettings()
+    }
+    galleryModel.onProjectsChanged = { [weak self, weak zoneModel] in
+      zoneModel?.loadProjects()
+      if let slug = self?.preferences.currentProjectSlug,
+        let projects = zoneModel?.projects,
+        !projects.contains(where: { $0.slug == slug })
+      {
+        self?.preferences.currentProjectSlug = nil
+      }
+      await self?.usageSync?.loadProjects()
+      await self?.refreshMenuBarStats()
+      await self?.backup?.refreshCatalogState()
+    }
+    let setupService = backendSetup?(database)
+      ?? CatalogBackendSetupService(database: database, keychain: keychain)
+    let library = library
+    let openPath = DBLocation.path(of: database)
+    let mayBeShared: @Sendable (String) -> Bool = {
+      guard let library else { return CatalogConfiguration.isLegacyKeychainReference($0) }
+      return library.list.mayShare($0, with: library, openAt: openPath)
+    }
+    let backendsModel = BackendsModel(
+      reader: CatalogBackendsReader(
+        database: database, keychain: keychain, mayBeShared: mayBeShared),
+      setupService: setupService,
+      reindexer: CatalogReindexRunner(database: database, keychain: keychain),
+      picGoImporter: CatalogPicGoGalleryImporter(database: database),
+      bucketImporter: CatalogBucketImporter(database: database, loadCredentials: loadCredentials),
+      missingObjectsChecker: CatalogMissingObjectsChecker(
+        database: database, loadCredentials: loadCredentials),
+      linkHealth: healthStore)
+    backends = backendsModel
+    backends?.onBackendsChanged = { [weak self, weak galleryModel, weak settings] in
+      settings?.load()
+      await galleryModel?.refreshDomainBackends()
+      await galleryModel?.reload()
+      await self?.backup?.refreshCatalogState()
+    }
+    backends?.unreferenced.onShowOrphans = { [weak galleryModel] in
+      galleryModel?.openOverview(.orphans)
+    }
+    backends?.missingObjects.onRemoved = { [weak galleryModel, weak self] sha256s in
+      Task {
+        await galleryModel?.handleExternalRemoval(sha256s: sha256s)
+        await self?.backup?.refreshCatalogState()
+      }
+    }
+    wireDomains(gallery: galleryModel, settings: settings)
+    wireFirstRun(
+      FirstRunModel(
+        setup: BackendSetupModel(service: setupService), loadPicGoConfig: loadPicGoConfig),
+      backends: backendsModel, gallery: galleryModel, zone: zoneModel, settings: settings)
+    // Before any surface is up, so that none has to guess.
+    await backendsModel.loadRows()
+    gallery = galleryModel
+    dropZone = controller
+    await backupModel.refreshCatalogState()
+    controller.setEnabled(preferences.isDropZoneEnabled)
+    syncDropZoneBehaviour()
+    await refreshRecentUploads()
+    startAutoScan(database: database, usageSync: usageSyncModel, settings: settings)
   }
 
   /// Watches and schedules from here on. Every read of the Projects page —
@@ -1009,10 +1031,19 @@ public final class PinaxAppModel: ObservableObject {
     zone.presentRecent(page.items, memberships: memberships)
   }
 
-  /// File → Reveal Catalog in Finder. `locate` is a pure path computation —
-  /// no database is opened, and a not-yet-created file still reveals its
-  /// (selected) parent folder.
+  /// The database of the library that is open, or that should be.
+  public var catalogURL: URL {
+    openPath.map { URL(fileURLWithPath: $0) } ?? library?.catalogURL ?? DBLocation.locate()
+  }
+
+  func noteOpened(_ database: DatabasePool) {
+    let path = DBLocation.path(of: database)
+    openPath = path
+    openFile = OpenCatalogFile(path: path)
+  }
+
+  /// File → Reveal Catalog in Finder.
   public func revealCatalogInFinder() {
-    NSWorkspace.shared.activateFileViewerSelecting([DBLocation.locate()])
+    NSWorkspace.shared.activateFileViewerSelecting([catalogURL])
   }
 }

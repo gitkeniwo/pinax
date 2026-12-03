@@ -35,6 +35,10 @@ public struct LibraryDefaults: @unchecked Sendable {
   /// The current project's key in much older versions.
   static let formerProjectKey = "pinax.dropZone.projectSlug"
 
+  /// What the user agreed to when opening this library; see `LibraryConfirmation`.
+  static let acceptedLocationKey = "pinax.open.acceptedLocation"
+  static let acceptedUpgradeKey = "pinax.open.acceptedUpgrade"
+
   /// Copies what the plain keys hold into this scope. The plain keys stay,
   /// for a version that only knows them.
   func copyPlainValues() {
