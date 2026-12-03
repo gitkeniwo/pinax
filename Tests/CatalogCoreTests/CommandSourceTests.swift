@@ -346,8 +346,28 @@ private let output = """
           environment: [
             "PINAX_PROJECT": "blog", "PINAX_SOURCE": "cms",
             "PINAX_URL_PREFIXES": "\(prefix)\n\(retired)",
+            "PINAX_DB": DBLocation.path(of: fixture.database),
           ])
       ])
+  }
+
+  @Test("Every way to run a command gives it the open catalog's path")
+  func catalogPath() throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    try fixture.setSources([fixture.command])
+    let runner = FakeRunner(output)
+    _ = try UsageScanner.scanAndSync(
+      project: "blog", in: fixture.database, commands: .allow, runner: runner)
+    _ = try UsageScanner.testCommand(
+      project: "blog", source: fixture.command, in: fixture.database, commands: .allow,
+      runner: runner)
+    let path = DBLocation.path(of: fixture.database)
+    #expect(path.hasPrefix("/") && FileManager.default.fileExists(atPath: path))
+    #expect(runner.requests.map { $0.environment["PINAX_DB"] } == [path, path])
+
+    let printed = try fixture.run(#"printf %s "$PINAX_DB""#, environment: ["PINAX_DB": path])
+    #expect(String(decoding: printed, as: UTF8.self) == path)
   }
 
   @Test("By default no command runs and the catalog is left alone")
