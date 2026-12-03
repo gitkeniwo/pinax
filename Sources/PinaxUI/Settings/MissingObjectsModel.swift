@@ -278,7 +278,7 @@ public struct MissingObjectsReviewContent: Equatable, Sendable {
 
     var detailParts: [String] = []
     if report.removableCatalogCount > 0 {
-      detailParts.append("\(report.removableCatalogCount.formatted()) library")
+      detailParts.append(PinaxFormat.count(report.removableCatalogCount, singular: "record"))
     }
     if report.removablePendingCount > 0 {
       detailParts.append("\(report.removablePendingCount.formatted()) unfinished deletion")

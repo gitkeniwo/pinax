@@ -140,6 +140,8 @@ public final class DropZoneModel: ObservableObject {
   /// Without a backend the panel takes no drop and says so; the shell pushes
   /// it in.
   @Published public var hasBackend = true
+  /// Shown beside the project when there is more than one library.
+  @Published public var libraryName: String?
   @Published public private(set) var cards: [UploadCard] = [] {
     didSet { refreshUploadProgress() }
   }

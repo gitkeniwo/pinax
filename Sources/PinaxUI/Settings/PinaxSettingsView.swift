@@ -86,8 +86,11 @@ public struct PinaxSettingsView: View {
     switch app.settingsTab {
     case .general: GeneralSettingsPane(preferences: preferences, catalogURL: app.catalogURL)
     case .appearance: AppearanceSettingsPane(preferences: preferences)
-    case .dropZone: DropZoneSettingsPane(preferences: preferences, projects: app.projects)
+    case .dropZone:
+      DropZoneSettingsPane(
+        preferences: preferences, projects: app.projects, libraryName: app.panelLibraryName)
     case .gallery: GallerySettingsPane(preferences: preferences)
+    case .libraries: LibrariesSettingsPane(app: app)
     case .projects: ProjectsSettingsPane(app: app)
     case .backends: BackendsSettingsPane(app: app)
     case .maintenance: MaintenanceSettingsPane(app: app)
@@ -140,5 +143,5 @@ struct SettingsWindowChrome: NSViewRepresentable {
 
 /// The Settings window's pages, in sidebar order.
 public enum SettingsTab: Hashable, Sendable {
-  case general, appearance, dropZone, gallery, projects, backends, maintenance
+  case general, appearance, dropZone, gallery, libraries, projects, backends, maintenance
 }

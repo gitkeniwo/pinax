@@ -12,6 +12,7 @@ private typealias Geometry = DropZonePreviewGeometry
 struct DropZonePreviewColumn: View {
   @ObservedObject var preferences: PreferencesStore
   var projects: [Project]
+  var libraryName: String?
   @StateObject private var preview = DropZonePreviewController()
   @Environment(\.colorScheme) private var windowScheme
   /// The segments' own height; Replay matches it.
@@ -86,6 +87,9 @@ struct DropZonePreviewColumn: View {
     }
     .onChange(of: projectNames) { _, _ in
       preview.retarget(projects: projects, projectSlug: projectSlug)
+    }
+    .onChange(of: libraryName, initial: true) { _, name in
+      preview.model.libraryName = name
     }
     .onChange(of: preferences.dropZoneLayout, initial: true) { _, layout in
       preview.state.layout = layout

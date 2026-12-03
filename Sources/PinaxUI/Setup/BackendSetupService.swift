@@ -6,16 +6,13 @@ import GRDB
 /// connection check, so a test can stand in for each.
 public protocol BackendSetupServing: Sendable {
   func backendSlugs() async throws -> [String]
-  /// Whether the Keychain has an older version's keys under a backend's name,
-  /// without reading them. New keys never collide with them.
-  func hasSavedKeys(forBackend slug: String) async throws -> Bool
   func check(
     _ connection: BackendConnection, credentials: BackendCredentials,
     progress: @escaping @Sendable ([BackendCheckResult]) async -> Void
   ) async throws -> BackendCheckReport
   func addBackend(
     slug: String, connection: BackendConnection, credentials: BackendCredentials,
-    replacingExisting: Bool, meta: String
+    meta: String
   ) async throws
 }
 
@@ -40,13 +37,6 @@ public struct CatalogBackendSetupService: BackendSetupServing {
     }.value
   }
 
-  public func hasSavedKeys(forBackend slug: String) async throws -> Bool {
-    let keychain = keychain
-    return try await Task.detached {
-      try keychain.contains(CatalogConfiguration.legacyKeychainReference(forBackend: slug))
-    }.value
-  }
-
   public func check(
     _ connection: BackendConnection, credentials: BackendCredentials,
     progress: @escaping @Sendable ([BackendCheckResult]) async -> Void
@@ -56,14 +46,14 @@ public struct CatalogBackendSetupService: BackendSetupServing {
 
   public func addBackend(
     slug: String, connection: BackendConnection, credentials: BackendCredentials,
-    replacingExisting: Bool, meta: String
+    meta: String
   ) async throws {
     let database = database
     let keychain = keychain
     try await Task.detached {
       _ = try CatalogConfiguration.addBackend(
         slug: slug, connection: connection, credentials: credentials,
-        replacingExisting: replacingExisting, keychain: keychain, meta: meta, to: database)
+        keychain: keychain, meta: meta, to: database)
     }.value
   }
 }

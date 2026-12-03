@@ -42,7 +42,6 @@ final class StubBackendSetup: BackendSetupServing, @unchecked Sendable {
   private var waiting: [CheckedContinuation<BackendCheckReport, any Error>] = []
   private var checked: [BackendConnection] = []
   private var settled: [BackendCheckResult] = []
-  private var refusesTakenNames = false
 
   init(database: DatabasePool, keychain: MemoryKeychain) {
     catalog = CatalogBackendSetupService(database: database, keychain: keychain)
@@ -50,9 +49,6 @@ final class StubBackendSetup: BackendSetupServing, @unchecked Sendable {
 
   var connections: [BackendConnection] { lock.withLock { checked } }
   func settleFirst(_ results: [BackendCheckResult]) { lock.withLock { settled = results } }
-
-  /// Acts as if new keys still collided with an older version's.
-  func refuseTakenNames() { lock.withLock { refusesTakenNames = true } }
 
   func finish(_ report: BackendCheckReport) {
     lock.withLock {
@@ -63,9 +59,6 @@ final class StubBackendSetup: BackendSetupServing, @unchecked Sendable {
   }
 
   func backendSlugs() async throws -> [String] { try await catalog.backendSlugs() }
-  func hasSavedKeys(forBackend slug: String) async throws -> Bool {
-    try await catalog.hasSavedKeys(forBackend: slug)
-  }
   func check(
     _ connection: BackendConnection, credentials: BackendCredentials,
     progress: @escaping @Sendable ([BackendCheckResult]) async -> Void
@@ -81,16 +74,11 @@ final class StubBackendSetup: BackendSetupServing, @unchecked Sendable {
   }
   func addBackend(
     slug: String, connection: BackendConnection, credentials: BackendCredentials,
-    replacingExisting: Bool, meta: String
+    meta: String
   ) async throws {
-    if !replacingExisting, lock.withLock({ refusesTakenNames }),
-      try await hasSavedKeys(forBackend: slug)
-    {
-      throw CredentialStorageError.alreadyExists(reference: "backend.\(slug)")
-    }
     try await catalog.addBackend(
       slug: slug, connection: connection, credentials: credentials,
-      replacingExisting: replacingExisting, meta: meta)
+      meta: meta)
   }
 }
 
@@ -284,42 +272,6 @@ func fillSetupForm(_ setup: BackendSetupModel, bucket: String = "blog-images") {
     }
   }
 
-  @Test("Keys already in the Keychain: Cancel changes nothing, Use Another Name is free in both places, Replace replaces")
-  func conflict() async throws {
-    try await withSetup { setup, service, keychain, database in
-      let old = BackendCredentials(accessKeyID: "old", secretAccessKey: "old")
-      try keychain.store(old, for: "backend.blog-images")
-      service.refuseTakenNames()
-      // Free in the catalog, taken in the Keychain; and the other way round.
-      try keychain.store(old, for: "backend.blog-images-2")
-      _ = try CatalogConfiguration.addBackend(
-        slug: "blog-images-3", endpoint: "https://s3.example.com", bucket: "b", region: "auto",
-        urlPrefix: "https://b.example.com", keychainReference: "backend.b", to: database)
-      fillSetupForm(setup)
-      await checked(setup, service, .passing())
-
-      await setup.add()
-      #expect(setup.conflictingName == "blog-images")
-      setup.cancelReplacing()
-      #expect(setup.step == .check)
-      #expect(try keychain.load(for: "backend.blog-images") == old)
-
-      await setup.add()
-      await setup.useAnotherName(insteadOf: "blog-images")
-      #expect(setup.step == .form)
-      #expect(setup[.name] == "blog-images-4")
-      #expect(setup.isNameExpanded)
-      #expect(setup.focusRequest == .name)
-
-      setup.edit(.name, "blog-images")
-      await checked(setup, service, .passing())
-      await setup.replaceKeys()
-      #expect(keychain.entry(ofNewBackend: "blog-images")?.accessKeyID == "AKID-SENTINEL")
-      #expect(try keychain.load(for: "backend.blog-images") == old)
-      #expect(try CatalogConfiguration.backend(slug: "blog-images", in: database).bucket == "blog-images")
-    }
-  }
-
   @Test("An older version's keys under the same name do not stop a new backend")
   func noConflict() async throws {
     try await withSetup { setup, service, keychain, _ in
@@ -328,7 +280,7 @@ func fillSetupForm(_ setup: BackendSetupModel, bucket: String = "blog-images") {
       fillSetupForm(setup)
       await checked(setup, service, .passing())
       await setup.add()
-      #expect(setup.conflictingName == nil)
+      #expect(setup.saveError == nil)
       #expect(try keychain.load(for: "backend.blog-images") == old)
       #expect(keychain.entry(ofNewBackend: "blog-images")?.accessKeyID == "AKID-SENTINEL")
     }

@@ -86,6 +86,11 @@ public final class PinaxAppModel: ObservableObject {
   /// The library this app works on, for the list and the preferences that go
   /// with it.
   public internal(set) var library: LibrarySession?
+  /// This Mac's list as last read, Default first.
+  @Published public internal(set) var listedLibraries: [ListedLibrary] = []
+  /// The ones whose file was not there when Settings last looked.
+  @Published var missingLibraries: Set<Library.ID> = []
+  @Published var libraryCounts: LibraryCounts?
   /// The catalog this process has open, from the moment it does.
   var openFile: OpenCatalogFile?
   private var openPath: String?
@@ -94,6 +99,9 @@ public final class PinaxAppModel: ObservableObject {
   var isSwitching = false
   /// The new process has been asked for.
   var isRelaunching = false
+  /// An alert or a panel about libraries is up, or what it led to is running.
+  var isPresentingLibraries = false
+  let libraryPresenter: any LibraryPresenting
   let libraryChecks: LibraryChecks
   let relauncher: any AppRelaunching
   let previousInstance: PreviousInstance?
@@ -155,6 +163,7 @@ public final class PinaxAppModel: ObservableObject {
     databaseOpener: (() throws -> DatabasePool)? = nil,
     libraryChecks: LibraryChecks = LibraryChecks(),
     relauncher: any AppRelaunching = AppRelauncher(),
+    libraryPresenter: any LibraryPresenting = LibraryPresenter(),
     previousInstance: PreviousInstance? = nil,
     usageSynchronizer: ((DatabasePool) -> UsageSyncing)? = nil,
     commandRunner: CommandSourceRunning = ShellCommandRunner(),
@@ -187,6 +196,7 @@ public final class PinaxAppModel: ObservableObject {
     self.databaseOpener = databaseOpener
     self.libraryChecks = libraryChecks
     self.relauncher = relauncher
+    self.libraryPresenter = libraryPresenter
     self.previousInstance = previousInstance
     self.usageSynchronizer = usageSynchronizer
     self.commandApprovals = CommandApprovalStore(libraryDefaults)
@@ -210,6 +220,7 @@ public final class PinaxAppModel: ObservableObject {
     let applier = dockIcon(preferences)
     applier.start()
     dockIconApplier = applier
+    refreshLibraries()
   }
 
   /// Opens the catalog and brings its schema up to date, as every CLI
@@ -386,6 +397,7 @@ public final class PinaxAppModel: ObservableObject {
       quickLook: quickLook,
       linkHealth: healthStore
     )
+    zoneModel.libraryName = panelLibraryName
     zoneModel.onOpenBackendSettings = { [weak self] slug in
       self?.openBackendSettings(slug: slug)
     }
@@ -517,6 +529,12 @@ public final class PinaxAppModel: ObservableObject {
         self?.isCatalogEmpty = empty
         galleryModel?.showsCatalogRestore = empty == true
       }
+    galleryModel.libraryName = libraryName
+    if switchingUnavailable == nil {
+      galleryModel.onOpenLibrary = { [weak self] in
+        Task { await self?.openLibraryFromPanel() }
+      }
+    }
     galleryModel.onRequestRestore = { [weak backupModel] in
       await backupModel?.beginRestore(presenter: .gallery)
     }
@@ -1044,6 +1062,6 @@ public final class PinaxAppModel: ObservableObject {
 
   /// File → Reveal Catalog in Finder.
   public func revealCatalogInFinder() {
-    NSWorkspace.shared.activateFileViewerSelecting([catalogURL])
+    libraryPresenter.reveal(catalogURL)
   }
 }

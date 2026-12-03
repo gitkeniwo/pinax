@@ -6,7 +6,7 @@ import Testing
 @testable import PinaxUI
 
 @MainActor
-private final class FakeRelauncher: AppRelaunching {
+final class FakeRelauncher: AppRelaunching {
   struct Refused: LocalizedError { var errorDescription: String? { "No." } }
   var refuses = false
   var onLaunch: () -> Void = {}
@@ -22,7 +22,7 @@ private final class FakeRelauncher: AppRelaunching {
 }
 
 /// Records what was looked at from outside.
-private final class InspectionLog: @unchecked Sendable {
+final class InspectionLog: @unchecked Sendable {
   private let lock = NSLock()
   private var paths: [String] = []
   private var hazards: [String: LibraryLocationHazard] = [:]
@@ -47,9 +47,10 @@ private final class InspectionLog: @unchecked Sendable {
 }
 
 @MainActor
-private struct SwitchFixture {
+struct SwitchFixture {
   let libraries: LibraryFixture
   let relauncher = FakeRelauncher()
+  let presenter = FakeLibraryPresenter()
   let log = InspectionLog()
   let synchronizer = GatedSynchronizer()
   var list: LibraryList { libraries.list }
@@ -62,7 +63,7 @@ private struct SwitchFixture {
     PinaxAppModel(
       dockIcon: inertDockIcon, defaults: libraries.defaults,
       library: session ?? list.startupSession(environment: [:]), libraryChecks: log.checks,
-      relauncher: relauncher, previousInstance: previousInstance,
+      relauncher: relauncher, libraryPresenter: presenter, previousInstance: previousInstance,
       usageSynchronizer: { [synchronizer] _ in synchronizer }, scanClock: ManualScanClock(),
       wakeNotifications: NotificationCenter(), chooseSourceFolder: { _ in nil },
       keychain: MemoryKeychain(), loadPicGoConfig: { nil })

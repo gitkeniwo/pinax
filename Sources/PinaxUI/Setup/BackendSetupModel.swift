@@ -36,8 +36,6 @@ public final class BackendSetupModel: ObservableObject, Identifiable {
   @Published public var focusRequest: Field?
   @Published public private(set) var isSaving = false
   @Published public private(set) var saveError: String?
-  /// The name whose keys the Keychain already has, while the alert is up.
-  @Published public private(set) var conflictingName: String?
 
   /// After the backend is saved, before the form counts as done: the caller
   /// reloads and moves on.
@@ -282,43 +280,6 @@ public final class BackendSetupModel: ObservableObject, Identifiable {
 
   /// Add Backend and Add Anyway.
   public func add() async {
-    await save(replacingExisting: false)
-  }
-
-  public func replaceKeys() async {
-    conflictingName = nil
-    await save(replacingExisting: true)
-  }
-
-  public func cancelReplacing() {
-    conflictingName = nil
-  }
-
-  /// Back to the form with a name that neither the catalog nor the Keychain
-  /// has.
-  public func useAnotherName(insteadOf name: String) async {
-    conflictingName = nil
-    do {
-      // Numbered from the bucket, or a second conflict would read `x-2-2`.
-      let base = isNameEdited ? name : trimmed(.bucket)
-      var taken = try await service.backendSlugs() + [name]
-      var candidate = BackendValidation.suggestedSlug(forBucket: base, existing: taken)
-      while try await service.hasSavedKeys(forBackend: candidate) {
-        taken.append(candidate)
-        candidate = BackendValidation.suggestedSlug(forBucket: base, existing: taken)
-      }
-      guard step == .check, !isSaving else { return }
-      back()
-      values[.name] = candidate
-      errors[.name] = nil
-      isNameExpanded = true
-      focusRequest = .name
-    } catch {
-      saveError = message(for: error)
-    }
-  }
-
-  private func save(replacingExisting: Bool) async {
     guard step == .check, let report, !isSaving else { return }
     let slug = trimmed(.name)
     isSaving = true
@@ -330,10 +291,7 @@ public final class BackendSetupModel: ObservableObject, Identifiable {
     do {
       try await service.addBackend(
         slug: slug, connection: connection, credentials: credentials,
-        replacingExisting: replacingExisting, meta: backendMeta)
-    } catch CredentialStorageError.alreadyExists {
-      conflictingName = slug
-      return
+        meta: backendMeta)
     } catch {
       saveError = message(for: error)
       return
@@ -360,7 +318,6 @@ public final class BackendSetupModel: ObservableObject, Identifiable {
     guard !isSaving else { return }
     cancelCheck()
     saveError = nil
-    conflictingName = nil
     step = .form
   }
 

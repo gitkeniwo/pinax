@@ -87,6 +87,11 @@ public struct LibrarySession: Sendable {
   let origin: Origin
 
   public var isSetByEnvironment: Bool { libraryID == nil }
+
+  /// The list did not say what to open.
+  var isUnknown: Bool {
+    if case .unknown = origin { true } else { false }
+  }
 }
 
 /// The libraries this Mac knows and which one is current, kept in the app's
@@ -94,6 +99,7 @@ public struct LibrarySession: Sendable {
 public struct LibraryList: @unchecked Sendable {
   static let librariesKey = "pinax.libraries"
   static let currentKey = "pinax.libraries.current"
+  static let newLibraryFolderKey = "pinax.libraries.newLibraryFolder"
   /// The default library's ID, written once the plain preferences have been
   /// copied to it. It outlives the list entry, so they are not copied again.
   static let defaultIDKey = "pinax.libraries.defaultID"
@@ -197,12 +203,16 @@ public struct LibraryList: @unchecked Sendable {
 
   /// Forgets a library and its preferences; its files stay. Listed again, it
   /// starts with no command source allowed.
-  public func remove(_ id: UUID) throws {
+  /// - Parameter includingCurrent: for a process that `PINAX_DB` gave another
+  ///   library: no listed one is in use then.
+  public func remove(_ id: UUID, includingCurrent: Bool = false) throws {
     var libraries = try libraries()
     guard libraries.contains(where: { $0.id == id }) else { throw LibraryListError.notListed }
-    guard current?.id != id else { throw LibraryListError.isCurrent }
+    let isCurrent = currentID == id.uuidString
+    guard !isCurrent || includingCurrent else { throw LibraryListError.isCurrent }
     libraries.removeAll { $0.id == id }
     try store(libraries)
+    if isCurrent { restoreCurrent(nil) }
     preferences(of: id).removeAll()
   }
 
@@ -217,6 +227,12 @@ public struct LibraryList: @unchecked Sendable {
   /// Takes back a `setCurrent`.
   func restoreCurrent(_ id: String?) {
     defaults.set(id, forKey: Self.currentKey)
+  }
+
+  /// Where the last library was created; its parent folder.
+  var newLibraryFolder: URL? {
+    get { defaults.string(forKey: Self.newLibraryFolderKey).map { URL(fileURLWithPath: $0) } }
+    nonmutating set { defaults.set(newValue?.path, forKey: Self.newLibraryFolderKey) }
   }
 
   /// Hands over what was written, for a process about to read it.
@@ -359,7 +375,7 @@ public struct LibraryList: @unchecked Sendable {
       && aInfo.st_dev == bInfo.st_dev && aInfo.st_ino == bInfo.st_ino
   }
 
-  private static func isFile(_ path: String) -> Bool {
+  static func isFile(_ path: String) -> Bool {
     var isDirectory: ObjCBool = false
     return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
       && !isDirectory.boolValue

@@ -52,7 +52,8 @@ struct JumpBar: View {
       libraryShortcuts: model.libraryShortcuts,
       projectFolders: model.projectFolders,
       usageFileName: model.usageContextFile?.name,
-      selectedName: selectedAssetName)
+      selectedName: selectedAssetName,
+      libraryName: model.libraryName)
   }
 
   var drawnControls: (leading: [ControlState], trailing: [ControlState]) {
@@ -260,6 +261,10 @@ struct JumpBar: View {
         SidebarEntryIcon(entry: entry)
         segmentText(component.label, isCurrent: isCurrent)
       }
+    } else if component.id == Self.libraryRootID {
+      CappedWidth(ChromeMetrics.libraryNameMaxWidth) {
+        ChromeMetrics.text(component.label, truncation: .tail)
+      }
     } else {
       segmentText(component.label, isCurrent: isCurrent)
     }
@@ -276,6 +281,8 @@ struct JumpBar: View {
       ChromeMetrics.text(label)
     }
   }
+
+  static let libraryRootID = "section:library"
 
   /// The segment that names the place shown ("All Assets ⌄") sits on a count capsule with a ⌄ after it.
   static func isCurrent(_ component: Component, selection: SidebarSelection) -> Bool {
@@ -465,12 +472,14 @@ struct JumpBar: View {
     libraryShortcuts: Set<LibraryShortcut> = [],
     projectFolders: ProjectUsageTree = [:],
     usageFileName: String? = nil,
-    selectedName: String?
+    selectedName: String?,
+    libraryName: String = "Library"
   ) -> [Component] {
     let sections = SidebarModel.sections(
       navigator: navigator, projects: projects, tags: tags, months: months,
       folderChildren: folderChildren, catalogRoots: catalogRoots, labels: labels,
-      libraryShortcuts: libraryShortcuts, projectFolders: projectFolders)
+      libraryShortcuts: libraryShortcuts, projectFolders: projectFolders,
+      libraryName: libraryName)
     // The section that carries this selection — or, when the summaries have
     // not loaded it yet, the section that carries selections of its kind, so
     // the bar states where it is rather than nothing.
@@ -485,7 +494,8 @@ struct JumpBar: View {
       return components(
         selection: selection, navigator: home, projects: projects, tags: tags, months: months,
         folderChildren: folderChildren, catalogRoots: catalogRoots, labels: labels,
-        projectFolders: projectFolders, usageFileName: usageFileName, selectedName: selectedName)
+        projectFolders: projectFolders, usageFileName: usageFileName, selectedName: selectedName,
+        libraryName: libraryName)
     }
 
     var path: [Component] = []
@@ -493,7 +503,9 @@ struct JumpBar: View {
       path.append(
         Component.inert(
           "section:\(owning.id)", label: owning.title,
-          help: owning.entries.first.map { "Go to \($0.label)" },
+          // The library's name may be cut off.
+          help: owning.id == "library"
+            ? owning.title : owning.entries.first.map { "Go to \($0.label)" },
           target: owning.entries.first.map { .selection($0.selection) }))
       let links = chain(to: selection, in: owning.entries)
       if links.isEmpty {

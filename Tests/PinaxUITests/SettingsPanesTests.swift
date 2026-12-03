@@ -102,7 +102,7 @@ import Testing
     let panes: [SettingsTab: String] = [
       .general: "GeneralSettingsPane", .appearance: "AppearanceSettingsPane",
       .dropZone: "DropZoneSettingsPane", .gallery: "GallerySettingsPane",
-      .projects: "ProjectsSettingsPane", .backends: "BackendsSettingsPane",
+      .libraries: "LibrariesSettingsPane", .projects: "ProjectsSettingsPane", .backends: "BackendsSettingsPane",
       .maintenance: "MaintenanceSettingsPane",
     ]
     for tab in SettingsTab.sidebarGroups.flatMap({ $0 }) {
@@ -118,12 +118,13 @@ import Testing
     }
   }
 
-  @Test("The sidebar lists the seven pages in four groups and picking a row turns the page")
+  @Test("The sidebar lists the eight pages in four groups and picking a row turns the page")
   func settingsSidebarTurnsThePage() async throws {
     let (app, directory) = try await makeApp()
     defer { try? FileManager.default.removeItem(at: directory) }
     #expect(SettingsTab.sidebarGroups.map { $0.map(\.title) } == [
-      ["General", "Appearance"], ["Drop Zone", "Gallery"], ["Projects", "Backends"], ["Maintenance"],
+      ["General", "Appearance"], ["Drop Zone", "Gallery"],
+      ["Libraries", "Projects", "Backends"], ["Maintenance"],
     ])
     // The sidebar the app installs, its binding: a pick writes `settingsTab`,
     // which the menu bar's ⌘, and Show in Settings also write.
@@ -177,6 +178,7 @@ import Testing
     #expect(gradients == [
       "#a89984→#7c6f64 #bdae93→#928374", "#504945→#282828 #665c54→#3c3836",
       "#458588→#076678 #83a598→#458588", "#d65d0e→#af3a03 #fe8019→#d65d0e",
+      "#d79921→#b57614 #fabd2f→#d79921",
       "#689d6a→#427b58 #8ec07c→#689d6a", "#b16286→#8f3f71 #d3869b→#b16286",
       "#98971a→#79740e #b8bb26→#98971a",
     ])
@@ -431,7 +433,7 @@ import Testing
     return found
   }
 
-  @Test("The seven settings pages, as the app installs them, at their page width: no row cut off, nothing scrolls sideways")
+  @Test("The eight settings pages, as the app installs them, at their page width: no row cut off, nothing scrolls sideways")
   func noPageClipsAtTheWidth() async throws {
     let (app, directory) = try await makeApp()
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -440,6 +442,7 @@ import Testing
     for (tab, name) in [
       (SettingsTab.general, "GeneralSettingsPane"), (.appearance, "AppearanceSettingsPane"),
       (.dropZone, "DropZoneSettingsPane"), (.gallery, "GallerySettingsPane"),
+      (.libraries, "LibrariesSettingsPane"),
       (.projects, "ProjectsSettingsPane"), (.backends, "BackendsSettingsPane"),
       (.maintenance, "MaintenanceSettingsPane"),
     ] {

@@ -9,6 +9,8 @@ Entries marked **Upgrade note** need action before or after upgrading.
 **Upgrade note:** only `pinax init` and `pinax restore` create a catalog now. Scripts that relied on another command creating one must run `pinax init` first.
 
 ### Added
+- Several libraries on one Mac, one open at a time. File › New Library…, Open Library… and Switch Library, and Settings › Libraries, which also renames and locates them and removes them from the list without deleting files. Switching relaunches Pinax and is refused while a task runs. Not available when the app is started with `PINAX_DB`. Quit Pinax before you move a library's folder.
+- The sidebar and the path bar show the library's name. The Drop Zone and the menu bar panel show it when there is more than one.
 - First-run setup in the main window: connect an R2 or other S3 bucket, enter its keys, check the connection, then optionally create a first project. The connection can be filled in from PicGo's config. The menu bar's and the Drop Zone's Set Up Backend… open it.
 - `pinax init` on a terminal offers to connect a bucket: it asks for the endpoint, bucket, public URL and keys, runs the connection check, and saves only after you agree. It can import PicGo's settings and create a first project. On an existing catalog it reports what is missing. `--no-input`, a non-terminal or `--format json` keep the old behavior: only the catalog is created.
 - `pinax backend check --slug S` checks a backend's endpoint, access key, bucket and public URL. It only reads.
@@ -16,10 +18,10 @@ Entries marked **Upgrade note** need action before or after upgrading.
 - `pinax project add` may omit `--backend` when there is only one backend. `upload` and `doctor` say how to add a backend when there is none.
 
 ### Changed
-- The app opens the library that was current when it last ran. If that one is missing, newer, read-only, unreadable or not a Pinax library, the window says so and offers Try Again; no library is created and the default one is not opened instead. Only a first launch creates the default library. Started with `PINAX_DB`, the app no longer creates a missing catalog either.
+- The app opens the library that was current when it last ran. If that one is missing, newer, read-only, unreadable or not a Pinax library, the window says so and offers Try Again, Locate… or Show in Finder, another library and the default one; no library is created and the default one is not opened instead. Only a first launch creates the default library. Started with `PINAX_DB`, the app no longer creates a missing catalog either.
 - The app asks before it opens a library in a synced folder or on a network drive, and before it upgrades one made by an older version. It asks once. The default library of an existing installation opens as before the first time.
 - Settings › General and Reveal Library in Finder show the library that is open.
-- The app calls the database you open a library, not a catalog: the File menu, Settings › General, the backup and restore dialogs and empty-state texts say Library. The file is still `catalog.sqlite`, and the CLI is unchanged.
+- The app calls the database you open a library, not a catalog: the File menu, Settings › General, the backup and restore dialogs and empty-state texts say Library. The file is still `catalog.sqlite`, and the CLI is unchanged. Missing objects' review counts records, not “library”.
 - `pinax restore` into a catalog that is not empty now suggests `--library` with a new folder, not moving `catalog.sqlite` away.
 - Settings › Backends › New Backend takes the access keys, and checks the connection before saving.
 - Without a backend the Drop Zone says so and takes no drops.

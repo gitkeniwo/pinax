@@ -222,7 +222,7 @@ import Testing
       content.subtitle
         == "The bucket says these files are gone (HEAD 404). Removing only cleans up the library; the bucket isn’t touched.")
     #expect(!content.isNothingToRemove)
-    #expect(content.willRemoveDetail == "2 library, 1 unfinished deletion")
+    #expect(content.willRemoveDetail == "2 records, 1 unfinished deletion")
     #expect(content.removeButtonTitle == "Remove 3 Records")
     #expect(
       content.copyPathsText

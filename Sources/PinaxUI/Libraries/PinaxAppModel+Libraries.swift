@@ -11,22 +11,24 @@ extension PinaxAppModel {
     return failure.message(libraryName)
   }
 
-  /// As listed; a library that is not goes by its folder.
+  /// As listed; a library that is not goes by its folder. Read by views, so
+  /// it takes no look at the disk.
   public var libraryName: String {
     guard let library else { return folderName(of: catalogURL) }
-    let listed = (try? library.list.libraries())?.first { $0.id == library.libraryID }
-    return listed?.name ?? name(forUnlisted: library.catalogURL)
+    return listedLibraries.first { $0.id == library.libraryID }?.name
+      ?? name(forUnlisted: library.catalogURL)
   }
 
   /// What to call the library at a chosen folder or database, for a refusal
   /// or a question about it.
   public func libraryName(at url: URL) -> String {
-    let url = DBLocation.databaseURL(inLibrary: url)
-    let hash = DBLocation.pathHash(of: url.path)
-    let listed = (try? library?.list.libraries())?.first {
-      DBLocation.pathHash(of: $0.path) == hash
-    }
-    return listed?.name ?? name(forUnlisted: url)
+    listedLibrary(at: url)?.name
+      ?? name(forUnlisted: DBLocation.databaseURL(inLibrary: url))
+  }
+
+  func listedLibrary(at url: URL) -> Library? {
+    let hash = DBLocation.pathHash(of: DBLocation.databaseURL(inLibrary: url).path)
+    return (try? library?.list.libraries())?.first { DBLocation.pathHash(of: $0.path) == hash }
   }
 
   private func name(forUnlisted url: URL) -> String {
@@ -95,6 +97,7 @@ extension PinaxAppModel {
         // A list that cannot be changed is no reason to keep the library closed.
         try? library.list.noteOpened(library)
         library.preferences.forgetAcceptedUpgrade()
+        refreshLibraries()
       }
       await load(database)
       openState = .open
@@ -207,15 +210,19 @@ extension PinaxAppModel {
   public func openLibrary(
     at url: URL, confirmed: [LibraryConfirmation] = []
   ) async -> LibrarySwitchOutcome {
-    let database = DBLocation.databaseURL(inLibrary: url)
-    var isFolder: ObjCBool = false
-    if FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder),
-      isFolder.boolValue, !FileManager.default.fileExists(atPath: database.path),
-      switchRefusal == nil
-    {
+    if Self.isFolderWithoutLibrary(url), switchRefusal == nil {
       return .refused(.problem(.notLibrary))
     }
-    return await openLibrary(databaseURL: database, confirmed: confirmed)
+    return await openLibrary(
+      databaseURL: DBLocation.databaseURL(inLibrary: url), confirmed: confirmed)
+  }
+
+  /// A folder that is there and has no library, which is not a missing one.
+  private static func isFolderWithoutLibrary(_ url: URL) -> Bool {
+    var isFolder: ObjCBool = false
+    return FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder)
+      && isFolder.boolValue
+      && !FileManager.default.fileExists(atPath: DBLocation.databaseURL(inLibrary: url).path)
   }
 
   private func openLibrary(
@@ -294,6 +301,7 @@ extension PinaxAppModel {
     guard let list = library?.list else {
       return .refused(.other(LibraryListError.notListed.localizedDescription))
     }
+    if Self.isFolderWithoutLibrary(url) { return .refused(.notLibrary) }
     let url = DBLocation.databaseURL(inLibrary: url)
     // The open library, perhaps under the entry of a missing one, or moved
     // while it is open: its own entry must not change under it.
@@ -309,6 +317,7 @@ extension PinaxAppModel {
     do {
       try list.relocate(id, to: url)
       preferences?.accept(confirmed, at: url)
+      refreshLibraries()
       return .relocated
     } catch {
       return .refused(.other(error.localizedDescription))
@@ -345,6 +354,7 @@ extension PinaxAppModel {
       return .refused(.busy(task))
     }
     let former = list.currentID
+    defer { refreshLibraries() }
     do {
       try list.setCurrent(try target().id)
       list.synchronize()

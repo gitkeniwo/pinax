@@ -218,6 +218,10 @@ public enum DesignMetrics {
     public static let headerHeight: CGFloat = 30
     public static let pillRadius: CGFloat = 9
     public static let pillPadding: CGFloat = 10
+    /// The library's name in the pill: at most this share of it, and no
+    /// narrower than this for a project's sake.
+    public static let libraryNameShare: CGFloat = 0.45
+    public static let libraryNameMinWidth: CGFloat = 56
     /// The project token on a card: 1 pt high padding, 6 pt across.
     public static let tokenRadius: CGFloat = 6
     public static let tokenPaddingV: CGFloat = 1
@@ -332,6 +336,7 @@ public enum DesignMetrics {
     /// the Library page's gap.
     public static let panelPadding: CGFloat = 10
     public static let homeSpacing: CGFloat = 10
+    public static let libraryNameMaxWidth: CGFloat = 110
     public static let pageSpacing: CGFloat = 12
     /// The header: the gap between its items, the project pill.
     public static let headerSpacing: CGFloat = 8

@@ -75,6 +75,8 @@ extension PinaxPalette {
     case (.dropZone, true): pair = (0x83a598, 0x458588)
     case (.gallery, false): pair = (0xd65d0e, 0xaf3a03)
     case (.gallery, true): pair = (0xfe8019, 0xd65d0e)
+    case (.libraries, false): pair = (0xd79921, 0xb57614)
+    case (.libraries, true): pair = (0xfabd2f, 0xd79921)
     case (.projects, false): pair = (0x689d6a, 0x427b58)
     case (.projects, true): pair = (0x8ec07c, 0x689d6a)
     case (.backends, false): pair = (0xb16286, 0x8f3f71)
