@@ -196,7 +196,7 @@ An R2 address pasted with its bucket (`https://ACCOUNT.r2.cloudflarestorage.com/
 |---|---|---|
 | `object head --backend B KEY` | Object headers | `--format` |
 | `object get --backend B KEY -o FILE` | Save object bytes; never overwrites | `--format` |
-| `optimize --backend B --dry-run` | Measure JPEG recompression savings; changes nothing | `--prefix` `--name` `--match GLOB` `--sample` `--longest-edge` `--quality` `--keep-metadata` `--seed` `--format` |
+| `optimize` | Measure (`--dry-run`) or apply (`--apply`) in-place JPEG recompression | dry-run: `--backend B` `--prefix` `--name` `--match GLOB` `--sample` `--longest-edge` `--quality` `--keep-metadata` `--seed` `--format`; apply: `--from-run ID` `--originals-dir DIR` `--limit` `--confirm` (else 77) `--format` |
 | `missing` | Check catalog records against the bucket; `--apply` removes confirmed-missing unused records | `--backend` `--apply` `--format` |
 | `init` · `migrate` | Create / migrate the database | `--format` |
 | `doctor` | Integrity and location checks; without a catalog, one failed `catalog` check (exit 1) | `--format` |

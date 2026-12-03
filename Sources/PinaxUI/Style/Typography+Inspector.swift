@@ -39,4 +39,37 @@ extension View {
   public func pinaxTagField() -> some View {
     font(.subheadline)
   }
+
+  /// S4 metadata strip left figure (file size): 11.5 pt medium, or semibold orange when large.
+  public func pinaxInspectorMetaSize(isLarge: Bool) -> some View {
+    font(.subheadline.weight(isLarge ? .semibold : .medium))
+      .monospacedDigit()
+      .foregroundStyle(isLarge ? AnyShapeStyle(PinaxPalette.ink(.orange)) : AnyShapeStyle(.primary))
+  }
+
+  /// S4 metadata strip right figure (dimensions): 11.5 pt regular secondary, tabular digits.
+  public func pinaxInspectorMetaDimensions() -> some View {
+    font(.subheadline)
+      .monospacedDigit()
+      .foregroundStyle(.secondary)
+  }
+
+  /// Scheme B section header title outside the card (11 pt semibold secondary).
+  public func pinaxCardHeaderTitle() -> some View {
+    font(.subheadline.weight(.semibold))
+      .foregroundStyle(.secondary)
+  }
+
+  /// Scheme B section header count capsule text (10 pt medium tabular secondary).
+  public func pinaxCardHeaderCount() -> some View {
+    font(.caption.weight(.medium))
+      .monospacedDigit()
+      .foregroundStyle(.secondary)
+  }
+
+  /// Identity card row label ("Key", "SHA-256"): 11 pt medium secondary.
+  public func pinaxIdentityLabel() -> some View {
+    font(.subheadline.weight(.medium))
+      .foregroundStyle(.secondary)
+  }
 }

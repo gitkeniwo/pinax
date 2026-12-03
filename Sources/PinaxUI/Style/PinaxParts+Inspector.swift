@@ -118,3 +118,158 @@ public struct PinaxPopupLabel: View {
     .contentShape(Rectangle())
   }
 }
+
+// MARK: - Scheme B Inspector Cards & Controls
+
+/// Scheme B collapsible inspector section: lightweight header outside above
+/// a floating grouped card (corner 10, `inspectorCard` fill, 0.5 pt hairline
+/// ring). Opening and closing is immediate (no animation) and persisted per
+/// window via `@SceneStorage`.
+struct InspectorCardSection<Content: View>: View {
+  let title: String
+  let count: String?
+  let isFocused: Bool
+  let content: Content
+  @SceneStorage private var isExpanded: Bool
+  @State private var isHeaderHovered = false
+
+  init(
+    _ title: String, storageKey: String, expandedByDefault: Bool = true,
+    count: String? = nil, isFocused: Bool = false,
+    @ViewBuilder content: () -> Content
+  ) {
+    self.title = title
+    self.count = count
+    self.isFocused = isFocused
+    self.content = content()
+    self._isExpanded = SceneStorage(wrappedValue: expandedByDefault, storageKey)
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: DesignMetrics.inspectorCard.headerSpacing) {
+      Button {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { isExpanded.toggle() }
+      } label: {
+        HStack(spacing: DesignMetrics.inspectorCard.headerTitleSpacing) {
+          Text(title)
+            .pinaxCardHeaderTitle()
+            .lineLimit(1)
+          if let count {
+            Text(count)
+              .pinaxCardHeaderCount()
+              .lineLimit(1)
+              .padding(.horizontal, DesignMetrics.inspectorCard.countHorizontalPadding)
+              .padding(.vertical, DesignMetrics.inspectorCard.countVerticalPadding)
+              .background(PinaxPalette.count, in: Capsule())
+          }
+          Spacer(minLength: 0)
+          Image(systemName: SectionBand.chevron(expanded: isExpanded))
+            .pinaxGlyph(DesignMetrics.inspectorCard.chevron, weight: .semibold)
+            .foregroundStyle(isHeaderHovered ? .secondary : .tertiary)
+        }
+        .padding(.horizontal, DesignMetrics.inspectorCard.headerHorizontalPadding)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .onHover { isHeaderHovered = $0 }
+      .accessibilityAddTraits(.isHeader)
+      .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+
+      if isExpanded {
+        let shape = RoundedRectangle(
+          cornerRadius: DesignMetrics.inspectorCard.radius, style: .continuous)
+        content
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .background(PinaxPalette.inspectorCard, in: shape)
+          .clipShape(shape)
+          .overlay {
+            shape.strokeBorder(
+              isFocused
+                ? AnyShapeStyle(PinaxPalette.accentFill)
+                : AnyShapeStyle(PinaxPalette.inspectorCardRing),
+              lineWidth: isFocused
+                ? DesignMetrics.inspectorCard.focusedRingWidth
+                : DesignMetrics.inspectorCard.ringWidth)
+          }
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+}
+
+/// 0.5 pt hairline divider between rows inside an `InspectorCardSection`.
+struct InspectorCardDivider: View {
+  var body: some View {
+    Rectangle()
+      .fill(PinaxPalette.inspectorCardDivider)
+      .frame(height: DesignMetrics.inspectorCard.dividerHeight)
+      .padding(.leading, DesignMetrics.inspectorCard.dividerLeadingInset)
+  }
+}
+
+extension View {
+  /// Standard inner padding for a row inside an `InspectorCardSection` (11 × 9 pt).
+  func inspectorCardRow() -> some View {
+    padding(.horizontal, DesignMetrics.inspectorCard.rowHorizontalPadding)
+      .padding(.vertical, DesignMetrics.inspectorCard.rowVerticalPadding)
+      .frame(maxWidth: .infinity, alignment: .leading)
+  }
+}
+
+/// 26 × 24 bordered icon button in the Source & Link action bar (Download / Open in Browser).
+struct InspectorActionIconButtonStyle: ButtonStyle {
+  @State private var isHovered = false
+  @Environment(\.isEnabled) private var isEnabled
+
+  func makeBody(configuration: Configuration) -> some View {
+    let shape = RoundedRectangle(
+      cornerRadius: DesignMetrics.inspectorLink.actionRadius, style: .continuous)
+    configuration.label
+      .labelStyle(.iconOnly)
+      .pinaxGlyph(DesignMetrics.iconButton.symbol)
+      .foregroundStyle(isHovered && isEnabled ? .primary : .secondary)
+      .frame(
+        width: DesignMetrics.inspectorLink.iconButtonWidth,
+        height: DesignMetrics.inspectorLink.actionHeight)
+      .background(
+        isHovered && isEnabled ? PinaxPalette.inspectorButtonHover : PinaxPalette.grp,
+        in: shape)
+      .overlay {
+        shape.strokeBorder(
+          PinaxPalette.inspectorButtonRing, lineWidth: DesignMetrics.inspectorLink.actionRingWidth)
+      }
+      .opacity(!isEnabled ? 0.45 : (configuration.isPressed ? 0.65 : 1))
+      .contentShape(shape)
+      .onHover { isHovered = $0 }
+  }
+}
+
+/// 20 × 18 lightweight copy icon button aligned in Identity card row headers.
+struct InspectorMiniCopyButton: View {
+  let title: String
+  let copied: Bool
+  let action: () -> Void
+  @State private var isHovered = false
+
+  var body: some View {
+    let shape = RoundedRectangle(
+      cornerRadius: DesignMetrics.inspectorIdentity.copyRadius, style: .continuous)
+    Button(action: action) {
+      Image(systemName: copied ? "checkmark" : "doc.on.doc")
+        .pinaxGlyph(DesignMetrics.inspectorIdentity.copyGlyph, weight: copied ? .semibold : .regular)
+        .foregroundStyle(copied ? AnyShapeStyle(PinaxPalette.accent) : AnyShapeStyle(.secondary))
+        .opacity(copied || isHovered ? 1 : 0.65)
+        .frame(
+          width: DesignMetrics.inspectorIdentity.copyWidth,
+          height: DesignMetrics.inspectorIdentity.copyHeight)
+        .background(isHovered ? PinaxPalette.grp : .clear, in: shape)
+        .contentShape(shape)
+    }
+    .buttonStyle(.plain)
+    .onHover { isHovered = $0 }
+    .help(title)
+    .accessibilityLabel(title)
+  }
+}

@@ -176,22 +176,21 @@ import Testing
 
   @Test("The inspector's configured numbers")
   func configurationValues() {
-    #expect(DesignMetrics.inspectorFields.keyWidth == 48)
-    #expect(InspectorFieldRow<EmptyView>.keyText("Source") == "Source:")
-    #expect(DesignMetrics.labelBand.height == 18 && DesignMetrics.labelBand.radius == 6)
+    #expect(DesignMetrics.inspectorHeader.leadingInset == 16)
+    #expect(DesignMetrics.inspector.bandSpacing == 14)
+    #expect(DesignMetrics.inspectorCard.radius == 10)
+    #expect(DesignMetrics.inspectorCard.headerSpacing == 5)
+    #expect(DesignMetrics.inspectorCard.rowHorizontalPadding == 11)
+    #expect(DesignMetrics.inspectorCard.rowVerticalPadding == 9)
+    #expect(DesignMetrics.labelBand.height == 19 && DesignMetrics.labelBand.radius == 6)
     #expect(DesignMetrics.labelBand.dimmedOpacity == 0.35)
     #expect(DesignMetrics.colorSquare.header == 28)
     #expect(DesignMetrics.inspector.previewMinHeight == 160)
-    // A landscape asset's box grows to 160 (it was 150.75); a portrait one
+    // A landscape asset's box grows to 160; a portrait one
     // keeps the 220 cap; no dimensions take the cap.
     #expect(AssetInspectorView.previewHeight(width: 1920, height: 1080) == 160)
     #expect(AssetInspectorView.previewHeight(width: 1000, height: 2000) == 220)
     #expect(AssetInspectorView.previewHeight(width: nil, height: nil) == 220)
-    let widths = AssetInspectorView.statPillWidths
-    #expect(abs(widths.dimensions / widths.size - 1.35) < 0.0001)
-    #expect(
-      abs(widths.size + widths.dimensions + DesignMetrics.inspectorStats.spacing
-        - AssetInspectorView.columnWidth) < 0.0001)
     // Bands: distinct keys, Identity closed by default.
     let keys = AssetInspectorView.Band.allCases.map(\.storageKey)
     #expect(Set(keys).count == keys.count)
@@ -201,8 +200,64 @@ import Testing
         == ["Source & Link", "Note", "Tags & Labels", "Used In", "Projects", "Identity"])
     #expect(AssetInspectorView.projectLetter("astro") == "A")
     #expect(AssetInspectorView.sourceToken(.picgo) == .orange)
-    #expect(PinaxPalette.live(dark: false).description == "#79740e")
-    #expect(PinaxPalette.live(dark: true).description == "#b8bb26")
+    #expect(DesignMetrics.inspectorProjects.liveDot == 6)
+    #expect(PinaxPalette.live(dark: false).description == "#689d6a")
+    #expect(PinaxPalette.live(dark: true).description == "#8ec07c")
+  }
+
+  @Test("S4 metadata strip formats normal, large, and missing-dimension assets cleanly")
+  func s4MetadataStripFormatting() {
+    let normal = Asset(
+      sha256: "a", backendID: 1, key: "k", byteSize: 706_000,
+      width: 4032, height: 3024, mime: "image/jpeg", meta: "{}",
+      uploadedAt: "2026-01-01T00:00:00Z", createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z")
+    let normalMeta = AssetInspectorView.metadataStrip(normal)
+    #expect(normalMeta.size == PinaxFormat.fileSize(706_000))
+    #expect(!normalMeta.isLarge)
+    #expect(normalMeta.dimensions == "4032 × 3024")
+
+    let large = Asset(
+      sha256: "b", backendID: 1, key: "k2", byteSize: 2_500_000,
+      width: 3840, height: 2160, mime: "image/png", meta: "{}",
+      uploadedAt: "2026-01-01T00:00:00Z", createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z")
+    let largeMeta = AssetInspectorView.metadataStrip(large)
+    #expect(largeMeta.size == PinaxFormat.fileSize(2_500_000))
+    #expect(largeMeta.isLarge)
+    #expect(largeMeta.dimensions == "3840 × 2160")
+
+    let noDims = Asset(
+      sha256: "c", backendID: 1, key: "k3", byteSize: 12_345,
+      width: nil, height: nil, mime: "image/webp", meta: "{}",
+      uploadedAt: "2026-01-01T00:00:00Z", createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z")
+    let noDimsMeta = AssetInspectorView.metadataStrip(noDims)
+    #expect(noDimsMeta.size == PinaxFormat.fileSize(12_345))
+    #expect(!noDimsMeta.isLarge)
+    #expect(noDimsMeta.dimensions == nil)
+  }
+
+  @Test("Identity card copies both Key and SHA-256 to the pasteboard")
+  func identityCopyKeyAndSHA256() async throws {
+    let (database, directory) = try makeUITestDatabase()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try seedAsset(database, index: 0, uploadedAt: "2026-08-20T12:00:00Z")
+    let model = makeModel(database, directory: directory)
+    await model.loadInitialData()
+    model.select(model.rows[0], mode: .replace)
+    await waitUntil { model.selectedDetails != nil }
+    let details = try #require(model.selectedDetails)
+
+    let board = NSPasteboard(name: NSPasteboard.Name("pinax-identity-test-\(UUID().uuidString)"))
+    defer { board.releaseGlobally() }
+    let view = AssetInspectorView(model: model, pasteboard: board)
+
+    view.copyKey()
+    #expect(board.string(forType: .string) == details.item.asset.key)
+
+    view.copySHA256()
+    #expect(board.string(forType: .string) == details.item.asset.sha256)
   }
 
   @Test("The inspector's Source square and the grid's source square take one hue per source")
@@ -230,9 +285,11 @@ import Testing
   @Test("Every new inspector symbol exists")
   func symbolsExist() {
     let names =
-      AssetInspectorView.LinkAction.allCases.map(\.systemImage) + [
+      AssetInspectorView.LinkAction.allCases.map(\.systemImage)
+      + AssetSource.allCases.map(InspectorSourceSquare.symbol(for:))
+      + [
         "sidebar.right", "arrow.up.and.down", "arrow.up.left.and.arrow.down.right",
-        "checkmark", "minus", "chevron.down", "heart", "heart.fill",
+        "checkmark", "minus", "chevron.down", "chevron.right", "heart", "heart.fill",
       ]
     for name in names {
       #expect(NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil, "\(name)")
@@ -270,11 +327,11 @@ import Testing
     #expect(Box.width == 34 && Box.height == 18 && Box.radius == 5)
   }
 
-  @Test("Note and tag fields: a filled rounded box, outlined in the accent while focused")
+  @Test("Note and tag fields: recessed tag composer and focused accent ring metrics")
   func fieldChromeValues() {
     typealias field = DesignMetrics.inspectorField
     #expect(field.radius == 6)
     #expect(field.lineWidth == 0.5 && field.focusedLineWidth == 1)
-    #expect(field.noteHeight == 26 && field.tagHeight == 22)
+    #expect(field.noteHeight == 26 && field.tagHeight == 24)
   }
 }
