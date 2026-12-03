@@ -135,6 +135,11 @@ public final class DropZoneModel: ObservableObject {
   public let linkHealth: PublicLinkHealthStore?
   /// Opens Settings ▸ Backends on the given backend slug.
   public var onOpenBackendSettings: ((String) -> Void)?
+  /// Set Up Backend…: the main window's first-run flow.
+  public var onSetUpBackend: (() -> Void)?
+  /// Without a backend the panel takes no drop and says so; the shell pushes
+  /// it in.
+  @Published public var hasBackend = true
   @Published public private(set) var cards: [UploadCard] = [] {
     didSet { refreshUploadProgress() }
   }

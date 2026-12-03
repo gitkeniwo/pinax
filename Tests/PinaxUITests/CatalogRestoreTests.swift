@@ -102,7 +102,7 @@ import Testing
     await app.start()
     let backup = try #require(app.backup)
     let gallery = try #require(app.gallery)
-    let emptyState = NoAssetsState(model: gallery)
+    let emptyState = NoBucketState(model: gallery, flow: try #require(gallery.firstRun))
     let menu = PinaxCommands(app: app).backupItems
 
     #expect(emptyState.showsRestore)
@@ -142,7 +142,7 @@ import Testing
     #expect(backup.isCatalogEmpty == false)
     #expect(backup.canRestore)
     #expect(!BackupSection(model: backup).restoreDisabled)
-    #expect(!NoAssetsState(model: gallery).showsRestore)
+    #expect(!NoBucketState(model: gallery, flow: try #require(gallery.firstRun)).showsRestore)
     let menu = PinaxCommands(app: app).backupItems
     #expect(menu.canImport)
     #expect(menu.canExport)
@@ -287,7 +287,12 @@ import Testing
     let backup = try #require(app.backup, sourceLocation: sourceLocation)
     let gallery = try #require(app.gallery, sourceLocation: sourceLocation)
     let entries: [(BackupPresenter, () async -> Void)] = [
-      (.gallery, NoAssetsState(model: gallery).restoreAction),
+      (
+        .gallery,
+        NoBucketState(
+          model: gallery, flow: try #require(gallery.firstRun, sourceLocation: sourceLocation)
+        ).restoreAction
+      ),
       (.gallery, PinaxCommands(app: app).backupItems.importBackup),
       (.settings, BackupSection(model: backup).restoreAction),
     ]

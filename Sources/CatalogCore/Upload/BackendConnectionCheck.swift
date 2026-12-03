@@ -65,8 +65,13 @@ public struct BackendConnectionCheck: Sendable {
   }
 
   /// Throws only `CancellationError`; every problem found is in the report.
+  ///
+  /// - Parameter progress: called once, with what the signed request settled,
+  ///   before the public URL is opened. Not called when there is nothing to
+  ///   open. One request settles the first three items, so they come together.
   public func run(
-    _ connection: BackendConnection, credentials: BackendCredentials
+    _ connection: BackendConnection, credentials: BackendCredentials,
+    progress: (@Sendable ([BackendCheckResult]) async -> Void)? = nil
   ) async throws -> BackendCheckReport {
     var outcomes: [BackendCheckItem: BackendCheckOutcome] = [:]
     var page: ObjectPage?
@@ -88,6 +93,13 @@ public struct BackendConnectionCheck: Sendable {
         }
         outcomes = Self.outcomes(for: error, backend: backend)
       }
+    }
+    if page != nil {
+      let settled = outcomes
+      await progress?(
+        BackendCheckItem.allCases.compactMap { item in
+          settled[item].map { BackendCheckResult(item: item, outcome: $0) }
+        })
     }
     outcomes[.publicURL] = try await publicURL(connection, page: page)
 

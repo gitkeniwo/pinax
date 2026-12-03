@@ -232,6 +232,8 @@ final class MemoryCredentials: CredentialStorage, @unchecked Sendable {
       try BackendValidation.endpointAndBucket(endpoint: r2 + "/images", bucket: "other")
     }
     #expect(BackendValidation.splitR2Address(r2) == nil)
+    #expect(BackendValidation.isR2Address(r2))
+    #expect(!BackendValidation.isR2Address("https://r2.cloudflarestorage.com.example.com"))
     #expect(BackendValidation.splitR2Address("https://s3.example.com/images") == nil)
     #expect(
       BackendValidation.splitR2Address("https://r2.cloudflarestorage.com.example.com/a") == nil)
@@ -242,6 +244,9 @@ final class MemoryCredentials: CredentialStorage, @unchecked Sendable {
 
   @Test("Suggested slugs are valid and unused")
   func suggestedSlugs() throws {
+    #expect(
+      BackendValidation.suggestedSlug(
+        forBucket: "旅行", existing: ["project"], fallback: "project") == "project-2")
     func suggest(_ bucket: String, _ existing: [String] = []) -> String {
       BackendValidation.suggestedSlug(forBucket: bucket, existing: existing)
     }

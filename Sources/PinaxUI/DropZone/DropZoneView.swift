@@ -78,7 +78,8 @@ public struct DropZoneView: View {
     .overlay(alignment: .topLeading) { preview }
     .coordinateSpace(name: Self.space)
     .preference(key: DropZonePanelMotionKey.self, value: motionReport)
-    .modifier(PanelHookup(model: model, state: state, isActive: !isPreview))
+    .modifier(PanelHookup(
+        model: model, state: state, isActive: !isPreview, takesDrops: model.hasBackend))
   }
 
   /// The app's own panel only: the layout and motion reports its tests
@@ -87,19 +88,41 @@ public struct DropZoneView: View {
     let model: DropZoneModel
     let state: DropZoneViewState
     let isActive: Bool
+    let takesDrops: Bool
 
     func body(content: Content) -> some View {
       if isActive {
+        reporting(content)
+          .modifier(DropTarget(model: model, state: state, isOn: takesDrops))
+      } else {
         content
-          .onPreferenceChange(DropZoneLayoutKey.self) { [state] frames in
-            MainActor.assumeIsolated { state.layoutFrames = frames }
-          }
-          .onPreferenceChange(DropZoneMotionKey.self) { [state] motions in
-            MainActor.assumeIsolated { state.motions = motions }
-          }
-          .onPreferenceChange(DropZonePanelMotionKey.self) { [state] report in
-            MainActor.assumeIsolated { state.panelMotion = report }
-          }
+      }
+    }
+
+    private func reporting(_ content: Content) -> some View {
+      content
+        .onPreferenceChange(DropZoneLayoutKey.self) { [state] frames in
+          MainActor.assumeIsolated { state.layoutFrames = frames }
+        }
+        .onPreferenceChange(DropZoneMotionKey.self) { [state] motions in
+          MainActor.assumeIsolated { state.motions = motions }
+        }
+        .onPreferenceChange(DropZonePanelMotionKey.self) { [state] report in
+          MainActor.assumeIsolated { state.panelMotion = report }
+        }
+    }
+  }
+
+  /// No target at all without a backend, so the pointer shows that a drop is
+  /// refused.
+  private struct DropTarget: ViewModifier {
+    let model: DropZoneModel
+    let state: DropZoneViewState
+    let isOn: Bool
+
+    func body(content: Content) -> some View {
+      if isOn {
+        content
           .dropDestination(for: URL.self) { urls, _ in
             // The keys down as the drop lands: ⇧ holds it for review.
             model.drop(fileURLs: urls, modifiers: NSEvent.modifierFlags)
@@ -253,7 +276,9 @@ public struct DropZoneView: View {
 
   /// What the empty and drag-over states say, from the model.
   var emptyStateContent: DropZoneEmptyState {
-    DropZoneEmptyState(projectName: selectedProjectName)
+    DropZoneEmptyState(
+      projectName: selectedProjectName,
+      setUpBackend: model.hasBackend ? nil : { [model] in model.onSetUpBackend?() })
   }
 
   var dragOverlayContent: DropZoneDragOverlay {

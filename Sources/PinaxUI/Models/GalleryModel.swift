@@ -555,7 +555,13 @@ public final class GalleryModel: ObservableObject {
   public var onTableRowHeightChange: ((CGFloat) -> Void)?
   /// The No Assets state's Upload…: the shell's File → New Upload….
   public var onRequestUpload: (() -> Void)?
-  /// The No Assets state's Restore from Backup…, shown
+  /// The shell pushes it in; a model without a shell has a backend.
+  @Published public var backendPresence: BackendPresence = .some
+  /// The first-run flow, and whether one of its pages after Start has the
+  /// content area.
+  public var firstRun: FirstRunModel?
+  @Published public var isSettingUp = false
+  /// No Bucket Connected's Restore from Backup…, shown
   /// only while the catalog is empty — the shell pushes both in.
   @Published public var showsCatalogRestore = false
   public var onRequestRestore: (() async -> Void)?

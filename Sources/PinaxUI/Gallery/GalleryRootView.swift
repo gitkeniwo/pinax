@@ -5,6 +5,7 @@ import SwiftUI
 /// drop zone uploads land in the same catalog and cache.
 public struct GalleryRootView: View {
   @ObservedObject public var app: PinaxAppModel
+  @Environment(\.openWindow) private var openWindow
 
   public init(app: PinaxAppModel) {
     self.app = app
@@ -31,6 +32,8 @@ public struct GalleryRootView: View {
     // GalleryView (GalleryWidthBudget explains why a fixed one jumps).
     .frame(minHeight: 560)
     .task {
+      // The drop zone's panel is outside every scene and cannot open one.
+      app.openGalleryWindow = { [openWindow] in openWindow(id: "gallery") }
       await app.start()
     }
   }

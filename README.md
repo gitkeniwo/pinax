@@ -92,6 +92,10 @@ pinax delete 431ced --confirm   # delete the catalog row and the object
 
 ## Configure a backend
 
+In the app, click Connect a Bucket… in the empty main window, or + in Settings › Backends. Pinax checks the connection before saving and keeps the keys in the Keychain.
+
+From the command line:
+
 Create the database:
 
 ```sh

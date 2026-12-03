@@ -6,6 +6,8 @@ import SwiftUI
 public enum EmptyStateKind: Equatable, Sendable {
   /// An asset view with no results and no search.
   case noAssets
+  /// An asset view while there is no backend.
+  case noBucket
   /// A key prefix with nothing under it.
   case emptyFolder
   case noOrphanCandidates
@@ -34,6 +36,8 @@ public enum EmptyStates {
     switch kind {
     case .noAssets:
       return ("No Assets", "Drop images on the drop zone or press ⌘U to upload.")
+    case .noBucket:
+      return ("No Bucket Connected", "Pinax uploads your images to a bucket you own.")
     case .emptyFolder:
       return ("Empty Folder", "No assets under this prefix.")
     case .noOrphanCandidates:
@@ -75,7 +79,7 @@ public enum EmptyStates {
     case .noOrphanCandidates: return "checkmark.circle"
     case .usageUnknown, .noCompletedScan: return "questionmark.circle"
     case .noReferences, .noExternalReferences: return "link"
-    case .noBackends: return "externaldrive"
+    case .noBucket, .noBackends: return "externaldrive"
     case .noProjects: return "folder.badge.plus"
     case .couldNotOpenCatalog: return "exclamationmark.triangle"
     case .noSelection, .noReferenceSelected: return "photo"

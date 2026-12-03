@@ -63,11 +63,11 @@ struct BackendsSettingsContent: View {
     }
     .task { await model.load() }
     .sheet(
-      isPresented: Binding(
-        get: { model.additionDraft != nil },
-        set: { presented in if !presented { model.cancelAddition() } })
-    ) {
-      AddBackendSheet(model: model)
+      item: Binding(
+        get: { model.addition },
+        set: { if $0 == nil { model.cancelAddition() } })
+    ) { addition in
+      NewBackendSheet(setup: addition) { model.cancelAddition() }
     }
     .sheet(
       isPresented: Binding(
@@ -944,51 +944,6 @@ struct BackendCurrentLinkCheckRow: View {
       .background(PinaxPalette.LinkHealth.warningFill, in: shape)
       .overlay(shape.strokeBorder(PinaxPalette.LinkHealth.warningStroke, lineWidth: 1))
     }
-  }
-}
-
-private struct AddBackendSheet: View {
-  @ObservedObject var model: BackendsModel
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      Text("New Backend")
-        .pinaxTitle()
-      Form {
-        TextField("Slug", text: draftBinding(\.slug))
-        TextField("Endpoint", text: draftBinding(\.endpoint))
-        TextField("Bucket", text: draftBinding(\.bucket))
-        TextField("Region", text: draftBinding(\.region))
-        TextField("URL prefix", text: draftBinding(\.urlPrefix))
-        TextField("Keychain reference", text: draftBinding(\.keychainReference))
-      }
-      Text("Credentials are not entered here. Configure them later with the CLI.")
-        .pinaxSecondary()
-      if let loadError = model.loadError {
-        Text(loadError)
-          .pinaxBody()
-          .pinaxError()
-      }
-      HStack {
-        Spacer()
-        Button("Cancel") { model.cancelAddition() }
-          .keyboardShortcut(.cancelAction)
-        Button("Create") { Task { await model.submitAddition() } }
-          .keyboardShortcut(.defaultAction)
-          .disabled(!model.canSubmitAddition || model.isAddingBackend)
-      }
-    }
-    .padding(20)
-    .frame(width: 420)
-    .disabled(model.isAddingBackend)
-  }
-
-  private func draftBinding(
-    _ keyPath: WritableKeyPath<NewBackendDraft, String>
-  ) -> Binding<String> {
-    Binding(
-      get: { model.additionDraft?[keyPath: keyPath] ?? "" },
-      set: { value in model.updateAdditionDraft { $0[keyPath: keyPath] = value } })
   }
 }
 

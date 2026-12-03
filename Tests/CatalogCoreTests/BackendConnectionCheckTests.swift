@@ -159,4 +159,34 @@ import Testing
       try await check(.failure(URLError(.cancelled)))
     }
   }
+
+  @Test("Progress reports what the one signed request settled, before the public URL is opened")
+  func progress() async throws {
+    actor Log {
+      var entries: [([BackendCheckResult], Int)] = []
+      func add(_ results: [BackendCheckResult], probed: Int) { entries.append((results, probed)) }
+    }
+    Stub.answer = .success((200, list(["a.png"])))
+    Stub.requests = []
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [Stub.self]
+    let prober = Prober()
+    let log = Log()
+    let check = BackendConnectionCheck(
+      session: URLSession(configuration: configuration), prober: prober)
+    let connection = BackendConnection(
+      endpoint: "https://s3.invalid", bucket: "images", urlPrefix: "https://img.invalid")
+    let credentials = BackendCredentials(accessKeyID: "AKID", secretAccessKey: "SECRET")
+    _ = try await check.run(connection, credentials: credentials) {
+      await log.add($0, probed: await prober.urls.count)
+    }
+    let entries = await log.entries
+    #expect(entries.count == 1)
+    #expect(entries.first?.0.map(\.item) == [.endpoint, .credentials, .bucket])
+    #expect(entries.first?.1 == 0)
+
+    Stub.answer = .success((403, "<Error><Code>SignatureDoesNotMatch</Code></Error>"))
+    _ = try await check.run(connection, credentials: credentials) { await log.add($0, probed: 0) }
+    #expect(await log.entries.count == 1)
+  }
 }

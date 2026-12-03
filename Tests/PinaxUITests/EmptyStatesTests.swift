@@ -12,6 +12,8 @@ import Testing
   private let table: [(EmptyStateKind, String, String, String?)] = [
     (.noAssets, "photo.on.rectangle.angled", "No Assets",
      "Drop images on the drop zone or press ⌘U to upload."),
+    (.noBucket, "externaldrive", "No Bucket Connected",
+     "Pinax uploads your images to a bucket you own."),
     (.emptyFolder, "folder", "Empty Folder", "No assets under this prefix."),
     (.noOrphanCandidates, "checkmark.circle", "No Orphan Candidates",
      "Every active asset was seen in the latest scans."),

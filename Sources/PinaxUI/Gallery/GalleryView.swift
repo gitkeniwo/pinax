@@ -501,36 +501,48 @@ struct GallerySurface: View {
 
   var body: some View {
     ZStack {
-      switch model.shownSelection {
-      case .overview:
-        OverviewView(model: model)
-      case .orphans:
-        OrphanView(model: model)
-      case .externals:
-        ExternalsView(
-          model: model.externals, columns: model.gridColumns,
-          zoom: { $0 > 0 ? model.zoomIn() : model.zoomOut() })
-      case .usage:
-        UsageView(model: model)
-      default:
-        if model.showsEmptyAssets {
-          emptyAssets
-        } else {
-          switch model.viewMode {
-          case .grid:
-            AssetGridView(model: model)
-          case .table:
-            AssetTableView(model: model)
-          }
-        }
+      if model.isSettingUp, let firstRun = model.firstRun {
+        FirstRunView(flow: firstRun)
+          // The window closed, or another place was chosen.
+          .onDisappear { firstRun.leave() }
+      } else {
+        surface
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 
+  @ViewBuilder
+  private var surface: some View {
+    switch model.shownSelection {
+    case .overview:
+      OverviewView(model: model)
+    case .orphans:
+      OrphanView(model: model)
+    case .externals:
+      ExternalsView(
+        model: model.externals, columns: model.gridColumns,
+        zoom: { $0 > 0 ? model.zoomIn() : model.zoomOut() })
+    case .usage:
+      UsageView(model: model)
+    default:
+      if model.showsEmptyAssets {
+        emptyAssets
+      } else {
+        switch model.viewMode {
+        case .grid:
+          AssetGridView(model: model)
+        case .table:
+          AssetTableView(model: model)
+        }
+      }
+    }
+  }
+
   /// An asset view with nothing in it — the failure if the query
   /// failed, the system's search state while searching, an empty folder
-  /// under a key prefix, and otherwise No Assets with Upload….
+  /// under a key prefix, No Bucket Connected without a backend, and otherwise
+  /// No Assets with Upload….
   @ViewBuilder
   private var emptyAssets: some View {
     let search = model.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -541,34 +553,25 @@ struct GallerySurface: View {
     } else if case .keyPrefix = model.shownSelection {
       ContentUnavailableView(.emptyFolder)
     } else {
-      NoAssetsState(model: model)
+      switch (model.backendPresence, model.firstRun) {
+      case (.unknown, _):
+        Color.clear
+      case let (.none, firstRun?):
+        NoBucketState(model: model, flow: firstRun)
+      default:
+        NoAssetsState(model: model)
+      }
     }
   }
 }
 
-/// No Assets. On an empty catalog Restore from
-/// Backup… leads and Upload… follows; otherwise Upload… alone.
+/// No Assets, with Upload….
 struct NoAssetsState: View {
-  @ObservedObject var model: GalleryModel
-
-  var showsRestore: Bool { model.showsCatalogRestore }
-
-  /// The Restore button's action: the one restore every entry calls.
-  var restoreAction: () async -> Void {
-    { [model] in await model.requestRestore() }
-  }
+  let model: GalleryModel
 
   var body: some View {
     ContentUnavailableView(.noAssets) {
-      if showsRestore {
-        HStack {
-          Button("Restore from Backup…") { Task { await restoreAction() } }
-            .buttonStyle(.borderedProminent)
-          Button("Upload…") { model.requestUpload() }
-        }
-      } else {
-        Button("Upload…") { model.requestUpload() }
-      }
+      Button("Upload…") { model.requestUpload() }
     }
   }
 }
