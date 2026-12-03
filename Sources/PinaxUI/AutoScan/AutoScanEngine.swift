@@ -8,17 +8,19 @@ final class AutoScanEngine {
   private(set) var watcher: SourceWatcher!
   private var scheduler: ScanScheduler!
   private let database: DatabasePool
+  private weak var usageSync: UsageSyncModel?
+  /// What came up while paused, by project; nil while running.
+  private var held: [String: UsageAutoScanReason]?
 
   init(
     database: DatabasePool, usageSync: UsageSyncModel, clock: ScanClock,
     wakeNotifications: NotificationCenter
   ) {
     self.database = database
+    self.usageSync = usageSync
     watcher = SourceWatcher(
       clock: clock,
-      onChange: { [weak usageSync] project in
-        Task { await usageSync?.scanAutomatically(project: project, reason: .watch) }
-      },
+      onChange: { [weak self] project in self?.request(project, reason: .watch) },
       onMissing: { [weak usageSync] project, error in
         usageSync?.reportAutomaticFailure(project: project, message: error.description)
       })
@@ -27,13 +29,38 @@ final class AutoScanEngine {
       // Each check also reads what changed outside the app, and watches a
       // folder that has come back.
       projects: { [weak self] in self?.reload() ?? [] },
-      onDue: { [weak usageSync] project, reason in
-        Task { await usageSync?.scanAutomatically(project: project, reason: reason) }
-      })
+      onDue: { [weak self] project, reason in self?.request(project, reason: reason) })
   }
 
   func start() {
     scheduler.start()
+  }
+
+  var isPaused: Bool { held != nil }
+
+  /// Asks for no scan until `resume`, which makes up for what came up
+  /// meanwhile. A scan already running or in line goes on.
+  func pause() {
+    if held == nil { held = [:] }
+  }
+
+  func resume() {
+    guard let held else { return }
+    self.held = nil
+    for (project, reason) in held.sorted(by: { $0.key < $1.key }) {
+      request(project, reason: reason)
+    }
+  }
+
+  private func request(_ project: String, reason: UsageAutoScanReason) {
+    Task {
+      // Asked here, not before the task: a pause may come in between.
+      guard held == nil else {
+        held?[project] = reason
+        return
+      }
+      await usageSync?.scanAutomatically(project: project, reason: reason)
+    }
   }
 
   /// Reads the projects again and rebuilds what is watched. A catalog that
