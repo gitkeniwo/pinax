@@ -338,18 +338,21 @@ struct AssetInspectorView: View {
 
   private func metadataRow(_ details: CatalogAssetDetails) -> some View {
     let meta = Self.metadataStrip(details.item.asset)
-    return HStack(alignment: .firstTextBaseline, spacing: DesignMetrics.spacing.s) {
-      Text(meta.size)
-        .pinaxInspectorMetaSize(isLarge: meta.isLarge)
-        .help("File size")
-      Spacer(minLength: 0)
-      if let dimensions = meta.dimensions {
-        Text(dimensions)
-          .pinaxInspectorMetaDimensions()
-          .help("Dimensions")
-      }
+    return HStack(spacing: DesignMetrics.inspectorStats.spacing) {
+      InspectorStatBadge(
+        meta.size,
+        systemImage: "internaldrive",
+        style: meta.isLarge ? .large : .neutral
+      )
+      .frame(width: DesignMetrics.inspectorStats.sizeWidth)
+      .help("File size")
+      InspectorStatBadge(
+        meta.dimensions ?? "—",
+        systemImage: "aspectratio",
+        style: meta.dimensions != nil ? .accent : .muted
+      )
+      .help("Dimensions")
     }
-    .padding(.horizontal, DesignMetrics.inspector.metaHorizontalInset)
   }
 
   // MARK: - 3. Source & Link

@@ -57,10 +57,17 @@ extension DesignMetrics {
     public static let spacing: CGFloat = 7
   }
 
-  /// The two stat pills under the preview (retained for ExternalsInspector).
+  /// The two restrained stat pills under the preview (S3: 26 pt high, corner 6,
+  /// 110 pt size pill + flexible dimensions pill, 6 pt apart).
   public enum inspectorStats {
     public static let spacing: CGFloat = 6
     public static let dimensionsShare: CGFloat = 1.35
+    public static let sizeWidth: CGFloat = 110
+    public static let height: CGFloat = 26
+    public static let radius: CGFloat = 6
+    public static let ringWidth: CGFloat = 0.5
+    public static let itemSpacing: CGFloat = 5
+    public static let icon: CGFloat = 12
   }
 
   /// A band's two-column rows (retained for ExternalsInspector).
