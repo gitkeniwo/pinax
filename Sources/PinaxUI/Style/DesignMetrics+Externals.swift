@@ -99,8 +99,8 @@ extension DesignMetrics {
   }
 
   /// The Externals inspector: a 130 pt preview with a lock
-  /// placeholder and one "Load preview" button, then Link → Used In →
-  /// Details as `band` sections.
+  /// placeholder and one "Load preview" button, S3 stat pills, and
+  /// Scheme B grouped cards (`Link`, `Used In`, `Details`, `Hosts`).
   public enum externalsInspector {
     /// Hosts' count column, after the size column.
     public static let hostCountWidth: CGFloat = 16
@@ -123,9 +123,19 @@ extension DesignMetrics {
     /// A Used In row: a 13 pt document glyph 7 before the file.
     public static let usedInSpacing: CGFloat = 7
     public static let usedInGlyph: CGFloat = 13
-    /// The Remote row's dot (canvas 7).
-    public static let remoteDot: CGFloat = 7
+    /// The Remote row's dot (6 pt, matching `inspectorProjects.liveDot`).
+    public static let remoteDot: CGFloat = 6
     public static let remoteDotSpacing: CGFloat = 5
+    /// Settings-style key-value row vertical padding (`Details` card).
+    public static let kvRowVerticalPadding: CGFloat = 7.5
+    /// Compact `Hosts` row vertical padding (multi-selection).
+    public static let compactHostVerticalPadding: CGFloat = 5.5
+    /// Compact `Used In` row vertical padding (multi-selection).
+    public static let compactUsedInVerticalPadding: CGFloat = 5
+    /// Compact 16 × 16 host square in multi-selection `Hosts` rows.
+    public static let compactHostSquareSide: CGFloat = DesignMetrics.inspectorSource.squareSide
+    public static let compactHostSquareRadius: CGFloat = DesignMetrics.inspectorSource.squareRadius
+    public static let compactHostSquareFontSize: CGFloat = 8.5
   }
 
   /// The library table's thumbnail: rounded, with its format block.

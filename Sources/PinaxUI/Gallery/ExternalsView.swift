@@ -660,16 +660,29 @@ struct ExternalPreviewCapsuleView: View {
 
 /// A domain's letter square (`PinaxPalette.domainToken`), or Group by File's
 /// grey document: the table's domain row, the Grid's section titles and the
-/// inspector's Link row all show the same one.
+/// inspector's Link and Hosts rows all show the same one.
 struct ExternalDomainSquare: View {
   let host: String
   var isFile = false
+  var isCompact = false
 
   var body: some View {
     if isFile {
       ColorSquare(
         size: .sidebar, color: PinaxPalette.color(.gray),
         content: .symbol(ExternalsView.fileSymbol))
+    } else if isCompact {
+      let shape = RoundedRectangle(
+        cornerRadius: DesignMetrics.externalsInspector.compactHostSquareRadius, style: .continuous)
+      ZStack {
+        shape.fill(PinaxPalette.color(PinaxPalette.domainToken(host)))
+        Text(ExternalHostRow.avatarLetter(host))
+          .font(.system(size: DesignMetrics.externalsInspector.compactHostSquareFontSize, weight: .heavy))
+          .foregroundStyle(.white)
+      }
+      .frame(
+        width: DesignMetrics.externalsInspector.compactHostSquareSide,
+        height: DesignMetrics.externalsInspector.compactHostSquareSide)
     } else {
       ColorSquare(
         size: .sidebar, color: PinaxPalette.color(PinaxPalette.domainToken(host)),
@@ -1102,11 +1115,10 @@ struct ExternalListRow: View {
 
 // MARK: - Inspector
 
-/// The inspector on Externals: the 130 pt preview with
-/// its lock placeholder and one "Load preview" button, then Link → Used In
-/// → Details as bands. Open File and Open URL are
-/// icon buttons in Used In and Link; the title itself is drawn by
-/// `InspectorTitleBar` in the column's toolbar strip.
+/// The inspector on Externals: the 130 pt preview with its lock placeholder
+/// and "Load preview" button, S3 stat pills, and Scheme B grouped floating
+/// cards (`Link`, optional `Import`/`Migration`, `Used In`, `Details`). The
+/// title itself is drawn by `InspectorTitleBar` in the column's toolbar strip.
 struct ExternalInspector: View {
   @ObservedObject var model: ExternalsModel
 
@@ -1129,18 +1141,25 @@ struct ExternalInspector: View {
   private func details(_ row: ExternalReference) -> some View {
     let state = model.preview(row)
     return VStack(alignment: .leading, spacing: DesignMetrics.inspector.bandSpacing) {
-      preview(row, state: state)
-      if let info = model.imageInfo(row) {
-        // The library's two pills, once loaded.
-        HStack(spacing: DesignMetrics.inspectorStats.spacing) {
-          StatPill.size(bytes: info.bytes)
-            .frame(maxWidth: .infinity)
+      VStack(alignment: .leading, spacing: DesignMetrics.inspector.heroSpacing) {
+        preview(row, state: state)
+        if let info = model.imageInfo(row) {
+          let dims = PinaxFormat.dimensions(width: info.pixelWidth, height: info.pixelHeight)
+          HStack(spacing: DesignMetrics.inspectorStats.spacing) {
+            InspectorStatBadge(
+              PinaxFormat.fileSize(info.bytes),
+              systemImage: "internaldrive",
+              style: PinaxFormat.isLarge(info.bytes) ? .large : .neutral
+            )
+            .frame(width: DesignMetrics.inspectorStats.sizeWidth)
             .help("File size")
-          StatPill.dimensions(
-            PinaxFormat.dimensions(width: info.pixelWidth, height: info.pixelHeight) ?? "—"
-          )
-          .frame(maxWidth: .infinity)
-          .help("Dimensions")
+            InspectorStatBadge(
+              dims ?? "—",
+              systemImage: "aspectratio",
+              style: dims != nil ? .accent : .muted
+            )
+            .help("Dimensions")
+          }
         }
       }
       linkBand(row)
@@ -1155,8 +1174,8 @@ struct ExternalInspector: View {
     }
   }
 
-  /// The preview: 130 high. Your Domains' image loads through the
-  /// gallery's pipeline; Other Domains shows a lock until its one
+  /// The preview: 130 high with a 0.5 pt ring. Your Domains' image loads
+  /// through the gallery's pipeline; Other Domains shows a lock until its one
   /// "Load preview" button asks for that row alone.
   private func preview(_ row: ExternalReference, state: ExternalThumbnail?) -> some View {
     let shape = RoundedRectangle(
@@ -1184,6 +1203,10 @@ struct ExternalInspector: View {
     .frame(height: DesignMetrics.externalsInspector.previewHeight)
     .background(PinaxPalette.band, in: shape)
     .clipShape(shape)
+    .overlay {
+      shape.strokeBorder(
+        PinaxPalette.inspectorPreviewRing, lineWidth: DesignMetrics.inspector.previewRingWidth)
+    }
     .onAppear { model.loadThumbnail(row) }
   }
 
@@ -1235,63 +1258,131 @@ struct ExternalInspector: View {
     .help("Load this image from its host")
   }
 
-  /// Link: the file over "host › path", with Copy URL and Open URL
-  /// as icon buttons.
+  /// Link: 2-row full-width layout inside a Scheme B card — domain square +
+  /// filename over "host › path", then the action bar below.
   private func linkBand(_ row: ExternalReference) -> some View {
-    InspectorBandSection(
+    InspectorCardSection(
       "Link", storageKey: "pinax.inspector.external.link"
     ) {
-      HStack(spacing: DesignMetrics.externalsInspector.usedInSpacing) {
-        if let host = URL(string: row.rawURL)?.host {
-          ExternalDomainSquare(host: host)
-        }
-        VStack(alignment: .leading, spacing: DesignMetrics.inspectorFields.linkLineSpacing) {
-          Text(ExternalsView.filename(row))
-            .pinaxLinkName()
-            .lineLimit(1)
-            .truncationMode(.middle)
-          Text(ExternalsView.linkLocation(row))
-            .pinaxLinkPath()
-            .lineLimit(1)
-            .truncationMode(.middle)
-        }
-        .help(row.rawURL)
-        Spacer(minLength: DesignMetrics.externalsInspector.usedInSpacing)
-        Button {
-          model.perform(.copyURL(row.rawURL))
-        } label: {
-          Label("Copy URL", systemImage: ExternalsView.copySymbol)
-        }
-        .buttonStyle(.pinaxIcon)
-        .help("Copy URL")
-        let web = ExternalsModel.webURL(row)
-        Button {
-          if let web { model.perform(.openURL([web])) }
-        } label: {
-          Label("Open URL", systemImage: ExternalsView.openURLSymbol)
-        }
-        .buttonStyle(.pinaxIcon)
-        .disabled(web == nil)
-        .help("Open URL")
-        // An icon button, as Copy and Open beside it.
-        if !model.migrationURLs([row]).isEmpty {
-          Button {
-            Task { await model.migrate([row]) }
-          } label: {
-            Label("Migrate to Bucket…", systemImage: ExternalsView.migrateSymbol)
+      let web = ExternalsModel.webURL(row)
+      VStack(alignment: .leading, spacing: DesignMetrics.inspectorLink.blockSpacing) {
+        HStack(spacing: DesignMetrics.externalsInspector.usedInSpacing) {
+          if let host = URL(string: row.rawURL)?.host {
+            ExternalDomainSquare(host: host)
           }
-          .buttonStyle(.pinaxIcon)
-          .disabled(model.isMigrationBusy)
-          .help(model.isMigrationBusy ? ExternalsModel.migrationBusyHelp : "Migrate to Bucket…")
+          VStack(alignment: .leading, spacing: DesignMetrics.inspectorFields.linkLineSpacing) {
+            Text(ExternalsView.filename(row))
+              .pinaxLinkName()
+              .lineLimit(1)
+              .truncationMode(.middle)
+            Text(ExternalsView.linkLocation(row))
+              .pinaxLinkPath()
+              .lineLimit(1)
+              .truncationMode(.middle)
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .help(row.rawURL)
+        }
+
+        HStack(spacing: DesignMetrics.inspectorLink.iconButtonSpacing) {
+          if !model.migrationURLs([row]).isEmpty {
+            linkPillButton(
+              "Migrate…",
+              systemImage: ExternalsView.migrateSymbol,
+              iconSize: 11.5,
+              iconWeight: .medium,
+              foreground: AnyShapeStyle(PinaxPalette.accent),
+              iconForeground: AnyShapeStyle(PinaxPalette.accent),
+              fill: PinaxPalette.soft
+            ) {
+              Task { await model.migrate([row]) }
+            }
+            .opacity(model.isMigrationBusy ? 0.45 : 1)
+            .disabled(model.isMigrationBusy)
+            .help(model.isMigrationBusy ? ExternalsModel.migrationBusyHelp : "Migrate to Bucket…")
+            Spacer(minLength: 0)
+            HStack(spacing: DesignMetrics.inspectorLink.iconButtonSpacing) {
+              Button {
+                model.perform(.copyURL(row.rawURL))
+              } label: {
+                Label("Copy URL", systemImage: ExternalsView.copySymbol)
+              }
+              .buttonStyle(InspectorActionIconButtonStyle())
+              .help("Copy URL")
+              openURLIconButton(web)
+            }
+          } else {
+            linkPillButton(
+              "Copy URL",
+              systemImage: ExternalsView.copySymbol,
+              iconSize: 11,
+              foreground: AnyShapeStyle(.primary),
+              iconForeground: AnyShapeStyle(.secondary),
+              fill: PinaxPalette.grp,
+              ringColor: PinaxPalette.inspectorButtonRing
+            ) {
+              model.perform(.copyURL(row.rawURL))
+            }
+            .help("Copy URL")
+            Spacer(minLength: 0)
+            openURLIconButton(web)
+          }
         }
       }
+      .inspectorCardRow()
     }
   }
 
-  /// Migration: kept as a band only when a migration left this
-  /// row behind, as Import's band is.
+  private func linkPillButton(
+    _ title: String,
+    systemImage: String,
+    iconSize: CGFloat,
+    iconWeight: Font.Weight = .regular,
+    foreground: AnyShapeStyle,
+    iconForeground: AnyShapeStyle,
+    fill: Color,
+    ringColor: Color? = nil,
+    action: @escaping () -> Void
+  ) -> some View {
+    let shape = RoundedRectangle(
+      cornerRadius: DesignMetrics.inspectorLink.actionRadius, style: .continuous)
+    return Button(action: action) {
+      HStack(spacing: DesignMetrics.inspectorLink.splitMainSpacing) {
+        Image(systemName: systemImage)
+          .pinaxGlyph(iconSize, weight: iconWeight)
+          .foregroundStyle(iconForeground)
+        Text(title)
+          .font(.subheadline.weight(.medium))
+          .foregroundStyle(foreground)
+          .lineLimit(1)
+      }
+      .padding(.horizontal, DesignMetrics.inspectorLink.splitMainHorizontalPadding)
+      .frame(height: DesignMetrics.inspectorLink.actionHeight)
+      .background(fill, in: shape)
+      .overlay {
+        if let ringColor {
+          shape.strokeBorder(ringColor, lineWidth: DesignMetrics.inspectorLink.actionRingWidth)
+        }
+      }
+      .contentShape(shape)
+    }
+    .buttonStyle(.plain)
+  }
+
+  private func openURLIconButton(_ web: URL?) -> some View {
+    Button {
+      if let web { model.perform(.openURL([web])) }
+    } label: {
+      Label("Open URL", systemImage: ExternalsView.openURLSymbol)
+    }
+    .buttonStyle(InspectorActionIconButtonStyle())
+    .disabled(web == nil)
+    .help("Open URL")
+  }
+
+  /// Migration: kept as a card only when a migration left this row behind.
   private func migrationBand(_ failure: ExternalMigrationFailure) -> some View {
-    InspectorBandSection(
+    InspectorCardSection(
       "Migration", storageKey: "pinax.inspector.external.migration"
     ) {
       VStack(alignment: .leading, spacing: DesignMetrics.inspector.rowSpacing) {
@@ -1303,13 +1394,13 @@ struct ExternalInspector: View {
           .fixedSize(horizontal: false, vertical: true)
           .textSelection(.enabled)
       }
+      .inspectorCardRow()
     }
   }
 
-  /// Import: kept as a band only when an import left this row
-  /// behind.
+  /// Import: kept as a card only when an import left this row behind.
   private func importBand(_ row: ExternalReference, failure: ExternalImportFailure) -> some View {
-    InspectorBandSection(
+    InspectorCardSection(
       "Import", storageKey: "pinax.inspector.external.import"
     ) {
       VStack(alignment: .leading, spacing: DesignMetrics.inspector.rowSpacing) {
@@ -1325,66 +1416,76 @@ struct ExternalInspector: View {
           .controlSize(.small)
         }
       }
+      .inspectorCardRow()
     }
   }
 
-  /// Used In: every reference to this URL, the file over "project ›
-  /// directory", its line capsule, and the Open File icon button that
-  /// replaces the old full-width one.
+  /// Used In: every reference to this URL inside a grouped card, separated by
+  /// `InspectorCardDivider()`.
   private func usedInBand(_ row: ExternalReference) -> some View {
     let references = model.references(to: row.rawURL)
-    return InspectorBandSection(
+    return InspectorCardSection(
       "Used In", storageKey: "pinax.inspector.external.usedIn",
-      trailing: references.count.formatted()
+      count: references.count.formatted()
     ) {
-      VStack(alignment: .leading, spacing: DesignMetrics.inspector.rowSpacing) {
+      VStack(alignment: .leading, spacing: DesignMetrics.spacing.none) {
         if references.isEmpty {
           Text("Not used")
-            .pinaxSecondary()
+            .pinaxFieldValue()
+            .foregroundStyle(.tertiary)
+            .inspectorCardRow()
         } else {
-          ForEach(references) { reference in
-            HStack(spacing: DesignMetrics.externalsInspector.usedInSpacing) {
-              Image(systemName: ExternalsView.fileSymbol)
-                .pinaxGlyph(DesignMetrics.externalsInspector.usedInGlyph)
-                .foregroundStyle(.secondary)
-              VStack(alignment: .leading, spacing: DesignMetrics.inspectorFields.linkLineSpacing) {
-                Text(ExternalsView.sourceFile(reference))
-                  .pinaxLinkName()
-                  .lineLimit(1)
-                  .truncationMode(.middle)
-                Text(ExternalsView.sourceDirectory(reference, showsProject: true))
-                  .pinaxLinkPath()
-                  .lineLimit(1)
-                  .truncationMode(.middle)
-              }
-              Spacer(minLength: 0)
-              if let line = ExternalsView.line(reference) {
-                LineCapsule(line)
-              }
-              let file = model.fileURL(reference)
-              Button {
-                if let file { model.perform(.openFile([file])) }
-              } label: {
-                Label("Open File", systemImage: "arrow.up.forward.square")
-              }
-              .buttonStyle(.pinaxIcon)
-              .disabled(file == nil)
-              .help("Open File")
+          ForEach(Array(references.enumerated()), id: \.element.id) { index, reference in
+            if index > 0 {
+              InspectorCardDivider()
             }
+            usedInReferenceRow(reference)
+              .inspectorCardRow()
           }
         }
       }
     }
   }
 
-  /// Details: Remote with its state dot, Syntax, Domain. Domain also
-  /// carries the backend.
+  private func usedInReferenceRow(_ reference: ExternalReference) -> some View {
+    HStack(spacing: DesignMetrics.externalsInspector.usedInSpacing) {
+      Image(systemName: ExternalsView.fileSymbol)
+        .pinaxGlyph(DesignMetrics.externalsInspector.usedInGlyph)
+        .foregroundStyle(.secondary)
+      VStack(alignment: .leading, spacing: DesignMetrics.inspectorFields.linkLineSpacing) {
+        Text(ExternalsView.sourceFile(reference))
+          .pinaxLinkName()
+          .lineLimit(1)
+          .truncationMode(.middle)
+        Text(ExternalsView.sourceDirectory(reference, showsProject: true))
+          .pinaxLinkPath()
+          .lineLimit(1)
+          .truncationMode(.middle)
+      }
+      Spacer(minLength: 0)
+      if let line = ExternalsView.line(reference) {
+        LineCapsule(line)
+      }
+      let file = model.fileURL(reference)
+      Button {
+        if let file { model.perform(.openFile([file])) }
+      } label: {
+        Label("Open File", systemImage: "arrow.up.forward.square")
+      }
+      .buttonStyle(InspectorActionIconButtonStyle(width: DesignMetrics.inspectorLink.actionHeight))
+      .disabled(file == nil)
+      .help("Open File")
+    }
+  }
+
+  /// Details: Settings-style left/right key-value rows (`Remote`, optional
+  /// `Type`, `Syntax`, `Domain`).
   private func detailsBand(_ row: ExternalReference, state: ExternalThumbnail?) -> some View {
-    InspectorBandSection(
+    InspectorCardSection(
       "Details", storageKey: "pinax.inspector.external.details"
     ) {
-      InspectorFieldGrid {
-        InspectorFieldRow("Remote") {
+      VStack(alignment: .leading, spacing: DesignMetrics.spacing.none) {
+        detailsRow("Remote") {
           HStack(spacing: DesignMetrics.externalsInspector.remoteDotSpacing) {
             Circle()
               .fill(Self.remoteDotColor(state))
@@ -1392,27 +1493,57 @@ struct ExternalInspector: View {
                 width: DesignMetrics.externalsInspector.remoteDot,
                 height: DesignMetrics.externalsInspector.remoteDot)
             Text(Self.remote(state))
-              .pinaxFieldValue()
               .lineLimit(2)
           }
         }
         if let info = model.imageInfo(row) {
-          InspectorFieldRow("Type") {
-            (Text(info.typeName) + Text(" · read from the image").foregroundStyle(.secondary))
-              .pinaxFieldValue()
+          InspectorCardDivider()
+          detailsRow("Type") {
+            Text(info.typeName)
+              .lineLimit(1)
+              .help("Read from the image")
+          }
+        }
+        InspectorCardDivider()
+        detailsRow("Syntax") {
+          Text(Self.syntax(row))
+            .lineLimit(1)
+        }
+        InspectorCardDivider()
+        detailsRow("Domain") {
+          if let match = row.match {
+            (
+              Text(match.backendSlug).fontWeight(.medium)
+                + Text(" · \(match.isCurrent ? "current" : "old") domain")
+                  .fontWeight(.regular)
+                  .foregroundStyle(.secondary)
+            )
+            .lineLimit(1)
+          } else {
+            Text(Self.domain(row))
               .lineLimit(1)
           }
         }
-        InspectorFieldRow("Syntax") {
-          Text(Self.syntax(row))
-            .pinaxFieldValue()
-        }
-        InspectorFieldRow("Domain") {
-          Text(Self.domain(row))
-            .pinaxFieldValue()
-        }
       }
     }
+  }
+
+  private func detailsRow<Value: View>(_ key: String, @ViewBuilder value: () -> Value) -> some View {
+    HStack(spacing: DesignMetrics.spacing.s) {
+      Text(key)
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+      Spacer(minLength: DesignMetrics.spacing.s)
+      value()
+        .font(.callout.weight(.medium))
+        .foregroundStyle(.primary)
+        .multilineTextAlignment(.trailing)
+        .truncationMode(.middle)
+    }
+    .padding(.horizontal, DesignMetrics.inspectorCard.rowHorizontalPadding)
+    .padding(.vertical, DesignMetrics.externalsInspector.kvRowVerticalPadding)
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 
   /// The line under the name: where the reference stands, or — after an
@@ -1431,9 +1562,9 @@ struct ExternalInspector: View {
     }
   }
 
-  /// "Other · not yours", or the backend prefix's standing.
+  /// "External", or the backend prefix's standing.
   static func domain(_ row: ExternalReference) -> String {
-    guard let match = row.match else { return "Other · not yours" }
+    guard let match = row.match else { return "External" }
     return "\(match.backendSlug) · \(match.isCurrent ? "current" : "old") domain"
   }
 
@@ -1458,8 +1589,8 @@ struct ExternalInspector: View {
 
 /// Several rows' inspector: a strip of up to nine of the
 /// selection's images, three across — the loaded ones drawn, the rest the
-/// lock — then Load N Previews, Hosts with their refs, and Used In, whose
-/// row opens its file.
+/// lock — S3 selection pills, Migrate / Load N Previews, and compact
+/// `Hosts` and `Used In` Scheme B cards.
 struct ExternalSelectionInspector: View {
   @ObservedObject var model: ExternalsModel
   let summary: ExternalSelectionSummary
@@ -1469,98 +1600,97 @@ struct ExternalSelectionInspector: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: DesignMetrics.inspector.bandSpacing) {
-      LazyVGrid(
-        columns: Array(
-          repeating: GridItem(.flexible(), spacing: DesignMetrics.spacing.s),
-          count: Self.stripColumns),
-        spacing: DesignMetrics.spacing.s
-      ) {
-        ForEach(summary.images.prefix(Self.stripLimit)) { row in
-          cell(row)
-        }
-      }
-      let sizes = model.selectionSizes(summary)
-      if sizes.loadedBytes != nil || sizes.notLoaded > 0 {
-        // The loaded images' total, and how many are not loaded.
-        HStack(spacing: DesignMetrics.inspectorStats.spacing) {
-          if let bytes = sizes.loadedBytes {
-            StatPill(
-              PinaxFormat.fileSize(bytes), systemImage: "arrow.up.and.down",
-              tone: sizes.hasLarge ? .orange : .purple
-            )
-            .frame(maxWidth: .infinity)
-            .help("Size of the loaded images")
-          }
-          if sizes.notLoaded > 0 {
-            StatPill(sizes.notLoadedText, systemImage: ExternalsView.privacySymbol, tone: .gray)
-              .frame(maxWidth: .infinity)
-              .help("Sizes show once an image is loaded")
+      VStack(alignment: .leading, spacing: DesignMetrics.inspector.heroSpacing) {
+        LazyVGrid(
+          columns: Array(
+            repeating: GridItem(.flexible(), spacing: DesignMetrics.spacing.s),
+            count: Self.stripColumns),
+          spacing: DesignMetrics.spacing.s
+        ) {
+          ForEach(summary.images.prefix(Self.stripLimit)) { row in
+            cell(row)
           }
         }
-      }
-      let migratable = model.migrationURLs(summary.rows).count
-      if migratable > 0 {
-        // The accent-filled primary, full width.
-        Button {
-          Task { await model.migrate(summary.rows) }
-        } label: {
-          Text(ExternalsModel.migrateInspectorTitle(migratable))
-            .fontWeight(.semibold)
-            .lineLimit(1)
-            .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.borderedProminent)
-        .tint(PinaxPalette.accentFill)
-        .controlSize(.large)
-        .disabled(model.isMigrationBusy)
-        .help(model.isMigrationBusy ? ExternalsModel.migrationBusyHelp : "Migrate to Bucket…")
-      }
-      let loadable = model.previewCandidates(summary.rows).count
-      if loadable > 0 {
-        Button {
-          model.loadPreviews(summary.rows)
-        } label: {
-          Label(
-            "Load \(PinaxFormat.count(loadable, singular: "Preview"))",
-            systemImage: ExternalsView.loadPreviewSymbol)
-            .fontWeight(.semibold)
-            .lineLimit(1)
-        }
-        .buttonStyle(.borderless)
-        .foregroundStyle(PinaxPalette.accent)
-      }
-      InspectorBandSection(
-        "Hosts", storageKey: "pinax.inspector.external.hosts",
-        trailing: summary.hosts.count.formatted()
-      ) {
-        VStack(alignment: .leading, spacing: DesignMetrics.inspector.rowSpacing) {
-          let sizes = model.selectionSizes(summary)
-          ForEach(summary.hosts) { host in
-            HStack(spacing: DesignMetrics.externalsInspector.usedInSpacing) {
-              ExternalDomainSquare(host: host.host)
-              Text(host.host)
-                .lineLimit(1)
-                .truncationMode(.middle)
-              Spacer(minLength: 0)
-              // The host's loaded bytes in their own column.
-              ExternalSizeText(
-                bytes: sizes.hostBytes[host.host], isLarge: sizes.largeHosts.contains(host.host)
+        let sizes = model.selectionSizes(summary)
+        if sizes.loadedBytes != nil || sizes.notLoaded > 0 {
+          // The loaded images' total, and how many are not loaded.
+          HStack(spacing: DesignMetrics.inspectorStats.spacing) {
+            if let bytes = sizes.loadedBytes {
+              InspectorStatBadge(
+                PinaxFormat.fileSize(bytes),
+                systemImage: "internaldrive",
+                style: sizes.hasLarge ? .large : .neutral
               )
-              .frame(width: DesignMetrics.externalsTable.sizeWidth, alignment: .trailing)
-              Text(host.refs.formatted())
-                .pinaxSecondary()
-                .monospacedDigit()
-                .frame(minWidth: DesignMetrics.externalsInspector.hostCountWidth, alignment: .trailing)
+              .help("Size of the loaded images")
+            }
+            if sizes.notLoaded > 0 {
+              InspectorStatBadge(
+                sizes.notLoadedText,
+                systemImage: ExternalsView.privacySymbol,
+                style: .muted
+              )
+              .help("Sizes show once an image is loaded")
             }
           }
         }
       }
-      InspectorBandSection(
-        "Used In", storageKey: "pinax.inspector.external.selectionUsedIn",
-        trailing: summary.rows.count.formatted()
+      let migratable = model.migrationURLs(summary.rows).count
+      let loadable = model.previewCandidates(summary.rows).count
+      if migratable > 0 || loadable > 0 {
+        VStack(alignment: .leading, spacing: DesignMetrics.inspectorStats.spacing) {
+          if migratable > 0 {
+            // The accent-filled primary, full width.
+            Button {
+              Task { await model.migrate(summary.rows) }
+            } label: {
+              Text(ExternalsModel.migrateInspectorTitle(migratable))
+                .fontWeight(.semibold)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(PinaxPalette.accentFill)
+            .controlSize(.large)
+            .disabled(model.isMigrationBusy)
+            .help(model.isMigrationBusy ? ExternalsModel.migrationBusyHelp : "Migrate to Bucket…")
+          }
+          if loadable > 0 {
+            Button {
+              model.loadPreviews(summary.rows)
+            } label: {
+              Label(
+                "Load \(PinaxFormat.count(loadable, singular: "Preview"))",
+                systemImage: ExternalsView.loadPreviewSymbol)
+                .fontWeight(.semibold)
+                .lineLimit(1)
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(PinaxPalette.accent)
+          }
+        }
+      }
+      InspectorCardSection(
+        "Hosts", storageKey: "pinax.inspector.external.hosts",
+        count: summary.hosts.count.formatted()
       ) {
-        VStack(alignment: .leading, spacing: DesignMetrics.inspector.rowSpacing) {
-          ForEach(summary.rows) { row in
+        VStack(alignment: .leading, spacing: DesignMetrics.spacing.none) {
+          ForEach(Array(summary.hosts.enumerated()), id: \.element.id) { index, host in
+            if index > 0 {
+              InspectorCardDivider()
+            }
+            hostRow(host)
+          }
+        }
+      }
+      InspectorCardSection(
+        "Used In", storageKey: "pinax.inspector.external.selectionUsedIn",
+        count: summary.rows.count.formatted()
+      ) {
+        VStack(alignment: .leading, spacing: DesignMetrics.spacing.none) {
+          ForEach(Array(summary.rows.enumerated()), id: \.element.id) { index, row in
+            if index > 0 {
+              InspectorCardDivider()
+            }
             usedInRow(row)
           }
         }
@@ -1584,8 +1714,29 @@ struct ExternalSelectionInspector: View {
         }
       }
       .background(PinaxPalette.band, in: shape)
-    .clipShape(shape)
-    .onAppear { model.loadThumbnail(row) }
+      .clipShape(shape)
+      .overlay {
+        shape.strokeBorder(
+          PinaxPalette.inspectorPreviewRing, lineWidth: DesignMetrics.inspector.previewRingWidth)
+      }
+      .onAppear { model.loadThumbnail(row) }
+  }
+
+  private func hostRow(_ host: ExternalSelectionSummary.Host) -> some View {
+    HStack(spacing: DesignMetrics.externalsInspector.usedInSpacing) {
+      ExternalDomainSquare(host: host.host, isCompact: true)
+      Text(host.host)
+        .font(.callout)
+        .lineLimit(1)
+        .truncationMode(.middle)
+      Spacer(minLength: 0)
+      Text(host.refs.formatted())
+        .pinaxSecondary()
+        .monospacedDigit()
+    }
+    .padding(.horizontal, DesignMetrics.inspectorCard.rowHorizontalPadding)
+    .padding(.vertical, DesignMetrics.externalsInspector.compactHostVerticalPadding)
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 
   private func usedInRow(_ row: ExternalReference) -> some View {
@@ -1603,6 +1754,9 @@ struct ExternalSelectionInspector: View {
           LineCapsule(line)
         }
       }
+      .padding(.horizontal, DesignMetrics.inspectorCard.rowHorizontalPadding)
+      .padding(.vertical, DesignMetrics.externalsInspector.compactUsedInVerticalPadding)
+      .frame(maxWidth: .infinity, alignment: .leading)
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)

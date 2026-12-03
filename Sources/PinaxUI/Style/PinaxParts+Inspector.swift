@@ -292,8 +292,9 @@ extension View {
   }
 }
 
-/// 26 × 24 bordered icon button in the Source & Link action bar (Download / Open in Browser).
+/// 26 × 24 (or custom-width) bordered icon button in the Source & Link action bar.
 struct InspectorActionIconButtonStyle: ButtonStyle {
+  var width: CGFloat = DesignMetrics.inspectorLink.iconButtonWidth
   @State private var isHovered = false
   @Environment(\.isEnabled) private var isEnabled
 
@@ -305,7 +306,7 @@ struct InspectorActionIconButtonStyle: ButtonStyle {
       .pinaxGlyph(DesignMetrics.iconButton.symbol)
       .foregroundStyle(isHovered && isEnabled ? .primary : .secondary)
       .frame(
-        width: DesignMetrics.inspectorLink.iconButtonWidth,
+        width: width,
         height: DesignMetrics.inspectorLink.actionHeight)
       .background(
         isHovered && isEnabled ? PinaxPalette.inspectorButtonHover : PinaxPalette.grp,
