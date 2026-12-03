@@ -3,25 +3,43 @@ import SwiftUI
 
 private typealias Metrics = DesignMetrics.setup
 
-/// The backend form, then its check: the same two pages in the main window
-/// and in the New Backend sheet.
+/// The backend form, then its check: the same two pages in the first-run
+/// sheet and in the New Backend sheet.
 struct BackendSetupView: View {
   @ObservedObject var setup: BackendSetupModel
   let title: String
-  /// Back in the main window, Cancel in the sheet.
-  let cancelTitle: String
   let cancel: () -> Void
 
   var body: some View {
     VStack(alignment: .leading, spacing: Metrics.spacing) {
       switch setup.step {
       case .form:
-        BackendSetupForm(setup: setup, title: title, cancelTitle: cancelTitle, cancel: cancel)
+        BackendSetupForm(setup: setup, title: title, cancel: cancel)
       case .check:
         BackendSetupCheck(setup: setup)
       }
     }
     .frame(maxWidth: Metrics.columnWidth)
+    .animation(nil, value: setup.step)
+  }
+}
+
+/// A card on a setup sheet: the band wash, rounded, with no border.
+struct SetupCard<Content: View>: View {
+  let content: Content
+
+  init(@ViewBuilder content: () -> Content) {
+    self.content = content()
+  }
+
+  var body: some View {
+    let shape = RoundedRectangle(cornerRadius: Metrics.cardRadius, style: .continuous)
+    VStack(alignment: .leading, spacing: DesignMetrics.spacing.none) {
+      content
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(PinaxPalette.band, in: shape)
+    .clipShape(shape)
   }
 }
 
@@ -81,7 +99,6 @@ struct SetupFieldRow<Label: View, Field: View>: View {
 private struct BackendSetupForm: View {
   @ObservedObject var setup: BackendSetupModel
   let title: String
-  let cancelTitle: String
   let cancel: () -> Void
   @FocusState private var focus: BackendSetupModel.Field?
 
@@ -95,7 +112,7 @@ private struct BackendSetupForm: View {
     }
     .pickerStyle(.segmented)
     .labelsHidden()
-    SettingsGroup {
+    SetupCard {
       row("Endpoint", .endpoint)
       SettingsRowDivider()
       row("Bucket", .bucket, hint: setup.isBucketFromEndpoint ? SetupCopy.bucketFilledIn : nil)
@@ -106,7 +123,7 @@ private struct BackendSetupForm: View {
       SettingsRowDivider()
       row("Public URL", .publicURL, prompt: "https://img.example.com")
     }
-    SettingsGroup {
+    SetupCard {
       row("Access key ID", .accessKeyID)
       SettingsRowDivider()
       SetupFieldRow {
@@ -119,10 +136,11 @@ private struct BackendSetupForm: View {
     if setup.showsName { name }
     HStack {
       Spacer()
-      Button(cancelTitle, action: cancel)
+      Button("Cancel", action: cancel)
         .keyboardShortcut(.cancelAction)
       Button("Check Connection") { setup.startCheck() }
         .buttonStyle(.borderedProminent)
+        .tint(PinaxPalette.accentFill)
         .keyboardShortcut(.defaultAction)
         .disabled(!setup.canCheck)
     }
@@ -140,7 +158,7 @@ private struct BackendSetupForm: View {
   @ViewBuilder
   private var name: some View {
     if setup.isNameExpanded {
-      SettingsGroup {
+      SetupCard {
         SetupFieldRow(error: setup.errors[.name]) {
           Button {
             setup.isNameExpanded = false
@@ -210,7 +228,7 @@ private struct BackendSetupCheck: View {
 
   var body: some View {
     SetupTitle(title: setup.checkTitle, subtitle: setup.checkSubtitle)
-    SettingsGroup {
+    SetupCard {
       ForEach(setup.checkRows) { row in
         if row.item != BackendCheckItem.allCases.first { SettingsRowDivider() }
         BackendCheckRowView(row: row)
@@ -234,10 +252,12 @@ private struct BackendSetupCheck: View {
         Button("Add Anyway") { Task { await setup.add() } }
         Button("Try Again") { setup.tryAgain() }
           .buttonStyle(.borderedProminent)
+          .tint(PinaxPalette.accentFill)
           .keyboardShortcut(.defaultAction)
       } else {
         Button("Add Backend") { Task { await setup.add() } }
           .buttonStyle(.borderedProminent)
+          .tint(PinaxPalette.accentFill)
           .keyboardShortcut(.defaultAction)
           .disabled(setup.report == nil)
       }
@@ -300,13 +320,9 @@ struct NewBackendSheet: View {
   let cancel: () -> Void
 
   var body: some View {
-    BackendSetupView(
-      setup: setup, title: SetupCopy.newBackendTitle, cancelTitle: "Cancel", cancel: cancel
-    )
-    .padding(Metrics.sheetPadding)
-    .frame(width: Metrics.sheetWidth)
-    // The settings page's ground, or the white cards would not show.
-    .background(PinaxPalette.Settings.window)
-    .interactiveDismissDisabled(setup.isSaving)
+    BackendSetupView(setup: setup, title: SetupCopy.newBackendTitle, cancel: cancel)
+      .padding(Metrics.sheetPadding)
+      .frame(width: Metrics.sheetWidth)
+      .interactiveDismissDisabled(setup.isSaving)
   }
 }

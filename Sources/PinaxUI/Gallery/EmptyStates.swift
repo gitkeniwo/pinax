@@ -20,6 +20,8 @@ public enum EmptyStateKind: Equatable, Sendable {
   case noExternalReferences
   case noBackends
   case noProjects
+  /// No projects, and no backend to create one on.
+  case noProjectsWithoutBackend
   case libraryNotOpen(title: String, message: String)
   /// The inspector with nothing selected on an asset surface:
   /// Grid / Table / Usage / Orphans.
@@ -60,6 +62,8 @@ public enum EmptyStates {
       return ("No Backends", "Add a backend to start uploading.")
     case .noProjects:
       return ("No Projects", "Create a project to group uploads.")
+    case .noProjectsWithoutBackend:
+      return ("No Projects", "Projects need a backend.")
     case let .libraryNotOpen(title, message):
       return (title, message)
     case .noSelection:
@@ -80,7 +84,7 @@ public enum EmptyStates {
     case .usageUnknown, .noCompletedScan: return "questionmark.circle"
     case .noReferences, .noExternalReferences: return "link"
     case .noBucket, .noBackends: return "externaldrive"
-    case .noProjects: return "folder.badge.plus"
+    case .noProjects, .noProjectsWithoutBackend: return "folder.badge.plus"
     case .libraryNotOpen: return "exclamationmark.triangle"
     case .noSelection, .noReferenceSelected: return "photo"
     case .nothingToInspect: return "chart.bar.xaxis"

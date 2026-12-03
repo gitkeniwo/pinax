@@ -78,21 +78,38 @@ public final class FirstRunModel: ObservableObject {
 
   public func connect() {
     guard presence == .none, stage != .connect else { return }
-    stage = .connect
-    if setup[.endpoint].isEmpty { setup.focusRequest = .endpoint }
-    Task { await setup.prepare() }
+    if setup.isFromPicGo { setup.reset() }
+    openConnect()
   }
 
   public func importFromPicGo() {
     guard let picGoConfig, presence == .none else { return }
     setup.fill(from: picGoConfig)
-    connect()
+    openConnect()
   }
 
-  /// Back on the form: what was typed stays, except the secret. Start can be
-  /// on screen for as long as the app runs.
-  public func backToStart() {
-    guard stage == .connect, setup.step == .form else { return }
+  private func openConnect() {
+    guard presence == .none, stage != .connect else { return }
+    stage = .connect
+    if setup[.endpoint].isEmpty { setup.focusRequest = .endpoint }
+    Task { await setup.prepare() }
+  }
+
+  /// Saving a backend or creating the first project: the sheet stays open.
+  public var isBusy: Bool {
+    setup.isSaving || isCreatingProject
+  }
+
+  /// Cancel on the form: closes the sheet, clears the secret, and keeps the
+  /// other fields for the next time.
+  public func cancel() {
+    guard stage == .connect, setup.step == .form, !isBusy else { return }
+    leave()
+  }
+
+  /// Closing the sheet: refused while a backend or project is being saved.
+  public func dismiss() {
+    guard !isBusy else { return }
     leave()
   }
 

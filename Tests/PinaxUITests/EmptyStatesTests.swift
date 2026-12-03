@@ -28,6 +28,7 @@ import Testing
      "Every scanned URL matches a library asset."),
     (.noBackends, "externaldrive", "No Backends", "Add a backend to start uploading."),
     (.noProjects, "folder.badge.plus", "No Projects", "Create a project to group uploads."),
+    (.noProjectsWithoutBackend, "folder.badge.plus", "No Projects", "Projects need a backend."),
     (.libraryNotOpen(title: "Could Not Open Library", message: "disk I/O error"),
      "exclamationmark.triangle", "Could Not Open Library", "disk I/O error"),
     // The inspector's three, each with a hint line.

@@ -949,6 +949,13 @@ public final class PinaxAppModel: ObservableObject {
     if let backends { Task { await backends.select(slug) } }
   }
 
+  /// Settings ▸ Projects without a backend: Settings ▸ Backends with New
+  /// Backend open.
+  func addBackendInSettings() {
+    settingsTab = .backends
+    backends?.beginAddition()
+  }
+
   /// Selects Settings ▸ Backends on `slug` and opens or brings forward the
   /// Settings window (used by surfaces outside SwiftUI's `openSettings`
   /// environment, such as the floating Drop Zone panel).
