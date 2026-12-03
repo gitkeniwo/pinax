@@ -23,6 +23,7 @@ struct NoBucketState: View {
       VStack(spacing: Metrics.startButtonSpacing) {
         button("Connect a Bucket…") { flow.connect() }
           .buttonStyle(.borderedProminent)
+          .tint(PinaxPalette.accentFill)
           .keyboardShortcut(.defaultAction)
         if showsRestore {
           button("Restore from Backup…") { Task { await restoreAction() } }
@@ -46,31 +47,42 @@ struct NoBucketState: View {
   }
 }
 
-/// The flow's pages after Start, over the whole content area.
+/// The flow's pages after Start, in one sheet on the main window.
 struct FirstRunView: View {
   @ObservedObject var flow: FirstRunModel
-  @State private var viewportHeight: CGFloat = 0
+  @ObservedObject var setup: BackendSetupModel
+  /// Keeps the last page drawn while the sheet animates closed after `stage`
+  /// returns to `.start`.
+  @State private var lastStage: FirstRunModel.Stage
+
+  init(flow: FirstRunModel) {
+    self.flow = flow
+    self.setup = flow.setup
+    self._lastStage = State(initialValue: flow.stage)
+  }
+
+  private var shownStage: FirstRunModel.Stage {
+    flow.stage == .start ? lastStage : flow.stage
+  }
 
   var body: some View {
-    ScrollView {
-      Group {
-        switch flow.stage {
-        case .start:
-          EmptyView()
-        case .connect:
-          BackendSetupView(
-            setup: flow.setup, title: SetupCopy.connectTitle, cancelTitle: "Back",
-            cancel: { flow.backToStart() })
-        case let .project(added):
-          FirstProjectView(flow: flow, added: added)
-        }
+    Group {
+      switch shownStage {
+      case .start:
+        EmptyView()
+      case .connect:
+        BackendSetupView(setup: setup, title: SetupCopy.connectTitle) { flow.cancel() }
+      case let .project(added):
+        FirstProjectView(flow: flow, added: added)
       }
-      .frame(maxWidth: Metrics.columnWidth)
-      .padding(Metrics.columnInset)
-      .frame(maxWidth: .infinity, minHeight: viewportHeight)
     }
-    .scrollBounceBehavior(.basedOnSize)
-    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
+    .animation(nil, value: shownStage)
+    .padding(Metrics.sheetPadding)
+    .frame(width: Metrics.sheetWidth)
+    .interactiveDismissDisabled(flow.isBusy)
+    .onChange(of: flow.stage) { _, newStage in
+      if newStage != .start { lastStage = newStage }
+    }
   }
 }
 
@@ -89,7 +101,7 @@ struct FirstProjectView: View {
           .pinaxSecondary()
       }
       SetupTitle(title: "Create a Project", subtitle: "Optional. Projects group your uploads.")
-      SettingsGroup {
+      SetupCard {
         SetupFieldRow {
           Text("Name")
         } field: {
@@ -111,7 +123,7 @@ struct FirstProjectView: View {
           .fixedSize(horizontal: false, vertical: true)
       }
       if added.hasImages {
-        SettingsGroup {
+        SetupCard {
           SettingsRow(
             SetupCopy.bucketHasImages,
             subtitle: added.isFromPicGo ? SetupCopy.picGoHint : SetupCopy.reindexHint
@@ -129,6 +141,7 @@ struct FirstProjectView: View {
           .keyboardShortcut(.cancelAction)
         Button("Create Project") { Task { await flow.submitProject() } }
           .buttonStyle(.borderedProminent)
+          .tint(PinaxPalette.accentFill)
           .keyboardShortcut(.defaultAction)
           .disabled(!flow.canCreateProject)
       }

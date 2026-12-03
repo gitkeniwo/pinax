@@ -42,6 +42,8 @@ final class StubBackendSetup: BackendSetupServing, @unchecked Sendable {
   private var waiting: [CheckedContinuation<BackendCheckReport, any Error>] = []
   private var checked: [BackendConnection] = []
   private var settled: [BackendCheckResult] = []
+  private var holdsSave = false
+  private var saveWaiting: [CheckedContinuation<Void, Never>] = []
 
   init(database: DatabasePool, keychain: MemoryKeychain) {
     catalog = CatalogBackendSetupService(database: database, keychain: keychain)
@@ -49,6 +51,15 @@ final class StubBackendSetup: BackendSetupServing, @unchecked Sendable {
 
   var connections: [BackendConnection] { lock.withLock { checked } }
   func settleFirst(_ results: [BackendCheckResult]) { lock.withLock { settled = results } }
+  func holdSave() { lock.withLock { holdsSave = true } }
+  func releaseSave() {
+    lock.withLock {
+      holdsSave = false
+      let continuations = saveWaiting
+      saveWaiting = []
+      return continuations
+    }.forEach { $0.resume() }
+  }
 
   func finish(_ report: BackendCheckReport) {
     lock.withLock {
@@ -76,6 +87,17 @@ final class StubBackendSetup: BackendSetupServing, @unchecked Sendable {
     slug: String, connection: BackendConnection, credentials: BackendCredentials,
     meta: String
   ) async throws {
+    if lock.withLock({ holdsSave }) {
+      await withCheckedContinuation { continuation in
+        lock.withLock {
+          if holdsSave {
+            saveWaiting.append(continuation)
+          } else {
+            continuation.resume()
+          }
+        }
+      }
+    }
     try await catalog.addBackend(
       slug: slug, connection: connection, credentials: credentials,
       meta: meta)

@@ -89,10 +89,21 @@ public final class FirstRunModel: ObservableObject {
     connect()
   }
 
-  /// Back on the form: what was typed stays, except the secret. Start can be
-  /// on screen for as long as the app runs.
-  public func backToStart() {
-    guard stage == .connect, setup.step == .form else { return }
+  /// Saving a backend or creating the first project: the sheet stays open.
+  public var isBusy: Bool {
+    setup.isSaving || isCreatingProject
+  }
+
+  /// Cancel on the form: closes the sheet, clears the secret, and keeps the
+  /// other fields for the next time.
+  public func cancel() {
+    guard stage == .connect, setup.step == .form, !isBusy else { return }
+    leave()
+  }
+
+  /// Closing the sheet: refused while a backend or project is being saved.
+  public func dismiss() {
+    guard !isBusy else { return }
     leave()
   }
 

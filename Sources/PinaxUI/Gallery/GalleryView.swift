@@ -498,18 +498,34 @@ struct EscapeMonitor: NSViewRepresentable {
 /// bar and status bar into the middle (Archived with nothing in it).
 struct GallerySurface: View {
   @ObservedObject var model: GalleryModel
+  /// Lets a newly opened window attach before presenting the sheet.
+  @State private var isSurfaceReady = false
 
   var body: some View {
     ZStack {
-      if model.isSettingUp, let firstRun = model.firstRun {
-        FirstRunView(flow: firstRun)
-          // The window closed, or another place was chosen.
-          .onDisappear { firstRun.leave() }
-      } else {
-        surface
-      }
+      surface
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .sheet(isPresented: setupSheetPresented) {
+      if let firstRun = model.firstRun {
+        FirstRunView(flow: firstRun)
+      }
+    }
+    .task {
+      await Task.yield()
+      guard !Task.isCancelled else { return }
+      isSurfaceReady = true
+    }
+    .onDisappear {
+      isSurfaceReady = false
+      model.firstRun?.leave()
+    }
+  }
+
+  private var setupSheetPresented: Binding<Bool> {
+    Binding(
+      get: { isSurfaceReady && model.isSettingUp && model.firstRun != nil },
+      set: { shown in if !shown { model.firstRun?.dismiss() } })
   }
 
   @ViewBuilder

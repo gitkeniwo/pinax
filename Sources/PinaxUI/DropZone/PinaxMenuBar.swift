@@ -257,6 +257,7 @@ private struct MenuBarHome: View {
         .multilineTextAlignment(.center)
       Button("Set Up Backend…", action: setUpBackend)
         .buttonStyle(.borderedProminent)
+        .tint(PinaxPalette.accentFill)
     }
     .frame(maxWidth: .infinity)
     .padding(16)
@@ -360,7 +361,9 @@ private struct ClipboardCard: View {
         Text(image.info.detailLine).pinaxSecondary().foregroundStyle(.secondary)
       }
       Spacer(minLength: 4)
-      Button("Upload", action: upload).buttonStyle(.borderedProminent)
+      Button("Upload", action: upload)
+        .buttonStyle(.borderedProminent)
+        .tint(PinaxPalette.accentFill)
     }
     .padding(10)
     .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))

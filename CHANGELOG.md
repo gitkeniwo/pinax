@@ -11,7 +11,7 @@ Entries marked **Upgrade note** need action before or after upgrading.
 ### Added
 - Several libraries on one Mac, one open at a time. File › New Library…, Open Library… and Switch Library, and Settings › Libraries, which also renames and locates them and removes them from the list without deleting files. Switching relaunches Pinax and is refused while a task runs. Not available when the app is started with `PINAX_DB`. Quit Pinax before you move a library's folder.
 - The sidebar and the path bar show the library's name. The Drop Zone and the menu bar panel show it when there is more than one.
-- First-run setup in the main window: connect an R2 or other S3 bucket, enter its keys, check the connection, then optionally create a first project. The connection can be filled in from PicGo's config. The menu bar's and the Drop Zone's Set Up Backend… open it.
+- First-run setup sheet on the main window: connect an R2 or other S3 bucket, enter its keys, check the connection, then optionally create a first project. The connection can be filled in from PicGo's config. The menu bar's and the Drop Zone's Set Up Backend… open it.
 - `pinax init` on a terminal offers to connect a bucket: it asks for the endpoint, bucket, public URL and keys, runs the connection check, and saves only after you agree. It can import PicGo's settings and create a first project. On an existing catalog it reports what is missing. `--no-input`, a non-terminal or `--format json` keep the old behavior: only the catalog is created.
 - `pinax backend check --slug S` checks a backend's endpoint, access key, bucket and public URL. It only reads.
 - `--library PATH` on every CLI command chooses the library by its folder or database file. It comes before `PINAX_DB`.

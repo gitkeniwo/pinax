@@ -94,6 +94,7 @@ import Testing
           == .project(.init(slug: "blog-images", hasImages: true, isFromPicGo: false)))
       #expect(fixture.gallery.isSettingUp)
       #expect(fixture.app.backendPresence == .some)
+      #expect(fixture.gallery.backendPresence == .some)
       #expect(fixture.zone.hasBackend)
       #expect(!fixture.gallery.showsCatalogRestore)
 
@@ -211,7 +212,73 @@ import Testing
     }
   }
 
-  @Test("The pages fill the content area and fit the narrowest one")
+  @Test("Cancel clears the secret and keeps the other fields")
+  func cancelClearsSecretAndKeepsOtherFields() async throws {
+    try await withApp { fixture in
+      fixture.flow.connect()
+      fillSetupForm(fixture.flow.setup)
+      fixture.flow.cancel()
+      #expect(fixture.flow.stage == .start)
+      #expect(!fixture.gallery.isSettingUp)
+      #expect(fixture.flow.setup[.secretAccessKey].isEmpty)
+      #expect(fixture.flow.setup[.endpoint] == "https://abc.r2.cloudflarestorage.com")
+      #expect(fixture.flow.setup[.bucket] == "blog-images")
+      #expect(fixture.flow.setup[.publicURL] == "https://img.example.com")
+      #expect(fixture.flow.setup[.accessKeyID] == "AKID-SENTINEL")
+    }
+  }
+
+  @Test("Dismissal is refused while saving a backend or creating a project")
+  func dismissRefusedWhileSaving() async throws {
+    try await withApp { fixture in
+      fixture.flow.connect()
+      let setup = fixture.flow.setup
+      fillSetupForm(setup)
+      setup.startCheck()
+      await waitForSetup { fixture.service.connections.count == 1 }
+      fixture.service.finish(.passing(hasImages: false))
+      await waitForSetup { setup.report != nil }
+
+      fixture.service.holdSave()
+      let saveTask = Task { await setup.add() }
+      await waitForSetup { setup.isSaving }
+      #expect(fixture.flow.isBusy)
+      fixture.flow.dismiss()
+      #expect(fixture.flow.stage == .connect)
+      #expect(fixture.gallery.isSettingUp)
+
+      fixture.service.releaseSave()
+      await saveTask.value
+      #expect(!fixture.flow.isBusy)
+      #expect(
+        fixture.flow.stage
+          == .project(.init(slug: "blog-images", hasImages: false, isFromPicGo: false)))
+      #expect(fixture.gallery.backendPresence == .some)
+
+      let originalCreate = try #require(fixture.flow.createProject)
+      var resumeProject: CheckedContinuation<Void, Never>?
+      fixture.flow.createProject = { draft in
+        await withCheckedContinuation { resumeProject = $0 }
+        try await originalCreate(draft)
+      }
+      fixture.flow.projectName = "Travel Notes"
+      let projectTask = Task { await fixture.flow.submitProject() }
+      await waitForSetup { fixture.flow.isCreatingProject && resumeProject != nil }
+      #expect(fixture.flow.isBusy)
+      fixture.flow.dismiss()
+      fixture.flow.skipProject()
+      #expect(fixture.gallery.isSettingUp)
+      #expect(fixture.flow.stage != .start)
+
+      resumeProject?.resume()
+      await projectTask.value
+      #expect(!fixture.flow.isBusy)
+      #expect(fixture.flow.stage == .start)
+      #expect(!fixture.gallery.isSettingUp)
+    }
+  }
+
+  @Test("The sheet is 528 wide and the gallery surface keeps its size behind it")
   func layout() async throws {
     try await withApp { fixture in
       fixture.flow.connect()
@@ -219,6 +286,8 @@ import Testing
         let host = NSHostingController(rootView: GallerySurface(model: fixture.gallery))
         #expect(host.sizeThatFits(in: size) == size)
       }
+      let firstRunSheet = NSHostingController(rootView: FirstRunView(flow: fixture.flow))
+      #expect(firstRunSheet.sizeThatFits(in: CGSize(width: 2000, height: 2000)).width == 528)
       let sheet = NSHostingController(rootView: NewBackendSheet(setup: fixture.flow.setup) {})
       #expect(sheet.sizeThatFits(in: CGSize(width: 2000, height: 2000)).width == 528)
     }
