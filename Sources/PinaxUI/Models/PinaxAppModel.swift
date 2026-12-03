@@ -53,6 +53,11 @@ public final class PinaxAppModel: ObservableObject {
   @Published public private(set) var backup: BackupModel?
   @Published public private(set) var usageSync: UsageSyncModel?
   @Published public private(set) var backends: BackendsModel?
+  /// Whether there is a backend, mirrored from the backends list for the
+  /// menu bar, the drop zone and the main window.
+  @Published public private(set) var backendPresence: BackendPresence = .unknown
+  /// Opens or brings back the main window; its own view sets it.
+  public var openGalleryWindow: (() -> Void)?
   @Published public private(set) var linkHealth: PublicLinkHealthStore?
   @Published public private(set) var openError: String?
   @Published public private(set) var recentUploads: [RecentUpload] = []
@@ -106,6 +111,11 @@ public final class PinaxAppModel: ObservableObject {
   /// How Delete Permanently reaches a bucket — the
   /// Keychain and `S3ObjectDeleter`; tests pass a stub on a `.invalid` host.
   private let deletionRemote: DeletionRemote
+  /// Where backends' keys are kept, what the backend form uses and PicGo's config:
+  /// injected so that tests reach none of the real ones.
+  private let keychain: any CredentialStorage
+  private let backendSetup: ((DatabasePool) -> any BackendSetupServing)?
+  private let loadPicGoConfig: @Sendable () -> PicGoS3Config?
   private var backupCancellable: AnyCancellable?
   private var preferencesCancellable: AnyCancellable?
   private var projectCancellables: Set<AnyCancellable> = []
@@ -134,8 +144,14 @@ public final class PinaxAppModel: ObservableObject {
     credentialExists: @escaping @Sendable (String) throws -> Bool = {
       try Keychain().load(for: $0) != nil
     },
-    deletionRemote: @escaping DeletionRemote = { try CatalogDeletion.keychainRemote($0) }
+    deletionRemote: @escaping DeletionRemote = { try CatalogDeletion.keychainRemote($0) },
+    keychain: any CredentialStorage = Keychain(),
+    backendSetup: ((DatabasePool) -> any BackendSetupServing)? = nil,
+    loadPicGoConfig: @escaping @Sendable () -> PicGoS3Config? = FirstRunModel.homePicGoConfig
   ) {
+    self.keychain = keychain
+    self.backendSetup = backendSetup
+    self.loadPicGoConfig = loadPicGoConfig
     self.deletionRemote = deletionRemote
     self.chooseBackupFile = chooseBackupFile
     self.chooseBackupDestination = chooseBackupDestination
@@ -529,13 +545,17 @@ public final class PinaxAppModel: ObservableObject {
         await self?.refreshMenuBarStats()
         await self?.backup?.refreshCatalogState()
       }
-      backends = BackendsModel(
-        reader: CatalogBackendsReader(database: database),
+      let setupService = backendSetup?(database)
+        ?? CatalogBackendSetupService(database: database, keychain: keychain)
+      let backendsModel = BackendsModel(
+        reader: CatalogBackendsReader(database: database, keychain: keychain),
+        setupService: setupService,
         reindexer: CatalogReindexRunner(database: database),
         picGoImporter: CatalogPicGoGalleryImporter(database: database),
         bucketImporter: CatalogBucketImporter(database: database),
         missingObjectsChecker: CatalogMissingObjectsChecker(database: database),
         linkHealth: healthStore)
+      backends = backendsModel
       backends?.onBackendsChanged = { [weak self, weak galleryModel, weak settings] in
         settings?.load()
         await galleryModel?.refreshDomainBackends()
@@ -552,6 +572,12 @@ public final class PinaxAppModel: ObservableObject {
         }
       }
       wireDomains(gallery: galleryModel, settings: settings)
+      wireFirstRun(
+        FirstRunModel(
+          setup: BackendSetupModel(service: setupService), loadPicGoConfig: loadPicGoConfig),
+        backends: backendsModel, gallery: galleryModel, zone: zoneModel, settings: settings)
+      // Before any surface is up, so that none has to guess.
+      await backendsModel.loadRows()
       gallery = galleryModel
       dropZone = controller
       await backupModel.refreshCatalogState()
@@ -616,6 +642,68 @@ public final class PinaxAppModel: ObservableObject {
       settings?.load()
       await backends?.load()
     }
+  }
+
+  /// One answer to "is there a backend?", from the backends list to every
+  /// surface that asks, and the first-run flow's ways out.
+  private func wireFirstRun(
+    _ flow: FirstRunModel, backends: BackendsModel, gallery: GalleryModel, zone: DropZoneModel,
+    settings: ProjectSettingsModel
+  ) {
+    gallery.firstRun = flow
+    backends.$rows.combineLatest(backends.$loadError)
+      .map { rows, error -> BackendPresence in
+        if let rows { return rows.isEmpty ? .none : .some }
+        // A list that cannot be read says nothing about setting one up.
+        return error == nil ? .unknown : .some
+      }
+      .removeDuplicates()
+      .sink { [weak self, weak flow, weak gallery, weak zone] presence in
+        self?.backendPresence = presence
+        gallery?.backendPresence = presence
+        zone?.hasBackend = presence != .none
+        flow?.presence = presence
+      }
+      .store(in: &projectCancellables)
+    flow.$stage
+      .map { $0 != .start }
+      .removeDuplicates()
+      .sink { [weak gallery] isActive in gallery?.isSettingUp = isActive }
+      .store(in: &projectCancellables)
+    // Choosing another place in the sidebar leaves the flow.
+    gallery.$navigatorSelections.combineLatest(gallery.$navigator)
+      .map { selections, navigator in selections[navigator] }
+      .removeDuplicates()
+      .dropFirst()
+      .sink { [weak flow] _ in flow?.leave() }
+      .store(in: &projectCancellables)
+    flow.onBackendAdded = { [weak backends] slug in await backends?.backendAdded(slug) }
+    flow.projectSlugs = { [weak settings] in
+      settings?.load()
+      return settings?.snapshot?.rows.map(\.slug) ?? []
+    }
+    flow.createProject = { [weak self, weak settings, weak gallery] draft in
+      guard let settings, let gallery else { return }
+      try await settings.addProject(draft)
+      await gallery.refreshProjects()
+      await gallery.onProjectsChanged?()
+      self?.preferences.currentProjectSlug = draft.slug
+    }
+    flow.onShowBackend = { [weak self] slug in self?.showBackendSettings(slug: slug) }
+    zone.onSetUpBackend = { [weak self] in
+      self?.dropZone?.model.dismiss()
+      self?.setUpBackend {
+        AppActivation.makeRegularNow()
+        self?.openGalleryWindow?()
+      }
+    }
+  }
+
+  /// The menu bar's and the drop zone's Set Up Backend…: the main window, on
+  /// the backend form.
+  func setUpBackend(openWindow: () -> Void) {
+    openWindow()
+    gallery?.firstRun?.connect()
   }
 
   /// The menu bar's RECENT grid: newest first, at most `RecentUpload.limit`.
@@ -766,6 +854,7 @@ public final class PinaxAppModel: ObservableObject {
       await gallery.refreshSourcedProjects()
     }
     await backends?.load()
+    gallery?.firstRun?.leave()
     await maintenance?.load()
     await usageSync?.loadProjects()
     await refreshRecentUploads()

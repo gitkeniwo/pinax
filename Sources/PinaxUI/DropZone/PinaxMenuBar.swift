@@ -167,8 +167,7 @@ public struct PinaxMenuBarContent: View {
   }
 
   private func setUpBackend() {
-    app.settingsTab = .backends
-    openSettingsWindow()
+    app.setUpBackend(openWindow: openGallery)
   }
 }
 

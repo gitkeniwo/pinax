@@ -8,6 +8,8 @@ import SwiftUI
 struct DropZoneEmptyState: View {
   /// The selected project's name; nil is no project.
   let projectName: String?
+  /// Set while there is no backend: the words change and the button shows.
+  var setUpBackend: (() -> Void)?
   @Environment(\.colorScheme) private var colorScheme
 
   private var palette: DropZonePalette { .of(colorScheme) }
@@ -15,20 +17,31 @@ struct DropZoneEmptyState: View {
 
   static let title = "Drop images here"
 
+  static let noBucketTitle = "No Bucket Connected"
+  static let noBucketSubtitle = "Connect one to upload."
+
+  var title: String { setUpBackend == nil ? Self.title : Self.noBucketTitle }
+
   var destination: String {
-    projectName.map { "They go to \($0)" } ?? "No project"
+    guard setUpBackend == nil else { return Self.noBucketSubtitle }
+    return projectName.map { "They go to \($0)" } ?? "No project"
   }
 
   var body: some View {
     VStack(spacing: M.illustrationGap) {
       DropBoxIllustration(ink: palette.ink, paper: palette.paper)
       VStack(spacing: M.textSpacing) {
-        Text(Self.title)
+        Text(title)
           .pinaxTitle()
           .foregroundStyle(palette.primary)
         Text(destination)
           .foregroundStyle(palette.secondary)
           .pinaxSecondary()
+        if let setUpBackend {
+          Button("Set Up Backend…", action: setUpBackend)
+            .buttonStyle(ReviewButtonStyle(isPrimary: true))
+            .padding(.top, DesignMetrics.spacing.s)
+        }
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)

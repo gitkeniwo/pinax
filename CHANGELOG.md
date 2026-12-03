@@ -9,14 +9,20 @@ Entries marked **Upgrade note** need action before or after upgrading.
 **Upgrade note:** only `pinax init` and `pinax restore` create a catalog now. Scripts that relied on another command creating one must run `pinax init` first. Scripts that run `backend add` for a slug the Keychain already has an item for must pass `--replace-credentials`.
 
 ### Added
+- First-run setup in the main window: connect an R2 or other S3 bucket, enter its keys, check the connection, then optionally create a first project. The connection can be filled in from PicGo's config. The menu bar's and the Drop Zone's Set Up Backend… open it.
 - `pinax backend check --slug S` checks a backend's endpoint, access key, bucket and public URL. It only reads.
 - `pinax project add` may omit `--backend` when there is only one backend. `upload` and `doctor` say how to add a backend when there is none.
 
 ### Changed
+- Settings › Backends › New Backend takes the access keys, checks the connection before saving, and asks before replacing keys the Keychain already has.
+- Without a backend the Drop Zone says so and takes no drops.
 - CLI commands other than `init` and `restore` exit 66 when the catalog is missing instead of creating an empty one.
 - A SQLite database that is not a Pinax catalog is refused and left unchanged.
 - `backend add`, `backend import-picgo` and `backend set-credentials` no longer replace a Keychain item the backend does not already use without asking, and put the old one back if the catalog cannot be changed.
 - A backend's fields are validated the same way in the app and the CLI. A bucket at the end of a pasted R2 endpoint is taken off.
+
+### Fixed
+- The menu bar's first-run panel shows on a first launch, and follows backends as they are added and removed.
 
 ## 0.3.5 — 2026-11-29
 

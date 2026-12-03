@@ -128,7 +128,7 @@ struct DropZoneReviewBar: View {
 
 /// Cancel and Upload: 24 pt high, a light ground; Upload in its deep green
 /// with white words.
-private struct ReviewButtonStyle: ButtonStyle {
+struct ReviewButtonStyle: ButtonStyle {
   let isPrimary: Bool
 
   func makeBody(configuration: Configuration) -> some View {

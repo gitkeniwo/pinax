@@ -115,7 +115,7 @@ struct MenuBarSummary: Equatable {
   init(app: PinaxAppModel, clipboard: ClipboardImageInfo?) {
     let zone = app.dropZone?.model
     self.init(
-      hasBackend: app.backends?.rows.map { !$0.isEmpty } ?? true,
+      hasBackend: app.backendPresence != .none,
       clipboard: clipboard,
       recent: app.recentUploads,
       uploadCounts: zone?.uploadCounts,

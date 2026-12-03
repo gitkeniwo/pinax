@@ -25,7 +25,6 @@ import Testing
     let defaults = try #require(UserDefaults(suiteName: "pinaxui-t47-\(UUID().uuidString)"))
     let app = PinaxAppModel(dockIcon: inertDockIcon, defaults: defaults, databaseOpener: { database })
     await app.start()
-    await app.backends?.load()
     return (app, directory)
   }
 

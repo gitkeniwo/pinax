@@ -47,27 +47,6 @@ public struct BackendDetails: Equatable, Sendable {
   }
 }
 
-public struct NewBackendDraft: Equatable, Sendable {
-  public var slug: String
-  public var endpoint: String
-  public var bucket: String
-  public var region: String
-  public var urlPrefix: String
-  public var keychainReference: String
-
-  public init(
-    slug: String = "", endpoint: String = "", bucket: String = "", region: String = "auto",
-    urlPrefix: String = "", keychainReference: String = "backend."
-  ) {
-    self.slug = slug
-    self.endpoint = endpoint
-    self.bucket = bucket
-    self.region = region
-    self.urlPrefix = urlPrefix
-    self.keychainReference = keychainReference
-  }
-}
-
 public struct BackendPrefixUpdate: Equatable, Sendable {
   public let details: BackendDetails
   public let retiredOldPrefix: Bool
@@ -112,7 +91,6 @@ public protocol BackendsReading: Sendable {
 }
 
 public protocol BackendsWriting: Sendable {
-  func addBackend(_ draft: NewBackendDraft) async throws
   func setURLPrefix(_ urlPrefix: String, slug: String) async throws -> BackendPrefixUpdate
   func deleteBackend(slug: String, dryRun: Bool) async throws -> BackendDeletionSummary
   func setConnection(
@@ -158,16 +136,16 @@ public struct BackendDomainRow: Identifiable, Equatable, Sendable {
 }
 
 public protocol BackendCredentialsWriting: Sendable {
-  func storeCredentials(_ credentials: BackendCredentials, for reference: String) throws
+  func storeCredentials(_ credentials: BackendCredentials, forBackend slug: String) async throws
 }
 
 public struct CatalogBackendsReader: BackendsReading, BackendsWriting, BackendCredentialsWriting,
   BackendOldDomainsWriting, BackendDomainLinksReading
 {
   private let database: DatabasePool
-  private let keychain: Keychain
+  private let keychain: any CredentialStorage
 
-  public init(database: DatabasePool, keychain: Keychain = Keychain()) {
+  public init(database: DatabasePool, keychain: any CredentialStorage = Keychain()) {
     self.database = database
     self.keychain = keychain
   }
@@ -198,20 +176,6 @@ public struct CatalogBackendsReader: BackendsReading, BackendsWriting, BackendCr
         keychainReference: backend.keychainRef,
         credentialsConfigured: configured,
         oldDomains: try CatalogConfiguration.oldDomains(backendSlug: slug, in: database))
-    }.value
-  }
-
-  public func addBackend(_ draft: NewBackendDraft) async throws {
-    let database = database
-    try await Task.detached {
-      _ = try CatalogConfiguration.addBackend(
-        slug: draft.slug,
-        endpoint: draft.endpoint,
-        bucket: draft.bucket,
-        region: draft.region,
-        urlPrefix: draft.urlPrefix,
-        keychainReference: draft.keychainReference,
-        to: database)
     }.value
   }
 
@@ -274,9 +238,14 @@ public struct CatalogBackendsReader: BackendsReading, BackendsWriting, BackendCr
   }
 
   public func storeCredentials(
-    _ credentials: BackendCredentials, for reference: String
-  ) throws {
-    try keychain.store(credentials, for: reference)
+    _ credentials: BackendCredentials, forBackend slug: String
+  ) async throws {
+    let database = database
+    let keychain = keychain
+    try await Task.detached {
+      _ = try CatalogConfiguration.setBackendCredentials(
+        slug: slug, credentials: credentials, keychain: keychain, in: database)
+    }.value
   }
 
   public func addOldDomain(_ urlPrefix: String, slug: String) async throws -> BackendDetails {
@@ -311,8 +280,8 @@ public final class BackendsModel: ObservableObject {
   @Published public private(set) var selectedSlug: String?
   @Published public private(set) var isLoading = false
   @Published public private(set) var loadError: String?
-  @Published public private(set) var additionDraft: NewBackendDraft?
-  @Published public private(set) var isAddingBackend = false
+  /// The New Backend sheet's form, while it is up.
+  @Published public private(set) var addition: BackendSetupModel?
   @Published public private(set) var pendingDeletion: BackendDeletionSummary?
   @Published public private(set) var deletionError: String?
   @Published public private(set) var isDeletingBackend = false
@@ -374,6 +343,7 @@ public final class BackendsModel: ObservableObject {
 
   private let reader: BackendsReading
   private let writer: BackendsWriting?
+  private let setupService: (any BackendSetupServing)?
   private let reindexer: ReindexRunning?
   private let picGoImporter: PicGoGalleryImporting?
   private let credentialsWriter: BackendCredentialsWriting?
@@ -384,6 +354,7 @@ public final class BackendsModel: ObservableObject {
 
   public init(
     reader: BackendsReading, writer: BackendsWriting? = nil,
+    setupService: (any BackendSetupServing)? = nil,
     reindexer: ReindexRunning? = nil,
     picGoImporter: PicGoGalleryImporting? = nil,
     credentialsWriter: BackendCredentialsWriting? = nil,
@@ -396,6 +367,7 @@ public final class BackendsModel: ObservableObject {
   ) {
     self.reader = reader
     self.writer = writer ?? reader as? BackendsWriting
+    self.setupService = setupService
     self.reindexer = reindexer
     self.picGoImporter = picGoImporter
     self.credentialsWriter = credentialsWriter ?? reader as? BackendCredentialsWriting
@@ -433,13 +405,6 @@ public final class BackendsModel: ObservableObject {
       && !isSavingCredentials
   }
 
-  public var canSubmitAddition: Bool {
-    guard let draft = additionDraft else { return false }
-    return !draft.slug.isEmpty && !draft.endpoint.isEmpty && !draft.bucket.isEmpty
-      && !draft.region.isEmpty && !draft.urlPrefix.isEmpty && !draft.keychainReference.isEmpty
-      && writer != nil
-  }
-
   public var canDeleteBackend: Bool {
     writer != nil && selectedSlug != nil && !isDeletingBackend
   }
@@ -455,43 +420,31 @@ public final class BackendsModel: ObservableObject {
       && !draft.region.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
+  /// New Backend: a fresh form each time, so nothing typed outlives the sheet.
   public func beginAddition() {
-    guard writer != nil else { return }
-    additionDraft = NewBackendDraft()
-    operationMessage = nil
-    loadError = nil
-  }
-
-  public func updateAdditionDraft(_ update: (inout NewBackendDraft) -> Void) {
-    guard var draft = additionDraft else { return }
-    let oldSlug = draft.slug
-    let followedDefault = draft.keychainReference == "backend.\(oldSlug)"
-    update(&draft)
-    if followedDefault && draft.slug != oldSlug {
-      draft.keychainReference = "backend.\(draft.slug)"
+    guard let setupService else { return }
+    let setup = BackendSetupModel(service: setupService)
+    setup.onAdded = { [weak self, weak setup] slug, _ in
+      await self?.backendAdded(slug)
+      if let setup, self?.addition === setup { self?.addition = nil }
     }
-    additionDraft = draft
+    addition = setup
+    operationMessage = nil
+    Task { await setup.prepare() }
   }
 
   public func cancelAddition() {
-    guard !isAddingBackend else { return }
-    additionDraft = nil
+    guard let addition, !addition.isSaving else { return }
+    addition.leave()
+    self.addition = nil
   }
 
-  public func submitAddition() async {
-    guard let draft = additionDraft, canSubmitAddition, let writer else { return }
-    isAddingBackend = true
-    defer { isAddingBackend = false }
-    do {
-      try await writer.addBackend(draft)
-      selectedSlug = draft.slug
-      additionDraft = nil
-      operationMessage = "Backend added. Credentials are not configured."
-      await load()
-      await onBackendsChanged?()
-    } catch {
-      loadError = UserFacingErrorMessage.resolve(error)
-    }
+  /// A backend and its keys were just saved, here or in the main window.
+  func backendAdded(_ slug: String) async {
+    selectedSlug = slug
+    operationMessage = "Backend added."
+    await load()
+    await onBackendsChanged?()
   }
 
   // MARK: - Delete Backend
@@ -830,12 +783,11 @@ public final class BackendsModel: ObservableObject {
     let credentials = BackendCredentials(
       accessKeyID: credentialAccessKeyID,
       secretAccessKey: credentialSecretAccessKey)
-    let reference = details.keychainReference
     clearCredentialFields()
     isSavingCredentials = true
     defer { isSavingCredentials = false }
     do {
-      try credentialsWriter.storeCredentials(credentials, for: reference)
+      try await credentialsWriter.storeCredentials(credentials, forBackend: details.slug)
       let refreshedDetails = try await reader.backend(slug: details.slug)
       if selectedSlug == details.slug {
         self.details = refreshedDetails
@@ -908,6 +860,20 @@ public final class BackendsModel: ObservableObject {
       picGoImportError = nil
     } catch {
       picGoImportError = picGoMessage(for: error)
+    }
+  }
+
+  /// Only the list: launching the app must not read a key from the Keychain,
+  /// which a backend's details do.
+  public func loadRows() async {
+    let currentGeneration = generation
+    do {
+      let rows = try await reader.backends()
+      guard generation == currentGeneration else { return }
+      self.rows = rows
+    } catch {
+      guard generation == currentGeneration else { return }
+      loadError = UserFacingErrorMessage.resolve(error)
     }
   }
 

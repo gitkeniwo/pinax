@@ -170,52 +170,6 @@ import Testing
     #expect(formSource.contains("\"Set…\""))
   }
 
-  @Test("Backend add cancels without writes, then re-reads normalized values without credentials")
-  func addCancelAndNormalizedCommit() async throws {
-    let (database, directory) = try makeUITestDatabase()
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let service = "tech.gitkeniwo.pinax.tests.\(UUID().uuidString)"
-    let keychain = Keychain(service: service)
-    defer { try? keychain.delete(for: "backend.archive") }
-    let store = CatalogBackendsReader(database: database, keychain: keychain)
-    let model = BackendsModel(reader: store)
-    await model.load()
-    let before = try tableDump(database)
-
-    model.beginAddition()
-    model.updateAdditionDraft {
-      $0.slug = "archive"
-      $0.endpoint = "https://s3.example.com///"
-      $0.bucket = "archive-bucket"
-      $0.region = "eu-west-1"
-      $0.urlPrefix = "https://cdn.example.com/archive///"
-    }
-    #expect(model.additionDraft?.keychainReference == "backend.archive")
-    model.cancelAddition()
-    #expect(try tableDump(database) == before)
-
-    model.beginAddition()
-    model.updateAdditionDraft {
-      $0.slug = "archive"
-      $0.endpoint = "https://s3.example.com///"
-      $0.bucket = "archive-bucket"
-      $0.region = "eu-west-1"
-      $0.urlPrefix = "https://cdn.example.com/archive///"
-    }
-    await model.submitAddition()
-
-    let stored = try CatalogConfiguration.backend(slug: "archive", in: database)
-    #expect(stored.endpoint == "https://s3.example.com")
-    #expect(stored.urlPrefix == "https://cdn.example.com/archive")
-    #expect(stored.keychainRef == "backend.archive")
-    let displayed = try #require(model.details)
-    #expect(displayed.slug == "archive")
-    #expect(displayed.endpoint == stored.endpoint)
-    #expect(displayed.urlPrefix == stored.urlPrefix)
-    #expect(!displayed.credentialsConfigured)
-    #expect(model.operationMessage?.contains("not configured") == true)
-  }
-
   @Test("URL-prefix cancellation writes nothing, changes retire once, and no-op changes retire nothing")
   func prefixHistorySemantics() async throws {
     let (database, directory) = try makeUITestDatabase()
@@ -385,8 +339,8 @@ private struct AlwaysFailingCredentialsWriter: BackendCredentialsWriting {
   let secret: String
 
   func storeCredentials(
-    _ credentials: BackendCredentials, for reference: String
-  ) throws {
+    _ credentials: BackendCredentials, forBackend slug: String
+  ) async throws {
     throw CredentialStoreFailure(secret: secret)
   }
 }

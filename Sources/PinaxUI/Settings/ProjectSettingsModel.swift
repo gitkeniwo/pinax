@@ -625,6 +625,11 @@ public final class ProjectSettingsModel: ObservableObject {
     }
   }
 
+  /// Adds a project without the form, and without opening it in the sidebar.
+  func addProject(_ draft: NewProjectDraft) async throws {
+    snapshot = try await store.addProject(draft)
+  }
+
   // MARK: - Rename
 
   public var canSubmitRename: Bool {
