@@ -83,7 +83,7 @@ enum ClipboardImageProbe {
 /// The home page's content.
 struct MenuBarSummary: Equatable {
   enum Footer: Equatable {
-    case dropZoneWhileDragging, showDropZone, divider, quit
+    case dropZoneWhileDragging, showDropZone, showGallery, quit
   }
 
   /// Nothing to upload to yet: "No backend", the dashed box, only Quit.
@@ -124,7 +124,7 @@ struct MenuBarSummary: Equatable {
 
   var footer: [Footer] {
     isFirstRun
-      ? [.quit] : [.dropZoneWhileDragging, .showDropZone, .divider, .quit]
+      ? [.quit] : [.dropZoneWhileDragging, .showDropZone, .showGallery, .quit]
   }
 }
 

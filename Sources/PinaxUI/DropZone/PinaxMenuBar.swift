@@ -216,9 +216,9 @@ private struct MenuBarHome: View {
           open: openLibrary)
       }
     }
-    Divider().padding(.horizontal, DesignMetrics.menuBarLibrary.footerDividerInset)
     MenuBarFooter(
-      app: app, preferences: preferences, summary: summary, dismissPanel: panel.dismiss)
+      app: app, preferences: preferences, summary: summary, dismissPanel: panel.dismiss,
+      openGallery: openGallery)
   }
 
   private var header: some View {
@@ -489,6 +489,8 @@ struct MenuBarFooter: View {
   let summary: MenuBarSummary
   /// Closes the menu bar panel before Show Drop Zone brings the zone up.
   var dismissPanel: () -> Void = {}
+  /// Opens the gallery window (it closes the panel itself).
+  var openGallery: () -> Void = {}
 
   var body: some View {
     VStack(alignment: .leading, spacing: DesignMetrics.spacing.none) {
@@ -500,7 +502,7 @@ struct MenuBarFooter: View {
             .toggleStyle(.switch)
             .labelsHidden()
             .controlSize(.small)
-            .tint(MenuBarPalette.accentFill)
+            .tint(PinaxPalette.accentFill)
         }
         .menuBarFooterRow()
       }
@@ -511,10 +513,20 @@ struct MenuBarFooter: View {
         } label: {
           Text("Show Drop Zone").menuBarFooterRow()
         }
+        .buttonStyle(MenuBarRowButtonStyle())
         .disabled(app.dropZone == nil)
       }
-      if summary.footer.contains(.divider) {
-        Divider().padding(DesignMetrics.menuBarLibrary.footerDividerInset)
+      if summary.footer.contains(.showGallery) {
+        Button(action: openGallery) {
+          HStack {
+            Text("Show Pinax Gallery")
+            Spacer()
+            Text("⌘D").foregroundStyle(.secondary)
+          }
+          .menuBarFooterRow()
+        }
+        .buttonStyle(MenuBarRowButtonStyle())
+        .disabled(app.gallery == nil)
       }
       Button {
         NSApp.terminate(nil)
@@ -526,10 +538,29 @@ struct MenuBarFooter: View {
         }
         .menuBarFooterRow()
       }
+      .buttonStyle(MenuBarRowButtonStyle())
       .keyboardShortcut("q")
     }
     .pinaxBody()
-    .buttonStyle(.plain)
+  }
+}
+
+/// A footer row as a menu item: the teal at 12 % under the pointer.
+struct MenuBarRowButtonStyle: ButtonStyle {
+  @State private var hovered = false
+
+  /// The wash shows under the pointer and while pressed.
+  static func showsWash(hovered: Bool, pressed: Bool) -> Bool { hovered || pressed }
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .background {
+        if Self.showsWash(hovered: hovered, pressed: configuration.isPressed) {
+          RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .fill(PinaxPalette.KeyTemplateColors.menuHoverColor)
+        }
+      }
+      .onHover { hovered = $0 }
   }
 }
 
