@@ -130,9 +130,11 @@ struct InitConversation {
         return nil
       default: break
       }
-      guard let backend = try save(draft, connection: connection, database: database) else {
-        return nil
-      }
+      let backend = try CatalogConfiguration.addBackend(
+        slug: draft.slug, connection: connection,
+        credentials: BackendCredentials(
+          accessKeyID: draft.accessKeyID, secretAccessKey: draft.secret),
+        keychain: keychain, to: database)
       terminal.say("Saved backend '\(backend.slug)'.")
       if report.bucketHasImages == true {
         terminal.say("The bucket already has images. To add them to the catalog, preview with:")
@@ -210,41 +212,6 @@ struct InitConversation {
       throw CatalogConfigurationError.backendAlreadyExists(slug)
     }
     return slug
-  }
-
-  /// Saves the backend; nil when the user gave up at the Keychain question.
-  private func save(
-    _ draft: Draft, connection: BackendConnection, database: CatalogDatabasePool
-  ) throws -> Backend? {
-    var slug = draft.slug
-    var replacing = false
-    let credentials = BackendCredentials(
-      accessKeyID: draft.accessKeyID, secretAccessKey: draft.secret)
-    while true {
-      do {
-        return try CatalogConfiguration.addBackend(
-          slug: slug, connection: connection, credentials: credentials,
-          replacingExisting: replacing, keychain: keychain, to: database)
-      } catch CredentialStorageError.alreadyExists(let reference) {
-        terminal.say(
-          "The Keychain already has credentials for '\(reference)', possibly used by "
-            + "another Pinax library.")
-        switch try choice(
-          "What now?",
-          [("n", "use another name"), ("r", "replace them"), ("c", "cancel")], defaultKey: "n")
-        {
-        case "r": replacing = true
-        case "n":
-          let taken = try CatalogConfiguration.backends(in: database).map(\.slug)
-          slug = try ask("Name for this backend", default: "") {
-            try Self.freeSlug($0, taken: taken)
-          }
-        default:
-          terminal.say("Nothing was saved. The Keychain is unchanged.")
-          return nil
-        }
-      }
-    }
   }
 
   private func firstProject(

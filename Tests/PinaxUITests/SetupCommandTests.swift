@@ -149,41 +149,81 @@ private final class MemoryCredentials: CredentialStorage, @unchecked Sendable {
     #expect(try CLIProcess.run(["backend", "check", "--slug", "r2"], in: directory).status == 78)
   }
 
-  @Test("An existing Keychain entry needs a yes or --replace-credentials")
-  func replacing() throws {
+  @Test("New keys never touch an older entry, with or without --replace-credentials")
+  func newEntries() throws {
     let (database, directory) = try makeCLITestDatabase()
     defer { try? FileManager.default.removeItem(at: directory) }
     let old = BackendCredentials(accessKeyID: "old", secretAccessKey: "old")
     let new = BackendCredentials(accessKeyID: "new", secretAccessKey: "new")
     let keychain = MemoryCredentials()
     keychain.entries = ["backend.s3": old, "backend.r2": old]
-    func add(replace: Bool = false, answer: Bool?) throws {
-      _ = try addBackend(
-        slug: "s3",
-        connection: BackendConnection(
-          endpoint: "https://s3.invalid", bucket: "b", urlPrefix: "https://b.invalid"),
-        replaceCredentials: replace, to: database, keychain: keychain,
-        readCredentials: { new }, confirmReplacing: { _ in answer })
-    }
-    for answer in [nil, false] {
-      #expect {
-        try add(answer: answer)
-      } throws: { error in
-        (error as? CLIError)?.exitCode == 77
-          && (answer != nil || "\(error)".contains("--replace-credentials"))
-      }
-    }
-    #expect(keychain.entries["backend.s3"] == old)
-    try add(answer: true)
-    #expect(keychain.entries["backend.s3"] == new)
+    let added = try addBackend(
+      slug: "s3",
+      connection: BackendConnection(
+        endpoint: "https://s3.invalid", bucket: "b", urlPrefix: "https://b.invalid"),
+      to: database, keychain: keychain, readCredentials: { new })
+    #expect(keychain.entries[added.keychainRef] == new)
+    #expect(
+      try Pinax.parseAsRoot([
+        "backend", "add", "--slug", "x", "--endpoint", "https://s3.invalid", "--bucket", "b",
+        "--url-prefix", "https://x.invalid", "--replace-credentials",
+      ]) is BackendAdd)
 
-    for (arguments, expected) in [([], old), (["--replace-credentials"], new)] {
+    for arguments in [[], ["--replace-credentials"]] {
+      try database.write {
+        try $0.execute(sql: "UPDATE backend SET keychain_ref = 'backend.r2' WHERE slug = 'r2'")
+      }
       let command = try #require(
         try Pinax.parseAsRoot(["backend", "set-credentials", "--slug", "r2"] + arguments)
           as? BackendSetCredentials)
-      _ = try? command.perform(
-        in: database, keychain: keychain, readCredentials: { new }, confirmReplacing: { _ in nil })
-      #expect(keychain.entries["backend.r2"] == expected)
+      var notes: [String] = []
+      func run() throws -> String {
+        _ = try command.perform(
+          in: database, keychain: keychain, readCredentials: { new }, note: { notes.append($0) })
+        return try CatalogConfiguration.backend(slug: "r2", in: database).keychainRef
+      }
+      let reference = try run()
+      #expect(keychain.entries[reference] == new)
+      #expect(notes.count == 1 && notes[0].contains("'backend.r2', was kept"))
+      // Its own entry is replaced in place, without a word.
+      #expect(try run() == reference)
+      #expect(notes.count == 1)
+    }
+    #expect(keychain.entries["backend.s3"] == old)
+    #expect(keychain.entries["backend.r2"] == old)
+  }
+
+  @Test("reindex rebuilds a backend with a new reference and can still read an older entry")
+  func reindexRecovery() throws {
+    try withDirectory { directory in
+      let database = try Database.open(at: directory.appendingPathComponent("catalog.sqlite"))
+      try Database.migrate(database)
+      let backend = try resolveReindexBackend(
+        slug: "r2", persistIfMissing: true, in: database,
+        environment: [
+          "PINAX_S3_ENDPOINT": "https://s3.invalid", "PINAX_S3_BUCKET": "images",
+          "PINAX_S3_URL_PREFIX": "https://img.invalid",
+        ])
+      #expect(!CatalogConfiguration.isLegacyKeychainReference(backend.keychainRef))
+      #expect(try isWithoutAssets(backend, in: database))
+
+      let old = BackendCredentials(accessKeyID: "old", secretAccessKey: "old")
+      let keychain = MemoryCredentials()
+      keychain.entries = ["backend.r2": old]
+      func credentials(
+        legacy: Bool = true, environment: [String: String] = [:]
+      ) throws -> BackendCredentials {
+        try reindexCredentials(
+          for: backend, usingLegacyEntry: legacy, keychain: keychain, environment: environment)
+      }
+      #expect(try credentials() == old)
+      #expect(throws: CLIError.self) { try credentials(legacy: false) }
+      // Keys given for this run come before an entry that may be another library's.
+      let given = ["PINAX_ACCESS_KEY_ID": "env", "PINAX_SECRET_ACCESS_KEY": "env"]
+      #expect(try credentials(environment: given).accessKeyID == "env")
+      let own = BackendCredentials(accessKeyID: "own", secretAccessKey: "own")
+      keychain.entries[backend.keychainRef] = own
+      #expect(try credentials(environment: given) == own)
     }
   }
 }

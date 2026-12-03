@@ -179,7 +179,8 @@ import Testing
       #expect(
         preview
           == BackendDeletionSummary(
-            slug: "r2", bucket: "images", domainCount: 2, keychainReference: "backend.r2"))
+            slug: "r2", bucket: "images", domainCount: 2, keychainReference: "backend.r2",
+            credentialsMayBeShared: true))
       #expect(try CatalogConfiguration.backends(in: database).count == 1)
 
       let deleted = try CatalogConfiguration.deleteBackend(slug: "r2", dryRun: false, in: database)

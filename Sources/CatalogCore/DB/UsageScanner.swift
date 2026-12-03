@@ -128,6 +128,7 @@ public enum UsageScanner {
         project: slug,
         sources: settings.sources,
         backends: backends,
+        databasePath: DBLocation.path(of: database),
         commands: commands,
         runner: runner,
         progress: progress,
@@ -459,14 +460,16 @@ public enum UsageScanner {
     }
     return try scan(
       project: slug, sources: source.map { [$0] } ?? settings.sources, backends: backends,
-      commands: commands,
+      databasePath: DBLocation.path(of: database), commands: commands,
       runner: runner, progress: progress)
   }
 
+  /// `databasePath` is the open catalog's, for command sources.
   public static func scan(
     project slug: String,
     sources: [ProjectSource],
     backends: [UsageScanBackend],
+    databasePath: String? = nil,
     commands: CommandSourcePolicy = .deny,
     runner: CommandSourceRunning = ShellCommandRunner(),
     progress: (@Sendable (Int) -> Void)? = nil
@@ -475,6 +478,7 @@ public enum UsageScanner {
       project: slug,
       sources: sources,
       backends: backends,
+      databasePath: databasePath,
       commands: commands,
       runner: runner,
       progress: progress
@@ -485,6 +489,7 @@ public enum UsageScanner {
     project slug: String,
     sources: [ProjectSource],
     backends: [UsageScanBackend],
+    databasePath: String?,
     commands: CommandSourcePolicy,
     runner: CommandSourceRunning,
     progress: (@Sendable (Int) -> Void)?,
@@ -507,7 +512,8 @@ public enum UsageScanner {
         let output: CommandSourceOutput
         do {
           output = try commandOutput(
-            of: source, project: slug, backends: backends, runner: runner)
+            of: source, project: slug, backends: backends, databasePath: databasePath,
+            runner: runner)
         } catch {
           onSourceFailed?(source.label)
           throw error
@@ -596,17 +602,20 @@ public enum UsageScanner {
 
   private static func commandOutput(
     of source: ProjectSource, project: String, backends: [UsageScanBackend],
-    runner: CommandSourceRunning
+    databasePath: String?, runner: CommandSourceRunning
   ) throws -> CommandSourceOutput {
+    var environment = [
+      "PINAX_PROJECT": project,
+      "PINAX_SOURCE": source.label,
+      "PINAX_URL_PREFIXES": urlPrefixes(backends).joined(separator: "\n"),
+    ]
+    // So that a `pinax` in the command opens this catalog, not the default.
+    if let databasePath { environment["PINAX_DB"] = databasePath }
     let data = try runner.run(
       CommandSourceRequest(
         label: source.label, command: source.command,
         workingDirectory: source.workingDirectory,
-        environment: [
-          "PINAX_PROJECT": project,
-          "PINAX_SOURCE": source.label,
-          "PINAX_URL_PREFIXES": urlPrefixes(backends).joined(separator: "\n"),
-        ]))
+        environment: environment))
     return try CommandSourceOutput.parse(data, label: source.label, project: project)
   }
 

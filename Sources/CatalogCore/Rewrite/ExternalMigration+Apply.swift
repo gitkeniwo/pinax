@@ -70,6 +70,8 @@ extension ExternalMigration {
       }
     }
     var problems: [String] = []
+    // A copied library's run names downloads in the folder of the original.
+    let ownCache = cacheDirectory(ofRun: baseID, in: database, root: cacheRoot).path + "/"
     for url in plannedOrder {
       let plan = planned[url]!
       if let assetID = plan.reusedAssetID {
@@ -77,7 +79,7 @@ extension ExternalMigration {
         if !exists { problems.append("\(url) (asset \(assetID) is gone)") }
         continue
       }
-      guard let download = downloads[url],
+      guard let download = downloads[url], download.cachePath.hasPrefix(ownCache),
         let data = FileManager.default.contents(atPath: download.cachePath)
       else {
         problems.append("\(url) (download missing)")
@@ -109,7 +111,7 @@ extension ExternalMigration {
     let runID = try RunLog.start(
       kind: .externalMigrate, backendID: backend.id, dryRun: false, fromRunID: baseID, params: params,
       in: database, now: now)
-    defer { removeCache(baseID, root: cacheRoot) }
+    defer { removeCache(baseID, in: database, root: cacheRoot) }
     var log = EventSink(runID: runID, database: database)
     do {
       if let started { try log.write(.migrationStarted(started)) }

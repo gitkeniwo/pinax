@@ -6,9 +6,25 @@ extension CatalogConfiguration {
     "No backends are configured. Add one with: pinax backend add --slug SLUG "
     + "--endpoint URL --bucket NAME --url-prefix URL"
 
-  /// The Keychain entry of a backend's credentials.
-  public static func keychainReference(forBackend slug: String) -> String {
+  /// The Keychain entry for a backend's new credentials. Libraries share the
+  /// Keychain, so the name is unique rather than made from the slug alone.
+  public static func newKeychainReference(forBackend slug: String) -> String {
+    let random = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+    return "backend.\(slug).\(random)"
+  }
+
+  /// The entry older versions used: every library with this slug shares it.
+  public static func legacyKeychainReference(forBackend slug: String) -> String {
     "backend.\(slug)"
+  }
+
+  /// Whether another library may use the same entry, judged by its name
+  /// alone: true for anything `newKeychainReference` did not make. A copied
+  /// library shares unique names too; only the caller can know that.
+  public static func isLegacyKeychainReference(_ reference: String) -> Bool {
+    guard !reference.isEmpty else { return false }
+    return reference.range(
+      of: #"^backend\..+\.[0-9a-f]{32}$"#, options: .regularExpression) == nil
   }
 
   /// A slug for a new backend on `bucket` that no backend in the catalog has.
@@ -22,10 +38,11 @@ extension CatalogConfiguration {
   /// Adds a backend together with its credentials: both are saved, or
   /// neither is and the Keychain is as it was.
   ///
-  /// - Parameter replacingExisting: whether the user agreed to replace an
-  ///   entry the Keychain already has. Without it such an entry throws
-  ///   `CredentialStorageError.alreadyExists` and nothing is changed, so a
-  ///   caller can ask and call again.
+  /// - Parameters:
+  ///   - replacingExisting: whether an entry the Keychain already has under
+  ///     the new reference may be replaced. Without it such an entry throws
+  ///     `CredentialStorageError.alreadyExists` and nothing is changed.
+  ///   - newReference: names the entry, from the slug.
   public static func addBackend(
     slug: String,
     connection: BackendConnection,
@@ -33,6 +50,7 @@ extension CatalogConfiguration {
     replacingExisting: Bool = false,
     keychain: any CredentialStorage,
     meta: String = "{}",
+    newReference: (String) -> String = newKeychainReference(forBackend:),
     to database: DatabasePool,
     now: Date = Date()
   ) throws -> Backend {
@@ -41,7 +59,7 @@ extension CatalogConfiguration {
     guard try !backends(in: database).contains(where: { $0.slug == slug }) else {
       throw CatalogConfigurationError.backendAlreadyExists(slug)
     }
-    let reference = keychainReference(forBackend: slug)
+    let reference = newReference(slug)
     return try keychain.storing(
       credentials, for: reference, replacingExisting: replacingExisting
     ) {
@@ -58,28 +76,34 @@ extension CatalogConfiguration {
     }
   }
 
-  /// Stores the credentials of a backend that is already in the catalog. Its
-  /// own entry is replaced without `replacingExisting`: that is what changing
-  /// a backend's credentials means. One it does not refer to yet is not.
+  /// Stores the credentials of a backend that is already in the catalog. An
+  /// entry that only this backend uses is replaced in place. Otherwise, or
+  /// when it has none, a new entry is written and the backend moved to it;
+  /// the old one stays for the other libraries. If the catalog cannot be
+  /// changed, the new entry is removed again.
+  ///
+  /// - Parameter isShared: whether another library uses a reference. One with
+  ///   an old-format name always counts as shared.
   @discardableResult
   public static func setBackendCredentials(
     slug: String,
     credentials: BackendCredentials,
-    replacingExisting: Bool = false,
+    isShared: (String) -> Bool = { _ in false },
     keychain: any CredentialStorage,
+    newReference: (String) -> String = newKeychainReference(forBackend:),
     in database: DatabasePool,
     now: Date = Date()
   ) throws -> Backend {
     let backend = try backend(slug: slug, in: database)
-    guard backend.keychainRef.isEmpty else {
-      try keychain.store(credentials, for: backend.keychainRef)
+    let current = backend.keychainRef
+    if !current.isEmpty, !isLegacyKeychainReference(current), !isShared(current) {
+      try keychain.store(credentials, for: current)
       return backend
     }
-    let reference = keychainReference(forBackend: slug)
-    return try keychain.storing(
-      credentials, for: reference, replacingExisting: replacingExisting
-    ) {
-      try attachKeychainReference(slug: slug, reference: reference, in: database, now: now)
+    let reference = newReference(slug)
+    return try keychain.storing(credentials, for: reference, replacingExisting: false) {
+      try replaceKeychainReference(
+        slug: slug, from: current, to: reference, in: database, now: now)
     }
   }
 }

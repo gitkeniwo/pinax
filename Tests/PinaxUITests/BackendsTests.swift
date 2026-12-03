@@ -11,8 +11,7 @@ import Testing
   func referenceWithoutSecret() async throws {
     let (database, directory) = try makeUITestDatabase()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let service = "tech.gitkeniwo.pinax.tests.\(UUID().uuidString)"
-    let keychain = Keychain(service: service)
+    let keychain = MemoryKeychain()
     let sentinel = "SENTINEL-BACKEND-SECRET"
     try keychain.store(
       BackendCredentials(accessKeyID: "sentinel-access-key", secretAccessKey: sentinel),
@@ -45,7 +44,7 @@ import Testing
   func credentialsDoNotWriteBeforeSubmission() async throws {
     let (database, directory) = try makeUITestDatabase()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let keychain = Keychain(service: "tech.gitkeniwo.pinax.tests.\(UUID().uuidString)")
+    let keychain = MemoryKeychain()
     defer { try? keychain.delete(for: "backend.r2") }
     let store = CatalogBackendsReader(database: database, keychain: keychain)
     let model = BackendsModel(reader: store)
@@ -64,7 +63,7 @@ import Testing
   func credentialsCommitClearsAndDoesNotLeak() async throws {
     let (database, directory) = try makeUITestDatabase()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let keychain = Keychain(service: "tech.gitkeniwo.pinax.tests.\(UUID().uuidString)")
+    let keychain = MemoryKeychain()
     defer { try? keychain.delete(for: "backend.r2") }
     let store = CatalogBackendsReader(database: database, keychain: keychain)
     let model = BackendsModel(reader: store)
@@ -76,7 +75,12 @@ import Testing
     model.updateCredentialSecretAccessKey(sentinel)
     await model.submitCredentials()
 
-    let loadedCredentials = try keychain.load(for: "backend.r2")
+    // The old entry may be another library's, so the keys go to a new one.
+    let saved = try #require(model.details?.keychainReference)
+    #expect(saved.hasPrefix("backend.r2."))
+    #expect(try !keychain.contains("backend.r2"))
+    #expect(model.operationMessage?.contains("new Keychain entry") == true)
+    let loadedCredentials = try keychain.load(for: saved)
     let stored = try #require(loadedCredentials)
     #expect(stored.accessKeyID == "submitted-access-key")
     #expect(stored.secretAccessKey == sentinel)
@@ -116,7 +120,7 @@ import Testing
   func credentialFailureDoesNotLeak() async throws {
     let (database, directory) = try makeUITestDatabase()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let keychain = Keychain(service: "tech.gitkeniwo.pinax.tests.\(UUID().uuidString)")
+    let keychain = MemoryKeychain()
     defer { try? keychain.delete(for: "backend.r2") }
     let sentinel = "SENTINEL-FAILING-BACKEND-SECRET"
     let reader = CatalogBackendsReader(database: database, keychain: keychain)
@@ -174,9 +178,8 @@ import Testing
   func prefixHistorySemantics() async throws {
     let (database, directory) = try makeUITestDatabase()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let service = "tech.gitkeniwo.pinax.tests.\(UUID().uuidString)"
     let store = CatalogBackendsReader(
-      database: database, keychain: Keychain(service: service))
+      database: database, keychain: MemoryKeychain())
     let model = BackendsModel(reader: store)
     await model.load()
     let before = try tableDump(database)
@@ -203,8 +206,7 @@ import Testing
   func backendDeleteFlow() async throws {
     let (database, directory) = try makeUITestDatabase()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let service = "tech.gitkeniwo.pinax.tests.\(UUID().uuidString)"
-    let keychain = Keychain(service: service)
+    let keychain = MemoryKeychain()
     try keychain.store(
       BackendCredentials(accessKeyID: "k", secretAccessKey: "s"), for: "backend.spare")
     defer { try? keychain.delete(for: "backend.spare") }
@@ -246,7 +248,23 @@ import Testing
     #expect(model.rows?.map(\.slug) == ["r2"])
     #expect(model.selectedSlug == "r2")
     #expect(backendsChangedCount == 1)
-    #expect(try keychain.load(for: "backend.spare") == nil)
+    // Another library may use an old-format entry.
+    #expect(summary.credentialsMayBeShared)
+    #expect(BackendsSettingsContent.deletionMessage(summary).contains("is kept"))
+    #expect(try keychain.load(for: "backend.spare") != nil)
+
+    let own = try CatalogConfiguration.addBackend(
+      slug: "own",
+      connection: BackendConnection(
+        endpoint: "https://own.example.com", bucket: "own", urlPrefix: "https://own.example.invalid"),
+      credentials: BackendCredentials(accessKeyID: "k", secretAccessKey: "s"), keychain: keychain,
+      to: database)
+    await model.load()
+    await model.requestDeletion(slug: "own")
+    let ownSummary = try #require(model.pendingDeletion)
+    #expect(BackendsSettingsContent.deletionMessage(ownSummary).contains("will also be removed"))
+    await model.confirmDeletion(ownSummary)
+    #expect(try !keychain.contains(own.keychainRef))
   }
 
   @Test("Edit connection updates endpoint/region, validates URL, and confirms bucket change when assets exist")
@@ -254,7 +272,7 @@ import Testing
     let (database, directory) = try makeUITestDatabase()
     defer { try? FileManager.default.removeItem(at: directory) }
     try seedAsset(database, index: 0, uploadedAt: "2026-08-01T00:00:00Z")
-    let keychain = Keychain(service: "tech.gitkeniwo.pinax.tests.\(UUID().uuidString)")
+    let keychain = MemoryKeychain()
     let model = BackendsModel(reader: CatalogBackendsReader(database: database, keychain: keychain))
     var backendsChangedCount = 0
     model.onBackendsChanged = { backendsChangedCount += 1 }

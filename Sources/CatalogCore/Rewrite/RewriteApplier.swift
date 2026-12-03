@@ -62,15 +62,22 @@ public enum RewriteApplier {
       "Library/Application Support/tech.gitkeniwo.pinax/rewrite-backups", isDirectory: true)
   }
 
+  /// `<runID>-<random>`: libraries share the backup root, and their run ids
+  /// repeat.
+  static func newBackupFolder(runID: Int64) -> String {
+    "\(runID)-\(UUID().uuidString.prefix(8).lowercased())"
+  }
+
   /// - Parameters:
   ///   - allowedSources: labels of sources that may be written although not
   ///     clean. Their files are backed up first.
-  ///   - runID: names the backup folder, `backupRoot/<runID>/<label>/<path>`.
+  ///   - backupFolder: the files go to
+  ///     `backupRoot/<backupFolder>/<label>/<path>`; see `newBackupFolder`.
   public static func apply(
     plan: RewritePlan,
     allowedSources: Set<String>,
     backupRoot: URL = defaultBackupRoot(),
-    runID: String,
+    backupFolder: String,
     git: GitStatusProviding = GitStatusProvider()
   ) throws -> [RewriteFileResult] {
     let planned = plan.files.filter { $0.newContent != nil }
@@ -93,7 +100,7 @@ public enum RewriteApplier {
         outcome: write(
           file,
           backupTo: current[file.sourceLabel]?.git.isClean == false
-            ? backupRoot.appendingPathComponent(runID, isDirectory: true)
+            ? backupRoot.appendingPathComponent(backupFolder, isDirectory: true)
               .appendingPathComponent(file.sourceLabel, isDirectory: true)
               .appendingPathComponent(file.path)
             : nil))

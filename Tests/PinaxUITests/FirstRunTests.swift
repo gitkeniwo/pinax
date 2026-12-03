@@ -167,7 +167,7 @@ import Testing
       #expect(fixture.app.backendPresence == .none)
       #expect(fixture.gallery.backendPresence == .none)
       #expect(!fixture.zone.hasBackend)
-      #expect(try !fixture.keychain.contains("backend.blog-images"))
+      #expect(fixture.keychain.entry(ofNewBackend: "blog-images") == nil)
     }
   }
 

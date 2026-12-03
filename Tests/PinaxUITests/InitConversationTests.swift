@@ -95,7 +95,7 @@ private func failing() -> BackendCheckReport {
       #expect(backend.bucket == "images")
       #expect(backend.region == "auto")
       #expect(backend.urlPrefix == "https://img.example.com")
-      #expect(keychain.entries["backend.images"]?.secretAccessKey == "s3cret")
+      #expect(keychain.entries[backend.keychainRef]?.secretAccessKey == "s3cret")
       #expect(terminal.output.contains("PASS\tendpoint\tok"))
       #expect(terminal.output.contains("pinax upload --backend images PATH"))
       #expect(!terminal.output.contains("s3cret"))
@@ -140,7 +140,7 @@ private func failing() -> BackendCheckReport {
       #expect(outcome == .finished)
       #expect(terminal.output.contains("FAIL\tcredentials"))
       #expect(try CatalogConfiguration.backends(in: database).count == 1)
-      #expect(keychain.entries["backend.images"]?.accessKeyID == "AKIA1")
+      #expect(keychain.entries.values.map(\.accessKeyID) == ["AKIA1"])
     }
   }
 
@@ -170,37 +170,19 @@ private func failing() -> BackendCheckReport {
     }
   }
 
-  @Test("An existing Keychain item: another name keeps it, replace overwrites it")
+  @Test("An older version's Keychain item under the same name is left alone")
   func existingKeychainItem() async throws {
     try await withDatabase { database in
       let other = BackendCredentials(accessKeyID: "theirs", secretAccessKey: "theirs")
       let keychain = FakeKeychain()
       keychain.entries["backend.images"] = other
-      let terminal = ScriptedTerminal(connectAnswers + ["s", "", "photos", "n"])
+      let terminal = ScriptedTerminal(connectAnswers + ["s", "n"])
       _ = try await conversation(terminal, keychain: keychain)
         .run(database: database, created: true)
+      let backend = try CatalogConfiguration.backend(slug: "images", in: database)
       #expect(keychain.entries["backend.images"] == other)
-      #expect(keychain.entries["backend.photos"]?.accessKeyID == "AKIA1")
-      #expect(try CatalogConfiguration.backends(in: database).map(\.slug) == ["photos"])
-    }
-    try await withDatabase { database in
-      let other = BackendCredentials(accessKeyID: "theirs", secretAccessKey: "theirs")
-      let keychain = FakeKeychain()
-      keychain.entries["backend.images"] = other
-      let terminal = ScriptedTerminal(connectAnswers + ["s", "r", "n"])
-      _ = try await conversation(terminal, keychain: keychain)
-        .run(database: database, created: true)
-      #expect(keychain.entries["backend.images"]?.accessKeyID == "AKIA1")
-    }
-    try await withDatabase { database in
-      let other = BackendCredentials(accessKeyID: "theirs", secretAccessKey: "theirs")
-      let keychain = FakeKeychain()
-      keychain.entries["backend.images"] = other
-      let terminal = ScriptedTerminal(connectAnswers + ["s", "c"])
-      _ = try await conversation(terminal, keychain: keychain)
-        .run(database: database, created: true)
-      #expect(keychain.entries["backend.images"] == other)
-      #expect(try CatalogConfiguration.backends(in: database).isEmpty)
+      #expect(keychain.entries[backend.keychainRef]?.accessKeyID == "AKIA1")
+      #expect(keychain.entries.count == 2)
     }
   }
 

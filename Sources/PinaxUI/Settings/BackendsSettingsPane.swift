@@ -104,9 +104,16 @@ struct BackendsSettingsContent: View {
 
   static func deletionMessage(_ summary: BackendDeletionSummary) -> String {
     let domains = PinaxFormat.count(summary.domainCount, singular: "domain")
-    let credentialNote = summary.keychainReference.isEmpty
-      ? ""
-      : " Its stored Keychain entry (\(summary.keychainReference)) will also be removed."
+    let credentialNote: String
+    if summary.keychainReference.isEmpty {
+      credentialNote = ""
+    } else if summary.credentialsMayBeShared {
+      credentialNote =
+        " Its Keychain entry (\(summary.keychainReference)) is kept: another library may use it."
+    } else {
+      credentialNote =
+        " Its stored Keychain entry (\(summary.keychainReference)) will also be removed."
+    }
     return "Remote bucket ‘\(summary.bucket)’ and any objects in it stay untouched. Removing this backend deletes its catalog configuration and \(domains).\(credentialNote)"
   }
 

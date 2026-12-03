@@ -364,7 +364,7 @@ private func plan(
       ])
     ) {
       try RewriteApplier.apply(
-        plan: result, allowedSources: [], backupRoot: backups, runID: "1", git: git)
+        plan: result, allowedSources: [], backupRoot: backups, backupFolder: "1", git: git)
     }
     #expect(try workspace.read("site/a.md") == Data("https://img.old.com/a.png\n".utf8))
     #expect(!FileManager.default.fileExists(atPath: backups.path))
@@ -380,7 +380,7 @@ private func plan(
     let result = try plan([site, docs], git: git)
     let backups = workspace.url("backups")
     let written = try RewriteApplier.apply(
-      plan: result, allowedSources: ["docs"], backupRoot: backups, runID: "7", git: git)
+      plan: result, allowedSources: ["docs"], backupRoot: backups, backupFolder: "7", git: git)
     let backupPath = backups.appendingPathComponent("7/docs/c.md").path
     #expect(
       written == [
@@ -427,7 +427,7 @@ private func plan(
     try FileManager.default.createSymbolicLink(
       at: workspace.url("site/b.md"), withDestinationURL: workspace.url("elsewhere.md"))
     let outcomes = try RewriteApplier.apply(
-      plan: result, allowedSources: [], backupRoot: workspace.url("backups"), runID: "1", git: git
+      plan: result, allowedSources: [], backupRoot: workspace.url("backups"), backupFolder: "1", git: git
     ).map(\.outcome)
     #expect(outcomes.count == 3)
     #expect(outcomes[0] == .skipped(.changedSincePlan))

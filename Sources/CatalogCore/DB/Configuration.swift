@@ -36,6 +36,8 @@ public enum CatalogConfigurationError: Error, Equatable, CustomStringConvertible
   case unsupportedURLParts(field: String)
   case endpointNamesOtherBucket(endpointBucket: String, bucket: String)
   case backendAlreadyExists(String)
+  /// Another process changed the credentials meanwhile; nothing was changed.
+  case backendCredentialsChanged(String)
   case bucketChangeBlocked(slug: String, assetCount: Int, pendingDeletionCount: Int)
 
   public var description: String {
@@ -112,6 +114,8 @@ public enum CatalogConfigurationError: Error, Equatable, CustomStringConvertible
       return
         "The endpoint ends in bucket '\(endpointBucket)', but the bucket is '\(bucket)'. "
         + "Remove the bucket from the endpoint."
+    case let .backendCredentialsChanged(slug):
+      return "The credentials of backend '\(slug)' were changed elsewhere. Nothing was changed; try again."
     case let .backendAlreadyExists(slug):
       return "Backend '\(slug)' already exists."
     case let .bucketChangeBlocked(slug, assetCount, pendingDeletionCount):
@@ -169,8 +173,15 @@ public struct BackendDeletionSummary: Equatable, Sendable {
   public let bucket: String
   public let domainCount: Int
   public let keychainReference: String
+  /// Another library may use the Keychain entry: leave it when the backend
+  /// is removed.
+  public let credentialsMayBeShared: Bool
 
-  public init(slug: String, bucket: String, domainCount: Int, keychainReference: String) {
+  public init(
+    slug: String, bucket: String, domainCount: Int, keychainReference: String,
+    credentialsMayBeShared: Bool = false
+  ) {
+    self.credentialsMayBeShared = credentialsMayBeShared
     self.slug = slug
     self.bucket = bucket
     self.domainCount = domainCount
@@ -310,13 +321,12 @@ public enum CatalogConfiguration {
     }
   }
 
-  /// Fills a backend's empty `keychain_ref` after credentials were attached
-  /// post-registration (`pinax backend set-credentials`). A backend that
-  /// already has a reference keeps it — the reference is the identity of the
-  /// Keychain item, and changing it would orphan a stored credential.
-  public static func attachKeychainReference(
+  /// Moves a backend to another Keychain entry. Refused when it no longer
+  /// has the reference the caller read, so a concurrent change is not lost.
+  static func replaceKeychainReference(
     slug: String,
-    reference: String,
+    from current: String,
+    to reference: String,
     in database: DatabasePool,
     now: Date = Date()
   ) throws -> Backend {
@@ -324,8 +334,8 @@ public enum CatalogConfiguration {
       guard var backend = try Backend.filter(Column("slug") == slug).fetchOne(db) else {
         throw CatalogConfigurationError.backendNotFound(slug)
       }
-      guard backend.keychainRef.isEmpty else {
-        return backend
+      guard backend.keychainRef == current else {
+        throw CatalogConfigurationError.backendCredentialsChanged(slug)
       }
       backend.keychainRef = reference
       backend.updatedAt = timestamp(now)
@@ -337,10 +347,16 @@ public enum CatalogConfiguration {
   /// Removes a backend when nothing references it (no assets, no pending
   /// deletions, no projects). Domains and prefix history cascade; run records
   /// keep their history with `backend_id` cleared. Keychain cleanup is left
-  /// to the caller when `dryRun == false`.
+  /// to the caller when `dryRun == false`, who must leave an entry the
+  /// summary says may be shared.
+  ///
+  /// - Parameter mayBeShared: whether another library may use a reference. By
+  ///   default only its name is looked at; a caller that knows the other
+  ///   libraries can answer better.
   public static func deleteBackend(
     slug: String,
     dryRun: Bool = false,
+    mayBeShared: (String) -> Bool = isLegacyKeychainReference,
     in database: DatabasePool
   ) throws -> BackendDeletionSummary {
     func plan(_ db: GRDB.Database) throws -> (id: Int64, summary: BackendDeletionSummary) {
@@ -384,14 +400,20 @@ public enum CatalogConfiguration {
       )
     }
 
-    if dryRun {
-      return try database.read { db in try plan(db).summary }
-    }
-    return try database.write { db in
-      let (backendID, summary) = try plan(db)
-      try db.execute(sql: "DELETE FROM backend WHERE id = ?", arguments: [backendID])
-      return summary
-    }
+    let summary =
+      dryRun
+      ? try database.read { db in try plan(db).summary }
+      : try database.write { db in
+        let (backendID, summary) = try plan(db)
+        try db.execute(sql: "DELETE FROM backend WHERE id = ?", arguments: [backendID])
+        return summary
+      }
+    // Outside the transaction: the caller may read other libraries.
+    return BackendDeletionSummary(
+      slug: summary.slug, bucket: summary.bucket, domainCount: summary.domainCount,
+      keychainReference: summary.keychainReference,
+      credentialsMayBeShared: !summary.keychainReference.isEmpty
+        && mayBeShared(summary.keychainReference))
   }
 
   /// Updates a backend's S3 connection fields (`endpoint`, `bucket`, `region`)

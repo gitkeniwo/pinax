@@ -6,7 +6,8 @@ import GRDB
 /// connection check, so a test can stand in for each.
 public protocol BackendSetupServing: Sendable {
   func backendSlugs() async throws -> [String]
-  /// Whether the Keychain has keys under a backend's name, without reading them.
+  /// Whether the Keychain has an older version's keys under a backend's name,
+  /// without reading them. New keys never collide with them.
   func hasSavedKeys(forBackend slug: String) async throws -> Bool
   func check(
     _ connection: BackendConnection, credentials: BackendCredentials,
@@ -42,7 +43,7 @@ public struct CatalogBackendSetupService: BackendSetupServing {
   public func hasSavedKeys(forBackend slug: String) async throws -> Bool {
     let keychain = keychain
     return try await Task.detached {
-      try keychain.contains(CatalogConfiguration.keychainReference(forBackend: slug))
+      try keychain.contains(CatalogConfiguration.legacyKeychainReference(forBackend: slug))
     }.value
   }
 

@@ -35,7 +35,7 @@ struct BackendAdd: ParsableCommand {
   var noCredentials = false
   @Flag(
     name: .long,
-    help: "Replace credentials the Keychain already has for this backend without asking.")
+    help: "Accepted for older scripts. Other libraries' credentials are never replaced.")
   var replaceCredentials = false
   @Option(name: .long)
   var format: OutputFormat = .table
@@ -48,7 +48,6 @@ struct BackendAdd: ParsableCommand {
       urlPrefix: urlPrefix,
       region: region,
       noCredentials: noCredentials,
-      replaceCredentials: replaceCredentials,
       format: format
     )
   }
@@ -179,7 +178,11 @@ struct BackendRemove: ParsableCommand {
       slug: slug, dryRun: mode != .confirmed, in: database)
     var credentialsRemoved = false
     var notes: [String] = []
-    if mode == .confirmed, !keepCredentials, !summary.keychainReference.isEmpty {
+    if !keepCredentials, summary.credentialsMayBeShared {
+      notes.append(
+        "Keychain credentials '\(summary.keychainReference)' are kept: another Pinax library may "
+          + "use them. If none does, delete the item in Keychain Access.")
+    } else if mode == .confirmed, !keepCredentials, !summary.keychainReference.isEmpty {
       do {
         try deleteKeychain(summary.keychainReference)
         credentialsRemoved = true
@@ -252,7 +255,7 @@ struct BackendSetCredentials: ParsableCommand {
   @Option var slug: String
   @Flag(
     name: .long,
-    help: "Replace credentials the Keychain already has for this backend without asking.")
+    help: "Accepted for older scripts. Other libraries' credentials are never replaced.")
   var replaceCredentials = false
   @Option(name: .long)
   var format: OutputFormat = .table
@@ -266,14 +269,16 @@ struct BackendSetCredentials: ParsableCommand {
     in database: CatalogDatabasePool,
     keychain: any CredentialStorage = Keychain(),
     readCredentials: () throws -> BackendCredentials = readCredentials,
-    confirmReplacing: (String) -> Bool? = confirmReplacingCredentials
+    note: (String) -> Void = { FileHandle.standardError.write(Data(($0 + "\n").utf8)) }
   ) throws -> String {
-    _ = try CatalogConfiguration.backend(slug: slug, in: database)
-    let credentials = try readCredentials()
-    try storingCredentials(replacing: replaceCredentials, confirm: confirmReplacing) { replacing in
-      _ = try CatalogConfiguration.setBackendCredentials(
-        slug: slug, credentials: credentials, replacingExisting: replacing, keychain: keychain,
-        in: database)
+    let before = try CatalogConfiguration.backend(slug: slug, in: database).keychainRef
+    let after = try CatalogConfiguration.setBackendCredentials(
+      slug: slug, credentials: try readCredentials(), keychain: keychain, in: database
+    ).keychainRef
+    if !before.isEmpty, before != after {
+      note(
+        "Stored in a new Keychain item. The old one, '\(before)', was kept: "
+          + "another Pinax library may use it.")
     }
     if format == .json {
       return try encodedJSON(BackendCredentialsDocument(backend: slug, stored: true))
@@ -307,7 +312,7 @@ struct BackendImportPicGo: ParsableCommand {
   var noCredentials = false
   @Flag(
     name: .long,
-    help: "Replace credentials the Keychain already has for this backend without asking.")
+    help: "Accepted for older scripts. Other libraries' credentials are never replaced.")
   var replaceCredentials = false
   @Option(name: .long)
   var format: OutputFormat = .table
@@ -323,7 +328,6 @@ struct BackendImportPicGo: ParsableCommand {
       region: config.region,
       meta: config.backendMeta,
       noCredentials: noCredentials,
-      replaceCredentials: replaceCredentials,
       format: format
     )
   }
@@ -796,7 +800,6 @@ func addBackend(
   region: String,
   meta: String = "{}",
   noCredentials: Bool = false,
-  replaceCredentials: Bool = false,
   format: OutputFormat = .table
 ) throws {
   // Before the catalog is opened or anything is asked.
@@ -807,7 +810,7 @@ func addBackend(
   let database = try openCatalogDatabase()
   let backend = try addBackend(
     slug: slug, connection: connection, meta: meta, noCredentials: noCredentials,
-    replaceCredentials: replaceCredentials, to: database)
+    to: database)
   print(format == .json ? try backendDocumentJSON(backend, in: database) : backend.slug)
 }
 
@@ -816,11 +819,9 @@ func addBackend(
   connection: BackendConnection,
   meta: String = "{}",
   noCredentials: Bool = false,
-  replaceCredentials: Bool = false,
   to database: CatalogDatabasePool,
   keychain: any CredentialStorage = Keychain(),
-  readCredentials: () throws -> BackendCredentials = readCredentials,
-  confirmReplacing: (String) -> Bool? = confirmReplacingCredentials
+  readCredentials: () throws -> BackendCredentials = readCredentials
 ) throws -> Backend {
   if try CatalogConfiguration.backends(in: database).contains(where: { $0.slug == slug }) {
     throw CatalogConfigurationError.backendAlreadyExists(slug)
@@ -840,41 +841,9 @@ func addBackend(
     )
   }
   let credentials = try readCredentials()
-  return try storingCredentials(replacing: replaceCredentials, confirm: confirmReplacing) {
-    try CatalogConfiguration.addBackend(
-      slug: slug, connection: connection, credentials: credentials, replacingExisting: $0,
-      keychain: keychain, meta: meta, to: database)
-  }
-}
-
-/// Runs `store`, and once more, now allowed to replace, if the Keychain
-/// already has an entry and the user agrees to replace it.
-/// - Parameter confirm: takes the entry's name; nil when nobody can be asked.
-private func storingCredentials<T>(
-  replacing: Bool, confirm: (String) -> Bool?, store: (_ replacing: Bool) throws -> T
-) throws -> T {
-  do {
-    return try store(replacing)
-  } catch let error as CredentialStorageError {
-    guard case let .alreadyExists(reference) = error else { throw error }
-    switch confirm(reference) {
-    case true?: return try store(true)
-    case false?: throw CLIError.refused("Nothing was changed.")
-    case nil:
-      throw CLIError.refused(
-        "\(error) Nothing was changed. Pass --replace-credentials to replace them.")
-    }
-  }
-}
-
-func confirmReplacingCredentials(_ reference: String) -> Bool? {
-  guard isatty(STDIN_FILENO) == 1 else { return nil }
-  FileHandle.standardError.write(
-    Data(
-      ("The Keychain already has credentials for '\(reference)', possibly used by another "
-        + "Pinax library. Replace them? [y/N] ").utf8))
-  return ["y", "yes"].contains(
-    readLine()?.trimmingCharacters(in: .whitespaces).lowercased() ?? "")
+  return try CatalogConfiguration.addBackend(
+    slug: slug, connection: connection, credentials: credentials, keychain: keychain, meta: meta,
+    to: database)
 }
 
 func readCredentials() throws -> BackendCredentials {

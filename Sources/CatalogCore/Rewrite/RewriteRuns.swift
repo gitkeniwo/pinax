@@ -394,11 +394,12 @@ public enum RewriteRuns {
     git: GitStatusProviding, log: inout EventSink
   ) throws -> WrittenFiles {
     var written = WrittenFiles()
+    let backupFolder = RewriteApplier.newBackupFolder(runID: runID)
     for plan in plans {
       let prefix = plan.project + "/"
       let labels = Set(allowedSources.filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) })
       let fileResults = try RewriteApplier.apply(
-        plan: plan, allowedSources: labels, backupRoot: backupRoot, runID: String(runID), git: git)
+        plan: plan, allowedSources: labels, backupRoot: backupRoot, backupFolder: backupFolder, git: git)
       let sourcePaths = Dictionary(plan.sources.map { ($0.label, $0.path) }, uniquingKeysWith: { a, _ in a })
       for result in fileResults {
         written.results.append(RewriteRunFileResult(project: plan.project, result: result))
