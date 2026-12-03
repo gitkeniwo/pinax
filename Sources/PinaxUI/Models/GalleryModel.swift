@@ -565,6 +565,11 @@ public final class GalleryModel: ObservableObject {
   /// only while the catalog is empty — the shell pushes both in.
   @Published public var showsCatalogRestore = false
   public var onRequestRestore: (() async -> Void)?
+  /// No Bucket Connected's Open Library…; nil where libraries can't be
+  /// switched.
+  public var onOpenLibrary: (() -> Void)?
+  /// The sidebar's first section and the path bar's root.
+  @Published public var libraryName = "Library"
   /// The reports' Scan Now — `UsageSyncModel.scanNow` as the
   /// shell installs it, presented in the main window.
   public var onScanNow: (([String]) -> Void)?
@@ -1238,7 +1243,7 @@ public final class GalleryModel: ObservableObject {
       navigator: navigator, projects: projects, tags: tags, months: availableMonths,
       folderChildren: folderChildren, catalogRoots: domainBackends.map(CatalogRoot.init), labels: labels,
       unfinishedDeletions: unfinishedDeletions.count, libraryShortcuts: libraryShortcuts,
-      projectFolders: projectFolders)
+      projectFolders: projectFolders, libraryName: libraryName)
   }
 
   /// The opened project rows' source folders and

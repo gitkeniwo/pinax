@@ -407,7 +407,8 @@ public enum SidebarModel {
     labels: [LabelSummary] = [],
     unfinishedDeletions: Int = 0,
     libraryShortcuts: Set<LibraryShortcut> = [],
-    projectFolders: ProjectUsageTree = [:]
+    projectFolders: ProjectUsageTree = [:],
+    libraryName: String = "Library"
   ) -> [SidebarSection] {
     switch navigator {
     case .library:
@@ -440,7 +441,7 @@ public enum SidebarModel {
           id: shortcut.rawValue, title: shortcut.title, entries: entries, shortcut: shortcut)
       }
       return [
-        SidebarSection(id: "library", title: "Library", entries: [
+        SidebarSection(id: "library", title: libraryName, entries: [
           SidebarEntry(
             navigator: navigator, selection: .all, label: "All Assets",
             systemImage: "photo.on.rectangle.angled.fill", iconTint: .library),
