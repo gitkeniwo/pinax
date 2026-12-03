@@ -223,7 +223,14 @@ private struct MenuBarHome: View {
 
   private var header: some View {
     HStack(spacing: DesignMetrics.menuBarLibrary.headerSpacing) {
-      Text("Pinax").pinaxBody().bold()
+      if let name = app.panelLibraryName {
+        CappedWidth(DesignMetrics.menuBarLibrary.libraryNameMaxWidth) {
+          Text(name).pinaxBody().bold().lineLimit(1).truncationMode(.tail)
+        }
+        .help(name)
+      } else {
+        Text("Pinax").pinaxBody().bold()
+      }
       if summary.isFirstRun {
         Text("No backend").pinaxSecondary().foregroundStyle(.secondary)
       } else {

@@ -16,6 +16,8 @@ extension DesignMetrics {
     public static let markSize: CGFloat = 16
     public static let startButtonWidth: CGFloat = 208
     public static let startButtonSpacing = DesignMetrics.spacing.s
+    /// The page that says why no library is open.
+    public static let notOpenTextMaxWidth: CGFloat = 360
     /// The folded Name line and the check's footnote sit a little in.
     public static let noteInset: CGFloat = 2
   }

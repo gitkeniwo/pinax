@@ -47,6 +47,7 @@ extension SettingsTab {
     case .appearance: "circle.lefthalf.filled"
     case .dropZone: "tray.and.arrow.down.fill"
     case .gallery: "square.grid.2x2.fill"
+    case .libraries: "books.vertical.fill"
     case .projects: "folder.fill.badge.gearshape"
     case .backends: "externaldrive.fill"
     case .maintenance: "checkmark.shield.fill"

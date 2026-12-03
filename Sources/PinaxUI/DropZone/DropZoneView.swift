@@ -239,7 +239,7 @@ public struct DropZoneView: View {
       .pickerStyle(.inline)
       .labelsHidden()
     } label: {
-      HStack(spacing: DesignMetrics.spacing.s) {
+      DropZonePickerLayout {
         Image(systemName: "folder")
           .foregroundStyle(palette.secondary)
         Text(selectedProjectTitle)
@@ -247,10 +247,17 @@ public struct DropZoneView: View {
           .pinaxBody()
           .lineLimit(1)
           .truncationMode(.middle)
-          .frame(maxWidth: .infinity, alignment: .leading)
         Image(systemName: "chevron.down")
           .imageScale(.small)
           .foregroundStyle(palette.secondary)
+        if let name = model.libraryName {
+          Text(name)
+            .fontWeight(.regular)
+            .foregroundStyle(palette.secondary)
+            .pinaxSecondary()
+            .lineLimit(1)
+            .truncationMode(.tail)
+        }
       }
       .fontWeight(.medium)
       .dropZoneLayout(.projectPicker)
@@ -258,8 +265,16 @@ public struct DropZoneView: View {
     .menuStyle(.button)
     .menuIndicator(.hidden)
     .buttonStyle(DropZonePillButtonStyle())
-    .help("Upload into")
-    .accessibilityLabel("Project: \(selectedProjectTitle)")
+    .help(projectPickerHelp)
+    .accessibilityLabel(projectPickerLabel)
+  }
+
+  var projectPickerHelp: String {
+    model.libraryName.map { "Upload into \($0)" } ?? "Upload into"
+  }
+
+  var projectPickerLabel: String {
+    "Project: \(selectedProjectTitle)" + (model.libraryName.map { ", Library: \($0)" } ?? "")
   }
 
   private var selectedProjectTitle: String {

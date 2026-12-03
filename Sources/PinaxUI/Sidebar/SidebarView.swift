@@ -42,7 +42,10 @@ struct SidebarView: View {
           HStack {
             Text(section.title)
               .pinaxGroupTitle()
-            Spacer()
+              .lineLimit(1)
+              .truncationMode(.tail)
+              .help(section.id == "library" ? section.title : "")
+            Spacer(minLength: DesignMetrics.spacing.none)
             if section.action == .addProject {
               if let projectSettings = model.projectSettings {
                 SidebarProjectAdditionControl(model: model, settings: projectSettings)

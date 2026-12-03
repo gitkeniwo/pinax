@@ -22,6 +22,10 @@ extension DesignMetrics.settings {
     sidebar + (tab.hasListColumn ? listColumnWidth + detailWidth : contentWidth)
       + (tab.hasPreviewColumn ? previewColumnWidth + previewTrailingInset : 0)
   }
+  /// A library's row: its icon, the column the icon is in, its ⋯ menu.
+  public static let libraryIconSize: CGFloat = 14
+  public static let libraryIconWidth: CGFloat = 20
+  public static let libraryMenuWidth: CGFloat = 28
   public static let sidebarMinWidth: CGFloat = 160
   public static let sidebarMaxWidth: CGFloat = 320
   /// The strip astride the sidebar's edge that takes the drag.

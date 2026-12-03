@@ -29,37 +29,51 @@ public struct GalleryRootView: View {
     .task {
       // The drop zone's panel is outside every scene and cannot open one.
       app.openGalleryWindow = { [openWindow] in openWindow(id: "gallery") }
-      await app.start()
+      await app.startAndAsk()
     }
   }
 }
 
 /// What the window shows in place of a library that is not open.
-private struct LibraryNotOpenView: View {
+struct LibraryNotOpenView: View {
+  private typealias Metrics = DesignMetrics.setup
+
   @ObservedObject var app: PinaxAppModel
 
   var body: some View {
-    switch app.openState {
-    case .opening, .open:
+    if case let .failed(failure) = app.openState {
+      let kind = EmptyStateKind.libraryNotOpen(
+        title: failure.title, message: failure.message(app.libraryName))
+      let text = EmptyStates.text(for: kind)
+      ContentUnavailableView {
+        Label(text.title, systemImage: EmptyStates.symbol(for: kind))
+      } description: {
+        Text(text.description ?? "")
+          .frame(maxWidth: Metrics.notOpenTextMaxWidth)
+      } actions: {
+        VStack(spacing: Metrics.startButtonSpacing) {
+          ForEach(app.libraryNotOpenActions, id: \.self) { button($0) }
+        }
+        .frame(width: Metrics.startButtonWidth)
+      }
+    } else {
+      // Also while an alert asks about the library.
       ProgressView("Opening library…")
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    case let .confirming(confirmation):
-      ContentUnavailableView(
-        .libraryNotOpen(
-          title: confirmation.title(app.libraryName), message: confirmation.message)
-      ) {
-        Button(confirmation.acceptTitle) { Task { await app.confirmOpening() } }
-        Button("Cancel") { app.declineOpening() }
-      }
-    case let .failed(failure):
-      ContentUnavailableView(
-        .libraryNotOpen(title: failure.title, message: failure.message(app.libraryName))
-      ) {
-        Button("Try Again") { Task { await app.retryOpening() } }
-        if failure != .previousStillClosing, failure != .problem(.missing) {
-          Button("Show in Finder") { app.revealCatalogInFinder() }
-        }
-      }
+    }
+  }
+
+  @ViewBuilder
+  private func button(_ action: LibraryNotOpenAction) -> some View {
+    let button = Button {
+      Task { await app.performLibraryNotOpen(action) }
+    } label: {
+      Text(action.title).frame(maxWidth: .infinity)
+    }
+    if action == .tryAgain {
+      button.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+    } else {
+      button
     }
   }
 }

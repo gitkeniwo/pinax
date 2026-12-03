@@ -10,6 +10,7 @@ extension SettingsTab {
     case .appearance: "Appearance"
     case .dropZone: "Drop Zone"
     case .gallery: "Gallery"
+    case .libraries: "Libraries"
     case .projects: "Projects"
     case .backends: "Backends"
     case .maintenance: "Maintenance"
@@ -22,10 +23,11 @@ extension SettingsTab {
   /// Drop Zone adds a preview column right of its form.
   var hasPreviewColumn: Bool { self == .dropZone }
 
-  /// The sidebar's rows in order, a gap before Drop Zone, Projects and
+  /// The sidebar's rows in order, a gap before Drop Zone, Libraries and
   /// Maintenance.
   static let sidebarGroups: [[SettingsTab]] = [
-    [.general, .appearance], [.dropZone, .gallery], [.projects, .backends], [.maintenance],
+    [.general, .appearance], [.dropZone, .gallery], [.libraries, .projects, .backends],
+    [.maintenance],
   ]
 }
 

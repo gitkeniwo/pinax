@@ -14,6 +14,8 @@ struct DropZoneSettingsPane: View {
   @ObservedObject var preferences: PreferencesStore
   /// Upload into's fixed choices.
   var projects: [Project] = []
+  /// For the preview, as in the app's panel.
+  var libraryName: String?
 
   /// A fixed project that is gone shows as Current Project, which is what
   /// it means.
@@ -58,7 +60,8 @@ struct DropZoneSettingsPane: View {
       form
         .frame(width: Metrics.contentWidth)
       // Beside the form and still while it scrolls; level with the switch.
-      DropZonePreviewColumn(preferences: preferences, projects: projects)
+      DropZonePreviewColumn(
+        preferences: preferences, projects: projects, libraryName: libraryName)
         .padding(.top, Metrics.pageTopInset)
         .padding(.trailing, Metrics.previewTrailingInset)
     }

@@ -10,6 +10,7 @@ struct NoBucketState: View {
 
   /// Only while the catalog is empty: a restore replaces what is in it.
   var showsRestore: Bool { model.showsCatalogRestore }
+  var showsOpenLibrary: Bool { model.onOpenLibrary != nil }
   var showsPicGo: Bool { flow.picGoConfig != nil }
 
   /// The Restore button's action: the one restore every entry calls.
@@ -25,6 +26,9 @@ struct NoBucketState: View {
           .keyboardShortcut(.defaultAction)
         if showsRestore {
           button("Restore from Backup…") { Task { await restoreAction() } }
+        }
+        if showsOpenLibrary {
+          button("Open Library…") { model.onOpenLibrary?() }
         }
         if showsPicGo {
           button("Import from PicGo…") { flow.importFromPicGo() }

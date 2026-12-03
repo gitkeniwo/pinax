@@ -55,6 +55,24 @@ public struct PinaxCommands: Commands {
       showProjectSettings: { [app] in app.showCurrentProjectSettings() })
   }
 
+  /// File ▸ the libraries on this Mac, from the list in memory: opening the
+  /// menu looks at no disk.
+  var libraryItems: LibraryMenuItems {
+    let titles = ListedLibrary.menuTitles(app.listedLibraries)
+    return LibraryMenuItems(
+      isSetByEnvironment: app.isLibrarySetByEnvironment,
+      canChoose: app.canChooseLibrary,
+      canManage: app.openState != .failed(.previousStillClosing),
+      choices: app.listedLibraries.map {
+        LibraryMenuItems.Choice(
+          id: $0.id, title: titles[$0.id] ?? $0.name, isCurrent: $0.id == app.currentLibraryID)
+      },
+      newLibrary: { [app] in await app.newLibrary() },
+      openLibrary: { [app] in await app.openLibraryFromPanel() },
+      switchLibrary: { [app] in await app.switchToLibrary($0) },
+      manageLibraries: { [app] in app.settingsTab = .libraries })
+  }
+
   /// File ▸ Import / Export Catalog Backup…, over the
   /// app's one backup model — the closures the tests drive.
   var backupItems: CatalogBackupMenuItems {
@@ -113,12 +131,14 @@ public struct PinaxCommands: Commands {
       .keyboardShortcut("e", modifiers: [.command, .option, .shift])
       .disabled(gallery?.canDownloadSelection != true)
 
+      libraryItems
       backupItems
 
       Button("Reveal Library in Finder…") {
         app.revealCatalogInFinder()
       }
       .keyboardShortcut("c", modifiers: [.command, .shift])
+      .disabled(app.openState != .open)
     }
 
     CommandGroup(after: .pasteboard) {
@@ -368,6 +388,48 @@ struct SizeMenuItems: View {
     }
     .keyboardShortcut("-", modifiers: .command)
     .disabled(!canMakeSmaller)
+  }
+}
+
+/// File ▸ New Library… to Manage Libraries…: one group, the next one's
+/// separator under it.
+struct LibraryMenuItems: View {
+  struct Choice: Hashable, Identifiable {
+    let id: Library.ID
+    let title: String
+    let isCurrent: Bool
+  }
+
+  let isSetByEnvironment: Bool
+  let canChoose: Bool
+  let canManage: Bool
+  let choices: [Choice]
+  let newLibrary: () async -> Void
+  let openLibrary: () async -> Void
+  let switchLibrary: (Library.ID) async -> Void
+  let manageLibraries: () -> Void
+
+  var body: some View {
+    Divider()
+    if isSetByEnvironment {
+      Button("Library Set by PINAX_DB") {}
+        .disabled(true)
+    }
+    Button("New Library…") { Task { await newLibrary() } }
+      .disabled(!canChoose)
+    Button("Open Library…") { Task { await openLibrary() } }
+      .disabled(!canChoose)
+    Menu("Switch Library") {
+      ForEach(choices) { choice in
+        Toggle(
+          choice.title,
+          isOn: Binding(
+            get: { choice.isCurrent }, set: { _ in Task { await switchLibrary(choice.id) } }))
+      }
+    }
+    .disabled(!canChoose || choices.isEmpty)
+    ProjectSettingsLinkButton(title: "Manage Libraries…", action: manageLibraries)
+      .disabled(!canManage)
   }
 }
 
