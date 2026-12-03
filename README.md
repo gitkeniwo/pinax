@@ -98,6 +98,8 @@ Create the database:
 pinax init
 ```
 
+In a terminal, `init` then offers to connect your bucket: it asks for the endpoint, bucket, public URL and keys, checks the connection (it only reads), and saves the backend only after you agree. It can also create a first project. Press Enter to skip any step. Use `pinax init --no-input` to only create the database, as scripts and agents do. The manual steps below do the same.
+
 Set the credentials in the environment for a noninteractive shell:
 
 ```sh

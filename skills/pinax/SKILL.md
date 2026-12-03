@@ -37,7 +37,7 @@ Colors: `red orange yellow green blue purple gray`.
 
 ## Recipe: empty library → imported, measured bucket
 
-1. Test library: `export PINAX_DB=/tmp/x/catalog.sqlite`, then `pinax init`. Without `PINAX_DB` every command uses the user's real library. Only `init` and `restore` create one; 66 "no Pinax catalog" means a wrong `PINAX_DB` or no `init` yet.
+1. Test library: `export PINAX_DB=/tmp/x/catalog.sqlite`, then `pinax init`. Without `PINAX_DB` every command uses the user's real library. Only `init` and `restore` create one. `init` asks questions only on a TTY: always pass `--no-input` (or run without a TTY) so it never waits, then use the commands below; 66 "no Pinax catalog" means a wrong `PINAX_DB` or no `init` yet.
 2. `pinax backend add --slug NEW --endpoint URL --bucket NAME --url-prefix URL [--region auto]`. Slug must be unused (see Safety). Secrets: the user runs it in their own terminal (prompts), or exports both `PINAX_ACCESS_KEY_ID` and `PINAX_SECRET_ACCESS_KEY` first; else exit 78. Read-only: `--no-credentials`, later `[PINAX_DB=...] pinax backend set-credentials --slug NEW` (test libraries must also pass `PINAX_DB=...`, or another terminal targets the real library's DB). Then `backend check --slug NEW --format json` (only reads; 69 = a check failed, read `checks[].fix`).
 3. If sites use the bucket, for each: `project add --slug P --name N --key-prefix K --backend NEW` (`--backend` optional with only one) → `project source add P /abs/folder` → `usage scan --project P --dry-run` → `usage scan --project P`.
 4. `externals import --all --dry-run --format json` → show user → `externals import --all` (attaches assets to projects).
