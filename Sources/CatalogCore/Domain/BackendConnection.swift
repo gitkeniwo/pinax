@@ -90,6 +90,16 @@ public enum BackendValidation {
     return (pasted.endpoint, bucket)
   }
 
+  /// Whether `value` is an address on Cloudflare R2's own S3 host.
+  public static func isR2Address(_ value: String) -> Bool {
+    isR2Host(
+      URLComponents(string: value.trimmingCharacters(in: .whitespacesAndNewlines))?.host)
+  }
+
+  private static func isR2Host(_ host: String?) -> Bool {
+    host?.lowercased().hasSuffix(".r2.cloudflarestorage.com") == true
+  }
+
   /// `https://ACCOUNT.r2.cloudflarestorage.com/BUCKET` in its two parts; nil
   /// for any other address. Elsewhere a path can be part of the endpoint.
   public static func splitR2Address(_ value: String) -> (endpoint: String, bucket: String)? {
@@ -97,7 +107,7 @@ public enum BackendValidation {
       var components = URLComponents(
         string: value.trimmingCharacters(in: .whitespacesAndNewlines)),
       ["http", "https"].contains(components.scheme?.lowercased()),
-      components.host?.lowercased().hasSuffix(".r2.cloudflarestorage.com") == true
+      isR2Host(components.host)
     else { return nil }
     let path = components.path.split(separator: "/")
     guard path.count == 1 else { return nil }
@@ -109,13 +119,14 @@ public enum BackendValidation {
   }
 
   /// A valid slug made from a bucket's name, numbered if `existing` has it.
+  /// `fallback` stands in for a name with nothing a slug can hold.
   public static func suggestedSlug(
-    forBucket bucket: String, existing: some Collection<String>
+    forBucket bucket: String, existing: some Collection<String>, fallback: String = "bucket"
   ) -> String {
     let words = bucket.lowercased().unicodeScalars
       .split { !isSlugScalar($0) || $0 == "-" }
       .map { String(String.UnicodeScalarView($0)) }
-    let base = words.isEmpty ? "bucket" : words.joined(separator: "-")
+    let base = words.isEmpty ? fallback : words.joined(separator: "-")
     let taken = Set(existing)
     guard taken.contains(base) else { return base }
     var number = 2
