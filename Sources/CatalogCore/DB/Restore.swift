@@ -79,8 +79,8 @@ public enum CatalogRestoreError: Error, Equatable, LocalizedError, CustomStringC
         + "does not match this catalog's."
     case .catalogNotEmpty(let counts):
       return "Pinax restores only into an empty catalog; this one has "
-        + "\(counts.nonEmptyDescription). To replace it, quit Pinax, move catalog.sqlite "
-        + "out of its folder, open Pinax again, and restore."
+        + "\(counts.nonEmptyDescription). To restore into a new library, run: "
+        + "pinax restore FILE --library FOLDER"
     case .catalogChanged(let counts):
       return "The catalog changed after you confirmed (it now has \(counts.nonEmptyDescription)). "
         + "Nothing was replaced; start the restore again."
