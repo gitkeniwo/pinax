@@ -7,18 +7,19 @@ public enum Database {
   /// - Parameter createIfNeeded: false refuses a missing or empty file with
   ///   `CatalogFileError`, creating neither it nor its directory.
   ///
-  /// A file that is something other than a Pinax catalog is always refused,
-  /// before anything is written to it.
+  /// A file that is something other than a Pinax catalog, one a newer version
+  /// made and one that cannot be written to are always refused, before
+  /// anything is written.
   public static func open(
     at databaseURL: URL? = nil,
     createIfNeeded: Bool = true,
     onLocationWarning: (DatabaseLocationWarning) -> Void = { _ in }
   ) throws -> DatabasePool {
     let url = (databaseURL ?? DBLocation.locate()).standardizedFileURL
-    if let warning = try DatabasePathSafety.prepareToOpen(at: url) {
-      onLocationWarning(warning)
-    }
     let state = try CatalogFile.state(at: url)
+    let warning = try DatabasePathSafety.prepareToOpen(
+      at: url, creating: createIfNeeded && state != .catalog)
+    if state == .catalog { try CatalogLibrary.refuseUnusable(at: url) }
     if !createIfNeeded {
       switch state {
       case .missing: throw CatalogFileError.missing(path: url.path)
@@ -26,6 +27,7 @@ public enum Database {
       case .catalog: break
       }
     }
+    if let warning { onLocationWarning(warning) }
     try FileManager.default.createDirectory(
       at: url.deletingLastPathComponent(),
       withIntermediateDirectories: true

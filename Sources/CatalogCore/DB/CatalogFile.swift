@@ -10,6 +10,8 @@ public enum CatalogFileError: Error, Equatable, LocalizedError, CustomStringConv
   case notSQLite(path: String)
   /// A SQLite database that belongs to another program.
   case notPinax(path: String)
+  /// The catalog, or the folder it is in, cannot be written to.
+  case readOnly(path: String)
   case unreadable(path: String, reason: String)
 
   public var description: String {
@@ -22,6 +24,8 @@ public enum CatalogFileError: Error, Equatable, LocalizedError, CustomStringConv
       return "\(path) is not a SQLite database. Pinax left it unchanged."
     case let .notPinax(path):
       return "\(path) is a database of another program, not a Pinax catalog. Pinax left it unchanged."
+    case let .readOnly(path):
+      return "\(path) is read-only, so Pinax cannot open the catalog. Pinax left it unchanged."
     case let .unreadable(path, reason):
       return "Could not read \(path): \(reason). Pinax left it unchanged."
     }
@@ -94,6 +98,48 @@ public enum CatalogFile {
     throw CatalogFileError.unreadable(path: path, reason: "it is being changed")
   }
 
+  /// The migrations a catalog has had, without writing to the file, its -wal
+  /// or its -shm; nil when another program keeps changing it.
+  static func appliedMigrations(at databaseURL: URL) throws -> Set<String>? {
+    let path = databaseURL.path
+    let databaseURL = databaseURL.resolvingSymlinksInPath()
+    for _ in 0..<3 {
+      let before = try checkpointMark(of: databaseURL, reportedAs: path)
+      let migrations = Result {
+        hasWAL(databaseURL) || size(databaseURL, "-journal") > 0
+          ? try withCopy(of: databaseURL, reportedAs: path) {
+            try appliedMigrations(of: $0, immutable: false, reportedAs: path)
+          }
+          : try appliedMigrations(of: databaseURL, immutable: true, reportedAs: path)
+      }
+      if try checkpointMark(of: databaseURL, reportedAs: path) == before {
+        return try migrations.get()
+      }
+    }
+    return nil
+  }
+
+  private static func appliedMigrations(
+    of url: URL, immutable: Bool, reportedAs path: String
+  ) throws -> Set<String> {
+    try withStrings(in: url, immutable: immutable, reportedAs: path) { strings in
+      guard try contents(strings) == .catalog else { throw CatalogFileError.notPinax(path: path) }
+      return try strings("SELECT identifier FROM grdb_migrations")
+    }
+  }
+
+  /// Changes whenever a copy of the database and then its -wal could mix two
+  /// states: after a checkpoint, or once the -wal starts over. Transactions
+  /// added to the -wal do no harm, so a catalog in use can be read.
+  private static func checkpointMark(
+    of databaseURL: URL, reportedAs path: String
+  ) throws -> [Data] {
+    let file = try fingerprint(of: databaseURL, suffixes: [""], reportedAs: path)
+    let wal = try? FileHandle(forReadingFrom: walURL(databaseURL))
+    defer { try? wal?.close() }
+    return [Data("\(file)".utf8), (try? wal?.read(upToCount: 32)) ?? Data()]
+  }
+
   private static func keychainReferences(
     of url: URL, immutable: Bool, reportedAs path: String
   ) throws -> Set<String> {
@@ -104,9 +150,11 @@ public enum CatalogFile {
   }
 
   /// Changes whenever the database or its -wal is written or replaced.
-  private static func fingerprint(of databaseURL: URL, reportedAs path: String) throws -> [Int64] {
+  private static func fingerprint(
+    of databaseURL: URL, suffixes: [String] = ["", "-wal"], reportedAs path: String
+  ) throws -> [Int64] {
     var parts: [Int64] = []
-    for suffix in ["", "-wal"] {
+    for suffix in suffixes {
       var info = stat()
       guard stat(databaseURL.path + suffix, &info) == 0 else {
         if suffix.isEmpty { throw CatalogFileError.missing(path: path) }
@@ -158,8 +206,13 @@ public enum CatalogFile {
       try FileManager.default.createDirectory(
         at: directory, withIntermediateDirectories: true,
         attributes: [.posixPermissions: 0o700])
-      try FileManager.default.copyItem(at: databaseURL, to: copy)
-      try FileManager.default.copyItem(at: walURL(databaseURL), to: walURL(copy))
+      for suffix in ["", "-wal", "-journal"] where suffix.isEmpty || size(databaseURL, suffix) > 0 {
+        let target = copy.path + suffix
+        try FileManager.default.copyItem(atPath: databaseURL.path + suffix, toPath: target)
+        // A locked or read-only original must not make the copy so.
+        chflags(target, 0)
+        chmod(target, 0o600)
+      }
     } catch {
       try? FileManager.default.removeItem(at: directory)
       throw CatalogFileError.unreadable(path: path, reason: error.localizedDescription)

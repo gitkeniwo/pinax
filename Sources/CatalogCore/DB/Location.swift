@@ -29,6 +29,35 @@ public enum DBLocation {
       .appendingPathComponent("catalog.sqlite", isDirectory: false)
   }
 
+  /// The database a library's path means: an existing file itself, an
+  /// existing folder's `catalog.sqlite`. Of what does not exist yet, a name
+  /// ending in `.sqlite` is the file and anything else the folder.
+  public static func databaseURL(inLibrary url: URL) -> URL {
+    var isDirectory: ObjCBool = false
+    let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
+    let isFile = exists ? !isDirectory.boolValue
+      : url.pathExtension.lowercased() == "sqlite" && !url.hasDirectoryPath
+    return (isFile ? url : url.appendingPathComponent("catalog.sqlite", isDirectory: false))
+      .standardizedFileURL
+  }
+
+  /// The same for a path as typed: `~` and a relative path are expanded.
+  public static func databaseURL(
+    inLibrary path: String,
+    currentDirectory: URL = URL(
+      fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true),
+    homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+  ) -> URL {
+    let expanded =
+      path == "~" || path.hasPrefix("~/")
+      ? homeDirectory.path + path.dropFirst() : (path as NSString).expandingTildeInPath
+    let absolute =
+      expanded.hasPrefix("/")
+      ? expanded : (currentDirectory.path as NSString).appendingPathComponent(expanded)
+    return databaseURL(
+      inLibrary: URL(fileURLWithPath: absolute, isDirectory: path.hasSuffix("/")))
+  }
+
   /// The absolute path of an open catalog.
   public static func path(of database: DatabasePool) -> String {
     URL(fileURLWithPath: database.path).standardizedFileURL.path
@@ -41,7 +70,8 @@ public enum DBLocation {
     Hashing.sha256(of: Data(realPath(of: databasePath).utf8))
   }
 
-  private static func realPath(of path: String) -> String {
+  /// Follows symbolic links also on the way to something that does not exist.
+  static func realPath(of path: String) -> String {
     if let real = realpath(path, nil) {
       defer { free(real) }
       return String(cString: real)

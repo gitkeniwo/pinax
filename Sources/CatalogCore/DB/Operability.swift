@@ -5,59 +5,137 @@ public enum DatabaseLocationWarning: Equatable, Sendable {
   case unsafeExistingDatabase(problem: String)
 }
 
+/// Why a database does not belong where it is.
+public enum LibraryLocationHazard: Equatable, Sendable {
+  /// In a folder that a service copies elsewhere; nil when it is not known
+  /// which one.
+  case synced(SyncService?)
+  case networkVolume
+}
+
+public enum SyncService: String, Equatable, Sendable {
+  case iCloudDrive = "iCloud Drive"
+  case dropbox = "Dropbox"
+  case googleDrive = "Google Drive"
+  case oneDrive = "OneDrive"
+
+  public var name: String { rawValue }
+
+  /// By the name of its folder in `~/Library/CloudStorage`, such as
+  /// `GoogleDrive-someone@example.com`.
+  init?(cloudStorageFolder name: String) {
+    let name = name.lowercased()
+    if name.hasPrefix("dropbox") {
+      self = .dropbox
+    } else if name.hasPrefix("googledrive") {
+      self = .googleDrive
+    } else if name.hasPrefix("onedrive") {
+      self = .oneDrive
+    } else if name.hasPrefix("icloud") {
+      self = .iCloudDrive
+    } else {
+      return nil
+    }
+  }
+}
+
+/// What macOS says about an existing file or folder.
+public struct LocationProbe: Sendable {
+  public var isInICloud: @Sendable (URL) -> Bool
+  public var isOnNetworkVolume: @Sendable (URL) -> Bool
+
+  public init(
+    isInICloud: @escaping @Sendable (URL) -> Bool,
+    isOnNetworkVolume: @escaping @Sendable (URL) -> Bool
+  ) {
+    self.isInICloud = isInICloud
+    self.isOnNetworkVolume = isOnNetworkVolume
+  }
+
+  public static let system = LocationProbe(
+    isInICloud: {
+      (try? $0.resourceValues(forKeys: [.isUbiquitousItemKey]))?.isUbiquitousItem == true
+    },
+    isOnNetworkVolume: {
+      (try? $0.resourceValues(forKeys: [.volumeIsLocalKey]))?.volumeIsLocal == false
+    })
+}
+
 public enum DatabasePathSafety {
   public static func problem(
     at databaseURL: URL,
-    homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+    probe: LocationProbe = .system
   ) -> String? {
-    let resolved = databaseURL.standardizedFileURL.resolvingSymlinksInPath()
-    let path = resolved.path
-    let home = homeDirectory.standardizedFileURL.resolvingSymlinksInPath().path
-    let syncedRoots = [
-      "\(home)/Library/CloudStorage",
-      "\(home)/Library/Mobile Documents",
-      "\(home)/Dropbox",
-    ]
-    if syncedRoots.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) {
-      return "The database path is inside a synced storage directory: \(path)"
+    let path = databaseURL.standardizedFileURL.resolvingSymlinksInPath().path
+    switch hazard(at: databaseURL, homeDirectory: homeDirectory, probe: probe) {
+    case .synced: return "The database path is inside a synced storage directory: \(path)"
+    case .networkVolume: return "The database path is on a network filesystem: \(path)"
+    case nil: return nil
     }
+  }
 
-    var volumeProbe = resolved.deletingLastPathComponent()
-    while !FileManager.default.fileExists(atPath: volumeProbe.path),
-      volumeProbe.path != "/"
-    {
-      volumeProbe.deleteLastPathComponent()
+  public static func hazard(
+    at databaseURL: URL,
+    homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+    probe: LocationProbe = .system
+  ) -> LibraryLocationHazard? {
+    let path = DBLocation.realPath(of: databaseURL.path)
+    let home = DBLocation.realPath(of: homeDirectory.path)
+    // Most Macs' volumes ignore case.
+    func isInside(_ root: String) -> Bool {
+      (path + "/").range(of: root + "/", options: [.anchored, .caseInsensitive]) != nil
     }
-    if let values = try? volumeProbe.resourceValues(forKeys: [.volumeIsLocalKey]),
-      values.volumeIsLocal == false
-    {
-      return "The database path is on a network filesystem: \(path)"
+    let cloudStorage = "\(home)/Library/CloudStorage"
+    if isInside(cloudStorage) {
+      let folder = path.dropFirst(cloudStorage.count).split(separator: "/").first
+      return .synced(folder.flatMap { SyncService(cloudStorageFolder: String($0)) })
     }
-    return nil
+    if isInside("\(home)/Library/Mobile Documents") { return .synced(.iCloudDrive) }
+    if isInside("\(home)/Dropbox") { return .synced(.dropbox) }
+
+    var existing = URL(fileURLWithPath: path)
+    while !FileManager.default.fileExists(atPath: existing.path), existing.path != "/" {
+      existing.deleteLastPathComponent()
+    }
+    // Documents and Desktop keep their usual paths while iCloud syncs them,
+    // so the folders on the way there are asked too.
+    var folder = existing
+    while folder.path != "/" {
+      if probe.isInICloud(folder) { return .synced(.iCloudDrive) }
+      folder.deleteLastPathComponent()
+    }
+    return probe.isOnNetworkVolume(existing) ? .networkVolume : nil
   }
 
   static func refuseNewDatabase(
     at databaseURL: URL,
     homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+    probe: LocationProbe = .system,
     fileManager: FileManager = .default
   ) throws {
     guard !fileManager.fileExists(atPath: databaseURL.path),
-      let problem = problem(at: databaseURL, homeDirectory: homeDirectory)
+      let problem = problem(at: databaseURL, homeDirectory: homeDirectory, probe: probe)
     else {
       return
     }
     throw DatabaseLocationError.unsafePath(problem)
   }
 
+  /// - Parameter creating: an empty file that is there does not count as an
+  ///   existing database.
   static func prepareToOpen(
     at databaseURL: URL,
+    creating: Bool = false,
     homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+    probe: LocationProbe = .system,
     fileManager: FileManager = .default
   ) throws -> DatabaseLocationWarning? {
-    guard let problem = problem(at: databaseURL, homeDirectory: homeDirectory) else {
+    guard let problem = problem(at: databaseURL, homeDirectory: homeDirectory, probe: probe)
+    else {
       return nil
     }
-    guard fileManager.fileExists(atPath: databaseURL.path) else {
+    guard !creating, fileManager.fileExists(atPath: databaseURL.path) else {
       throw DatabaseLocationError.unsafePath(problem)
     }
     return .unsafeExistingDatabase(problem: problem)

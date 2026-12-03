@@ -37,7 +37,7 @@ struct DoctorCommand: ParsableCommand {
     } catch let error as CatalogFileError {
       switch error {
       case .missing, .notSetUp: return CatalogDoctor.report(noCatalog: error)
-      case .notSQLite, .notPinax, .unreadable: throw error
+      case .notSQLite, .notPinax, .readOnly, .unreadable: throw error
       }
     }
     try Database.migrate(database)
