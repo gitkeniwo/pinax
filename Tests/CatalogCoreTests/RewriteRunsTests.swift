@@ -268,6 +268,34 @@ private func types(_ events: [RunEventRecord]) -> [String] { events.map(\.event.
     #expect(result.events.last?.level == .error)
   }
 
+  @Test("Libraries whose runs have the same id do not overwrite each other's backups")
+  func backupsOfTwoLibraries() async throws {
+    let first = try Fixture()
+    defer { first.remove() }
+    let second = try Fixture()
+    defer { second.remove() }
+    let backups = first.directory.appendingPathComponent("backups")
+    var runIDs: [Int64] = []
+    for (fixture, name) in [(first, "a"), (second, "b")] {
+      try fixture.write("notes", "n.md", "\(old)/2024/\(name).png\n")
+      fixture.git.set(.notGit, for: fixture.source("notes"))
+      let preview = try await RewriteRuns.preview(
+        targets: [RewriteRunTarget(project: "blog", rules: [move])], database: fixture.database,
+        git: fixture.git)
+      runIDs.append(
+        try RewriteRuns.apply(
+          fromRun: preview.runID, allowedSources: ["blog/notes"], database: fixture.database,
+          git: fixture.git, backupRoot: backups
+        ).runID)
+    }
+    #expect(runIDs[0] == runIDs[1])
+    let texts = try FileManager.default.contentsOfDirectory(atPath: backups.path).map {
+      try String(
+        contentsOf: backups.appendingPathComponent("\($0)/notes/n.md"), encoding: .utf8)
+    }
+    #expect(Set(texts) == ["\(old)/2024/a.png\n", "\(old)/2024/b.png\n"])
+  }
+
   @Test("Apply: writes, rescans, records changed_files_by_repo; re-preview finds nothing")
   func apply() async throws {
     let fixture = try Fixture()
@@ -284,10 +312,18 @@ private func types(_ events: [RunEventRecord]) -> [String] { events.map(\.event.
       git: fixture.git, backupRoot: backups)
     #expect(try fixture.read("site", "a.md") == "\(new)/2024/a.png and \(new)/2024/a.png\n")
     #expect(try fixture.read("notes", "n.md") == "\(new)/2024/b.png\n")
-    // Only the allowed unclean source is backed up, under the run's id.
-    let backup = backups.appendingPathComponent("\(result.runID)/notes/n.md")
+    // Only the allowed unclean source is backed up, under the run's id and a
+    // random part; the log has the path as it is.
+    let folder = try #require(FileManager.default.contentsOfDirectory(atPath: backups.path).first)
+    #expect(folder.wholeMatch(of: try Regex("\(result.runID)-[0-9a-f]{8}")) != nil)
+    let backup = backups.appendingPathComponent("\(folder)/notes/n.md")
+    let logged = try RunLog.events(of: result.runID, in: fixture.database).compactMap {
+      if case let .fileWritten(event) = $0.event { return event.backupPath }
+      return nil
+    }
+    #expect(logged == [backup.path])
     #expect(try String(contentsOf: backup, encoding: .utf8) == "\(old)/2024/b.png\n")
-    #expect(!FileManager.default.fileExists(atPath: backups.appendingPathComponent("\(result.runID)/site").path))
+    #expect(!FileManager.default.fileExists(atPath: backups.appendingPathComponent("\(folder)/site").path))
 
     let run = try #require(try RunLog.run(result.runID, in: fixture.database))
     #expect(!run.dryRun && run.fromRunID == preview.runID && run.state == .finished)

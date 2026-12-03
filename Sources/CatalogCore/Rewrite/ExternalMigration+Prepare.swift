@@ -51,12 +51,9 @@ extension ExternalMigration {
     let params = ExternalMigrationParams(targets: targets, backend: backend.slug)
     let runID = try RunLog.start(
       kind: .externalMigrate, backendID: backend.id, dryRun: true, params: params, in: database, now: now)
-    let runCache = cacheRoot.appendingPathComponent(String(runID), isDirectory: true)
+    let runCache = cacheDirectory(ofRun: runID, in: database, root: cacheRoot)
     // Step 8: only the latest preparation keeps its downloads.
-    for entry in (try? FileManager.default.contentsOfDirectory(atPath: cacheRoot.path)) ?? []
-    where entry != String(runID) {
-      try? FileManager.default.removeItem(at: cacheRoot.appendingPathComponent(entry))
-    }
+    removeOtherCaches(keeping: runCache, root: cacheRoot)
     var log = EventSink(runID: runID, database: database)
     do {
       try log.write(.migrationStarted(MigrationStartedEvent(
@@ -120,7 +117,7 @@ extension ExternalMigration {
       var summary = RewriteRunSummary()
       var migration = ExternalMigrationSummary()
       if cancellation.isCancelled {
-        removeCache(runID, root: cacheRoot)
+        removeCache(runID, in: database, root: cacheRoot)
         let done = downloaded.count + failed.count
         try log.write(.migrationStopped(MigrationStoppedEvent(done: done, total: urls.count, phase: "download")))
         migration.stoppedAfter = done
@@ -238,7 +235,7 @@ extension ExternalMigration {
       try RunLog.finish(runID, state: .finished, summary: summary, in: database)
       return ExternalMigrationResult(runID: runID, state: .finished, summary: summary, events: log.events)
     } catch {
-      removeCache(runID, root: cacheRoot)
+      removeCache(runID, in: database, root: cacheRoot)
       RunLog.fail(runID, in: database)
       throw error
     }

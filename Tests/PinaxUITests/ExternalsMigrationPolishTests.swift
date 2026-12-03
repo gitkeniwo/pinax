@@ -223,8 +223,8 @@ import Testing
       kind: .externalMigrate, dryRun: true,
       params: ExternalMigrationParams(targets: [], backend: "r2"), in: database)
     try RunLog.finish(runID, state: .finished, summary: RewriteRunSummary(), in: database)
-    let runCache = cacheRoot.appendingPathComponent(String(runID), isDirectory: true)
-    let other = cacheRoot.appendingPathComponent(String(runID + 1), isDirectory: true)
+    let runCache = ExternalMigration.cacheDirectory(ofRun: runID, in: database, root: cacheRoot)
+    let other = ExternalMigration.cacheDirectory(ofRun: runID + 1, in: database, root: cacheRoot)
     for folder in [runCache, other] {
       try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
       try Data("x".utf8).write(to: folder.appendingPathComponent("blob"))

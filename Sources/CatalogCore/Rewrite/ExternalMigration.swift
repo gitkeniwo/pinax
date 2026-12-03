@@ -79,6 +79,7 @@ public struct ExternalMigrationResult: Sendable {
 public enum ExternalMigration {
   /// `~/Library/Application Support/tech.gitkeniwo.pinax/migrate-downloads/`
   /// beside `rewrite-backups`.
+  /// Each library has its own folder in it, see `cacheDirectory`.
   public static func defaultCacheRoot(
     homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
   ) -> URL {
@@ -237,10 +238,38 @@ public enum ExternalMigration {
     URL(string: AssetProvenance.recordedURL(url))?.host?.lowercased() ?? ""
   }
 
+  /// One preparation's downloads, `<root>/<hash of the library's path>/<runID>/`:
+  /// run ids repeat between libraries.
+  public static func cacheDirectory(
+    ofRun runID: Int64, in database: CatalogDatabasePool, root: URL = defaultCacheRoot()
+  ) -> URL {
+    root.appendingPathComponent(
+      DBLocation.pathHash(of: DBLocation.path(of: database)), isDirectory: true
+    ).appendingPathComponent(String(runID), isDirectory: true)
+  }
+
   /// Deletes a preparation's downloads (public for the GUI's Discard); an
   /// apply from that run then refuses `cacheInvalid`.
-  public static func removeCache(_ runID: Int64, root: URL = defaultCacheRoot()) {
-    try? FileManager.default.removeItem(at: root.appendingPathComponent(String(runID), isDirectory: true))
+  public static func removeCache(
+    _ runID: Int64, in database: CatalogDatabasePool, root: URL = defaultCacheRoot()
+  ) {
+    try? FileManager.default.removeItem(at: cacheDirectory(ofRun: runID, in: database, root: root))
+  }
+
+  /// Deletes this library's other preparations, and the `<root>/<runID>/` of
+  /// older versions, which nothing reads now. Other libraries' folders stay.
+  static func removeOtherCaches(keeping runCache: URL, root: URL) {
+    let library = runCache.deletingLastPathComponent()
+    let fileManager = FileManager.default
+    for entry in (try? fileManager.contentsOfDirectory(atPath: library.path)) ?? []
+    where entry != runCache.lastPathComponent {
+      try? fileManager.removeItem(at: library.appendingPathComponent(entry))
+    }
+    // A library's folder name is 64 characters, so never an `Int64`.
+    for entry in (try? fileManager.contentsOfDirectory(atPath: root.path)) ?? []
+    where Int64(entry) != nil {
+      try? fileManager.removeItem(at: root.appendingPathComponent(entry))
+    }
   }
 
   /// One migration at a time in the process.

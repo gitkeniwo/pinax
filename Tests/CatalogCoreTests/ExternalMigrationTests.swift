@@ -27,12 +27,12 @@ private final class MigrationFixture {
   let backupRoot: URL
   let site: URL
 
-  init(template: String? = nil) throws {
+  init(template: String? = nil, cacheRoot sharedCache: URL? = nil) throws {
     directory = FileManager.default.temporaryDirectory
       .appendingPathComponent("pinax-migrate-\(UUID().uuidString)", isDirectory: true)
       .resolvingSymlinksInPath()
     site = directory.appendingPathComponent("site", isDirectory: true)
-    cacheRoot = directory.appendingPathComponent("cache", isDirectory: true)
+    cacheRoot = sharedCache ?? directory.appendingPathComponent("cache", isDirectory: true)
     backupRoot = directory.appendingPathComponent("backups", isDirectory: true)
     try FileManager.default.createDirectory(at: site, withIntermediateDirectories: true)
     database = try Database.open(at: directory.appendingPathComponent("catalog.sqlite"))
@@ -49,6 +49,10 @@ private final class MigrationFixture {
         try db.execute(sql: "UPDATE project SET key_template = ?", arguments: [template])
       }
     }
+  }
+
+  func cache(_ runID: Int64) -> URL {
+    ExternalMigration.cacheDirectory(ofRun: runID, in: database, root: cacheRoot)
   }
 
   func write(_ file: String, _ text: String) throws {
@@ -273,7 +277,7 @@ private func planned(_ result: ExternalMigrationResult) -> [String: MigrationPla
     #expect(download.sniffed)
     #expect(download.filename == "图.jpg")
     #expect(FileManager.default.fileExists(atPath: download.cachePath))
-    #expect(download.cachePath.hasPrefix(fixture.cacheRoot.appendingPathComponent("\(prepared.runID)/1").path))
+    #expect(download.cachePath.hasPrefix(fixture.cache(prepared.runID).appendingPathComponent("1").path))
     #expect(prepared.summary.migration?.hosts.first?.tips == ["Type read from the image"])
   }
 
@@ -336,7 +340,7 @@ private func planned(_ result: ExternalMigrationResult) -> [String: MigrationPla
     let prepared = try await fixture.prepare(urls, cancellation: cancellation)
     #expect(prepared.state == .cancelled)
     #expect(fixture.fetcher.total < urls.count)
-    #expect(!FileManager.default.fileExists(atPath: fixture.cacheRoot.appendingPathComponent("\(prepared.runID)").path))
+    #expect(!FileManager.default.fileExists(atPath: fixture.cache(prepared.runID).path))
     #expect(try RunLog.run(prepared.runID, in: fixture.database)?.state == .cancelled)
     #expect(prepared.events.contains { if case .migrationStopped = $0 { return true } else { return false } })
   }
@@ -350,9 +354,64 @@ private func planned(_ result: ExternalMigrationResult) -> [String: MigrationPla
     try fixture.refer("a.md", [url])
     let first = try await fixture.prepare([url])
     let second = try await fixture.prepare([url])
-    let entries = try FileManager.default.contentsOfDirectory(atPath: fixture.cacheRoot.path)
+    let entries = try FileManager.default.contentsOfDirectory(
+      atPath: fixture.cache(second.runID).deletingLastPathComponent().path)
     #expect(entries == ["\(second.runID)"])
     await #expect(throws: ExternalMigrationError.self) { try await fixture.apply(first.runID) }
+  }
+
+  @Test("Preparing, discarding and applying leave another library's downloads of the same run id")
+  func cachesOfTwoLibraries() async throws {
+    let first = try MigrationFixture()
+    defer { first.remove() }
+    let second = try MigrationFixture(cacheRoot: first.cacheRoot)
+    defer { second.remove() }
+    // What an older version left, and something that is not a download.
+    let flat = first.cacheRoot.appendingPathComponent("999", isDirectory: true)
+    let other = first.cacheRoot.appendingPathComponent("notes", isDirectory: true)
+    for folder in [flat, other] {
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+    let url = "https://a.invalid/1.png"
+    for fixture in [first, second] {
+      fixture.fetcher.serve(url, image(1))
+      try fixture.refer("a.md", [url])
+    }
+    let one = try await first.prepare([url])
+    let two = try await second.prepare([url])
+    #expect(one.runID == two.runID)
+    #expect(first.cache(one.runID) != second.cache(two.runID))
+    func exists(_ folder: URL) -> Bool { FileManager.default.fileExists(atPath: folder.path) }
+    #expect(exists(first.cache(one.runID)) && exists(second.cache(two.runID)))
+    #expect(!exists(flat) && exists(other))
+
+    ExternalMigration.removeCache(two.runID, in: second.database, root: second.cacheRoot)
+    #expect(!exists(second.cache(two.runID)))
+    #expect(try await first.apply(one.runID).state == .finished)
+  }
+
+  @Test("Downloads outside the library's own folder are not read")
+  func foreignDownloads() async throws {
+    let fixture = try MigrationFixture()
+    defer { fixture.remove() }
+    let url = "https://a.invalid/1.png"
+    fixture.fetcher.serve(url, image(1))
+    try fixture.refer("a.md", [url])
+    let prepared = try await fixture.prepare([url])
+    // As in a copied library: the recorded paths still lead to the original's.
+    let flat = fixture.cacheRoot.appendingPathComponent("\(prepared.runID)")
+    try FileManager.default.moveItem(at: fixture.cache(prepared.runID), to: flat)
+    try await fixture.database.write { [own = fixture.cache(prepared.runID).path] db in
+      try db.execute(
+        sql: "UPDATE run_event SET data = REPLACE(REPLACE(data, '\\/', '/'), ?, ?)",
+        arguments: [own, flat.path])
+    }
+    await #expect(
+      throws: ExternalMigrationError.cacheInvalid(
+        runID: prepared.runID, ["\(url) (download missing)"])
+    ) {
+      try await fixture.apply(prepared.runID)
+    }
   }
 
   // MARK: - Apply
@@ -379,7 +438,7 @@ private func planned(_ result: ExternalMigrationResult) -> [String: MigrationPla
     #expect(applied.summary.migration?.newAssetIDs == [asset.id!])
     #expect(applied.summary.changedFilesByRepo == [RewriteRunSummary.notInGitKey: ["a.md"]])
     // The downloads are gone once the apply has run.
-    #expect(!FileManager.default.fileExists(atPath: fixture.cacheRoot.appendingPathComponent("\(prepared.runID)").path))
+    #expect(!FileManager.default.fileExists(atPath: fixture.cache(prepared.runID).path))
   }
 
   @Test("An unclean source not allowed, or a file changed since: nothing is uploaded")
@@ -413,7 +472,7 @@ private func planned(_ result: ExternalMigrationResult) -> [String: MigrationPla
     fixture.fetcher.serve(url, image(1))
     try fixture.refer("a.md", [url])
     let prepared = try await fixture.prepare([url])
-    try FileManager.default.removeItem(at: fixture.cacheRoot.appendingPathComponent("\(prepared.runID)"))
+    try FileManager.default.removeItem(at: fixture.cache(prepared.runID))
 
     await #expect(throws: ExternalMigrationError.cacheInvalid(runID: prepared.runID, ["\(url) (download missing)"])) {
       try await fixture.apply(prepared.runID)

@@ -165,7 +165,7 @@ public struct CatalogExternalsMigrator: ExternalsMigrating {
   }
 
   public func discardPreparation(ofRun runID: Int64) {
-    ExternalMigration.removeCache(runID, root: cacheRoot)
+    ExternalMigration.removeCache(runID, in: database, root: cacheRoot)
   }
 
   /// The run's backend, by the slug its params name.
