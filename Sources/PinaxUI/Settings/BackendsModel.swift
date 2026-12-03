@@ -286,9 +286,14 @@ public struct CatalogBackendsReader: BackendsReading, BackendsWriting, BackendCr
 
 @MainActor
 public final class BackendsModel: ObservableObject {
+  public enum Section: Equatable, Sendable {
+    case tools
+  }
+
   @Published public private(set) var rows: [BackendListRow]?
   @Published public private(set) var details: BackendDetails?
   @Published public private(set) var selectedSlug: String?
+  @Published public var requestedSection: Section?
   @Published public private(set) var isLoading = false
   @Published public private(set) var loadError: String?
   /// The New Backend sheet's form, while it is up.

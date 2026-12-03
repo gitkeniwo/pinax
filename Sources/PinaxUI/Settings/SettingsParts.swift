@@ -34,31 +34,48 @@ struct SettingsPage<Content: View>: View {
   /// Left of the sections: the title's inset, or less beside a list
   /// column's island (its 16 gap).
   var leadingInset = Metrics.pageInset
+  /// When non-nil, scrolls to the child view with this `.id(...)` and calls `onScrolled`.
+  var scrollTarget: AnyHashable? = nil
+  var onScrolled: (() -> Void)? = nil
   /// The visible height, so the page's ground (and its click) reaches the
   /// bottom when the sections are shorter.
   @State private var viewportHeight: CGFloat = 0
 
-  init(leadingInset: CGFloat = Metrics.pageInset, @ViewBuilder content: () -> Content) {
+  init(
+    leadingInset: CGFloat = Metrics.pageInset,
+    scrollTarget: AnyHashable? = nil,
+    onScrolled: (() -> Void)? = nil,
+    @ViewBuilder content: () -> Content
+  ) {
     self.leadingInset = leadingInset
+    self.scrollTarget = scrollTarget
+    self.onScrolled = onScrolled
     self.content = content()
   }
 
   var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: Metrics.sectionSpacing) {
-        content
+    ScrollViewReader { proxy in
+      ScrollView {
+        VStack(alignment: .leading, spacing: Metrics.sectionSpacing) {
+          content
+        }
+        .padding(.leading, leadingInset)
+        .padding(.trailing, Metrics.pageInset)
+        .padding(.top, Metrics.pageTopInset)
+        .padding(.bottom, Metrics.pageBottomInset)
+        .frame(maxWidth: .infinity, minHeight: viewportHeight, alignment: .topLeading)
+        .background {
+          // A click on the page's ground ends a field's editing, as a click
+          // outside a field does in System Settings.
+          Color.clear
+            .contentShape(Rectangle())
+            .onTapGesture { SettingsPage.endEditing() }
+        }
       }
-      .padding(.leading, leadingInset)
-      .padding(.trailing, Metrics.pageInset)
-      .padding(.top, Metrics.pageTopInset)
-      .padding(.bottom, Metrics.pageBottomInset)
-      .frame(maxWidth: .infinity, minHeight: viewportHeight, alignment: .topLeading)
-      .background {
-        // A click on the page's ground ends a field's editing, as a click
-        // outside a field does in System Settings.
-        Color.clear
-          .contentShape(Rectangle())
-          .onTapGesture { SettingsPage.endEditing() }
+      .onChange(of: scrollTarget, initial: true) { _, target in
+        guard let target else { return }
+        proxy.scrollTo(target, anchor: .top)
+        onScrolled?()
       }
     }
     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }

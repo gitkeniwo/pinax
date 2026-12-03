@@ -93,7 +93,9 @@ struct LibraryTaskSources {
     add(.recoveringOptimization, if: optimize?.isRecovering)
     add(.deleting, if: gallery?.isDeletionBusy)
     add(.importingExternalImages, if: externals?.isImporting)
-    add(.importingFromPicGo, if: backends?.isImportingPicGo)
+    add(
+      .importingFromPicGo,
+      if: backends?.isImportingPicGo == true || gallery?.firstRun?.isImportingPicGo == true)
     add(.reindexing, if: backends?.isReindexing)
     add(.importingFromBucket, if: backends?.unreferenced.isImporting)
     add(.checkingMissingObjects, if: backends?.missingObjects.isRunning)

@@ -90,7 +90,13 @@ extension HeldWork: BackupCreating, CatalogRestoring {
 
 extension HeldWork: ReindexRunning, PicGoGalleryImporting {
   func run(backendSlug: String, dryRun: Bool) async throws -> ReindexResult { try await run() }
-  func run(source: URL, backendSlug: String, dryRun: Bool) async throws -> PicGoImportResult {
+  func run(
+    source: URL,
+    backendSlug: String,
+    dryRun: Bool,
+    recordRun: Bool,
+    onProgress: (@Sendable (PicGoImportProgress) -> Void)?
+  ) async throws -> PicGoImportResult {
     try await run()
   }
 }

@@ -71,7 +71,12 @@ struct FirstRunView: View {
       case .start:
         EmptyView()
       case .connect:
-        BackendSetupView(setup: setup, title: SetupCopy.connectTitle) { flow.cancel() }
+        BackendSetupView(
+          setup: setup,
+          title: setup.isFromPicGo ? SetupCopy.importFromPicGoTitle : SetupCopy.connectTitle
+        ) { flow.cancel() }
+      case let .picGoGallery(added):
+        FirstRunPicGoGalleryView(flow: flow, added: added)
       case let .project(added):
         FirstProjectView(flow: flow, added: added)
       }
@@ -122,7 +127,7 @@ struct FirstProjectView: View {
           .pinaxError()
           .fixedSize(horizontal: false, vertical: true)
       }
-      if added.hasImages {
+      if added.hasImages && !added.didImportPicGo {
         SetupCard {
           SettingsRow(
             SetupCopy.bucketHasImages,

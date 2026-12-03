@@ -60,6 +60,16 @@ public struct PicGoImportSkipped: Codable, Equatable, Sendable {
   }
 }
 
+public struct PicGoImportProgress: Equatable, Sendable {
+  public let completed: Int
+  public let total: Int
+
+  public init(completed: Int, total: Int) {
+    self.completed = completed
+    self.total = total
+  }
+}
+
 public struct PicGoImportResult: Codable, Equatable, Sendable {
   public let schema: Int
   public let recordsRead: Int
@@ -166,7 +176,8 @@ public enum PicGoGalleryImporter {
     now: Date = Date(),
     dryRun: Bool = false,
     maxConcurrentFetches: Int = 8,
-    recordRun: Bool = true
+    recordRun: Bool = true,
+    onProgress: (@Sendable (PicGoImportProgress) -> Void)? = nil
   ) async throws -> PicGoImportResult {
     guard let backendID = backend.id else {
       throw CatalogConfigurationError.backendNotFound(backend.slug)
@@ -225,6 +236,14 @@ public enum PicGoGalleryImporter {
       var alreadyPresent = resolved.filter { knownKeys.contains($0.key) }.count
       let pending = resolved.filter { !knownKeys.contains($0.key) }
 
+      // Dry runs report against all records read; real imports report against
+      // the pending objects being fetched.
+      let progressTotal = dryRun ? records.count : pending.count
+      var progressCompleted = dryRun ? (records.count - pending.count) : 0
+      if progressTotal > 0 {
+        onProgress?(PicGoImportProgress(completed: progressCompleted, total: progressTotal))
+      }
+
       // Fetch and hash off the shared gate; outcomes map onto the original
       // order so the result is deterministic regardless of completion order.
       let gate = ImportSlotGate(capacity: maxConcurrentFetches)
@@ -242,6 +261,10 @@ public enum PicGoGalleryImporter {
         var collected: [String: ObjectClaimOutcome] = [:]
         for try await (key, outcome) in group {
           collected[key] = outcome
+          progressCompleted += 1
+          if progressTotal > 0 {
+            onProgress?(PicGoImportProgress(completed: progressCompleted, total: progressTotal))
+          }
         }
         return collected
       }
