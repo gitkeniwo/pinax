@@ -204,7 +204,7 @@ import Testing
   private func start(_ database: DatabasePool, _ defaults: UserDefaults) async throws -> PinaxAppModel {
     let app = PinaxAppModel(
       dockIcon: inertDockIcon,
-      defaults: defaults, databaseOpener: { database }, chooseSourceFolder: { _ in nil })
+      defaults: defaults, databaseOpener: { database }, chooseSourceFolder: { _ in nil }, keychain: MemoryKeychain())
     await app.start()
     return app
   }

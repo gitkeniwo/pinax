@@ -23,7 +23,7 @@ import Testing
     let defaults = try makeDefaults()
     let app = PinaxAppModel(
       dockIcon: inertDockIcon,
-      defaults: defaults, databaseOpener: { database }, chooseSourceFolder: { _ in nil })
+      defaults: defaults, databaseOpener: { database }, chooseSourceFolder: { _ in nil }, keychain: MemoryKeychain())
     await app.start()
     let gallery = try #require(app.gallery)
     let zone = try #require(app.dropZone).model
@@ -83,12 +83,12 @@ import Testing
     let kept = try makeDefaults()
     let first = PinaxAppModel(
       dockIcon: inertDockIcon,
-      defaults: kept, databaseOpener: { database }, chooseSourceFolder: { _ in nil })
+      defaults: kept, databaseOpener: { database }, chooseSourceFolder: { _ in nil }, keychain: MemoryKeychain())
     await first.start()
     PinaxCommands(app: first).projectItems.current = "notes"
     let second = PinaxAppModel(
       dockIcon: inertDockIcon,
-      defaults: kept, databaseOpener: { database }, chooseSourceFolder: { _ in nil })
+      defaults: kept, databaseOpener: { database }, chooseSourceFolder: { _ in nil }, keychain: MemoryKeychain())
     await second.start()
     #expect(PinaxCommands(app: second).projectItems.current == "notes")
     #expect(try #require(second.dropZone).model.selectedProjectSlug == "notes")
@@ -99,7 +99,7 @@ import Testing
     vanished.set("ghost", forKey: "pinax.currentProject")
     let third = PinaxAppModel(
       dockIcon: inertDockIcon,
-      defaults: vanished, databaseOpener: { database }, chooseSourceFolder: { _ in nil })
+      defaults: vanished, databaseOpener: { database }, chooseSourceFolder: { _ in nil }, keychain: MemoryKeychain())
     await third.start()
     #expect(PinaxCommands(app: third).projectItems.current == nil)
     #expect(try #require(third.dropZone).model.selectedProjectSlug == nil)
@@ -110,7 +110,7 @@ import Testing
     legacy.set("blog", forKey: "pinax.dropZone.projectSlug")
     let fourth = PinaxAppModel(
       dockIcon: inertDockIcon,
-      defaults: legacy, databaseOpener: { database }, chooseSourceFolder: { _ in nil })
+      defaults: legacy, databaseOpener: { database }, chooseSourceFolder: { _ in nil }, keychain: MemoryKeychain())
     await fourth.start()
     #expect(PinaxCommands(app: fourth).projectItems.current == "blog")
     #expect(try #require(fourth.dropZone).model.selectedProjectSlug == "blog")
@@ -120,7 +120,7 @@ import Testing
     PinaxCommands(app: fourth).projectItems.current = nil
     let fifth = PinaxAppModel(
       dockIcon: inertDockIcon,
-      defaults: legacy, databaseOpener: { database }, chooseSourceFolder: { _ in nil })
+      defaults: legacy, databaseOpener: { database }, chooseSourceFolder: { _ in nil }, keychain: MemoryKeychain())
     await fifth.start()
     #expect(PinaxCommands(app: fifth).projectItems.current == nil)
   }
@@ -137,7 +137,7 @@ import Testing
     try seedAsset(database, index: 3, uploadedAt: "2026-08-04T00:00:00Z", projectSlug: nil)
     let app = PinaxAppModel(
       dockIcon: inertDockIcon,
-      defaults: try makeDefaults(), databaseOpener: { database }, chooseSourceFolder: { _ in nil })
+      defaults: try makeDefaults(), databaseOpener: { database }, chooseSourceFolder: { _ in nil }, keychain: MemoryKeychain())
     await app.start()
     let gallery = try #require(app.gallery)
     let commands = PinaxCommands(app: app)
@@ -181,7 +181,7 @@ import Testing
     let app = PinaxAppModel(
       dockIcon: inertDockIcon,
       defaults: try makeDefaults(), databaseOpener: { database },
-      usageSynchronizer: { _ in recorder }, chooseSourceFolder: { _ in nil })
+      usageSynchronizer: { _ in recorder }, chooseSourceFolder: { _ in nil }, keychain: MemoryKeychain())
     await app.start()
     let usageSync = try #require(app.usageSync)
     let gallery = try #require(app.gallery)

@@ -56,7 +56,7 @@ import Testing
     let defaults = try makeDefaults()
     let app = PinaxAppModel(dockIcon: inertDockIcon, defaults: defaults, databaseOpener: {
       throw URLError(.cannotOpenFile)
-    })
+    }, keychain: MemoryKeychain())
     app.preferences.isDropZoneEnabled = false
     #expect(
       defaults.object(forKey: "pinax.dropZone.enabled") as? Bool == false)
@@ -158,7 +158,7 @@ import Testing
 
     let defaults = try makeDefaults()
     defaults.set(6, forKey: "pinax.grid.columns")
-    let app = PinaxAppModel(dockIcon: inertDockIcon, defaults: defaults, databaseOpener: { database })
+    let app = PinaxAppModel(dockIcon: inertDockIcon, defaults: defaults, databaseOpener: { database }, keychain: MemoryKeychain())
     await app.start()
     let gallery = try #require(app.gallery)
 
@@ -216,7 +216,7 @@ import Testing
     defaults.set(false, forKey: "pinax.grid.metadata.uploadDate")
     defaults.set("noteIndicator", forKey: "pinax.grid.metadata.leadingCorner")
     defaults.set("originalAspect", forKey: "pinax.grid.thumbnailSizing")
-    let app = PinaxAppModel(dockIcon: inertDockIcon, defaults: defaults, databaseOpener: { database })
+    let app = PinaxAppModel(dockIcon: inertDockIcon, defaults: defaults, databaseOpener: { database }, keychain: MemoryKeychain())
     await app.start()
     let gallery = try #require(app.gallery)
 
@@ -248,7 +248,7 @@ import Testing
   func jumpBarAndViewShowShareOneState() async throws {
     let (database, directory) = try makeUITestDatabase()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let app = PinaxAppModel(dockIcon: inertDockIcon, defaults: try makeDefaults(), databaseOpener: { database })
+    let app = PinaxAppModel(dockIcon: inertDockIcon, defaults: try makeDefaults(), databaseOpener: { database }, keychain: MemoryKeychain())
     await app.start()
     let gallery = try #require(app.gallery)
 
@@ -293,7 +293,7 @@ import Testing
     let (database, directory) = try makeUITestDatabase()
     defer { try? FileManager.default.removeItem(at: directory) }
     let defaults = try makeDefaults()
-    let app = PinaxAppModel(dockIcon: inertDockIcon, defaults: defaults, databaseOpener: { database })
+    let app = PinaxAppModel(dockIcon: inertDockIcon, defaults: defaults, databaseOpener: { database }, keychain: MemoryKeychain())
     await app.start()
     let gallery = try #require(app.gallery)
     #expect(gallery.gridOverlays.showsFilename, "shown by default")
@@ -323,7 +323,7 @@ import Testing
     defer { try? FileManager.default.removeItem(at: directory) }
     let defaults = try makeDefaults()
 
-    let first = PinaxAppModel(dockIcon: inertDockIcon, defaults: defaults, databaseOpener: { database })
+    let first = PinaxAppModel(dockIcon: inertDockIcon, defaults: defaults, databaseOpener: { database }, keychain: MemoryKeychain())
     await first.start()
     let gallery = try #require(first.gallery)
     #expect(gallery.groupsByMonth)
@@ -331,7 +331,7 @@ import Testing
     gallery.groupsByMonth = false
     #expect(defaults.object(forKey: "pinax.grid.groupsByMonth") as? Bool == false)
 
-    let relaunched = PinaxAppModel(dockIcon: inertDockIcon, defaults: defaults, databaseOpener: { database })
+    let relaunched = PinaxAppModel(dockIcon: inertDockIcon, defaults: defaults, databaseOpener: { database }, keychain: MemoryKeychain())
     await relaunched.start()
     #expect(try #require(relaunched.gallery).groupsByMonth == false)
   }
@@ -348,7 +348,7 @@ import Testing
   func autoHidePickerRendersTheRungs() throws {
     let (database, directory) = try makeUITestDatabase()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let app = PinaxAppModel(dockIcon: inertDockIcon, defaults: try makeDefaults(), databaseOpener: { database })
+    let app = PinaxAppModel(dockIcon: inertDockIcon, defaults: try makeDefaults(), databaseOpener: { database }, keychain: MemoryKeychain())
     // The settings scene the app installs (`Settings { PinaxSettingsView(...) }`),
     // on the Drop Zone page.
     app.settingsTab = .dropZone

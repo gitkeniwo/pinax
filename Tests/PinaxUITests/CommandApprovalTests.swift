@@ -120,7 +120,7 @@ import Testing
       dockIcon: inertDockIcon, defaults: fixture.defaults,
       databaseOpener: { [database = fixture.database] in database },
       commandRunner: fixture.runner, scanClock: ManualScanClock(),
-      wakeNotifications: NotificationCenter(), chooseSourceFolder: { _ in nil })
+      wakeNotifications: NotificationCenter(), chooseSourceFolder: { _ in nil }, keychain: MemoryKeychain())
     await app.start()
     let usageSync = try #require(app.usageSync)
     let gallery = try #require(app.gallery)
