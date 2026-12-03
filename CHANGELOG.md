@@ -16,6 +16,10 @@ Entries marked **Upgrade note** need action before or after upgrading.
 - `pinax project add` may omit `--backend` when there is only one backend. `upload` and `doctor` say how to add a backend when there is none.
 
 ### Changed
+- The app opens the library that was current when it last ran. If that one is missing, newer, read-only, unreadable or not a Pinax library, the window says so and offers Try Again; no library is created and the default one is not opened instead. Only a first launch creates the default library. Started with `PINAX_DB`, the app no longer creates a missing catalog either.
+- The app asks before it opens a library in a synced folder or on a network drive, and before it upgrades one made by an older version. It asks once. The default library of an existing installation opens as before the first time.
+- Settings › General and Reveal Catalog in Finder show the catalog that is open.
+- `pinax restore` into a catalog that is not empty now suggests `--library` with a new folder, not moving `catalog.sqlite` away.
 - Settings › Backends › New Backend takes the access keys, and checks the connection before saving.
 - Without a backend the Drop Zone says so and takes no drops.
 - CLI commands other than `init` and `restore` exit 66 when the catalog is missing instead of creating an empty one.
