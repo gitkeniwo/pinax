@@ -38,6 +38,7 @@ Entries marked **Upgrade note** need action before or after upgrading.
 ### Fixed
 - Two libraries no longer overwrite each other's rewrite backups or delete each other's migration downloads. An external image migration prepared before this version must be prepared again.
 - The menu bar's first-run panel shows on a first launch, and follows backends as they are added and removed.
+- Settings › Projects without projects or a backend no longer overflows its window, and offers Add Backend….
 
 ## 0.4.0 — 2026-12-03
 

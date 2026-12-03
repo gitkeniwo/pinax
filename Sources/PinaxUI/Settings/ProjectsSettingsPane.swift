@@ -16,7 +16,7 @@ struct ProjectsSettingsPane: View {
 
   var body: some View {
     if let model = app.projectSettings {
-      ProjectsSettingsContent(model: model)
+      ProjectsSettingsContent(model: model, addBackend: { app.addBackendInSettings() })
         .usageEmptyScanConfirmation(app.usageSync, presenter: .settings)
     } else {
       Text("The library is not open yet.")
@@ -31,6 +31,8 @@ struct ProjectsSettingsPane: View {
 /// one's page beside it.
 struct ProjectsSettingsContent: View {
   @ObservedObject var model: ProjectSettingsModel
+  /// Settings ▸ Backends with New Backend open.
+  var addBackend: () -> Void = {}
   @State private var selectedSlug: String?
 
   var body: some View {
@@ -55,12 +57,15 @@ struct ProjectsSettingsContent: View {
               }
             })
           if snapshot.rows.isEmpty {
-            ContentUnavailableView(.noProjects) {
-              Button("Add Project…") { model.beginAddition() }
-                .disabled(snapshot.backendSlugs.isEmpty)
+            Group {
               if snapshot.backendSlugs.isEmpty {
-                Text(ProjectSettingsModel.backendRequiredMessage)
-                  .pinaxSettingsRowSubtitle()
+                ContentUnavailableView(.noProjectsWithoutBackend) {
+                  Button("Add Backend…", action: addBackend)
+                }
+              } else {
+                ContentUnavailableView(.noProjects) {
+                  Button("Add Project…") { model.beginAddition() }
+                }
               }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

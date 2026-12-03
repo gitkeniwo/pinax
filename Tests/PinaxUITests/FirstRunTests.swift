@@ -171,6 +171,15 @@ import Testing
     }
   }
 
+  @Test("Settings ▸ Projects without a backend: Add Backend… opens New Backend")
+  func projectsWithoutABackend() async throws {
+    try await withApp { fixture in
+      fixture.app.addBackendInSettings()
+      #expect(fixture.app.settingsTab == .backends)
+      #expect(fixture.app.backends?.addition != nil)
+    }
+  }
+
   @Test("Set Up Backend… opens the main window on the form; the drop zone says there is no bucket")
   func setUpBackend() async throws {
     try await withApp { fixture in
