@@ -87,6 +87,7 @@ struct InspectorToggleMount: View {
   final class Coordinator: NSResponder {
     let model: GalleryModel
     private var deferredAttempts = 0
+    private var updateObserver: NSObjectProtocol?
 
     init(model: GalleryModel) {
       self.model = model
@@ -115,6 +116,7 @@ struct InspectorToggleMount: View {
         return
       }
       spliceResponderChain(of: window)
+      observeUpdates(of: window)
 
       ensureToggleItems(in: toolbar)
       ensureTrackingSeparator(in: toolbar)
@@ -169,6 +171,29 @@ struct InspectorToggleMount: View {
         toggleIndex > 0 && toolbar.items[toggleIndex - 1].itemIdentifier == .flexibleSpace
         ? toggleIndex - 1 : toggleIndex
       toolbar.insertItem(withItemIdentifier: .inspectorTrackingSeparator, at: insertionIndex)
+    }
+
+    /// SwiftUI can rebuild its toolbar items after the first pass (first
+    /// launch, before any model publish), dropping the spliced items; the
+    /// toggle then only reappeared once a selection made `updateNSView` run.
+    /// Re-check on window updates; every step is idempotent.
+    private func observeUpdates(of window: NSWindow) {
+      guard updateObserver == nil else { return }
+      updateObserver = NotificationCenter.default.addObserver(
+        forName: NSWindow.didUpdateNotification, object: window, queue: .main
+      ) { [weak self, weak window] _ in
+        guard let self, let window, let toolbar = window.toolbar, !toolbar.items.isEmpty
+        else { return }
+        let hasToggle = toolbar.items.contains { $0.itemIdentifier == .toggleInspector }
+        if !hasToggle {
+          self.ensureToggleItems(in: toolbar)
+          self.ensureTrackingSeparator(in: toolbar)
+        }
+      }
+    }
+
+    deinit {
+      if let updateObserver { NotificationCenter.default.removeObserver(updateObserver) }
     }
 
     private func deferInstall(in window: NSWindow) {
