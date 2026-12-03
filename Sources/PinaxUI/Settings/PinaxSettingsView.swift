@@ -86,7 +86,7 @@ public struct PinaxSettingsView: View {
     switch app.settingsTab {
     case .general: GeneralSettingsPane(preferences: preferences, catalogURL: app.catalogURL)
     case .appearance: AppearanceSettingsPane(preferences: preferences)
-    case .dropZone: 
+    case .dropZone:
       DropZoneSettingsPane(
         preferences: preferences, projects: app.projects, libraryName: app.panelLibraryName)
     case .gallery: GallerySettingsPane(preferences: preferences)
