@@ -2,7 +2,8 @@ import ArgumentParser
 
 /// Where ArgumentParser's own messages differ from what `pinax` prints: a
 /// `ValidationError` thrown while a command runs is given that command's usage
-/// rather than the root's, and only the root's help lists `--version`.
+/// rather than the root's, and a subcommand's help lists `--library` instead
+/// of `--version`.
 enum CommandLineMessages {
   /// The command names from the root to `command`, or nil for a command that
   /// is not in the tree.
@@ -34,16 +35,18 @@ enum CommandLineMessages {
       """
   }
 
-  /// A subcommand's help without its `--version` line, or nil for any other
-  /// text. `--version` itself is still accepted after a subcommand.
-  static func hidingVersion(inSubcommandHelp text: String) -> String? {
+  /// A subcommand's help with `--library` where ArgumentParser lists
+  /// `--version`, or nil for any other text. The root parses both, wherever
+  /// on the command line they are.
+  static func subcommandHelp(_ text: String) -> String? {
     let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
     // A command without an abstract has its usage on the first line.
     guard let usage = lines.first(where: { $0.hasPrefix("USAGE: pinax ") }),
-      usage != "USAGE: pinax <subcommand>"
+      usage != "USAGE: \(Pinax.usage)"
     else { return nil }
-    return lines.filter {
-      $0.split(separator: " ") != ["--version", "Show", "the", "version."]
+    return lines.map {
+      $0.split(separator: " ") == ["--version", "Show", "the", "version."]
+        ? "  --library <path>        \(Pinax.libraryHelp)" : String($0)
     }.joined(separator: "\n")
   }
 }
