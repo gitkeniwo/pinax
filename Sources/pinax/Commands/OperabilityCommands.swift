@@ -16,14 +16,7 @@ struct DoctorCommand: ParsableCommand {
     if let problem = DatabasePathSafety.problem(at: databaseURL) {
       throw CLIError.refused("FATAL: \(problem). Pinax refuses to open this database.")
     }
-    let database = try Database.open(at: databaseURL)
-    try Database.migrate(database)
-    let keychain = Keychain()
-    let report = try CatalogDoctor.run(
-      database: database,
-      databaseURL: databaseURL,
-      credentialExists: { try keychain.load(for: $0) != nil }
-    )
+    let report = try report(at: databaseURL)
     // The JSON document carries the warnings itself.
     if format == .json { print(try encodedJSON(DoctorDocument(report))) }
     for check in report.checks where format == .table {
@@ -34,6 +27,25 @@ struct DoctorCommand: ParsableCommand {
     if report.hasFailures {
       throw ExitCode.failure
     }
+  }
+
+  private func report(at databaseURL: URL) throws -> DoctorReport {
+    let database: CatalogDatabasePool
+    do {
+      database = try Database.open(at: databaseURL, createIfNeeded: false)
+    } catch let error as CatalogFileError {
+      switch error {
+      case .missing, .notSetUp: return CatalogDoctor.report(noCatalog: error)
+      case .notSQLite, .notPinax, .unreadable: throw error
+      }
+    }
+    try Database.migrate(database)
+    let keychain = Keychain()
+    return try CatalogDoctor.run(
+      database: database,
+      databaseURL: databaseURL,
+      credentialExists: { try keychain.load(for: $0) != nil }
+    )
   }
 }
 
@@ -69,9 +81,15 @@ struct RestoreCommand: ParsableCommand {
 
   mutating func run() throws {
     let keychain = Keychain()
+    let fileURL = URL(fileURLWithPath: file)
+    if try CatalogFile.state(at: DBLocation.locate()) != .catalog {
+      // A backup that cannot be used must not leave an empty catalog behind.
+      try CatalogBackups.validateForNewCatalog(
+        try CatalogBackups.decode(try Data(contentsOf: fileURL)))
+    }
     let output = try RestoreCommandOperations.restore(
-      file: URL(fileURLWithPath: file),
-      into: openCatalogDatabase(),
+      file: fileURL,
+      into: openCatalogDatabase(createIfNeeded: true),
       format: format,
       credentialExists: { try keychain.load(for: $0) != nil })
     print(output, terminator: "")
@@ -172,17 +190,21 @@ private func resolveReindexBackend(
         + "PINAX_S3_BUCKET, and PINAX_S3_URL_PREFIX."
     )
   }
-  let region = environment["PINAX_S3_REGION"] ?? "auto"
-  let keychainReference = "backend.\(slug)"
+  try BackendValidation.slug(slug)
+  let connection = try BackendConnection(
+    endpoint: endpoint, bucket: bucket, region: environment["PINAX_S3_REGION"] ?? "auto",
+    urlPrefix: urlPrefix
+  ).normalized()
+  let keychainReference = CatalogConfiguration.keychainReference(forBackend: slug)
   guard persistIfMissing else {
     let timestamp = ISO8601DateFormatter().string(from: Date())
     return Backend(
       slug: slug,
       kind: "s3",
-      endpoint: endpoint,
-      bucket: bucket,
-      region: region,
-      urlPrefix: urlPrefix,
+      endpoint: connection.endpoint,
+      bucket: connection.bucket,
+      region: connection.region,
+      urlPrefix: connection.urlPrefix,
       keychainRef: keychainReference,
       createdAt: timestamp,
       updatedAt: timestamp
@@ -190,10 +212,10 @@ private func resolveReindexBackend(
   }
   return try CatalogConfiguration.addBackend(
     slug: slug,
-    endpoint: endpoint,
-    bucket: bucket,
-    region: region,
-    urlPrefix: urlPrefix,
+    endpoint: connection.endpoint,
+    bucket: connection.bucket,
+    region: connection.region,
+    urlPrefix: connection.urlPrefix,
     keychainReference: keychainReference,
     to: database
   )

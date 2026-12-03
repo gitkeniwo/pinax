@@ -27,6 +27,15 @@ public enum CatalogConfigurationError: Error, Equatable, CustomStringConvertible
   case invalidBackendEndpoint(String)
   case emptyBackendBucket
   case emptyBackendRegion
+  case invalidSlug(String)
+  case invalidBackendURLPrefix(String)
+  case invalidBackendBucket(String)
+  case invalidBackendRegion(String)
+  /// A user name, password, query or fragment. The URL is not kept here: it
+  /// may hold a secret.
+  case unsupportedURLParts(field: String)
+  case endpointNamesOtherBucket(endpointBucket: String, bucket: String)
+  case backendAlreadyExists(String)
   case bucketChangeBlocked(slug: String, assetCount: Int, pendingDeletionCount: Int)
 
   public var description: String {
@@ -89,6 +98,22 @@ public enum CatalogConfigurationError: Error, Equatable, CustomStringConvertible
       return "Bucket must not be empty."
     case .emptyBackendRegion:
       return "Region must not be empty."
+    case let .invalidSlug(slug):
+      return "Slug '\(slug)' may contain only lowercase ASCII letters, digits, and inner hyphens."
+    case let .invalidBackendURLPrefix(prefix):
+      return "URL prefix '\(prefix)' must be an http:// or https:// URL with a host."
+    case let .invalidBackendBucket(bucket):
+      return "Bucket '\(bucket)' must be a bucket's name, without spaces or slashes."
+    case let .invalidBackendRegion(region):
+      return "Region '\(region)' must not contain spaces or slashes."
+    case let .unsupportedURLParts(field):
+      return "\(field) must not contain a user name, password, query, or fragment."
+    case let .endpointNamesOtherBucket(endpointBucket, bucket):
+      return
+        "The endpoint ends in bucket '\(endpointBucket)', but the bucket is '\(bucket)'. "
+        + "Remove the bucket from the endpoint."
+    case let .backendAlreadyExists(slug):
+      return "Backend '\(slug)' already exists."
     case let .bucketChangeBlocked(slug, assetCount, pendingDeletionCount):
       var parts: [String] = []
       if assetCount > 0 {
@@ -196,6 +221,8 @@ public enum KeyTemplateChange: Equatable, Sendable {
 }
 
 public enum CatalogConfiguration {
+  /// Validates and normalizes every field first. Stores no credentials; see
+  /// `addBackend(slug:connection:credentials:…)`.
   public static func addBackend(
     slug: String,
     endpoint: String,
@@ -207,20 +234,27 @@ public enum CatalogConfiguration {
     to database: DatabasePool,
     now: Date = Date()
   ) throws -> Backend {
+    try BackendValidation.slug(slug)
+    let connection = try BackendConnection(
+      endpoint: endpoint, bucket: bucket, region: region, urlPrefix: urlPrefix
+    ).normalized()
     let timestamp = timestamp(now)
     let backend = Backend(
       slug: slug,
       kind: "s3",
-      endpoint: trimTrailingSlashes(endpoint),
-      bucket: bucket,
-      region: region,
-      urlPrefix: trimTrailingSlashes(urlPrefix),
+      endpoint: connection.endpoint,
+      bucket: connection.bucket,
+      region: connection.region,
+      urlPrefix: connection.urlPrefix,
       keychainRef: keychainReference,
       meta: meta,
       createdAt: timestamp,
       updatedAt: timestamp
     )
     return try database.write { db in
+      guard try Backend.filter(Column("slug") == slug).isEmpty(db) else {
+        throw CatalogConfigurationError.backendAlreadyExists(slug)
+      }
       let inserted = try backend.insertAndFetch(db)
       try CatalogDomains.addCurrent(of: inserted, in: db)
       // With a second backend, a project without one no longer has only one
@@ -377,31 +411,9 @@ public enum CatalogConfiguration {
     guard endpoint != nil || bucket != nil || region != nil else {
       throw CatalogConfigurationError.noBackendChanges
     }
-    let normalizedEndpoint = try endpoint.map { raw -> String in
-      let trimmed = trimTrailingSlashes(raw.trimmingCharacters(in: .whitespacesAndNewlines))
-      guard let components = URLComponents(string: trimmed),
-        let scheme = components.scheme?.lowercased(),
-        scheme == "http" || scheme == "https",
-        let host = components.host, !host.isEmpty
-      else {
-        throw CatalogConfigurationError.invalidBackendEndpoint(raw)
-      }
-      return trimmed
-    }
-    let normalizedBucket = try bucket.map { raw -> String in
-      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !trimmed.isEmpty else {
-        throw CatalogConfigurationError.emptyBackendBucket
-      }
-      return trimmed
-    }
-    let normalizedRegion = try region.map { raw -> String in
-      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !trimmed.isEmpty else {
-        throw CatalogConfigurationError.emptyBackendRegion
-      }
-      return trimmed
-    }
+    let normalizedEndpoint = try endpoint.map(BackendValidation.endpoint)
+    let normalizedBucket = try bucket.map(BackendValidation.bucket)
+    let normalizedRegion = try region.map(BackendValidation.region)
 
     let writeTimestamp = timestamp(now)
     func evaluate(_ db: GRDB.Database) throws -> BackendConnectionUpdate {
@@ -418,8 +430,12 @@ public enum CatalogConfiguration {
         arguments: [backendID]
       ) ?? 0
       var after = before
-      if let normalizedEndpoint { after.endpoint = normalizedEndpoint }
       if let normalizedBucket { after.bucket = normalizedBucket }
+      if let normalizedEndpoint {
+        after.endpoint = try BackendValidation.endpointAndBucket(
+          endpoint: normalizedEndpoint, bucket: after.bucket
+        ).endpoint
+      }
       if let normalizedRegion { after.region = normalizedRegion }
       let changed =
         after.endpoint != before.endpoint

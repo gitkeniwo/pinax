@@ -100,6 +100,13 @@ public struct DoctorReport: Codable, Equatable, Sendable {
 }
 
 public enum CatalogDoctor {
+  /// The report when there is no catalog to check.
+  public static func report(noCatalog error: CatalogFileError) -> DoctorReport {
+    DoctorReport(checks: [
+      DoctorCheck(name: "catalog", status: .failure, detail: error.description)
+    ])
+  }
+
   public static func run(
     database: CatalogDatabasePool,
     databaseURL: URL,
@@ -243,6 +250,12 @@ public enum CatalogDoctor {
           ))
 
         // Absent when there is nothing to report, so the report is unchanged.
+        if backends.isEmpty {
+          checks.append(
+            DoctorCheck(
+              name: "backends", status: .warning,
+              detail: CatalogConfiguration.noBackendsMessage))
+        }
         if backends.count > 1 {
           let slugs = try String.fetchAll(
             db, sql: "SELECT slug FROM project WHERE backend_id IS NULL ORDER BY slug")

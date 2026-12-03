@@ -4,13 +4,27 @@ import GRDB
 public typealias CatalogDatabasePool = DatabasePool
 
 public enum Database {
+  /// - Parameter createIfNeeded: false refuses a missing or empty file with
+  ///   `CatalogFileError`, creating neither it nor its directory.
+  ///
+  /// A file that is something other than a Pinax catalog is always refused,
+  /// before anything is written to it.
   public static func open(
     at databaseURL: URL? = nil,
+    createIfNeeded: Bool = true,
     onLocationWarning: (DatabaseLocationWarning) -> Void = { _ in }
   ) throws -> DatabasePool {
     let url = (databaseURL ?? DBLocation.locate()).standardizedFileURL
     if let warning = try DatabasePathSafety.prepareToOpen(at: url) {
       onLocationWarning(warning)
+    }
+    let state = try CatalogFile.state(at: url)
+    if !createIfNeeded {
+      switch state {
+      case .missing: throw CatalogFileError.missing(path: url.path)
+      case .empty: throw CatalogFileError.notSetUp(path: url.path)
+      case .catalog: break
+      }
     }
     try FileManager.default.createDirectory(
       at: url.deletingLastPathComponent(),

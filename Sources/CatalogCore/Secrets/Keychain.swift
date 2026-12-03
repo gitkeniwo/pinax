@@ -57,6 +57,19 @@ public struct Keychain: Sendable {
     }
   }
 
+  /// Asks for the item's attributes only, so macOS does not ask the user for
+  /// access to its secret.
+  public func contains(_ reference: String) throws -> Bool {
+    var query = baseQuery(for: reference)
+    query[kSecReturnAttributes as String] = true
+    query[kSecMatchLimit as String] = kSecMatchLimitOne
+    var result: CFTypeRef?
+    let status = SecItemCopyMatching(query as CFDictionary, &result)
+    if status == errSecItemNotFound { return false }
+    guard status == errSecSuccess else { throw KeychainError.unexpectedStatus(status) }
+    return true
+  }
+
   public func load(for reference: String) throws -> BackendCredentials? {
     var query = baseQuery(for: reference)
     query[kSecReturnData as String] = true

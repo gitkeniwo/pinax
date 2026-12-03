@@ -102,7 +102,7 @@ struct UploadCommand: AsyncParsableCommand {
     } else if backends.count == 1, let match = backends.first {
       selectedBackend = match
     } else if backends.isEmpty {
-      throw CLIError.notFound("No backends are configured.")
+      throw CLIError.notFound(CatalogConfiguration.noBackendsMessage)
     } else {
       let available = backends.map(\.slug).joined(separator: ", ")
       throw ValidationError("Specify --backend. Available backends: \(available).")

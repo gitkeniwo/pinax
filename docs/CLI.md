@@ -3,8 +3,8 @@
 Checked against `pinax --help` of the current `main`. Every command takes `-h, --help`; `pinax --version` prints the version (only the root help lists it).
 
 - **ID**: an exact object key, or a SHA-256 prefix of at least 6 characters. `ID...` takes several; nothing is written unless all resolve.
-- **Catalog**: `~/Library/Application Support/tech.gitkeniwo.pinax/catalog.sqlite`, or `PINAX_DB`.
-- **Credentials**: Keychain item `backend.<slug>`, shared by every catalog (`PINAX_DB` does not isolate it). `import bucket`, `optimize`, `reindex` and `object` fall back to `PINAX_ACCESS_KEY_ID` and `PINAX_SECRET_ACCESS_KEY`; `upload`, `delete --confirm`/`--resume`, `externals migrate --apply` and `import picgo-gallery --backfill-object-metadata` need Keychain. `backend add` and `set-credentials` store the env vars, or prompt on a TTY (exit 78 otherwise). Never arguments.
+- **Catalog**: `~/Library/Application Support/tech.gitkeniwo.pinax/catalog.sqlite`, or `PINAX_DB`. Only `init` and `restore` create it; every other command exits 66 when it is missing or empty. A database of another program, or a file that is not SQLite, is refused (77) and left unchanged.
+- **Credentials**: Keychain item `backend.<slug>`, shared by every catalog (`PINAX_DB` does not isolate it). `import bucket`, `optimize`, `reindex`, `object` and `backend check` fall back to `PINAX_ACCESS_KEY_ID` and `PINAX_SECRET_ACCESS_KEY`; `upload`, `delete --confirm`/`--resume`, `externals migrate --apply` and `import picgo-gallery --backfill-object-metadata` need Keychain. `backend add` and `set-credentials` store the env vars, or prompt on a TTY (exit 78 otherwise). Never arguments. If Keychain already has an item the backend does not use yet, `backend add`, `import-picgo` and `set-credentials` ask on a TTY and otherwise exit 77, unless `--replace-credentials` is given; a refused or failed command leaves the old item.
 
 ## Output
 
@@ -38,6 +38,7 @@ Checked against `pinax --help` of the current `main`. Every command takes `-h, -
 | `pinax.backend-set.v1` | `backend set` |
 | `pinax.backend-delete.v1` | `backend rm` |
 | `pinax.backend.credentials.v1` | `backend set-credentials` |
+| `pinax.backend.check.v1` | `backend check` |
 | `pinax.old-domain.v1` | `backend old-domain add\|rm` |
 | `pinax.old-domains.v1` | `backend old-domain ls` |
 | `pinax.note.v1` | `note set\|show\|clear` |
@@ -71,7 +72,7 @@ Keys are snake_case. A missing value is usually `null`, but some documents and t
 | 0 | Success |
 | 1 | Other failure |
 | 64 | Bad argument: a bad command line (usage of that command is printed), a malformed or ambiguous asset identifier, or an invalid tag |
-| 66 | Not found: asset, backend, project, source, file or run; also a batch of identifiers with any bad one |
+| 66 | Not found: catalog, asset, backend, project, source, file or run; also a batch of identifiers with any bad one |
 | 69 | Object store or public URL failed |
 | 77 | Refused by a safeguard |
 | 78 | Credentials missing |
@@ -141,7 +142,7 @@ Refused (77) unless every asset is archived, at most 100 per call, and unused (o
 
 | Command | Does | Flags |
 |---|---|---|
-| `project add` | New project | `--slug` `--name` `--key-prefix` `--backend` `--key-template` `--format` |
+| `project add` | New project | `--slug` `--name` `--key-prefix` `--backend` (not needed with only one) `--key-template` `--format` |
 | `project ls` · `project show SLUG` | Read | `--format` |
 | `project set --slug S` | Change settings | `--name` `--key-prefix` `--backend` `--no-backend` (deprecated) `--usage-tracking tracked\|not-tracked` `--key-template` `--reset-key-template` `--compress/--no-compress` `--longest-edge` `--quality high\|medium\|small` `--remove-metadata/--keep-metadata` `--watch on\|off` `--schedule off\|hourly\|daily` `--format` |
 | `project rm SLUG` | Remove project; assets and remote objects stay | `--confirm` (else 77) `--dry-run` `--format` |
@@ -152,15 +153,20 @@ Refused (77) unless every asset is archived, at most 100 per call, and unused (o
 | `project link P ID...` | Add assets to a project | `--dry-run` `--format` |
 | `project unlink P ID...` | Remove assets from a project | `--confirm` (needed if still referenced, else 77) `--dry-run` `--format` |
 | `project move ID... --from P --to Q` | Move between projects | `--confirm` `--dry-run` `--format` |
-| `backend add` | New backend | `--slug` `--endpoint` `--bucket` `--url-prefix` `--region` (default `auto`) `--no-credentials` `--format` |
+| `backend add` | New backend | `--slug` `--endpoint` `--bucket` `--url-prefix` `--region` (default `auto`) `--no-credentials` `--replace-credentials` `--format` |
 | `backend ls` · `backend show SLUG` | Read; credentials redacted | `--format` |
 | `backend set SLUG` | Update endpoint, bucket, or region; public URLs and objects stay | `--endpoint` `--bucket` `--region` `--confirm` (needed for bucket change if assets or pending deletions exist, else 77) `--dry-run` `--format` |
 | `backend rm SLUG` | Remove an unused backend | `--confirm` (else 77) `--keep-credentials` `--dry-run` `--format` |
-| `backend set-credentials --slug S` | Store credentials (prompted) | `--format` |
+| `backend set-credentials --slug S` | Store credentials (prompted) | `--replace-credentials` `--format` |
+| `backend check --slug S` | Check endpoint, access key, bucket and public URL; only reads; any failure exits 69 | `--format` |
 | `backend set-prefix SLUG URL` | Change the URL prefix; old one is kept | `--format` |
 | `backend old-domain ls\|add\|rm B [PREFIX]` | Old URL prefixes | `--format` |
 | `backend migrate-domain` | Preview, then `--apply --from-run ID` | `--backend` `--to` `--from` `--project` `--keep-old-domains` `--diff` `--allow-source` `--format` |
-| `backend import-picgo` | Import PicGo's S3 settings | `--path` `--no-credentials` `--format` |
+| `backend import-picgo` | Import PicGo's S3 settings | `--path` `--no-credentials` `--replace-credentials` `--format` |
+
+`pinax.backend.check.v1`: `backend`, `ok`, `checks[]` (`name status detail fix`) and `bucket_has_images` (`null` if the list did not tell). `name`: `endpoint`, `credentials`, `bucket`, `public-url`. `status`: `pass`, `fail`, `not_checked` (an earlier check failed, or the bucket has no object to open). The table prints `PASS`, `FAIL` or `SKIP`. At most one page of the bucket is listed and nothing is written to it.
+
+An R2 address pasted with its bucket (`https://ACCOUNT.r2.cloudflarestorage.com/BUCKET`) is accepted as `--endpoint`; the bucket is taken off and must match `--bucket`.
 
 ## Usage scans and reports
 
@@ -193,9 +199,9 @@ Refused (77) unless every asset is archived, at most 100 per call, and unused (o
 | `optimize` | Measure (`--dry-run`) or apply (`--apply`) in-place JPEG recompression | dry-run: `--backend B` `--prefix` `--name` `--match GLOB` `--sample` `--longest-edge` `--quality` `--keep-metadata` `--seed` `--format`; apply: `--from-run ID` `--originals-dir DIR` `--limit` `--confirm` (else 77) `--format` |
 | `missing` | Check catalog records against the bucket; `--apply` removes confirmed-missing unused records | `--backend` `--apply` `--format` |
 | `init` · `migrate` | Create / migrate the database | `--format` |
-| `doctor` | Integrity and location checks | `--format` |
+| `doctor` | Integrity and location checks; without a catalog, one failed `catalog` check (exit 1) | `--format` |
 | `backup` | Whole database as JSON | `-o FILE` |
-| `restore FILE` | Into an empty catalog | `--format` |
+| `restore FILE` | Into an empty catalog, created if missing | `--format` |
 | `reindex --backend B` | Rebuild asset rows from object metadata | `--dry-run` |
 | `import picgo-gallery --backend B` | Import PicGo's gallery | `--path` `--dry-run` `--backfill-object-metadata` `--yes` `--allow-acl-reset` |
 | `import bucket --backend B` | Claim unknown, unused bucket objects | `--dry-run` `--format` |

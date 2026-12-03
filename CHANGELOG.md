@@ -6,6 +6,18 @@ Entries marked **Upgrade note** need action before or after upgrading.
 
 ## Unreleased
 
+**Upgrade note:** only `pinax init` and `pinax restore` create a catalog now. Scripts that relied on another command creating one must run `pinax init` first. Scripts that run `backend add` for a slug the Keychain already has an item for must pass `--replace-credentials`.
+
+### Added
+- `pinax backend check --slug S` checks a backend's endpoint, access key, bucket and public URL. It only reads.
+- `pinax project add` may omit `--backend` when there is only one backend. `upload` and `doctor` say how to add a backend when there is none.
+
+### Changed
+- CLI commands other than `init` and `restore` exit 66 when the catalog is missing instead of creating an empty one.
+- A SQLite database that is not a Pinax catalog is refused and left unchanged.
+- `backend add`, `backend import-picgo` and `backend set-credentials` no longer replace a Keychain item the backend does not already use without asking, and put the old one back if the catalog cannot be changed.
+- A backend's fields are validated the same way in the app and the CLI. A bucket at the end of a pasted R2 endpoint is taken off.
+
 ## 0.4.0 — 2026-12-03
 
 ### Added
