@@ -1,9 +1,13 @@
 # `pinax` CLI reference
 
-Checked against `pinax --help` of the current `main`. Every command takes `-h, --help`; `pinax --version` prints the version (only the root help lists it).
+Checked against `pinax --help` of the current `main`. Every command takes `-h, --help` and `--library PATH`; `pinax --version` prints the version (only the root help lists it).
 
 - **ID**: an exact object key, or a SHA-256 prefix of at least 6 characters. `ID...` takes several; nothing is written unless all resolve.
-- **Catalog**: `~/Library/Application Support/tech.gitkeniwo.pinax/catalog.sqlite`, or `PINAX_DB`. Only `init` and `restore` create it; every other command exits 66 when it is missing or empty. A database of another program, or a file that is not SQLite, is refused (77) and left unchanged.
+- **Library**: a folder with a `catalog.sqlite` (the catalog). A command uses the one `--library PATH` names, else `PINAX_DB`, else `~/Library/Application Support/tech.gitkeniwo.pinax/catalog.sqlite`. It does not follow the app's current library.
+  - `--library` goes before or after the command (`--library=PATH` too) and takes a folder or a database file. A path that does not exist yet is a file if it ends in `.sqlite`, else a folder. `~` and relative paths are expanded; an empty path exits 64. `PINAX_DB` is always the database file.
+  - Only `init` and `restore` create a library: `init --library FOLDER` creates `FOLDER/catalog.sqlite`. Every other command exits 66 when it is missing or empty.
+  - Refused (77) and left unchanged: a database of another program, a file that is not SQLite, a library made by a newer Pinax, and one whose file or folder is read-only. A library made by an older Pinax is upgraded; older versions cannot open it afterwards.
+  - In iCloud Drive (Documents and Desktop too, when macOS reports them as synced), `~/Library/CloudStorage`, `~/Dropbox` or on a network drive, creating one is refused (77). An existing one opens with a warning on stderr; `doctor` refuses it.
 - **Credentials**: Keychain item `backend.<slug>.<random>`, one for each backend of each library. Backends saved by older versions use `backend.<slug>`, which every library with that slug shares; it keeps working. `import bucket`, `optimize`, `reindex`, `object` and `backend check` fall back to `PINAX_ACCESS_KEY_ID` and `PINAX_SECRET_ACCESS_KEY`; `upload`, `delete --confirm`/`--resume`, `externals migrate --apply` and `import picgo-gallery --backfill-object-metadata` need Keychain. `backend add` and `set-credentials` store the env vars, or prompt on a TTY (exit 78 otherwise). Never arguments. `set-credentials` replaces a backend's own item; for one with an old-format name it writes a new item, keeps the old one for other libraries and says so on stderr. A failed command leaves Keychain as it was. `--replace-credentials` is still accepted and changes nothing. A copied or restored library uses the same items as the original until you change its credentials: the CLI cannot see that, so pass `--keep-credentials` to `backend rm` there, and note that `set-credentials` there changes the new-format item for both.
 
 ## Output

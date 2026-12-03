@@ -4,9 +4,13 @@ import Foundation
 
 @main
 struct Pinax: AsyncParsableCommand {
+  static let usage = "pinax [--library <path>] <subcommand>"
+  static let libraryHelp = "Library folder or .sqlite file to use."
+
   static let configuration = CommandConfiguration(
     commandName: "pinax",
     abstract: "Manage a self-hosted image catalog.",
+    usage: usage,
     discussion: CLIExit.helpTable,
     version: PinaxVersion.current,
     subcommands: [
@@ -46,6 +50,20 @@ struct Pinax: AsyncParsableCommand {
     ]
   )
 
+  @Option(help: ArgumentHelp(Pinax.libraryHelp, valueName: "path"))
+  var library: String?
+
+  /// The database `--library` named, for `main`. Set while parsing, as the
+  /// parser hands over the subcommand only.
+  private static var libraryDatabase: URL?
+
+  func validate() throws {
+    guard let library else { return }
+    // An unset shell variable must not mean the default library.
+    guard !library.isEmpty else { throw ValidationError("--library needs a path.") }
+    Self.libraryDatabase = DBLocation.databaseURL(inLibrary: library)
+  }
+
   /// ArgumentParser's own `main`, except that a classified runtime error
   /// exits with its status from `CLIExit` and prints no usage, and as
   /// `CommandLineMessages` says.
@@ -54,6 +72,8 @@ struct Pinax: AsyncParsableCommand {
     do {
       var command = try await asyncParseAsRoot(nil)
       parsed = type(of: command)
+      // Whatever looks for the library looks there, so no command can miss it.
+      if let libraryDatabase { setenv("PINAX_DB", libraryDatabase.path, 1) }
       if var asyncCommand = command as? AsyncParsableCommand {
         try await asyncCommand.run()
       } else {
@@ -74,7 +94,7 @@ struct Pinax: AsyncParsableCommand {
       Foundation.exit(CLIExit.usage)
     }
     if exitCode(for: error) == .success,
-      let help = CommandLineMessages.hidingVersion(inSubcommandHelp: fullMessage(for: error))
+      let help = CommandLineMessages.subcommandHelp(fullMessage(for: error))
     {
       print(help)
       Foundation.exit(0)

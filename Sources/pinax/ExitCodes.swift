@@ -91,7 +91,7 @@ enum CLIExit {
     case let error as CatalogFileError:
       switch error {
       case .missing, .notSetUp: return notFound
-      case .notSQLite, .notPinax: return refused
+      case .notSQLite, .notPinax, .readOnly: return refused
       case .unreadable: return failure
       }
     case is DatabaseLocationError, is NewerCatalogError, is DomainKeyCollisionError:
