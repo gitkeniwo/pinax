@@ -12,13 +12,15 @@ Entries marked **Upgrade note** need action before or after upgrading.
 - First-run setup in the main window: connect an R2 or other S3 bucket, enter its keys, check the connection, then optionally create a first project. The connection can be filled in from PicGo's config. The menu bar's and the Drop Zone's Set Up Backend… open it.
 - `pinax init` on a terminal offers to connect a bucket: it asks for the endpoint, bucket, public URL and keys, runs the connection check, and saves only after you agree. It can import PicGo's settings and create a first project. On an existing catalog it reports what is missing. `--no-input`, a non-terminal or `--format json` keep the old behavior: only the catalog is created.
 - `pinax backend check --slug S` checks a backend's endpoint, access key, bucket and public URL. It only reads.
+- `--library PATH` on every CLI command chooses the library by its folder or database file. It comes before `PINAX_DB`.
 - `pinax project add` may omit `--backend` when there is only one backend. `upload` and `doctor` say how to add a backend when there is none.
 
 ### Changed
 - Settings › Backends › New Backend takes the access keys, and checks the connection before saving.
 - Without a backend the Drop Zone says so and takes no drops.
 - CLI commands other than `init` and `restore` exit 66 when the catalog is missing instead of creating an empty one.
-- A SQLite database that is not a Pinax catalog is refused and left unchanged.
+- A SQLite database that is not a Pinax catalog is refused and left unchanged. So are a catalog made by a newer version, now also its `-wal` and `-shm`, and one whose file or folder is read-only.
+- Documents and Desktop folders that macOS reports as synced by iCloud count as synced storage, and so does a folder reached through a symbolic link. An empty file there no longer lets a catalog be created.
 - Each new backend gets its own Keychain item, `backend.<slug>.<random>`, so libraries with the same slug no longer share keys. Existing items keep working. Changing the credentials of a backend with an old item writes a new one and keeps the old one; removing such a backend with the CLI keeps its item. If the catalog cannot be changed, the Keychain stays as it was. `--replace-credentials` is accepted and no longer needed.
 - The current project, the Drop Zone's Upload into, automatic scan marks, allowed command sources, and Optimize Images' prefixes and Originals folder are kept per library. The values so far go to the default library; the app started with `PINAX_DB` keeps its own for that path, so command sources there must be allowed again.
 - Removing a backend in the app also removes its old-format Keychain item when no other library on this Mac's list uses it. Started with `PINAX_DB`, the app keeps such items.
