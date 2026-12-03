@@ -139,6 +139,10 @@ public final class PinaxAppModel: ObservableObject {
   private let keychain: any CredentialStorage
   private let backendSetup: ((DatabasePool) -> any BackendSetupServing)?
   private let loadPicGoConfig: @Sendable () -> PicGoS3Config?
+  private let picGoImporter: ((DatabasePool) -> any PicGoGalleryImporting)?
+  private let picGoGallerySource: URL
+  private let picGoGalleryExists: @Sendable (URL) -> Bool
+  private let choosePicGoGallery: @MainActor (URL) -> URL?
   private var backupCancellable: AnyCancellable?
   private var preferencesCancellable: AnyCancellable?
   private var projectCancellables: Set<AnyCancellable> = []
@@ -179,11 +183,21 @@ public final class PinaxAppModel: ObservableObject {
     deletionRemote: DeletionRemote? = nil,
     keychain: any CredentialStorage = Keychain(),
     backendSetup: ((DatabasePool) -> any BackendSetupServing)? = nil,
-    loadPicGoConfig: @escaping @Sendable () -> PicGoS3Config? = FirstRunModel.homePicGoConfig
+    loadPicGoConfig: @escaping @Sendable () -> PicGoS3Config? = FirstRunModel.homePicGoConfig,
+    picGoImporter: ((DatabasePool) -> any PicGoGalleryImporting)? = nil,
+    picGoGallerySource: URL = PicGoGalleryOpenPanel.defaultSource,
+    picGoGalleryExists: @escaping @Sendable (URL) -> Bool = {
+      FileManager.default.fileExists(atPath: $0.path)
+    },
+    choosePicGoGallery: @escaping @MainActor (URL) -> URL? = PicGoGalleryOpenPanel.choose
   ) {
     self.keychain = keychain
     self.backendSetup = backendSetup
     self.loadPicGoConfig = loadPicGoConfig
+    self.picGoImporter = picGoImporter
+    self.picGoGallerySource = picGoGallerySource
+    self.picGoGalleryExists = picGoGalleryExists
+    self.choosePicGoGallery = choosePicGoGallery
     self.deletionRemote =
       deletionRemote ?? { try CatalogDeletion.keychainRemote($0, keychain: keychain) }
     self.chooseBackupFile = chooseBackupFile
@@ -619,12 +633,14 @@ public final class PinaxAppModel: ObservableObject {
       guard let library else { return CatalogConfiguration.isLegacyKeychainReference($0) }
       return library.list.mayShare($0, with: library, openAt: openPath)
     }
+    let picGoGalleryImporter: any PicGoGalleryImporting =
+      picGoImporter?(database) ?? CatalogPicGoGalleryImporter(database: database)
     let backendsModel = BackendsModel(
       reader: CatalogBackendsReader(
         database: database, keychain: keychain, mayBeShared: mayBeShared),
       setupService: setupService,
       reindexer: CatalogReindexRunner(database: database, keychain: keychain),
-      picGoImporter: CatalogPicGoGalleryImporter(database: database),
+      picGoImporter: picGoGalleryImporter,
       bucketImporter: CatalogBucketImporter(database: database, loadCredentials: loadCredentials),
       missingObjectsChecker: CatalogMissingObjectsChecker(
         database: database, loadCredentials: loadCredentials),
@@ -648,7 +664,12 @@ public final class PinaxAppModel: ObservableObject {
     wireDomains(gallery: galleryModel, settings: settings)
     wireFirstRun(
       FirstRunModel(
-        setup: BackendSetupModel(service: setupService), loadPicGoConfig: loadPicGoConfig),
+        setup: BackendSetupModel(service: setupService),
+        loadPicGoConfig: loadPicGoConfig,
+        picGoImporter: picGoGalleryImporter,
+        picGoGallerySource: picGoGallerySource,
+        picGoGalleryExists: picGoGalleryExists,
+        choosePicGoGallerySource: choosePicGoGallery),
       backends: backendsModel, gallery: galleryModel, zone: zoneModel, settings: settings)
     // Before any surface is up, so that none has to guess.
     await backendsModel.loadRows()
@@ -748,7 +769,18 @@ public final class PinaxAppModel: ObservableObject {
       .dropFirst()
       .sink { [weak flow] _ in flow?.leave() }
       .store(in: &projectCancellables)
+    flow.$picGoImportActivity
+      .sink { [weak gallery] item in
+        gallery?.activity.report(item, from: .picGoImport)
+      }
+      .store(in: &projectCancellables)
     flow.onBackendAdded = { [weak backends] slug in await backends?.backendAdded(slug) }
+    flow.onPicGoImported = { [weak self, weak gallery] in
+      await gallery?.reload()
+      await gallery?.activityPanel.refresh()
+      await self?.backup?.refreshCatalogState()
+      await self?.refreshRecentUploads()
+    }
     flow.projectSlugs = { [weak settings] in
       settings?.load()
       return settings?.snapshot?.rows.map(\.slug) ?? []
@@ -760,7 +792,9 @@ public final class PinaxAppModel: ObservableObject {
       await gallery.onProjectsChanged?()
       self?.preferences.currentProjectSlug = draft.slug
     }
-    flow.onShowBackend = { [weak self] slug in self?.showBackendSettings(slug: slug) }
+    flow.onShowBackend = { [weak self] slug in
+      self?.showBackendSettings(slug: slug, section: .tools)
+    }
     zone.onSetUpBackend = { [weak self] in
       self?.dropZone?.model.dismiss()
       self?.setUpBackend {
@@ -942,11 +976,15 @@ public final class PinaxAppModel: ObservableObject {
     await backup?.create()
   }
 
-  /// Catalog Restored ▸ Open Backends: Settings ▸ Backends on that backend
-  /// (the caller opens the window).
-  public func showBackendSettings(slug: String) {
+  /// Catalog Restored ▸ Open Backends, or Setup ▸ Open Settings…: Settings ▸
+  /// Backends on that backend (the caller opens the window), optionally
+  /// scrolled to a section.
+  public func showBackendSettings(slug: String, section: BackendsModel.Section? = nil) {
     settingsTab = .backends
-    if let backends { Task { await backends.select(slug) } }
+    if let backends {
+      backends.requestedSection = section
+      Task { await backends.select(slug) }
+    }
   }
 
   /// Settings ▸ Projects without a backend: Settings ▸ Backends with New

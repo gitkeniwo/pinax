@@ -142,7 +142,12 @@ struct BackendsSettingsContent: View {
   private var detail: some View {
     if let details = model.details {
       let pill = Self.credentialsStatus(details)
-      SettingsPage(leadingInset: Metrics.islandDetailGap) {
+      SettingsPage(
+        leadingInset: Metrics.islandDetailGap,
+        scrollTarget: model.selectedSlug == details.slug
+          ? model.requestedSection.map(AnyHashable.init) : nil,
+        onScrolled: { model.requestedSection = nil }
+      ) {
         SettingsHeaderCard(
           details.slug, subtitle: "\(Self.kindName(details.kind)) · bucket \(details.bucket)"
         ) {
@@ -164,6 +169,7 @@ struct BackendsSettingsContent: View {
             BackendMissingObjectsControls(details: details, model: model.missingObjects)
           }
         }
+        .id(AnyHashable(BackendsModel.Section.tools))
         if let operationMessage = model.operationMessage {
           Text(operationMessage)
             .pinaxSettingsRowSubtitle()

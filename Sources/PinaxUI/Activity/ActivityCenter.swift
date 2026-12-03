@@ -4,7 +4,8 @@ import Foundation
 /// Where an activity comes from. The status bar's slot keeps one entry per
 /// source; the Externals migration reports as `.migration`.
 public enum ActivitySource: String, CaseIterable, Sendable {
-  case download, upload, deletion, scan, quickLook, externalsImport, previews, migration, optimize
+  case download, upload, deletion, scan, quickLook, externalsImport, previews, migration, optimize,
+    picGoImport
 
   /// What the `+N` badge's tooltip calls it.
   public var name: String {
@@ -18,6 +19,7 @@ public enum ActivitySource: String, CaseIterable, Sendable {
     case .previews: return "Previews"
     case .migration: return "Migration"
     case .optimize: return "Optimize"
+    case .picGoImport: return "PicGo Import"
     }
   }
 }

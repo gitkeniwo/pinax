@@ -3,6 +3,7 @@ import CatalogCore
 /// The words of adding a backend that the models choose between.
 enum SetupCopy {
   static let connectTitle = "Connect a Bucket"
+  static let importFromPicGoTitle = "Import from PicGo"
   static let newBackendTitle = "New Backend"
   static let fromPicGo = "Settings from PicGo. Enter the keys."
   static let r2 = "Cloudflare R2"
@@ -18,6 +19,11 @@ enum SetupCopy {
   static let bucketHasImages = "This bucket already has images"
   static let reindexHint = "Reindex bucket adds the ones Pinax uploaded."
   static let picGoHint = "Import PicGo gallery adds its uploads."
+  static let picGoGalleryTitle = "Import PicGo Gallery"
+  static let picGoGallerySubtitle = "Optional. Adds the images PicGo uploaded to this bucket."
+  static let picGoGalleryDefaultSubtitle = "PicGo’s gallery"
+  static let picGoGalleryFootnote = "Reads the bucket. Nothing is written to it."
+  static let picGoGalleryNotAGallery = "This file isn’t a PicGo gallery. Choose another one."
 }
 
 /// One line of the check as it is drawn.

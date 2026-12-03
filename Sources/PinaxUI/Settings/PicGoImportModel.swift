@@ -4,7 +4,24 @@ import Foundation
 import GRDB
 
 public protocol PicGoGalleryImporting: Sendable {
-  func run(source: URL, backendSlug: String, dryRun: Bool) async throws -> PicGoImportResult
+  func run(
+    source: URL,
+    backendSlug: String,
+    dryRun: Bool,
+    recordRun: Bool,
+    onProgress: (@Sendable (PicGoImportProgress) -> Void)?
+  ) async throws -> PicGoImportResult
+}
+
+extension PicGoGalleryImporting {
+  public func run(
+    source: URL,
+    backendSlug: String,
+    dryRun: Bool
+  ) async throws -> PicGoImportResult {
+    try await run(
+      source: source, backendSlug: backendSlug, dryRun: dryRun, recordRun: true, onProgress: nil)
+  }
 }
 
 public struct CatalogPicGoGalleryImporter: PicGoGalleryImporting {
@@ -20,7 +37,11 @@ public struct CatalogPicGoGalleryImporter: PicGoGalleryImporting {
   }
 
   public func run(
-    source: URL, backendSlug: String, dryRun: Bool
+    source: URL,
+    backendSlug: String,
+    dryRun: Bool,
+    recordRun: Bool = true,
+    onProgress: (@Sendable (PicGoImportProgress) -> Void)? = nil
   ) async throws -> PicGoImportResult {
     let database = database
     let (records, backend) = try await Task.detached {
@@ -34,7 +55,9 @@ public struct CatalogPicGoGalleryImporter: PicGoGalleryImporting {
       backend: backend,
       in: database,
       fetcher: fetcher,
-      dryRun: dryRun)
+      dryRun: dryRun,
+      recordRun: recordRun,
+      onProgress: onProgress)
   }
 }
 
