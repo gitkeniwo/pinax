@@ -272,6 +272,16 @@ public enum CatalogReindex {
     }
   }
 
+  public static func instantCandidate(
+    from head: S3ObjectHead,
+    summary: S3ObjectSummary
+  ) -> ReindexCandidate? {
+    guard case let .valid(resolved) = try? candidate(from: head, summary: summary) else {
+      return nil
+    }
+    return resolved
+  }
+
   private static func candidate(
     from head: S3ObjectHead,
     summary: S3ObjectSummary
@@ -336,7 +346,7 @@ public enum CatalogReindex {
       }) == true
   }
 
-  private static func normalizedTimestamp(_ value: String?) -> String? {
+  public static func normalizedTimestamp(_ value: String?) -> String? {
     guard let value else { return nil }
     let date =
       fractionalISO8601.date(from: value)
@@ -369,14 +379,36 @@ private enum CandidateResult {
   case missing([String])
 }
 
-private struct ReindexCandidate {
-  let key: String
-  let sha256: String
-  let byteSize: Int64
-  let width: Int
-  let height: Int
-  let mime: String
-  let originalFilename: String
-  let uploadedAt: String?
-  let sourceSHA256: String?
+public struct ReindexCandidate: Equatable, Sendable {
+  public let key: String
+  public let sha256: String
+  public let byteSize: Int64
+  public let width: Int
+  public let height: Int
+  public let mime: String
+  public let originalFilename: String
+  public let uploadedAt: String?
+  public let sourceSHA256: String?
+
+  public init(
+    key: String,
+    sha256: String,
+    byteSize: Int64,
+    width: Int,
+    height: Int,
+    mime: String,
+    originalFilename: String,
+    uploadedAt: String? = nil,
+    sourceSHA256: String? = nil
+  ) {
+    self.key = key
+    self.sha256 = sha256
+    self.byteSize = byteSize
+    self.width = width
+    self.height = height
+    self.mime = mime
+    self.originalFilename = originalFilename
+    self.uploadedAt = uploadedAt
+    self.sourceSHA256 = sourceSHA256
+  }
 }
