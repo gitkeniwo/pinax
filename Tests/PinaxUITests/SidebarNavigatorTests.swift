@@ -287,4 +287,28 @@ import Testing
     model.navigator = .library
     #expect(written == [.collections, .library])
   }
+
+  @Test("Switching tabs changes the scroll identity, moving within a tab does not")
+  func tabSwitchResetsScrollIdentity() throws {
+    let (model, directory) = try makeModel()
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    model.sidebarSelection = .all
+    let atLibrary = model.scrollResetToken
+
+    // Library and Time both hold All Assets: no reload, same shown place,
+    // yet the grid must still start over at the top.
+    model.navigator = .time
+    #expect(model.scrollResetToken != atLibrary)
+    let atTime = model.scrollResetToken
+    model.navigator = .collections
+    #expect(model.scrollResetToken != atTime)
+    model.navigator = .reports
+    #expect(model.scrollResetToken != atTime)
+
+    model.navigator = .library
+    #expect(model.scrollResetToken == atLibrary)
+    model.select(.recent, in: .library)
+    #expect(model.scrollResetToken == atLibrary)
+  }
 }
