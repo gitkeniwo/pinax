@@ -466,6 +466,12 @@ public final class OptimizeModel: ObservableObject {
   @Published public private(set) var remainingCount: Int = 0
   @Published public private(set) var lastApply: (result: OptimizeApplyResult, finishedAt: Date)?
   @Published public private(set) var errorMessage: String?
+  /// The inspector's measurements of a Library selection, by scope. Kept
+  /// here rather than in the popover so closing it loses nothing.
+  @Published public private(set) var selectionRuns: [OptimizeSelectionKey: OptimizeSelectionRun] = [:]
+  /// The dry runs behind `selectionRuns`, so Reports ▸ Optimize can show a
+  /// selection's measurement without measuring it again.
+  private var selectionResults: [OptimizeSelectionKey: OptimizeDryRunResult] = [:]
 
   // Grouped details & lazy Each Image expansion
   @Published public private(set) var reportDetails: OptimizeMeasurementDetails?
@@ -556,6 +562,11 @@ public final class OptimizeModel: ObservableObject {
     assetIDs.isEmpty ? prefix : ""
   }
 
+  /// The scope capsule in place of the prefix: "11 selected JPEGs".
+  public var selectionScopeTitle: String {
+    PinaxFormat.count(assetIDs.count, singular: "selected JPEG")
+  }
+
   public var effectiveSampleSize: Int? {
     assetIDs.isEmpty ? Self.defaultSampleSize : nil
   }
@@ -592,7 +603,7 @@ public final class OptimizeModel: ObservableObject {
   }
 
   public var canMeasure: Bool {
-    guard selectedBackendSlug != nil, !isMeasuring, !isApplying else { return false }
+    guard selectedBackendSlug != nil, !isMeasuring, !isApplying, !isMeasuringSelection else { return false }
     if let summary = selectionSummary, summary.jpegCount == 0 { return false }
     return true
   }
@@ -944,7 +955,7 @@ public final class OptimizeModel: ObservableObject {
   }
 
   public func measure(sample: Int?) async {
-    guard let slug = selectedBackendSlug, !isMeasuring, !isApplying else { return }
+    guard let slug = selectedBackendSlug, !isMeasuring, !isApplying, !isMeasuringSelection else { return }
     isMeasuring = true
     errorMessage = nil
     measureProgress = (0, sample ?? 0)
@@ -1042,13 +1053,27 @@ public final class OptimizeModel: ObservableObject {
   }
 
   public func confirmOptimize() async {
-    guard let plan = confirmPlan,
-      let originalsURL = originalsFolderURL,
-      !isApplying,
-      migrationLock.take(.optimize)
+    guard let plan = confirmPlan, let originalsURL = originalsFolderURL, !isApplying,
+      !migrationLock.isBusy
     else { return }
-
     confirmPlan = nil
+    guard let result = await runApply(plan: plan, originalsURL: originalsURL) else { return }
+    lastApply = (result, now())
+    if let nextPlan = try? await ops.planApply(
+      fromRunID: plan.fromRunID, limit: CatalogOptimize.maxPerConfirmation)
+    {
+      remainingCount = nextPlan.totalRemaining
+    } else {
+      remainingCount = max(0, remainingCount - result.report.optimized)
+    }
+  }
+
+  /// Replaces up to one confirmation's worth of `plan`'s images, holding the
+  /// migration lock for the run; nil when the lock is taken or the run fails
+  /// (`errorMessage` then says why). The page's Optimize button and the
+  /// inspector's Replace share it, so both keep the same rules.
+  func runApply(plan: OptimizeApplyPlan, originalsURL: URL) async -> OptimizeApplyResult? {
+    guard !isApplying, migrationLock.take(.optimize) else { return nil }
     isApplying = true
     errorMessage = nil
     let total = plan.candidates.count
@@ -1095,15 +1120,6 @@ public final class OptimizeModel: ObservableObject {
         }
       )
 
-      lastApply = (result, now())
-      if let nextPlan = try? await ops.planApply(
-        fromRunID: plan.fromRunID, limit: CatalogOptimize.maxPerConfirmation)
-      {
-        remainingCount = nextPlan.totalRemaining
-      } else {
-        remainingCount = max(0, remainingCount - result.report.optimized)
-      }
-
       let report = result.report
       let text =
         "\(report.optimized) optimized · \(PinaxFormat.fileSize(report.bytesBefore)) → \(PinaxFormat.fileSize(report.bytesAfter))"
@@ -1120,12 +1136,14 @@ public final class OptimizeModel: ObservableObject {
         ActivityItem(text: text, phase: phase, runID: result.runID, link: link),
         from: .optimize)
       await onActivityRefresh?()
+      return result
     } catch {
       errorMessage = UserFacingErrorMessage.resolve(error)
       activityCenter?.report(
         ActivityItem(text: errorMessage ?? "Optimize failed", phase: .failed),
         from: .optimize)
       await onActivityRefresh?()
+      return nil
     }
   }
 
@@ -1231,4 +1249,195 @@ public final class OptimizeModel: ObservableObject {
     panel.message = "Choose a folder where Pinax saves original images before replacing them."
     return panel.runModal() == .OK ? panel.url : nil
   }
+
+  // MARK: - Library selection
+
+  /// A selection is being measured; Reports ▸ Optimize waits for it.
+  public var isMeasuringSelection: Bool {
+    selectionRuns.values.contains {
+      if case .measuring = $0 { return true }
+      return false
+    }
+  }
+
+  /// Why the popover's Measure and Replace are unavailable now, or nil.
+  public var selectionBusyReason: String? {
+    if isApplying {
+      if let progress = applyProgress, progress.total > 0 {
+        return "Optimize is running · \(progress.completed) of \(progress.total). Available when it finishes."
+      }
+      return "Optimize is running. Available when it finishes."
+    }
+    if isMeasuring { return "Measuring in Reports. Available when it finishes." }
+    if migrationLock.isBusy { return MigrationLock.busyHelp }
+    return nil
+  }
+
+  public func selectionRun(for key: OptimizeSelectionKey) -> OptimizeSelectionRun? {
+    selectionRuns[key]
+  }
+
+  /// Dry-runs every JPEG in `key` — the core's measure, scoped by asset ID.
+  /// Nothing in the bucket changes.
+  public func measureSelection(_ key: OptimizeSelectionKey) async {
+    guard !key.assetIDs.isEmpty, !isMeasuring, !isApplying, !isMeasuringSelection else { return }
+    if case .replacing = selectionRuns[key] { return }
+    selectionRuns[key] = .measuring(completed: 0, total: key.assetIDs.count)
+    selectionResults[key] = nil
+    let flag = OptimizeCancellationFlag()
+    activeCancellation = flag
+    activityCenter?.report(
+      .running("Measuring \(key.backendSlug)…", fraction: nil, cancel: "Cancel"),
+      from: .optimize)
+    await onActivityRefresh?()
+
+    do {
+      let result = try await ops.measure(
+        backendSlug: key.backendSlug,
+        prefix: "",
+        assetIDs: key.assetIDs,
+        options: CompressionOptions(quality: key.quality),
+        sample: nil,
+        isCancelled: { flag.isCancelled },
+        progress: { [weak self] completed, total in
+          Task { @MainActor [weak self] in
+            guard let self, case .measuring = self.selectionRuns[key] else { return }
+            self.selectionRuns[key] = .measuring(completed: completed, total: total)
+          }
+        }
+      )
+      selectionResults[key] = result
+      let outcome = OptimizeSelectionOutcome(runID: result.runID, report: result.report)
+      selectionRuns[key] = .measured(outcome)
+      activityCenter?.report(
+        ActivityItem(
+          text: "Measured \(PinaxFormat.count(result.report.selection.images, singular: "JPEG"))",
+          phase: .finished, runID: result.runID),
+        from: .optimize)
+      await onActivityRefresh?()
+    } catch is CancellationError {
+      selectionRuns[key] = nil
+      activityCenter?.report(nil, from: .optimize)
+      await onActivityRefresh?()
+    } catch {
+      let message = UserFacingErrorMessage.resolve(error)
+      selectionRuns[key] = .failed(message)
+      activityCenter?.report(ActivityItem(text: message, phase: .failed), from: .optimize)
+      await onActivityRefresh?()
+    }
+    activeCancellation = nil
+  }
+
+  /// Replaces the measured images that shrink, at most one confirmation's
+  /// worth, through the same apply as the page: the Originals folder, the
+  /// migration lock and the core's check for a run in another process all
+  /// hold.
+  public func replaceSelection(_ key: OptimizeSelectionKey) async {
+    let runID: Int64
+    switch selectionRuns[key] {
+    case let .measured(outcome) where outcome.willShrink > 0:
+      runID = outcome.runID
+    case let .replaced(_, _, remaining, id) where remaining > 0:
+      runID = id
+    default:
+      return
+    }
+    guard selectionBusyReason == nil, !isMeasuringSelection else { return }
+    let previous = selectionRuns[key]
+    originalsFolderURL = Self.restoreOriginalsFolder(defaults: library, store: bookmarkStore)
+    if originalsFolderURL == nil { chooseOriginals() }
+    guard let originals = originalsFolderURL else { return }
+
+    let plan: OptimizeApplyPlan
+    do {
+      plan = try await ops.planApply(fromRunID: runID, limit: CatalogOptimize.maxPerConfirmation)
+    } catch {
+      selectionRuns[key] = .failed(UserFacingErrorMessage.resolve(error))
+      return
+    }
+    guard !plan.candidates.isEmpty else {
+      selectionRuns[key] = .replaced(optimized: 0, savedBytes: 0, remaining: 0, runID: runID)
+      return
+    }
+    selectionRuns[key] = .replacing(count: plan.candidates.count)
+    errorMessage = nil
+    guard let result = await runApply(plan: plan, originalsURL: originals) else {
+      selectionRuns[key] = errorMessage.map { .failed($0) } ?? previous
+      return
+    }
+    let report = result.report
+    let remaining =
+      (try? await ops.planApply(fromRunID: runID, limit: CatalogOptimize.maxPerConfirmation))?
+      .totalRemaining ?? max(0, plan.totalRemaining - report.optimized)
+    selectionRuns[key] = .replaced(
+      optimized: report.optimized, savedBytes: max(0, report.bytesBefore - report.bytesAfter),
+      remaining: remaining, runID: runID)
+  }
+
+  /// Reports ▸ Optimize scoped to the selection's JPEGs, in place of the
+  /// prefix. A measurement the popover made at this quality comes along.
+  public func openForSelection(_ key: OptimizeSelectionKey) {
+    openForSelection(backendSlug: key.backendSlug, assetIDs: key.assetIDs)
+    guard quality == key.quality, case .measured = selectionRuns[key],
+      let result = selectionResults[key]
+    else { return }
+    measurement = result
+    measuredAt = now()
+    remainingCount = max(0, result.report.selection.images - result.report.count(.notSmaller))
+    Task { @MainActor [weak self] in
+      guard let self, let details = try? await self.ops.loadMeasurementDetails(runID: result.runID),
+        self.measurement?.runID == result.runID
+      else { return }
+      self.reportDetails = details
+    }
+  }
+}
+
+// MARK: - Library selection scope
+
+/// What the inspector's Optimize popover measures: one backend's JPEGs in a
+/// Library selection, at one quality. A new quality is a new key, so an old
+/// result never stands for it.
+public struct OptimizeSelectionKey: Hashable, Sendable {
+  public let backendSlug: String
+  /// Sorted, so the same images in another order are the same key.
+  public let assetIDs: [Int64]
+  public let quality: CompressionQuality
+
+  public init(backendSlug: String, assetIDs: [Int64], quality: CompressionQuality) {
+    self.backendSlug = backendSlug
+    self.assetIDs = assetIDs.sorted()
+    self.quality = quality
+  }
+}
+
+/// A selection's measurement, as the popover words it.
+public struct OptimizeSelectionOutcome: Equatable, Sendable {
+  public let runID: Int64
+  public let willShrink: Int
+  public let savedBytes: Int64
+  public let alreadySmall: Int
+  /// Measured JPEGs left alone for another reason (unreadable, missing, …).
+  public let skipped: Int
+
+  public init(runID: Int64, report: OptimizeReport) {
+    self.runID = runID
+    willShrink = report.count(.smaller)
+    savedBytes = max(0, report.savings.bytesBefore - report.savings.bytesAfter)
+    alreadySmall = report.count(.notSmaller)
+    skipped = max(0, report.selection.images - willShrink - alreadySmall)
+  }
+
+  /// The Replace button's figure: at most one confirmation's worth.
+  public var replaceCount: Int { min(willShrink, CatalogOptimize.maxPerConfirmation) }
+}
+
+/// Where a selection's measurement stands.
+public enum OptimizeSelectionRun: Equatable, Sendable {
+  case measuring(completed: Int, total: Int)
+  case measured(OptimizeSelectionOutcome)
+  case replacing(count: Int)
+  /// `remaining` still shrink after this confirmation (over the per-run cap).
+  case replaced(optimized: Int, savedBytes: Int64, remaining: Int, runID: Int64)
+  case failed(String)
 }

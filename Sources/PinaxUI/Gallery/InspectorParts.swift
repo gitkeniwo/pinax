@@ -262,6 +262,8 @@ struct InspectorTitleBar: View {
               .pinaxSecondary()
               .lineLimit(1)
           }
+        } else if let summary = model.librarySelectionSummary {
+          LibrarySelectionTitle(summary: summary)
         } else if model.shownSelection == .externals {
           // The one selected reference's square, name and
           // "On another host · domain". The nested model is what changes

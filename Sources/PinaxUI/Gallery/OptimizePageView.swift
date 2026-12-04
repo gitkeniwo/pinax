@@ -226,7 +226,7 @@ private struct OptimizePageContent: View {
         }
         .zIndex(5)
       } else {
-        SettingsRow("Selection", subtitle: model.sourceHint) {
+        SettingsRow("Scope", subtitle: model.sourceHint) {
           selectionScopeCapsule
         }
       }
@@ -326,7 +326,7 @@ private struct OptimizePageContent: View {
       .zIndex(5)
     } else {
       HStack(spacing: DesignMetrics.spacing.s) {
-        Text("Selection")
+        Text("Scope")
           .foregroundStyle(.secondary)
         selectionScopeCapsule
       }
@@ -370,7 +370,7 @@ private struct OptimizePageContent: View {
 
   private var selectionScopeCapsule: some View {
     HStack(spacing: 6) {
-      Text("\(model.assetIDs.count.formatted()) selected")
+      Text(model.selectionScopeTitle)
         .pinaxCaption()
         .foregroundStyle(.primary)
         .monospacedDigit()

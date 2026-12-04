@@ -71,6 +71,10 @@ struct AssetInspectorView: View {
   private var multiCount: Int? {
     model.selectedIDs.count > 1 ? model.selectedIDs.count : nil
   }
+  /// The selection's summary while two or more rows are selected.
+  private var selectionSummary: LibrarySelectionSummary? {
+    multiCount == nil ? nil : model.librarySelectionSummary
+  }
   private var editable: Bool { model.editor != nil }
   /// Nothing to show — the column is "No Selection" alone. Also on
   /// the surfaces that list references, not assets.
@@ -209,11 +213,17 @@ struct AssetInspectorView: View {
           metadataRow(details)
         }
       }
-      if leadsWithUsedIn { usedInBand }
-      band(.sourceLink) { sourceLinkFields }
-      band(.note, isFocused: focusedField == .note) { noteField }
+      if let summary = selectionSummary {
+        // A selection: its folders, the files using it and Optimize take
+        // the place of the one image's link and note.
+        LibrarySelectionBands(model: model, summary: summary)
+      } else {
+        if leadsWithUsedIn { usedInBand }
+        band(.sourceLink) { sourceLinkFields }
+        band(.note, isFocused: focusedField == .note) { noteField }
+      }
       band(.tagsLabels) { tagsLabelsFields }
-      if !leadsWithUsedIn { usedInBand }
+      if !leadsWithUsedIn, selectionSummary == nil { usedInBand }
       band(.projects) { projectsRows }
       identityGroup
     }
@@ -290,11 +300,10 @@ struct AssetInspectorView: View {
   /// The one rounded container in this file: the thumbnail's.
   @ViewBuilder
   private var preview: some View {
-    if let multiCount {
-      Text("\(multiCount) items selected")
-        .pinaxTitle()
-        .monospacedDigit()
-        .frame(maxWidth: .infinity)
+    if multiCount != nil {
+      if let summary = model.librarySelectionSummary {
+        LibrarySelectionHero(model: model, summary: summary)
+      }
     } else if let details {
       let shape = RoundedRectangle(cornerRadius: DesignMetrics.inspector.previewRadius, style: .continuous)
       ThumbnailView(item: details.item, cache: model.thumbnails, contentMode: .fit)

@@ -83,6 +83,12 @@ struct AssetContextMenuItems: View {
           }
         }
       }
+    case let .optimize(target, count):
+      // Its own group, right above Archive.
+      Divider()
+      Button("Optimize \(PinaxFormat.count(count, singular: "Image"))…") {
+        model.openInOptimize(target)
+      }
     case let .archive(target, putBack):
       Divider()
       Button(putBack ? "Put Back" : "Archive") {
@@ -111,6 +117,8 @@ struct AssetContextMenuItems: View {
 struct AssetContextEditorPopover: ViewModifier {
   @ObservedObject var model: GalleryModel
   let rowID: GalleryModel.Row.ID
+  /// The inspector's Add Tag… button opens it below itself.
+  var arrowEdge: Edge = .trailing
 
   func body(content: Content) -> some View {
     content
@@ -118,7 +126,7 @@ struct AssetContextEditorPopover: ViewModifier {
         isPresented: Binding(
           get: { model.contextEditor?.anchor == rowID },
           set: { if !$0 { model.contextEditorDidClose() } }),
-        arrowEdge: .trailing
+        arrowEdge: arrowEdge
       ) {
         AssetContextEditorContent(model: model)
       }
