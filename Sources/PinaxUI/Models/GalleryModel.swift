@@ -498,6 +498,28 @@ public final class GalleryModel: ObservableObject {
   /// not a chrome-only change.
   @Published public var searchMatch: SearchMatch = .contains
   @Published public var searchCaseSensitive = false
+
+  /// Whether the `In` scope capsule differs from its default (`All fields`).
+  public var isSearchScopeFiltered: Bool { searchScope != .all }
+
+  /// Whether the `Match` capsule differs from its default (`Contains`,
+  /// case-insensitive).
+  public var isSearchMatchFiltered: Bool {
+    searchMatch != .contains || searchCaseSensitive
+  }
+
+  /// Whether the `Source` capsule differs from its default (`All`).
+  public var isSourceFiltered: Bool { sourceFilter != nil }
+
+  /// Count of non-default filter capsules (`In`, `Match`, `Source`), 0...3.
+  public var activeFilterCount: Int {
+    (isSearchScopeFiltered ? 1 : 0)
+      + (isSearchMatchFiltered ? 1 : 0)
+      + (isSourceFiltered ? 1 : 0)
+  }
+
+  /// Whether any of the three filter capsules is set to a non-default value.
+  public var hasActiveFilters: Bool { activeFilterCount > 0 }
   /// Kept for the query path, but no UI writes it: time is chosen in the Time
   /// navigator, not filtered on top.
   @Published public var timeFilter: TimeFilter = .all
@@ -1670,6 +1692,42 @@ public final class GalleryModel: ObservableObject {
 
   public func focusSearch() {
     isSearchPresented = true
+  }
+
+  /// Collapses the filter bar and clears the search text while preserving
+  /// the `In`, `Match`, and `Source` capsule selections.
+  public func dismissSearch() {
+    searchText = ""
+    isSearchPresented = false
+  }
+
+  /// Toggles the filter bar (⌘F / toolbar Search button): opens and focuses
+  /// when closed, or collapses with the same effect as `Done` when open.
+  public func toggleSearch() {
+    if isSearchPresented || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      dismissSearch()
+    } else {
+      focusSearch()
+    }
+  }
+
+  /// Two-step Escape inside the filter bar: clears non-empty search text
+  /// first, and collapses the bar when the text is already empty.
+  public func handleSearchEscape() {
+    if !searchText.isEmpty {
+      searchText = ""
+    } else {
+      dismissSearch()
+    }
+  }
+
+  /// Resets the `In`, `Match`, and `Source` filter capsules to their defaults
+  /// without clearing the search text.
+  public func resetFilters() {
+    searchScope = .all
+    searchMatch = .contains
+    searchCaseSensitive = false
+    sourceFilter = nil
   }
 
   /// View → Quick Look. The space shortcut goes back to the text while
