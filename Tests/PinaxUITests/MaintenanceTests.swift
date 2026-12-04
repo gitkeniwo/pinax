@@ -78,6 +78,57 @@ import Testing
     #expect(text.contains(sentinel) == false)
   }
 
+  @Test("Maintenance pane no longer hosts Optimize Images section")
+  func doesNotHostOptimizeSection() async throws {
+    let (database, directory) = try makeUITestDatabase()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let defaults = try #require(UserDefaults(suiteName: "pinaxui-maint-\(UUID().uuidString)"))
+    let app = PinaxAppModel(dockIcon: inertDockIcon, defaults: defaults, databaseOpener: { database })
+    await app.start()
+
+    let maintenance = try #require(app.maintenance)
+    await maintenance.load()
+    #expect(maintenance.report != nil)
+    let content = MaintenanceSettingsContent(
+      model: maintenance, backup: app.backup, usageSync: app.usageSync)
+    let sectionTitles = settingsSectionTitles(in: content.body)
+    #expect(sectionTitles == ["Checks", "Backup", "Usage sync"])
+    #expect(!sectionTitles.contains("Optimize Images"))
+
+    let pane = MaintenanceSettingsPane(app: app)
+    let host = NSHostingView(rootView: pane)
+    host.frame = NSRect(x: 0, y: 0, width: DesignMetrics.settings.contentWidth, height: 800)
+    host.layoutSubtreeIfNeeded()
+
+    let allText = renderedText(in: host) + "\n" + accessibilityText(in: host)
+    #expect(!allText.contains("Optimize Images"))
+    #expect(!allText.contains("Measure…"))
+    #expect(allText.contains("Backend credentials"))
+  }
+
+  private func settingsSectionTitles(in value: Any) -> [String] {
+    var titles: [String] = []
+    var stack: [Any] = [value]
+    while let current = stack.popLast() {
+      let typeName = String(describing: type(of: current))
+      let mirror = Mirror(reflecting: current)
+      if mirror.displayStyle == .class { continue }
+      if typeName.hasPrefix("SettingsSection<"),
+        let title = mirror.descendant("title") as? String
+      {
+        titles.append(title)
+      }
+      if typeName.hasPrefix("BackupSection"),
+        let view = current as? BackupSection
+      {
+        stack.append(view.body)
+        continue
+      }
+      stack.append(contentsOf: mirror.children.reversed().map(\.value))
+    }
+    return titles
+  }
+
   private func renderedText(in view: NSView) -> String {
     var values: [String] = []
     if let field = view as? NSTextField, !field.stringValue.isEmpty {

@@ -125,7 +125,7 @@ import Testing
   func appliesHere() {
     #expect(SourceFilterItems.applies(to: .all))
     #expect(SourceFilterItems.applies(to: .project("astro")))
-    for report in [GalleryModel.SidebarSelection.overview, .orphans, .externals, .usage] {
+    for report in [GalleryModel.SidebarSelection.overview, .optimize, .orphans, .externals, .usage] {
       #expect(!SourceFilterItems.applies(to: report))
     }
   }

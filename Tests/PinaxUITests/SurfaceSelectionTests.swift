@@ -23,8 +23,9 @@ import Testing
       #expect(GalleryModel.showsAssetSelection(on: selection), "\(selection)")
     }
     #expect(!GalleryModel.showsAssetSelection(on: .externals))
-    // Overview draws no assets.
+    // Overview and Optimize draw no asset list.
     #expect(!GalleryModel.showsAssetSelection(on: .overview))
+    #expect(!GalleryModel.showsAssetSelection(on: .optimize))
   }
 
   /// The jump bar's last segment, as its body declares it.
@@ -85,16 +86,19 @@ import Testing
     }
     expectShown("All Assets")
 
-    for surface: SidebarSelection in [.externals, .overview] {
+    for surface: SidebarSelection in [.externals, .overview, .optimize] {
       model.select(surface, in: SidebarModel.navigator(for: surface))
       await model.reload()
       #expect(model.sidebarSelection == surface)
       #expect(!jumpBarLabels(model).contains("photo-1.png"), "\(surface): jump bar")
       #expect(GalleryStatusBar(model: model).selectionSummary == nil, "\(surface): status bar")
-      // Overview has nothing to inspect; Externals keeps its own words.
-      #expect(
-        inspectorEmptyKind(model) == (surface == .overview ? .nothingToInspect : .noReferenceSelected),
-        "\(surface): inspector")
+      // Overview and Optimize have nothing to inspect; Externals keeps its own words.
+      let expectedKind: EmptyStateKind = switch surface {
+      case .overview: .nothingToInspect
+      case .optimize: .nothingToInspectOptimize
+      default: .noReferenceSelected
+      }
+      #expect(inspectorEmptyKind(model) == expectedKind, "\(surface): inspector")
       #expect(model.selectedIDs == [picked.id], "\(surface): the model keeps the selection")
     }
 
