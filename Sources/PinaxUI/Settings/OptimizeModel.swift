@@ -562,6 +562,11 @@ public final class OptimizeModel: ObservableObject {
     assetIDs.isEmpty ? prefix : ""
   }
 
+  /// The scope capsule in place of the prefix: "11 selected JPEGs".
+  public var selectionScopeTitle: String {
+    PinaxFormat.count(assetIDs.count, singular: "selected JPEG")
+  }
+
   public var effectiveSampleSize: Int? {
     assetIDs.isEmpty ? Self.defaultSampleSize : nil
   }
