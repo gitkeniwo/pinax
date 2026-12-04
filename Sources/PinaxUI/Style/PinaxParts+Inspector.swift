@@ -323,6 +323,46 @@ struct InspectorActionIconButtonStyle: ButtonStyle {
   }
 }
 
+/// Text pill in the Source & Link action bar's look: grp fill, hairline ring,
+/// `subheadline` medium label, 24 pt tall. For labelled actions that sit beside
+/// `InspectorActionIconButtonStyle` buttons.
+struct InspectorActionPillButtonStyle: ButtonStyle {
+  var foreground: AnyShapeStyle = AnyShapeStyle(.primary)
+  @State private var isHovered = false
+  @Environment(\.isEnabled) private var isEnabled
+
+  func makeBody(configuration: Configuration) -> some View {
+    let shape = RoundedRectangle(
+      cornerRadius: DesignMetrics.inspectorLink.actionRadius, style: .continuous)
+    configuration.label
+      .labelStyle(PillLabelStyle())
+      .font(.subheadline.weight(.medium))
+      .foregroundStyle(foreground)
+      .lineLimit(1)
+      .padding(.horizontal, DesignMetrics.inspectorLink.splitMainHorizontalPadding)
+      .frame(height: DesignMetrics.inspectorLink.actionHeight)
+      .background(
+        isHovered && isEnabled ? PinaxPalette.inspectorButtonHover : PinaxPalette.grp,
+        in: shape)
+      .overlay {
+        shape.strokeBorder(
+          PinaxPalette.inspectorButtonRing, lineWidth: DesignMetrics.inspectorLink.actionRingWidth)
+      }
+      .opacity(!isEnabled ? 0.45 : (configuration.isPressed ? 0.65 : 1))
+      .contentShape(shape)
+      .onHover { isHovered = $0 }
+  }
+
+  private struct PillLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+      HStack(spacing: DesignMetrics.inspectorLink.splitMainSpacing) {
+        configuration.icon.pinaxGlyph(11)
+        configuration.title
+      }
+    }
+  }
+}
+
 /// 20 × 18 lightweight copy icon button aligned in Identity card row headers.
 struct InspectorMiniCopyButton: View {
   let title: String

@@ -158,12 +158,16 @@ private struct NotInLibrarySingleInspector: View {
               }
             } label: {
               Label(copiedURL ? "Copied" : "Copy URL", systemImage: copiedURL ? "checkmark" : "doc.on.doc")
-                .lineLimit(1)
             }
+            .buttonStyle(
+              InspectorActionPillButtonStyle(
+                foreground: copiedURL ? AnyShapeStyle(PinaxPalette.accent) : AnyShapeStyle(.primary))
+            )
             Spacer(minLength: 0)
             Button("Add to Library…") {
               model.requestAddItem(item)
             }
+            .buttonStyle(InspectorActionPillButtonStyle())
             .disabled(!model.canImport || model.isImporting)
           }
           .padding(.horizontal, DesignMetrics.inspectorCard.rowHorizontalPadding)
