@@ -350,6 +350,8 @@ public final class BackendsModel: ObservableObject {
   /// After an added Old domain, Scan Now over the projects that upload to
   /// the backend (the app sets it).
   public var onScanBackend: ((String) -> Void)?
+  /// Tools ▸ Not in Library jump row (the app sets it).
+  public var onOpenNotInLibrary: ((String) -> Void)?
   /// Unreferenced Objects under Reindex.
   public let unreferenced: UnreferencedObjectsModel
   /// Missing objects under Unreferenced Objects.
@@ -994,6 +996,10 @@ public final class BackendsModel: ObservableObject {
       return error.description
     }
     return UserFacingErrorMessage.resolve(error)
+  }
+
+  public func openNotInLibrary(backendSlug: String) {
+    onOpenNotInLibrary?(backendSlug)
   }
 
   private func picGoMessage(for error: Error) -> String {

@@ -164,7 +164,7 @@ struct BackendsSettingsContent: View {
             SettingsRowDivider()
             BackendReindexControls(details: details, model: model)
             SettingsRowDivider()
-            BackendUnreferencedObjectsControls(details: details, model: model.unreferenced)
+            BackendNotInLibraryControls(details: details, model: model)
             SettingsRowDivider()
             BackendMissingObjectsControls(details: details, model: model.missingObjects)
           }
@@ -430,6 +430,31 @@ private struct PicGoImportResultView: View {
     .pinaxBody()
     .monospacedDigit()
     .textSelection(.enabled)
+  }
+}
+
+/// Tools ▸ Not in Library: compact jump link opening Bucket ▸ Not in Library
+/// in the main window for this backend.
+struct BackendNotInLibraryControls: View {
+  let details: BackendDetails
+  @ObservedObject var model: BackendsModel
+  @Environment(\.openWindow) private var openWindow
+
+  static let title = "Not in Library"
+  static let buttonTitle = "Open…"
+
+  static func subtitle(bucket: String) -> String {
+    "Objects in \(bucket) not in this library."
+  }
+
+  var body: some View {
+    SettingsRow(Self.title, subtitle: Self.subtitle(bucket: details.bucket)) {
+      Button(Self.buttonTitle) {
+        openWindow(id: "gallery")
+        model.openNotInLibrary(backendSlug: details.slug)
+      }
+      .help("Open Bucket ▸ Not in Library for \(details.slug)")
+    }
   }
 }
 

@@ -308,6 +308,8 @@ public final class PinaxAppModel: ObservableObject {
       store: CatalogProjectSettingsStore(database: database),
       chooseFolder: chooseSourceFolder, chooseRunFolder: chooseRunFolder)
     settings.load()
+    let bucketImporter = CatalogBucketImporter(
+      database: database, loadCredentials: loadCredentials)
     let galleryModel = GalleryModel(
       catalog: ReadOnlyCatalog(database: database),
       editor: EditableCatalog(database: database),
@@ -318,6 +320,7 @@ public final class PinaxAppModel: ObservableObject {
       externalsMigrator: CatalogExternalsMigrator(
         database: database, credentialsLoader: loadCredentials,
         commands: commandApprovals.policy, runner: commandRunner),
+      bucketImporter: bucketImporter,
       domainMigrator: CatalogDomainMigrator(
         database: database, commands: commandApprovals.policy, runner: commandRunner),
       manifestExport: manifestExport,
@@ -641,7 +644,7 @@ public final class PinaxAppModel: ObservableObject {
       setupService: setupService,
       reindexer: CatalogReindexRunner(database: database, keychain: keychain),
       picGoImporter: picGoGalleryImporter,
-      bucketImporter: CatalogBucketImporter(database: database, loadCredentials: loadCredentials),
+      bucketImporter: bucketImporter,
       missingObjectsChecker: CatalogMissingObjectsChecker(
         database: database, loadCredentials: loadCredentials),
       linkHealth: healthStore)
@@ -654,6 +657,9 @@ public final class PinaxAppModel: ObservableObject {
     }
     backends?.unreferenced.onShowOrphans = { [weak galleryModel] in
       galleryModel?.openOverview(.orphans)
+    }
+    backends?.onOpenNotInLibrary = { [weak galleryModel] slug in
+      galleryModel?.openNotInLibrary(backendSlug: slug)
     }
     backends?.missingObjects.onRemoved = { [weak galleryModel, weak self] sha256s in
       Task {
