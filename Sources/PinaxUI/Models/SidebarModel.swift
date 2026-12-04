@@ -381,8 +381,8 @@ public enum SidebarModel {
 
   /// The one row tree, per navigator. Library is All Assets and Recent plus
   /// the Catalog group, the key-prefix tree built from `folderChildren` as
-  /// far as it has been loaded. Orphans and Externals
-  /// live only in Reports, beside one usage row per project. Collections
+  /// far as it has been loaded. Usage, Unused Images, and Externals
+  /// live only in the reports navigator. Collections
   /// is Projects + Tags. The time navigator is year › month, built from
   /// `months` — `availableMonths` over the whole
   /// catalog, so the tree does not change with the selection.
@@ -508,16 +508,18 @@ public enum SidebarModel {
           SidebarEntry(
             navigator: navigator, selection: .overview, label: "Overview",
             systemImage: "chart.bar.xaxis", iconTint: .overview),
+        ]),
+        SidebarSection(id: "project", title: "Project", entries: [
           SidebarEntry(
             navigator: navigator, selection: .usage, label: "Usage",
             systemImage: "link.circle.fill", iconTint: .usage),
           SidebarEntry(
-            navigator: navigator, selection: .orphans, label: "Orphans",
+            navigator: navigator, selection: .orphans, label: "Unused Images",
             systemImage: "questionmark.folder.fill", iconTint: .orphans),
           SidebarEntry(
             navigator: navigator, selection: .externals, label: "Externals",
             systemImage: "link.badge.plus", iconTint: .externals),
-        ])
+        ]),
       ]
     }
   }

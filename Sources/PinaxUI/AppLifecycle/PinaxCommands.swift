@@ -27,6 +27,9 @@ public struct PinaxCommands: Commands {
     isOpen ? "Hide Activity Panel" : "Show Activity Panel"
   }
 
+  /// Menu label for `.orphans` in View ▸ Library.
+  static let unusedImagesTitle = "Unused Images"
+
   /// View ▸ Show's grid-metadata items, over the preference store — the
   /// binding `PreferencesStoreTests` writes through to prove this menu and
   /// the jump bar's display options read one state.
@@ -267,7 +270,7 @@ public struct PinaxCommands: Commands {
           .keyboardShortcut("1", modifiers: [.command, .option])
         Text("Recent").tag(SidebarSelection.recent)
           .keyboardShortcut("2", modifiers: [.command, .option])
-        Text("Orphans").tag(SidebarSelection.orphans)
+        Text(Self.unusedImagesTitle).tag(SidebarSelection.orphans)
           .keyboardShortcut("3", modifiers: [.command, .option])
         Text("Externals").tag(SidebarSelection.externals)
           .keyboardShortcut("4", modifiers: [.command, .option])
@@ -324,7 +327,7 @@ public struct PinaxCommands: Commands {
   }
 
   /// The Library menu's four items live in two trees: All Assets and
-  /// Recent in Library, Orphans and Externals in Reports. Each write goes
+  /// Recent in Library, Unused Images and Externals in Project. Each write goes
   /// to the navigator whose tree has its row — writing it into whichever
   /// navigator happened to be showing would select a row that tree does
   /// not have —
