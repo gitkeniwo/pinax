@@ -595,7 +595,7 @@ public final class OptimizeModel: ObservableObject {
       )
       measurement = result
       measuredAt = now()
-      remainingCount = result.report.selection.images
+      remainingCount = max(0, result.report.selection.images - result.report.count(.notSmaller))
       lastApply = nil
       reportDetails = nil
       allImagesRows = []
