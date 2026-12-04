@@ -1,12 +1,12 @@
 import CatalogCore
 import SwiftUI
 
-/// The Source filter's items — the find strip's
-/// popup and the toolbar sort menu's Show section draw this one picker over
-/// the one `GalleryModel.sourceFilter`, so their checkmarks always agree.
-/// Every item carries its count; Other Imports is listed only when it has
-/// any (or is the current choice, so the picker never holds an unlisted
-/// value).
+/// The Source filter's items — the find strip's popup and the toolbar sort
+/// menu's Show section draw this one picker over the one
+/// `GalleryModel.sourceFilter`, so their checkmarks always agree.
+/// Every item carries its right-aligned count; Other Imports is listed only
+/// when it has any (or is the current choice, so the picker never holds an
+/// unlisted value).
 struct SourceFilterItems: View {
   @Binding var source: AssetSource?
   let counts: GalleryModel.SourceCounts
@@ -14,7 +14,9 @@ struct SourceFilterItems: View {
   var body: some View {
     Picker("Source", selection: $source) {
       ForEach(Self.entries(counts, selected: source), id: \.self) { entry in
-        Text(entry.title).tag(entry.source)
+        Text(entry.title)
+          .badge(entry.count.formatted())
+          .tag(entry.source)
       }
     }
     .labelsHidden()
@@ -23,17 +25,22 @@ struct SourceFilterItems: View {
   struct Entry: Hashable {
     let source: AssetSource?
     let title: String
+    let count: Int
   }
 
-  /// All Sources, then the five sources in order.
+  /// All, then the five sources in order.
   static func entries(_ counts: GalleryModel.SourceCounts, selected: AssetSource?) -> [Entry] {
-    var entries = [Entry(source: nil, title: FindStrip.sourceItemTitle("All Sources", counts.all))]
+    var entries = [Entry(source: nil, title: "All", count: counts.all)]
     let sources: [AssetSource] = [.pinax, .picgo, .bucket, .migrated, .otherImport]
     for source in sources {
       if source == .otherImport, counts[source] == 0, selected != source { continue }
-      entries.append(Entry(source: source, title: FindStrip.sourceItemTitle(title(source), counts[source])))
+      entries.append(Entry(source: source, title: title(source), count: counts[source]))
     }
     return entries
+  }
+
+  static func selectedTitle(for source: AssetSource?) -> String {
+    source.map(title) ?? "All"
   }
 
   static func title(_ source: AssetSource) -> String {
@@ -51,7 +58,7 @@ struct SourceFilterItems: View {
   /// `appliesHere`.
   static func applies(to selection: GalleryModel.SidebarSelection) -> Bool {
     switch selection {
-    case .overview, .orphans, .externals, .usage, .notInLibrary: return false
+    case .overview, .optimize, .orphans, .externals, .usage, .notInLibrary: return false
     default: return true
     }
   }

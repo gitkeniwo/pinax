@@ -128,8 +128,8 @@ import Testing
     #expect(collections.allSatisfy { $0.countHelp == "Assets in this project" })
     let reports = entries(.reports)
     // Usage is one leaf over the current project, no per-project rows and
-    // no counts. Overview comes first.
-    #expect(reports.map(\.selection) == [.overview, .usage, .orphans, .externals, .notInLibrary])
+    // no counts. Overview comes first, followed by Optimize.
+    #expect(reports.map(\.selection) == [.overview, .optimize, .usage, .orphans, .externals, .notInLibrary])
     #expect(reports.allSatisfy { $0.count == nil })
   }
 
@@ -139,13 +139,13 @@ import Testing
     #expect(Set(ids).count == ids.count)
     // library: All Assets, Recent, Favorites, Archived + the backend's
     // root + 4 Catalog prefixes (blog, its two months, notes). time: 2 years + 3 months.
-    // collections: 2 projects + 2 tags. reports: Overview, Usage, Unused Images,
+    // collections: 2 projects + 2 tags. reports: Overview, Optimize, Usage, Unused Images,
     // Externals, Not in Library.
-    #expect(ids.count == 23)
+    #expect(ids.count == 24)
     #expect(entries(.library).count == 9)
     #expect(entries(.time).count == 5)
     #expect(entries(.collections).count == 4)
-    #expect(entries(.reports).count == 5)
+    #expect(entries(.reports).count == 6)
   }
 
   @Test("A project row and its usage row are distinct identities")
@@ -203,8 +203,12 @@ import Testing
       folderChildren: folderChildren, catalogRoots: [FixtureBackend.root])
     #expect(reportSections.map(\.title) == ["Reports", "Project", "Bucket"])
     #expect(reportSections.allSatisfy { $0.shortcut == nil && $0.action == nil })
-    #expect(reportSections[0].entries.map(\.selection) == [.overview])
-    #expect(reportSections[0].entries.map(\.label) == ["Overview"])
+    #expect(reportSections[0].entries.map(\.selection) == [.overview, .optimize])
+    #expect(reportSections[0].entries.map(\.label) == ["Overview", "Optimize"])
+    let optimize = reportSections[0].entries[1]
+    #expect(optimize.systemImage == "arrow.down.right.and.arrow.up.left")
+    #expect(optimize.iconTint == .optimize)
+    #expect(optimize.iconTint.token == .blue)
     #expect(reportSections[1].entries.map(\.selection) == [.usage, .orphans, .externals])
     #expect(reportSections[1].entries.map(\.label) == ["Usage", "Unused Images", "Externals"])
     #expect(reportSections[2].entries.map(\.selection) == [.notInLibrary])

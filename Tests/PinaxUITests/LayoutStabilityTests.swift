@@ -825,10 +825,10 @@ import Testing
     model.showsInspector = true
     // One grid surface and one report surface. Unused Images is a Project row
     // under the reports navigator (row 0 Reports header, row 1 Overview,
-    // row 2 Project header, row 3 Usage, row 4 Unused Images); the outline
-    // is looked up again because each navigator has its own.
+    // row 2 Optimize, row 3 Project header, row 4 Usage, row 5 Unused Images);
+    // the outline is looked up again because each navigator has its own.
     for (navigator, row, selection) in [
-      (SidebarNavigator.library, 2, SidebarSelection.recent), (.reports, 4, .orphans),
+      (SidebarNavigator.library, 2, SidebarSelection.recent), (.reports, 5, .orphans),
     ] {
       model.navigator = navigator
       await spin(0.3)
@@ -1146,6 +1146,10 @@ import Testing
     await spin(0.6)
 
     model.isSearchPresented = true
+    model.searchScope = .filename
+    model.searchMatch = .begins
+    model.searchCaseSensitive = true
+    model.sourceFilter = .picgo
     await spin(0.4)
     guard let field = firstTextField(in: window.contentView) else {
       Issue.record("the filter bar's text field was not found")
@@ -1166,11 +1170,26 @@ import Testing
     // Through NSApp.sendEvent, the real delivery path: this is where local
     // event monitors are consulted, ahead of the responder chain that would
     // hand Escape to the field editor's cancelOperation:.
+    // Step 1: non-empty text clears first while keeping the bar open and filters intact.
     NSApp.sendEvent(escape!)
     await spin(0.4)
 
     #expect(model.searchText == "")
+    #expect(model.isSearchPresented)
+    #expect(model.searchScope == .filename)
+    #expect(model.searchMatch == .begins)
+    #expect(model.searchCaseSensitive)
+    #expect(model.sourceFilter == .picgo)
+
+    // Step 2: pressing Escape on empty text collapses the bar while preserving filters.
+    NSApp.sendEvent(escape!)
+    await spin(0.4)
+
     #expect(!model.isSearchPresented)
+    #expect(model.searchScope == .filename)
+    #expect(model.searchMatch == .begins)
+    #expect(model.searchCaseSensitive)
+    #expect(model.sourceFilter == .picgo)
 
     window.orderOut(nil)
   }

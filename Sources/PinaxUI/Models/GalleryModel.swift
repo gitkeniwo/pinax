@@ -281,6 +281,11 @@ public final class GalleryModel: ObservableObject {
   public let linkHealth: PublicLinkHealthStore?
   public let externals: ExternalsModel
   public let notInLibrary: NotInLibraryModel
+  /// In-place JPEG compression model for Reports ▸ Optimize (the app sets it).
+  @Published public var optimize: OptimizeModel? {
+    didSet { subscribeToOptimize() }
+  }
+  private var optimizeCancellable: AnyCancellable?
   /// Externals' migration and the domain move
   /// share it.
   public let migrationLock: MigrationLock
@@ -494,6 +499,28 @@ public final class GalleryModel: ObservableObject {
   /// not a chrome-only change.
   @Published public var searchMatch: SearchMatch = .contains
   @Published public var searchCaseSensitive = false
+
+  /// Whether the `In` scope capsule differs from its default (`All fields`).
+  public var isSearchScopeFiltered: Bool { searchScope != .all }
+
+  /// Whether the `Match` capsule differs from its default (`Contains`,
+  /// case-insensitive).
+  public var isSearchMatchFiltered: Bool {
+    searchMatch != .contains || searchCaseSensitive
+  }
+
+  /// Whether the `Source` capsule differs from its default (`All`).
+  public var isSourceFiltered: Bool { sourceFilter != nil }
+
+  /// Count of non-default filter capsules (`In`, `Match`, `Source`), 0...3.
+  public var activeFilterCount: Int {
+    (isSearchScopeFiltered ? 1 : 0)
+      + (isSearchMatchFiltered ? 1 : 0)
+      + (isSourceFiltered ? 1 : 0)
+  }
+
+  /// Whether any of the three filter capsules is set to a non-default value.
+  public var hasActiveFilters: Bool { activeFilterCount > 0 }
   /// Kept for the query path, but no UI writes it: time is chosen in the Time
   /// navigator, not filtered on top.
   @Published public var timeFilter: TimeFilter = .all
@@ -1125,6 +1152,9 @@ public final class GalleryModel: ObservableObject {
   private var nextCursor: AssetCursor?
   private var generation = 0
   private var detailsGeneration = 0
+  /// Selection whose next completed asset load selects every loaded row
+  /// (from Storage context menu's Select All in Folder / Backend).
+  var pendingSelectAllSelection: SidebarSelection?
   /// The asset whose stored note currently backs `noteDraft`; used to avoid
   /// clobbering an in-progress draft when unrelated edits refresh details.
   private var noteDraftOwner: String?
@@ -1162,7 +1192,8 @@ public final class GalleryModel: ObservableObject {
     navigator: SidebarNavigator = .library,
     externalsSort: ExternalSort = ExternalSort(),
     externalsGroupsByFile: Bool = false,
-    externalsTipDismissed: Bool = false
+    externalsTipDismissed: Bool = false,
+    optimize: OptimizeModel? = nil
   ) {
     self.catalog = catalog
     self.editor = editor
@@ -1189,6 +1220,7 @@ public final class GalleryModel: ObservableObject {
     self.manifestExport = manifestExport
     self.projectSettings = projectSettings
     self.linkHealth = linkHealth
+    self.optimize = optimize
     self.gridOverlays = gridOverlays
     self.gridThumbnailSizing = gridThumbnailSizing
     _gridColumns = Published(
@@ -1221,6 +1253,7 @@ public final class GalleryModel: ObservableObject {
     externals.onMigrationFinished = { [weak self] in await self?.reloadAfterExternalsImport() }
     wireDomainMigration()
     wireActivity()
+    subscribeToOptimize()
     projectSettings?.onAdditionCommitted = { [weak self] _, created in
       guard let self else { return }
       await self.refreshProjects()
@@ -1664,6 +1697,42 @@ public final class GalleryModel: ObservableObject {
 
   public func focusSearch() {
     isSearchPresented = true
+  }
+
+  /// Collapses the filter bar and clears the search text while preserving
+  /// the `In`, `Match`, and `Source` capsule selections.
+  public func dismissSearch() {
+    searchText = ""
+    isSearchPresented = false
+  }
+
+  /// Toggles the filter bar (⌘F / toolbar Search button): opens and focuses
+  /// when closed, or collapses with the same effect as `Done` when open.
+  public func toggleSearch() {
+    if isSearchPresented || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      dismissSearch()
+    } else {
+      focusSearch()
+    }
+  }
+
+  /// Two-step Escape inside the filter bar: clears non-empty search text
+  /// first, and collapses the bar when the text is already empty.
+  public func handleSearchEscape() {
+    if !searchText.isEmpty {
+      searchText = ""
+    } else {
+      dismissSearch()
+    }
+  }
+
+  /// Resets the `In`, `Match`, and `Source` filter capsules to their defaults
+  /// without clearing the search text.
+  public func resetFilters() {
+    searchScope = .all
+    searchMatch = .contains
+    searchCaseSensitive = false
+    sourceFilter = nil
   }
 
   /// View → Quick Look. The space shortcut goes back to the text while
@@ -3190,7 +3259,7 @@ public final class GalleryModel: ObservableObject {
       query.favoritesOnly = true
     case .label(let label):
       query.label = label
-    case .overview, .orphans, .externals, .usage, .notInLibrary, .all, .archived:
+    case .overview, .optimize, .orphans, .externals, .usage, .notInLibrary, .all, .archived:
       break
     }
     // Archived assets leave every default view — its grid, its
@@ -3336,6 +3405,20 @@ public final class GalleryModel: ObservableObject {
     }
   }
 
+  private func reloadOptimize() async {
+    generation += 1
+    showReportPlace()
+    await optimize?.loadBackends()
+    await optimize?.refreshSelectionSummary()
+  }
+
+  private func subscribeToOptimize() {
+    optimizeCancellable = optimize?.objectWillChange
+      .sink { [weak self] _ in
+        self?.objectWillChange.send()
+      }
+  }
+
   public func refreshSourcedProjects() async {
     if let sourced = try? await catalog.sourcedProjects() { sourcedProjects = sourced }
   }
@@ -3344,6 +3427,8 @@ public final class GalleryModel: ObservableObject {
     switch sidebarSelection {
     case .overview:
       await reloadOverview()
+    case .optimize:
+      await reloadOptimize()
     case .orphans:
       await reloadOrphans()
     case .externals:
@@ -3427,6 +3512,10 @@ public final class GalleryModel: ObservableObject {
       totalCount = count
       unfilteredTotalCount = unfiltered
       if shownPlace != place { shownPlace = place }
+      if pendingSelectAllSelection == place.selection {
+        pendingSelectAllSelection = nil
+        selectAllLoaded()
+      }
       hasShownAssets = true
       isLoadingPage = false
       isAwaitingRows = false
@@ -4090,8 +4179,8 @@ public final class GalleryModel: ObservableObject {
   /// stays; the jump bar, the status bar and the inspector ask this.
   public static func showsAssetSelection(on surface: SidebarSelection) -> Bool {
     switch surface {
-    // Overview draws no assets: a selection made elsewhere is not its own.
-    case .externals, .overview, .notInLibrary: return false
+    // Overview and Optimize draw no asset list: a selection made elsewhere is not their own.
+    case .externals, .overview, .optimize, .notInLibrary: return false
     default: return true
     }
   }

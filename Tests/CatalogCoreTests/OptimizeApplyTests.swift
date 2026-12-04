@@ -393,6 +393,84 @@ import Testing
     #expect(plan2.candidates.map(\.key) == ["p/small.jpg"])
   }
 
+  @Test("plan excludes assets measured as not_smaller while keeping smaller and unmeasured assets")
+  func planExcludesNotSmaller() async throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+
+    for index in 0..<21 {
+      _ = try fixture.add("p/not-smaller-\(index).jpg", data: Self.small + Data([UInt8(index)]))
+    }
+    _ = try fixture.add("p/smaller-1.jpg", data: Self.big)
+    _ = try fixture.add("p/smaller-2.jpg", data: Self.otherBig)
+    _ = try fixture.add("p/smaller-3.jpg", data: Self.thirdBig)
+
+    let dryRunID = try await fixture.dryRun()
+    let plan = try CatalogOptimize.plan(fromRunID: dryRunID, in: fixture.database)
+    #expect(plan.totalRemaining == 3)
+    #expect(
+      Set(plan.candidates.map(\.key)) == ["p/smaller-1.jpg", "p/smaller-2.jpg", "p/smaller-3.jpg"])
+
+    // When every measured asset is not_smaller, plan returns zero candidates.
+    let allSmallFixture = try Fixture()
+    defer { allSmallFixture.remove() }
+    for index in 0..<3 {
+      _ = try allSmallFixture.add("p/small-\(index).jpg", data: Self.small + Data([UInt8(index)]))
+    }
+    let allSmallDryRunID = try await allSmallFixture.dryRun()
+    let emptyPlan = try CatalogOptimize.plan(fromRunID: allSmallDryRunID, in: allSmallFixture.database)
+    #expect(emptyPlan.totalRemaining == 0)
+    #expect(emptyPlan.candidates.isEmpty)
+
+    // Partial sample: measured not_smaller is excluded, while smaller and unmeasured remain eligible.
+    let partialFixture = try Fixture()
+    defer { partialFixture.remove() }
+    let smallerID = try partialFixture.add("p/a-smaller.jpg", data: Self.big)
+    let notSmallerID = try partialFixture.add("p/b-not-smaller.jpg", data: Self.small)
+    let unmeasuredID = try partialFixture.add("p/c-unmeasured.jpg", data: Self.otherBig)
+    let partialDryRunID = try RunLog.start(
+      kind: .optimize, backendID: partialFixture.backend.id, dryRun: true,
+      params: OptimizeRunParams(
+        backend: "r2", prefix: "", names: [], options: .default, sample: 2, seed: 1),
+      in: partialFixture.database)
+    try RunLog.append(
+      .optimizeSelected(
+        OptimizeSelectedEvent(
+          seed: 1, sample: 2,
+          images: [
+            OptimizeSelectedImage(
+              assetID: smallerID, key: "p/a-smaller.jpg",
+              sha256: Hashing.sha256(of: Self.big), bytes: Int64(Self.big.count)),
+            OptimizeSelectedImage(
+              assetID: notSmallerID, key: "p/b-not-smaller.jpg",
+              sha256: Hashing.sha256(of: Self.small), bytes: Int64(Self.small.count)),
+            OptimizeSelectedImage(
+              assetID: unmeasuredID, key: "p/c-unmeasured.jpg",
+              sha256: Hashing.sha256(of: Self.otherBig), bytes: Int64(Self.otherBig.count)),
+          ])),
+      to: partialDryRunID, in: partialFixture.database)
+    try RunLog.append(
+      .objectMeasured(
+        ObjectMeasuredEvent(
+          assetID: smallerID, key: "p/a-smaller.jpg", outcome: .smaller,
+          bytesBefore: Int64(Self.big.count), bytesAfter: 10_000)),
+      to: partialDryRunID, in: partialFixture.database)
+    try RunLog.append(
+      .objectMeasured(
+        ObjectMeasuredEvent(
+          assetID: notSmallerID, key: "p/b-not-smaller.jpg", outcome: .notSmaller,
+          bytesBefore: Int64(Self.small.count))),
+      to: partialDryRunID, in: partialFixture.database)
+    try RunLog.finish(
+      partialDryRunID, state: .finished, summary: RewriteRunSummary(), in: partialFixture.database)
+
+    let partialPlan = try CatalogOptimize.plan(
+      fromRunID: partialDryRunID, in: partialFixture.database)
+    #expect(partialPlan.totalRemaining == 2)
+    #expect(
+      Set(partialPlan.candidates.map(\.key)) == ["p/a-smaller.jpg", "p/c-unmeasured.jpg"])
+  }
+
   @Test("Blocks when another live optimize or migration run is active")
   func crossProcessLock() async throws {
     let fixture = try Fixture()
