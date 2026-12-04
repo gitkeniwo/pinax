@@ -194,7 +194,7 @@ import Testing
       let sections = SidebarModel.sections(
         navigator: .reports, projects: projects, tags: [], months: [], folderChildren: [:])
       #expect(sections.map(\.title) == ["Reports", "Project"])
-      #expect(sections[0].entries.map(\.label) == ["Overview"])
+      #expect(sections[0].entries.map(\.label) == ["Overview", "Optimize"])
       #expect(sections[1].entries.map(\.label) == ["Usage", "Unused Images", "Externals"])
 
       #expect(PinaxCommands.unusedImagesTitle == "Unused Images")

@@ -167,7 +167,7 @@ public struct GalleryView: View {
   var reloadToken: ReloadToken {
     let isReportSurface: Bool
     switch model.sidebarSelection {
-    case .overview, .orphans, .externals, .usage: isReportSurface = true
+    case .overview, .optimize, .orphans, .externals, .usage: isReportSurface = true
     default: isReportSurface = false
     }
     return ReloadToken(
@@ -376,7 +376,7 @@ public struct GalleryView: View {
   /// usage views are report surfaces with their own controls.
   private var showsAssetToolbar: Bool {
     switch model.shownSelection {
-    case .overview, .orphans, .externals, .usage: return false
+    case .overview, .optimize, .orphans, .externals, .usage: return false
     default: return true
     }
   }
@@ -527,6 +527,8 @@ struct GallerySurface: View {
     switch model.shownSelection {
     case .overview:
       OverviewView(model: model)
+    case .optimize:
+      OptimizePageView(model: model)
     case .orphans:
       OrphanView(model: model)
     case .externals:

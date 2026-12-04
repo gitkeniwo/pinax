@@ -280,6 +280,11 @@ public final class GalleryModel: ObservableObject {
   public let quickLook: QuickLookController
   public let linkHealth: PublicLinkHealthStore?
   public let externals: ExternalsModel
+  /// In-place JPEG compression model for Reports ▸ Optimize (the app sets it).
+  @Published public var optimize: OptimizeModel? {
+    didSet { subscribeToOptimize() }
+  }
+  private var optimizeCancellable: AnyCancellable?
   /// Externals' migration and the domain move
   /// share it.
   public let migrationLock: MigrationLock
@@ -1146,6 +1151,9 @@ public final class GalleryModel: ObservableObject {
   private var nextCursor: AssetCursor?
   private var generation = 0
   private var detailsGeneration = 0
+  /// Selection whose next completed asset load selects every loaded row
+  /// (from Storage context menu's Select All in Folder / Backend).
+  var pendingSelectAllSelection: SidebarSelection?
   /// The asset whose stored note currently backs `noteDraft`; used to avoid
   /// clobbering an in-progress draft when unrelated edits refresh details.
   private var noteDraftOwner: String?
@@ -1182,7 +1190,8 @@ public final class GalleryModel: ObservableObject {
     navigator: SidebarNavigator = .library,
     externalsSort: ExternalSort = ExternalSort(),
     externalsGroupsByFile: Bool = false,
-    externalsTipDismissed: Bool = false
+    externalsTipDismissed: Bool = false,
+    optimize: OptimizeModel? = nil
   ) {
     self.catalog = catalog
     self.editor = editor
@@ -1208,6 +1217,7 @@ public final class GalleryModel: ObservableObject {
     self.manifestExport = manifestExport
     self.projectSettings = projectSettings
     self.linkHealth = linkHealth
+    self.optimize = optimize
     self.gridOverlays = gridOverlays
     self.gridThumbnailSizing = gridThumbnailSizing
     _gridColumns = Published(
@@ -1239,6 +1249,7 @@ public final class GalleryModel: ObservableObject {
     externals.onMigrationFinished = { [weak self] in await self?.reloadAfterExternalsImport() }
     wireDomainMigration()
     wireActivity()
+    subscribeToOptimize()
     projectSettings?.onAdditionCommitted = { [weak self] _, created in
       guard let self else { return }
       await self.refreshProjects()
@@ -3240,7 +3251,7 @@ public final class GalleryModel: ObservableObject {
       query.favoritesOnly = true
     case .label(let label):
       query.label = label
-    case .overview, .orphans, .externals, .usage, .all, .archived:
+    case .overview, .optimize, .orphans, .externals, .usage, .all, .archived:
       break
     }
     // Archived assets leave every default view — its grid, its
@@ -3386,6 +3397,20 @@ public final class GalleryModel: ObservableObject {
     }
   }
 
+  private func reloadOptimize() async {
+    generation += 1
+    showReportPlace()
+    await optimize?.loadBackends()
+    await optimize?.refreshSelectionSummary()
+  }
+
+  private func subscribeToOptimize() {
+    optimizeCancellable = optimize?.objectWillChange
+      .sink { [weak self] _ in
+        self?.objectWillChange.send()
+      }
+  }
+
   public func refreshSourcedProjects() async {
     if let sourced = try? await catalog.sourcedProjects() { sourcedProjects = sourced }
   }
@@ -3394,6 +3419,8 @@ public final class GalleryModel: ObservableObject {
     switch sidebarSelection {
     case .overview:
       await reloadOverview()
+    case .optimize:
+      await reloadOptimize()
     case .orphans:
       await reloadOrphans()
     case .externals:
@@ -3475,6 +3502,10 @@ public final class GalleryModel: ObservableObject {
       totalCount = count
       unfilteredTotalCount = unfiltered
       if shownPlace != place { shownPlace = place }
+      if pendingSelectAllSelection == place.selection {
+        pendingSelectAllSelection = nil
+        selectAllLoaded()
+      }
       hasShownAssets = true
       isLoadingPage = false
       isAwaitingRows = false
@@ -4096,8 +4127,8 @@ public final class GalleryModel: ObservableObject {
   /// stays; the jump bar, the status bar and the inspector ask this.
   public static func showsAssetSelection(on surface: SidebarSelection) -> Bool {
     switch surface {
-    // Overview draws no assets: a selection made elsewhere is not its own.
-    case .externals, .overview: return false
+    // Overview and Optimize draw no asset list: a selection made elsewhere is not their own.
+    case .externals, .overview, .optimize: return false
     default: return true
     }
   }

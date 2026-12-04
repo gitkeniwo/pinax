@@ -58,7 +58,7 @@ struct SourceFilterItems: View {
   /// `appliesHere`.
   static func applies(to selection: GalleryModel.SidebarSelection) -> Bool {
     switch selection {
-    case .overview, .orphans, .externals, .usage: return false
+    case .overview, .optimize, .orphans, .externals, .usage: return false
     default: return true
     }
   }

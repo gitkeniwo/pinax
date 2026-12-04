@@ -20,7 +20,7 @@ import Testing
   @Test("Every sidebar selection yields a non-empty title")
   func everySelectionHasATitle() {
     let selections: [SidebarSelection] = [
-      .all, .recent, .orphans, .externals, .project("blog"), .project("gone"),
+      .all, .recent, .overview, .optimize, .orphans, .externals, .project("blog"), .project("gone"),
       .usage, .tag("cover"), .year("2026"), .month("2026-03"),
       .keyPrefix("blog/202603"),
     ]
@@ -28,6 +28,7 @@ import Testing
       #expect(!compose(selection).title.isEmpty, "\(selection)")
     }
     #expect(compose(.all).title == "All Assets")
+    #expect(compose(.optimize).title == "Optimize")
     #expect(compose(.keyPrefix("blog/202603")).title == "202603")
     #expect(compose(.orphans).title == "Unused Images")
     #expect(compose(.month("2026-03")).title == "March 2026")
@@ -73,17 +74,17 @@ import Testing
         #expect(title == expected, "\(navigator.rawValue): \(entry.id)")
       }
     }
-    // Same fixture as JumpBarTests' walk: 23 rows, the backend's root among them, Favorites and Archived
-    // among the four library rows; Reports is Overview, Usage, Orphans,
+    // Same fixture as JumpBarTests' walk: 24 rows, the backend's root among them, Favorites and Archived
+    // among the four library rows; Reports is Overview, Optimize, Usage, Orphans,
     // Externals.
-    #expect(checkedRows == 23)
+    #expect(checkedRows == 24)
   }
 
   /// The subtitle names the current project on every surface — asset and
   /// report alike — and is never empty.
   @Test("The subtitle is the current project's name, or All Projects")
   func subtitleIsTheCurrentProject() {
-    for selection: SidebarSelection in [.all, .orphans, .externals, .usage, .tag("cover")] {
+    for selection: SidebarSelection in [.all, .optimize, .orphans, .externals, .usage, .tag("cover")] {
       #expect(compose(selection).subtitle == "All Projects", "\(selection)")
       #expect(compose(selection, current: "blog").subtitle == "Blog", "\(selection)")
     }

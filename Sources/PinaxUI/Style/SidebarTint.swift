@@ -15,6 +15,7 @@ extension SidebarIconTint {
     case .favorites: return .red
     case .archived: return .gray
     case .overview: return .green
+    case .optimize: return .blue
     case .usage: return .orange
     case .orphans: return .purple
     case .externals: return .aqua
