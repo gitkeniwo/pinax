@@ -179,9 +179,13 @@ public protocol OptimizeOperating: Sendable {
     onCommitted: @escaping @Sendable (_ event: ObjectCommittedEvent) -> Void
   ) async throws -> OptimizeApplyResult
   func resumePending() async throws -> OptimizeRecoveryReport
+  /// An optimize or migration run another process is doing now, if any.
+  func activeRun() async -> OptimizeActiveRun?
 }
 
 extension OptimizeOperating {
+  public func activeRun() async -> OptimizeActiveRun? { nil }
+
   public func selectionSummary(
     backendSlug: String,
     prefix: String,
@@ -346,6 +350,12 @@ public final class CatalogOptimizeOperator: OptimizeOperating, @unchecked Sendab
       }
     )
   }
+
+  public func activeRun() async -> OptimizeActiveRun? {
+    try? await Task.detached { [database] in
+      try CatalogOptimize.activeRun(in: database, excludingPID: getpid())
+    }.value
+  }
 }
 
 /// Thread-safe cooperative cancellation flag used so cancelling an optimize run
@@ -453,6 +463,7 @@ public final class OptimizeModel: ObservableObject {
       guard oldValue != quality else { return }
       defaults.set(quality.percent, forKey: Self.qualityKey)
       clearMeasurement()
+      forgetImageMeasurements(otherThan: quality)
     }
   }
   @Published public private(set) var selectionSummary: OptimizeSelectionSummary?
@@ -472,6 +483,16 @@ public final class OptimizeModel: ObservableObject {
   /// The dry runs behind `selectionRuns`, so Reports ▸ Optimize can show a
   /// selection's measurement without measuring it again.
   private var selectionResults: [OptimizeSelectionKey: OptimizeDryRunResult] = [:]
+  /// One image's sizes behind its measurement, for the single-image
+  /// inspector's words.
+  @Published public private(set) var imageMeasurements: [OptimizeSelectionKey: OptimizeImageMeasurement] =
+    [:]
+  /// Images replaced in this app run, by asset ID. Not kept across launches.
+  @Published public private(set) var imageReplacements: [Int64: OptimizeImageReplacement] = [:]
+  /// What a replace in progress covers ("202512/", "3 images"), or nil.
+  @Published public private(set) var applyScope: String?
+  /// An optimize or migration run another process is doing, as last checked.
+  @Published public private(set) var otherRun: OptimizeActiveRun?
 
   // Grouped details & lazy Each Image expansion
   @Published public private(set) var reportDetails: OptimizeMeasurementDetails?
@@ -1057,7 +1078,12 @@ public final class OptimizeModel: ObservableObject {
       !migrationLock.isBusy
     else { return }
     confirmPlan = nil
-    guard let result = await runApply(plan: plan, originalsURL: originalsURL) else { return }
+    let scope =
+      assetIDs.isEmpty
+      ? (prefix.isEmpty ? (selectedBackendSlug ?? "") : prefix)
+      : PinaxFormat.count(assetIDs.count, singular: "selected image")
+    guard let result = await runApply(plan: plan, originalsURL: originalsURL, scope: scope)
+    else { return }
     lastApply = (result, now())
     if let nextPlan = try? await ops.planApply(
       fromRunID: plan.fromRunID, limit: CatalogOptimize.maxPerConfirmation)
@@ -1072,9 +1098,12 @@ public final class OptimizeModel: ObservableObject {
   /// migration lock for the run; nil when the lock is taken or the run fails
   /// (`errorMessage` then says why). The page's Optimize button and the
   /// inspector's Replace share it, so both keep the same rules.
-  func runApply(plan: OptimizeApplyPlan, originalsURL: URL) async -> OptimizeApplyResult? {
+  func runApply(
+    plan: OptimizeApplyPlan, originalsURL: URL, scope: String? = nil
+  ) async -> OptimizeApplyResult? {
     guard !isApplying, migrationLock.take(.optimize) else { return nil }
     isApplying = true
+    applyScope = scope
     errorMessage = nil
     let total = plan.candidates.count
     applyProgress = (0, total)
@@ -1087,6 +1116,7 @@ public final class OptimizeModel: ObservableObject {
       migrationLock.release(.optimize)
       activeCancellation = nil
       applyProgress = nil
+      applyScope = nil
       isApplying = false
     }
 
@@ -1270,7 +1300,20 @@ public final class OptimizeModel: ObservableObject {
     }
     if isMeasuring { return "Measuring in Reports. Available when it finishes." }
     if migrationLock.isBusy { return MigrationLock.busyHelp }
+    if let otherRun { return Self.otherRunText(otherRun) + " Available when it finishes." }
     return nil
+  }
+
+  /// "Optimize is running in another process." or a migration.
+  static func otherRunText(_ run: OptimizeActiveRun) -> String {
+    run.kind == "optimize"
+      ? "Optimize is running in another process." : "A migration is running in another process."
+  }
+
+  /// Asks the catalog whether another process is optimizing or migrating.
+  public func refreshOtherRun() async {
+    let run = await ops.activeRun()
+    if otherRun != run { otherRun = run }
   }
 
   public func selectionRun(for key: OptimizeSelectionKey) -> OptimizeSelectionRun? {
@@ -1307,6 +1350,9 @@ public final class OptimizeModel: ObservableObject {
         }
       )
       selectionResults[key] = result
+      if key.assetIDs.count == 1 {
+        imageMeasurements[key] = await imageMeasurement(of: result)
+      }
       let outcome = OptimizeSelectionOutcome(runID: result.runID, report: result.report)
       selectionRuns[key] = .measured(outcome)
       activityCenter?.report(
@@ -1361,7 +1407,8 @@ public final class OptimizeModel: ObservableObject {
     }
     selectionRuns[key] = .replacing(count: plan.candidates.count)
     errorMessage = nil
-    guard let result = await runApply(plan: plan, originalsURL: originals) else {
+    let scope = PinaxFormat.count(plan.candidates.count, singular: "image")
+    guard let result = await runApply(plan: plan, originalsURL: originals, scope: scope) else {
       selectionRuns[key] = errorMessage.map { .failed($0) } ?? previous
       return
     }
@@ -1372,6 +1419,11 @@ public final class OptimizeModel: ObservableObject {
     selectionRuns[key] = .replaced(
       optimized: report.optimized, savedBytes: max(0, report.bytesBefore - report.bytesAfter),
       remaining: remaining, runID: runID)
+    if key.assetIDs.count == 1, report.optimized > 0, let id = key.assetIDs.first {
+      imageReplacements[id] = OptimizeImageReplacement(
+        bytesAfter: report.bytesAfter, savedBytes: max(0, report.bytesBefore - report.bytesAfter),
+        at: now())
+    }
   }
 
   /// Reports ▸ Optimize scoped to the selection's JPEGs, in place of the
@@ -1391,6 +1443,140 @@ public final class OptimizeModel: ObservableObject {
       self.reportDetails = details
     }
   }
+}
+
+// MARK: - Single image
+
+extension OptimizeModel {
+  /// The popover's key for one image at the current quality.
+  public func imageKey(backendSlug: String, assetID: Int64) -> OptimizeSelectionKey {
+    OptimizeSelectionKey(backendSlug: backendSlug, assetIDs: [assetID], quality: quality)
+  }
+
+  public func imageMeasurement(for key: OptimizeSelectionKey) -> OptimizeImageMeasurement? {
+    imageMeasurements[key]
+  }
+
+  /// Why the image's Measure is unavailable now: another measurement, a
+  /// replace of other images, Reports measuring, a migration, or a run in
+  /// another process. Nil while this image's own work runs.
+  public func imageBusy(for key: OptimizeSelectionKey) -> OptimizeImageBusy? {
+    switch selectionRuns[key] {
+    case .measuring?, .replacing?: return nil
+    default: break
+    }
+    let wait = "Available when it finishes."
+    if isApplying {
+      let fromInspector = selectionRuns.values.contains {
+        if case .replacing = $0 { return true }
+        return false
+      }
+      let title =
+        fromInspector
+        ? "Replacing \(applyScope ?? "other images")."
+        : applyScope.map { "Optimize Images is running on \($0)." } ?? "Optimize Images is running."
+      if let progress = applyProgress, progress.total > 0 {
+        return OptimizeImageBusy(
+          title: title,
+          detail: "\(progress.completed.formatted()) of \(progress.total.formatted()). \(wait)")
+      }
+      return OptimizeImageBusy(title: title, detail: wait)
+    }
+    if isMeasuring { return OptimizeImageBusy(title: "Measuring in Reports.", detail: wait) }
+    if isMeasuringSelection { return OptimizeImageBusy(title: "Measuring other images.", detail: wait) }
+    if migrationLock.isBusy { return OptimizeImageBusy(title: "A migration is running.", detail: wait) }
+    if let otherRun { return OptimizeImageBusy(title: Self.otherRunText(otherRun), detail: wait) }
+    return nil
+  }
+
+  /// The inspector row's trailing words: "Saved 170 kB" once replaced in
+  /// this app run, "−25%" once measured at the current quality, else nil.
+  public func imageRowSummary(backendSlug: String, assetID: Int64) -> String? {
+    if let replaced = imageReplacements[assetID] {
+      return "Saved \(PinaxFormat.fileSize(replaced.savedBytes))"
+    }
+    let key = imageKey(backendSlug: backendSlug, assetID: assetID)
+    guard case let .measured(outcome)? = selectionRuns[key], outcome.willShrink > 0,
+      let figures = imageMeasurements[key], let percent = figures.savedPercent
+    else { return nil }
+    return "−\(percent)%"
+  }
+
+  /// The one measured event behind a single image's dry run.
+  func imageMeasurement(of result: OptimizeDryRunResult) async -> OptimizeImageMeasurement {
+    let event = (try? await ops.loadMeasurementDetails(runID: result.runID))?.measured.last
+    let savings = result.report.savings
+    let before = event?.bytesBefore ?? savings.bytesBefore
+    let after: Int64?
+    if let event {
+      after = event.bytesAfter
+    } else {
+      after = result.report.count(.smaller) > 0 ? savings.bytesAfter : nil
+    }
+    let outcome =
+      event?.outcome ?? OptimizeOutcome.allCases.first { result.report.count($0) > 0 } ?? .notSmaller
+    return OptimizeImageMeasurement(
+      outcome: outcome, bytesBefore: before, bytesAfter: after, measuredAt: now())
+  }
+
+  /// A new quality makes one image's old measurement wrong: it goes, and
+  /// the popover is back to Measure. Work in progress and replacements stay.
+  func forgetImageMeasurements(otherThan quality: CompressionQuality) {
+    for (key, run) in selectionRuns where key.assetIDs.count == 1 && key.quality != quality {
+      switch run {
+      case .measured, .failed:
+        selectionRuns[key] = nil
+        selectionResults[key] = nil
+        imageMeasurements[key] = nil
+      case .measuring, .replacing, .replaced:
+        break
+      }
+    }
+  }
+}
+
+/// One image's measurement: what the copy would weigh and why it would or
+/// would not replace the file.
+public struct OptimizeImageMeasurement: Equatable, Sendable {
+  public let outcome: OptimizeOutcome
+  public let bytesBefore: Int64
+  /// The copy's size; nil when it was never made.
+  public let bytesAfter: Int64?
+  public let measuredAt: Date
+
+  public init(
+    outcome: OptimizeOutcome, bytesBefore: Int64, bytesAfter: Int64?, measuredAt: Date
+  ) {
+    self.outcome = outcome
+    self.bytesBefore = bytesBefore
+    self.bytesAfter = bytesAfter
+    self.measuredAt = measuredAt
+  }
+
+  /// The share saved, rounded: 25 for a quarter.
+  public var savedPercent: Int? {
+    guard let bytesAfter, bytesBefore > 0 else { return nil }
+    return Int((Double(bytesBefore - bytesAfter) / Double(bytesBefore) * 100).rounded())
+  }
+}
+
+/// One image replaced in this app run.
+public struct OptimizeImageReplacement: Equatable, Sendable {
+  public let bytesAfter: Int64
+  public let savedBytes: Int64
+  public let at: Date
+
+  public init(bytesAfter: Int64, savedBytes: Int64, at: Date) {
+    self.bytesAfter = bytesAfter
+    self.savedBytes = savedBytes
+    self.at = at
+  }
+}
+
+/// Why one image's Measure waits: a title and a quiet line.
+public struct OptimizeImageBusy: Equatable, Sendable {
+  public let title: String
+  public let detail: String
 }
 
 // MARK: - Library selection scope
