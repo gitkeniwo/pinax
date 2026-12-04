@@ -88,7 +88,9 @@ import Testing
       id: 1, slug: "r2", current: "https://img.pinax.invalid", bucket: "image-hosting")
     model.setBackends([backend])
     model.selectedBackendSlug = "r2"
-    #expect(model.infoSentence == "Everything stored in r2, compared with the library")
+    #expect(
+      model.infoText
+        == "Objects in r2 that the library doesn't have. Add them to manage them in Pinax.")
     #expect(model.emptyMatchTitle == "r2 and the library match")
 
     let fixedNow = try #require(ISO8601DateFormatter().date(from: "2026-10-12T21:10:00Z"))
@@ -101,6 +103,55 @@ import Testing
       BucketEmptyMatchView.checkedSubtitle(
         fixedNow, now: fixedNow, locale: Locale(identifier: "en_GB"))
         .hasPrefix("Checked "))
+  }
+
+  @Test("The bar's counts and Checked capsule text")
+  func infoBarTexts() throws {
+    let en = Locale(identifier: "en_GB")
+    var utc = Calendar(identifier: .gregorian)
+    utc.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+    let now = try #require(ISO8601DateFormatter().date(from: "2026-12-04T22:30:00Z"))
+    func bar(_ checked: Date?, refreshing: Bool = false, count: Int = 261) -> BucketInfoBarContent {
+      BucketInfoBarContent(
+        info: "", count: count, nounSingular: "object", totalBytes: 123_100_000,
+        checkedAt: checked, isRefreshing: refreshing)
+    }
+    let today = try #require(ISO8601DateFormatter().date(from: "2026-12-04T22:04:00Z"))
+    let yesterday = try #require(ISO8601DateFormatter().date(from: "2026-12-03T09:00:00Z"))
+    let older = try #require(ISO8601DateFormatter().date(from: "2026-12-01T09:00:00Z"))
+    let lastYear = try #require(ISO8601DateFormatter().date(from: "2025-12-01T09:00:00Z"))
+    #expect(bar(today).checkedText(now: now, locale: en, calendar: utc) == "Checked 22:04")
+    #expect(bar(yesterday).checkedText(now: now, locale: en, calendar: utc) == "Checked yesterday")
+    #expect(bar(older).checkedText(now: now, locale: en, calendar: utc) == "Checked 1 Dec")
+    #expect(bar(lastYear).checkedText(now: now, locale: en, calendar: utc) == "Checked 1 Dec 2025")
+    #expect(bar(today, refreshing: true).checkedText(now: now, locale: en, calendar: utc) == "Checking…")
+
+    let groups = bar(today).summaryGroups()
+    #expect(groups.count == 2)
+    #expect(groups[0].map(\.text) == ["261", " objects"])
+    #expect(groups[0].map(\.isFigure) == [true, false])
+    #expect(groups[1].first?.isFigure == true)
+    #expect(!groups.flatMap { $0.map(\.text) }.contains { $0.contains("·") })
+    #expect(bar(today, count: 0).summaryGroups().count == 1)
+  }
+
+  @Test("The scope capsule gives way to the icon and the pill, then the pill alone")
+  func scopeCapsuleStyles() {
+    #expect(ScopeCapsule.Style.full.showsText())
+    #expect(!ScopeCapsule.Style.icon.showsText())
+    #expect(ScopeCapsule.Style.icon.showsIcon(hasPill: true))
+    #expect(!ScopeCapsule.Style.bare.showsIcon(hasPill: true))
+    #expect(ScopeCapsule.Style.bare.showsIcon(hasPill: false))
+    for symbol in [BucketInfoBar.checkSymbol, ScopeInfoButton.symbol, ExternalImportCapsuleView.symbol] {
+      #expect(NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil)
+    }
+  }
+
+  @Test("Import All capsule text and its nothing-to-import state")
+  func importCapsuleText() {
+    #expect(ExternalImportCapsuleView.text(count: 189) == "189 links on your domains")
+    #expect(ExternalImportCapsuleView.text(count: 1) == "1 link on your domains")
+    #expect(ExternalImportCapsuleView.text(count: 0) == "All in Library")
   }
 
   // MARK: - Grid Badge Rule

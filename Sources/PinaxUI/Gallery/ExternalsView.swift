@@ -106,7 +106,7 @@ struct ExternalsView: View {
   /// Every symbol the views draw; a test checks each exists.
   static let symbols =
     [placeholderSymbol, failedSymbol, privacySymbol, copySymbol, importedSymbol, stopSymbol,
-     ExternalsInfoButton.symbol, ExternalsTipBar.symbol, fileSymbol, openURLSymbol,
+     ExternalsInfoButton.symbol, ExternalsTipBar.symbol, ExternalImportCapsuleView.symbol, fileSymbol, openURLSymbol,
      loadPreviewSymbol, stopLoadingSymbol, groupSymbol, selectionSymbol, migrateSymbol, "chevron.up",
      "chevron.down"]
     + ExternalImportFailure.Category.allCases.map(ExternalImportFailure.symbol)
@@ -290,84 +290,27 @@ struct ExternalScopeBar: View {
     .overlay(alignment: .bottom) { Divider() }
   }
 
-  private func bar(short: Bool, capsule style: ExternalPreviewCapsuleView.Style) -> some View {
+  private func bar(short: Bool, capsule style: ScopeCapsule.Style) -> some View {
     HStack(spacing: DesignMetrics.externalsTable.scopeSpacing) {
-      HStack(spacing: DesignMetrics.spacing.none) {
-        segment(.yours, short: short)
-        segment(.other, short: short)
-      }
-      .padding(DesignMetrics.externalsTable.segmentPadding)
-      .background(
-        PinaxPalette.grp,
-        in: RoundedRectangle(
-          cornerRadius: DesignMetrics.externalsTable.segmentGroupRadius, style: .continuous))
+      ScopeSegments(
+        items: [ExternalDomain.yours, .other].map {
+          .init(value: $0, title: Self.title($0, short: short), count: model.count($0))
+        },
+        selection: model.domain
+      ) { model.domain = $0 }
 
       Spacer(minLength: DesignMetrics.externalsTable.scopeSpacing)
 
-      if model.showsImportAll {
-        Button("Import All…") { Task { await model.requestImportAll() } }
-          .controlSize(.small)
-          .disabled(!model.isImportAllEnabled)
-      }
       if model.items != nil {
         ExternalsInfoButton(model: model)
+      }
+      if model.showsImportAll {
+        ExternalImportCapsuleView(model: model, style: style)
       }
       if let capsule = model.previewCapsule {
         ExternalPreviewCapsuleView(model: model, capsule: capsule, style: style)
       }
     }
-  }
-
-  private func segment(_ domain: ExternalDomain, short: Bool) -> some View {
-    let isSelected = model.domain == domain
-    return Button {
-      guard !isSelected else { return }
-      var transaction = Transaction()
-      transaction.disablesAnimations = true
-      withTransaction(transaction) { model.domain = domain }
-    } label: {
-      HStack(spacing: DesignMetrics.externalsTable.segmentSpacing) {
-        Text(Self.title(domain, short: short))
-          .pinaxScopeSegment()
-          .fontWeight(isSelected ? .medium : .regular)
-          .lineLimit(1)
-          .fixedSize()
-        // The count as a plain tabular number, a step quieter than the
-        // name (no capsule nested in the segment's own plate).
-        Text(model.count(domain).formatted())
-          .pinaxCount()
-          .monospacedDigit()
-          .foregroundStyle(isSelected ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
-          .lineLimit(1)
-          .fixedSize()
-      }
-      .foregroundStyle(
-        isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-      .padding(.horizontal, DesignMetrics.externalsTable.segmentHorizontalPadding)
-      .padding(.vertical, DesignMetrics.externalsTable.segmentVerticalPadding)
-      .background {
-        if isSelected {
-          RoundedRectangle(
-            cornerRadius: DesignMetrics.externalsTable.segmentRadius, style: .continuous
-          )
-          .fill(PinaxPalette.segment)
-          .shadow(
-            color: .black.opacity(DesignMetrics.externalsTable.segmentShadowOpacity),
-            radius: DesignMetrics.externalsTable.segmentShadowRadius, y: 1)
-          .overlay {
-            RoundedRectangle(
-              cornerRadius: DesignMetrics.externalsTable.segmentRadius, style: .continuous
-            )
-            .strokeBorder(
-              .black.opacity(DesignMetrics.externalsTable.segmentShadowOpacity),
-              lineWidth: DesignMetrics.externalsTable.segmentHairline)
-          }
-        }
-      }
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .accessibilityAddTraits(isSelected ? .isSelected : [])
   }
 }
 
@@ -603,58 +546,51 @@ struct ExternalPreviewCapsuleView: View {
   @ObservedObject var model: ExternalsModel
   let capsule: ExternalPreviewCapsule
   /// How much of it the scope bar has room for.
-  var style: Style = .full
+  var style: ScopeCapsule.Style = .full
 
-  enum Style {
-    /// The eye, the sentence and Load All.
-    case full
-    /// The eye and Load All.
-    case icon
-    /// Load All alone (the eye alone once all are loaded).
-    case bare
+  var body: some View {
+    ScopeCapsule(
+      symbol: ExternalsView.loadPreviewSymbol,
+      text: capsule.text,
+      pill: capsule.showsLoadAll
+        ? .init(title: "Load All") {
+          if case let .results(rows) = model.presentation { model.loadPreviews(rows) }
+        } : nil,
+      style: style
+    )
+    .help(
+      style == .full
+        ? "Previews load from other hosts only when you choose Load."
+        : "\(capsule.text). Previews load from other hosts only when you choose Load.")
+  }
+}
+
+/// The Your Domains capsule: how many links are here, with Import All…;
+/// "All in Library" and a greyed pill when there is nothing to import.
+struct ExternalImportCapsuleView: View {
+  @ObservedObject var model: ExternalsModel
+  var style: ScopeCapsule.Style = .full
+
+  static let symbol = "square.and.arrow.down"
+
+  /// The message beside the pill.
+  static func text(count: Int) -> String {
+    count > 0
+      ? "\(count.formatted()) \(count == 1 ? "link" : "links") on your domains"
+      : "All in Library"
   }
 
   var body: some View {
-    pill(showsText: style == .full, showsIcon: style != .bare || !capsule.showsLoadAll)
-      .help(
-        style == .full
-          ? "Previews load from other hosts only when you choose Load."
-          : "\(capsule.text). Previews load from other hosts only when you choose Load.")
-  }
-
-  // The message in secondary text, Load All its own small
-  // accent-filled capsule inside.
-  private func pill(showsText: Bool, showsIcon: Bool) -> some View {
-    HStack(spacing: DesignMetrics.spacing.xs) {
-      if showsIcon {
-        Image(systemName: ExternalsView.loadPreviewSymbol)
-      }
-      if showsText {
-        Text(capsule.text)
-          .monospacedDigit()
-          .lineLimit(1)
-      }
-      if capsule.showsLoadAll {
-        Button {
-          if case let .results(rows) = model.presentation { model.loadPreviews(rows) }
-        } label: {
-          Text("Load All")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 2)
-            .background(PinaxPalette.accentFill, in: Capsule())
-        }
-        .buttonStyle(.plain)
-      }
-    }
-    .pinaxCapsuleLabel()
-    .foregroundStyle(.secondary)
-    .padding(.leading, showsIcon || showsText ? DesignMetrics.soft.capsuleHorizontalPadding : 3)
-    .padding(.trailing, capsule.showsLoadAll ? 3 : DesignMetrics.soft.capsuleHorizontalPadding)
-    .frame(height: DesignMetrics.soft.capsuleHeight)
-    .background(PinaxPalette.soft, in: Capsule())
-    .fixedSize()
+    let count = model.importAllCount
+    ScopeCapsule(
+      symbol: Self.symbol,
+      text: Self.text(count: count),
+      pill: .init(title: "Import All…", isEnabled: model.isImportAllEnabled) {
+        Task { await model.requestImportAll() }
+      },
+      style: style
+    )
+    .help(Self.text(count: count))
   }
 }
 

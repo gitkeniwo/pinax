@@ -82,20 +82,31 @@ struct UsageView: View {
 struct UsageScopeBar: View {
   @ObservedObject var model: GalleryModel
 
+  /// The bar never outgrows the centre column: the summary gives way first.
   var body: some View {
+    ViewThatFits(in: .horizontal) {
+      bar(showsSummary: true)
+      bar(showsSummary: false)
+    }
+    .padding(.horizontal, DesignMetrics.usageScope.horizontalPadding)
+    .frame(maxWidth: .infinity)
+    .frame(height: DesignMetrics.usageScope.height)
+    .background(.bar)
+    .overlay(alignment: .bottom) {
+      Divider()
+    }
+  }
+
+  private func bar(showsSummary: Bool) -> some View {
     HStack(spacing: DesignMetrics.usageScope.spacing) {
-      Picker("Page", selection: $model.usagePage) {
-        ForEach(UsagePage.allCases) { page in
-          Text(page.label).tag(page)
-        }
-      }
-      .pickerStyle(.segmented)
-      .labelsHidden()
-      .controlSize(.small)
-      .fixedSize()
-      oldDomains
+      ScopeSegments(
+        items: UsagePage.allCases.map {
+          .init(value: $0, title: $0.label, count: model.usageCount($0))
+        },
+        selection: model.usagePage
+      ) { model.usagePage = $0 }
       Spacer(minLength: DesignMetrics.usageScope.spacing)
-      summary
+      if showsSummary { summary }
       if let title = model.usageMoveTitle {
         UsageDomainMoveButton(model: model, lock: model.migrationLock, title: title)
       }
@@ -104,18 +115,8 @@ struct UsageScopeBar: View {
           .buttonStyle(.pinaxIcon)
           .help("Scan Now")
       }
+      UsageDomainMenu(model: model)
     }
-    .padding(.horizontal, DesignMetrics.usageScope.horizontalPadding)
-    .frame(height: DesignMetrics.usageScope.height)
-    .background(.bar)
-    .overlay(alignment: .bottom) {
-      Divider()
-    }
-  }
-
-  /// The domain menu, in the range bar's capsule.
-  private var oldDomains: some View {
-    UsageDomainMenu(model: model)
   }
 
   @ViewBuilder
@@ -587,10 +588,8 @@ struct UsageDomainMenu: View {
         }
       }
     } label: {
-      HStack(spacing: DesignMetrics.usageOutlineCapsule.spacing) {
+      HStack(spacing: DesignMetrics.spacing.xs) {
         Image(systemName: "globe")
-          .pinaxGlyph(DesignMetrics.usageOutlineCapsule.glyph)
-          .foregroundStyle(.secondary)
         Text(Self.title(item: item, oldDomainsOnly: model.usageOldDomainsOnly))
           .lineLimit(1)
         if item?.isCurrent == false {
@@ -609,7 +608,7 @@ struct UsageDomainMenu: View {
     .buttonStyle(.plain)
     .menuIndicator(.hidden)
     .fixedSize()
-    .pinaxMenuCapsule()
+    .pinaxScopeMenuCapsule()
     .help(item?.prefix ?? "Domain")
     .accessibilityLabel("Domain")
   }

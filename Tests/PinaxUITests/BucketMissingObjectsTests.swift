@@ -72,32 +72,29 @@ import Testing
       DomainBackend(id: 1, slug: "r2", current: "https://img.pinax.invalid", bucket: "image-hosting")
     ])
     model.selectedBackendSlug = "r2"
-    #expect(model.infoSentence == "Library records whose object is gone from r2")
+    #expect(
+      model.infoText
+        == "Library records whose file is gone from r2. Archive them to clear the list.")
     #expect(model.emptyMatchTitle == "Every record has its object in r2")
 
     let infoBar = BucketInfoBarContent(
-      sentence: model.infoSentence,
+      info: model.infoText,
       count: 3,
       nounSingular: "record",
       totalBytes: nil,
       checkedAt: fixedNow,
       isRefreshing: false)
-    let summary = infoBar.summaryPieces(
-      now: fixedNow, locale: Locale(identifier: "en_GB")
-    ).map(\.text).joined()
-    #expect(summary.hasPrefix("3 records · checked "))
+    #expect(infoBar.summaryGroups().map { $0.map(\.text).joined() } == ["3 records"])
+    #expect(infoBar.checkedText(now: fixedNow, locale: Locale(identifier: "en_GB")).hasPrefix("Checked "))
 
     let emptyBar = BucketInfoBarContent(
-      sentence: model.infoSentence,
+      info: model.infoText,
       count: 0,
       nounSingular: "record",
       totalBytes: nil,
       checkedAt: fixedNow,
       isRefreshing: false)
-    let emptySummary = emptyBar.summaryPieces(
-      now: fixedNow, locale: Locale(identifier: "en_GB")
-    ).map(\.text).joined()
-    #expect(emptySummary.hasPrefix("0 records · checked "))
+    #expect(emptyBar.summaryGroups().map { $0.map(\.text).joined() } == ["0 records"])
 
     let checkedSubtitle = BucketEmptyMatchView.checkedSubtitle(
       fixedNow, now: fixedNow, locale: Locale(identifier: "en_GB"))
@@ -451,7 +448,7 @@ import Testing
       BackendMissingObjectsLinkControls.title,
       BackendMissingObjectsLinkControls.subtitle(bucket: "image-hosting"),
       BackendMissingObjectsLinkControls.buttonTitle,
-      model.infoSentence,
+      model.infoText,
       model.emptyMatchTitle,
       model.lastSeenRowTitle,
       model.inspectorSubtitle(for: item),

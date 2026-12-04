@@ -275,9 +275,9 @@ public final class NotInLibraryModel: ObservableObject {
     BucketBrowserHelpers.toolbarSubtitle(for: activeBackend)
   }
 
-  public var infoSentence: String {
+  public var infoText: String {
     let backendName = activeBackend?.slug ?? selectedBackendSlug ?? "bucket"
-    return "Everything stored in \(backendName), compared with the library"
+    return "Objects in \(backendName) that the library doesn't have. Add them to manage them in Pinax."
   }
 
   public var emptyMatchTitle: String {

@@ -3758,6 +3758,18 @@ public final class GalleryModel: ObservableObject {
       sort: usageFileSort, dates: usageFileDates, scope: usageFolderScope) ?? []
   }
 
+  /// The Files segment's count: what the left column lists.
+  public var usageFilesCount: Int {
+    usageFileListGroups.reduce(0) { $0 + $1.files.count }
+  }
+
+  public func usageCount(_ page: UsagePage) -> Int {
+    page == .files ? usageFilesCount : usageImagesCount
+  }
+
+  /// The Images segment's count: the images the page lists.
+  public var usageImagesCount: Int { usageBrowser?.images.count ?? 0 }
+
   /// The files the list shows, top to bottom — what ↑ ↓ walk. A collapsed
   /// group's files are hidden; ungrouped, every file in scope shows.
   public var usageVisibleFiles: [UsageFile] {

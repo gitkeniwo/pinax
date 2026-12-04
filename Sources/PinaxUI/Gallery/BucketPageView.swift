@@ -2,50 +2,71 @@ import SwiftUI
 
 /// Pure presentation helper for the shared Bucket top info bar (`BucketInfoBar`).
 struct BucketInfoBarContent: Equatable {
-  let sentence: String
+  /// What the ⓘ popover says.
+  let info: String
   let count: Int?
   let nounSingular: String
   let totalBytes: Int64?
   let checkedAt: Date?
   let isRefreshing: Bool
 
-  func summaryPieces(now: Date = Date(), locale: Locale = .current) -> [(text: String, isFigure: Bool)] {
+  typealias Piece = (text: String, isFigure: Bool)
+
+  /// The left side: "261 objects" and "123,1 MB", each a figure with its
+  /// unit after it; the groups are spaced apart by the bar.
+  func summaryGroups() -> [[Piece]] {
     guard let count else { return [] }
     let noun = count == 1 ? nounSingular : nounSingular + "s"
-    var pieces: [(String, Bool)] = [
-      (count.formatted(), true),
-      (" \(noun)", false),
-    ]
+    var groups: [[Piece]] = [[(count.formatted(), true), (" \(noun)", false)]]
     if count > 0, let totalBytes {
-      pieces.append((" · ", false))
-      pieces.append((PinaxFormat.fileSize(totalBytes), true))
+      let size = PinaxFormat.fileSize(totalBytes)
+      if let space = size.firstIndex(of: " ") {
+        groups.append([(String(size[..<space]), true), (String(size[space...]), false)])
+      } else {
+        groups.append([(size, true)])
+      }
     }
-    if let checkedAt {
-      pieces.append((" · checked \(PinaxFormat.checkedTime(checkedAt, now: now, locale: locale))", false))
-    }
-    return pieces
+    return groups
+  }
+
+  /// The capsule's words: the time for today, "yesterday", or the day.
+  func checkedText(
+    now: Date = Date(), locale: Locale = .current, calendar: Calendar = .current
+  ) -> String {
+    if isRefreshing { return "Checking…" }
+    guard let checkedAt else { return "Not checked" }
+    return "Checked " + PinaxFormat.checkedLabel(checkedAt, now: now, locale: locale, calendar: calendar)
   }
 }
 
-/// Shared Bucket top info bar: left comparison sentence, right bold counts +
-/// checked timestamp + refresh button.
+/// Shared Bucket top bar: the counts on the left; on the right an ⓘ that
+/// says what the page lists, then a capsule with the last check and Check Now.
 struct BucketInfoBar: View {
   let content: BucketInfoBarContent
   let onRefresh: () -> Void
   var now: Date = Date()
   var locale: Locale = .current
 
+  static let checkSymbol = "clock"
+
+  /// The bar never outgrows the centre column: the capsule gives way to
+  /// the icon and the pill, then the pill alone.
   var body: some View {
+    ViewThatFits(in: .horizontal) {
+      ForEach(ScopeCapsule.Style.allCases, id: \.self) { bar(capsule: $0) }
+    }
+    .padding(.horizontal, DesignMetrics.bucket.infoBarHorizontalPadding)
+    .frame(maxWidth: .infinity)
+    .frame(height: DesignMetrics.bucket.infoBarHeight)
+    .background(.bar)
+    .overlay(alignment: .bottom) { Divider() }
+  }
+
+  private func bar(capsule style: ScopeCapsule.Style) -> some View {
     HStack(spacing: DesignMetrics.bucket.infoBarSpacing) {
-      Text(content.sentence)
-        .pinaxScopeSummary()
-        .lineLimit(1)
-        .truncationMode(.tail)
-      Spacer(minLength: DesignMetrics.bucket.infoBarSpacing)
-      let pieces = content.summaryPieces(now: now, locale: locale)
-      if !pieces.isEmpty {
+      ForEach(Array(content.summaryGroups().enumerated()), id: \.offset) { _, group in
         HStack(spacing: 0) {
-          ForEach(Array(pieces.enumerated()), id: \.offset) { _, piece in
+          ForEach(Array(group.enumerated()), id: \.offset) { _, piece in
             if piece.isFigure {
               Text(piece.text).pinaxScopeFigure()
             } else {
@@ -55,30 +76,15 @@ struct BucketInfoBar: View {
         }
         .lineLimit(1)
       }
-      Button(action: onRefresh) {
-        Group {
-          if content.isRefreshing {
-            ProgressView()
-              .controlSize(.small)
-          } else {
-            Image(systemName: "arrow.clockwise")
-              .pinaxGlyph(12.5, weight: .semibold)
-          }
-        }
-        .frame(
-          width: DesignMetrics.bucket.refreshButtonSize,
-          height: DesignMetrics.bucket.refreshButtonSize)
-        .background(PinaxPalette.grp, in: Circle())
-      }
-      .buttonStyle(.plain)
-      .disabled(content.isRefreshing)
-      .help("Refresh")
-      .accessibilityLabel("Refresh")
+      Spacer(minLength: DesignMetrics.bucket.infoBarSpacing)
+      ScopeInfoButton(text: content.info)
+      ScopeCapsule(
+        symbol: Self.checkSymbol,
+        showsSpinner: content.isRefreshing,
+        text: content.checkedText(now: now, locale: locale),
+        pill: content.isRefreshing ? nil : .init(title: "Check Now", perform: onRefresh),
+        style: style)
     }
-    .padding(.horizontal, DesignMetrics.bucket.infoBarHorizontalPadding)
-    .frame(height: DesignMetrics.bucket.infoBarHeight)
-    .background(.bar)
-    .overlay(alignment: .bottom) { Divider() }
   }
 }
 
