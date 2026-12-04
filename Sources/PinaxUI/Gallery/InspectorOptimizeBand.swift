@@ -111,6 +111,13 @@ extension OptimizeSelectionPopover {
       case .replace: return "Replace"
       }
     }
+
+    /// None: Return or Space must never measure or replace by accident.
+    var keyboardShortcut: KeyboardShortcut? {
+      switch self {
+      case .measure, .measureAgain, .replace: return nil
+      }
+    }
   }
 
   struct ImageButton: Equatable {

@@ -414,7 +414,8 @@ struct OptimizeSelectionPopover: View {
     }
   }
 
-  /// Click only: Replace rewrites the file, so no key triggers it.
+  /// Each button takes only its action's shortcut, and Replace has none:
+  /// it rewrites the file, so only a click triggers it.
   @ViewBuilder
   private func imageButton(_ button: ImageButton) -> some View {
     let run = {
@@ -429,9 +430,11 @@ struct OptimizeSelectionPopover: View {
       Button(button.action.title) { _ = run() }
         .buttonStyle(.borderedProminent)
         .tint(PinaxPalette.accentFill)
+        .keyboardShortcut(button.action.keyboardShortcut)
         .disabled(!button.isEnabled)
     } else {
       Button(button.action.title) { _ = run() }
+        .keyboardShortcut(button.action.keyboardShortcut)
         .disabled(!button.isEnabled)
     }
   }
