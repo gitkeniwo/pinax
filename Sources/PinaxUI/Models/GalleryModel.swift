@@ -133,6 +133,9 @@ public final class GalleryModel: ObservableObject {
     /// `isFavorite` is true when every member already is.
     case favorite(ContextMenuTarget, isFavorite: Bool)
     case label(ContextMenuTarget, [LabelChoice])
+    /// A selection's JPEGs that Optimize can measure; only when there are
+    /// any. Opens Reports ▸ Optimize scoped to them.
+    case optimize(ContextMenuTarget, count: Int)
     /// Archive, or Put Back when every member is archived already.
     case archive(ContextMenuTarget, putBack: Bool)
     /// Archived only; enabled when every member is
@@ -149,6 +152,7 @@ public final class GalleryModel: ObservableObject {
       case .editNote: return "editNote"
       case .favorite: return "favorite"
       case .label: return "label"
+      case .optimize: return "optimize"
       case .archive: return "archive"
       case .deletePermanently: return "deletePermanently"
       }
@@ -1095,6 +1099,9 @@ public final class GalleryModel: ObservableObject {
   /// The inspector's Used In for the single selection, across every
   /// project; nil with nothing, or more than one, selected.
   @Published public private(set) var usedIn: UsedInState?
+  /// The inspector's Used In for a selection of two or more: the files
+  /// referencing any of them; nil otherwise.
+  @Published public internal(set) var selectionUsedIn: SelectionUsedIn?
 
   /// The selection is a set; `selectionAnchor` is the
   /// fixed end of a ⇧ range and moves only on `.replace` / `.toggle`.
@@ -1931,6 +1938,7 @@ public final class GalleryModel: ObservableObject {
       .editNote(target),
       .favorite(target, isFavorite: favoriteState(of: target) == true),
       .label(target, labelChoices(for: target)),
+    ] + optimizeMenuItems(for: target) + [
       .archive(target, putBack: isArchived(target)),
     ] + (showsDeletePermanently
       ? [.deletePermanently(target, isEnabled: canDeletePermanently(target))] : [])
@@ -2246,7 +2254,7 @@ public final class GalleryModel: ObservableObject {
     AssetLabel.allCases.map { LabelChoice(label: $0, state: labelState($0, of: target)) }
   }
 
-  private func isArchived(_ target: ContextMenuTarget) -> Bool {
+  func isArchived(_ target: ContextMenuTarget) -> Bool {
     let targetMembers = members(of: target)
     return !targetMembers.isEmpty && targetMembers.allSatisfy(\.isArchived)
   }
@@ -3856,8 +3864,10 @@ public final class GalleryModel: ObservableObject {
     guard let identifier = selectedIdentifier else {
       selectedDetails = nil
       usedIn = nil
+      await loadSelectionUsedIn { [weak self] in self?.detailsGeneration == requestGeneration }
       return
     }
+    selectionUsedIn = nil
     do {
       let details = try await catalog.details(identifier)
       var usage: LiveUsageSet?
@@ -4158,7 +4168,7 @@ public final class GalleryModel: ObservableObject {
   /// on the orphan surface (the "Not yet scanned" group only while open;
   /// the whole report, as before, while Usage Unknown stands in for the
   /// grid), otherwise the query's.
-  private var selectableRows: [Row] {
+  var selectableRows: [Row] {
     if sidebarSelection == .orphans, let report = orphanReport {
       let notTracked = Set(report.notTrackedProjects)
       let content = ReportHeaderModel.compose(
@@ -4174,7 +4184,7 @@ public final class GalleryModel: ObservableObject {
   }
 
   /// The selection in display order, for `.selection` targets.
-  private var orderedSelection: [Int64] {
+  var orderedSelection: [Int64] {
     selectableRows.map(\.id).filter(selectedIDs.contains)
   }
 }

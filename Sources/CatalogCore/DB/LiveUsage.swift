@@ -58,12 +58,24 @@ extension CatalogUsage {
     in database: CatalogDatabasePool
   ) async throws -> LiveUsageSet {
     try await database.read { db in
-      try fetchLiveUsage(project: slug, assetID: assetID, in: db)
+      try fetchLiveUsage(project: slug, assetIDs: assetID.map { [$0] }, in: db)
+    }
+  }
+
+  /// Read-only: the matched references to any of `assetIDs` in each
+  /// project's latest completed scan (the inspector's Used In for a
+  /// selection). An empty list matches nothing.
+  public static func liveUsage(
+    assetIDs: [Int64],
+    in database: CatalogDatabasePool
+  ) async throws -> LiveUsageSet {
+    try await database.read { db in
+      try fetchLiveUsage(project: nil, assetIDs: assetIDs, in: db)
     }
   }
 
   static func fetchLiveUsage(
-    project slug: String?, assetID: Int64?, in db: GRDB.Database
+    project slug: String?, assetIDs wantedIDs: [Int64]?, in db: GRDB.Database
   ) throws -> LiveUsageSet {
     var projectsRequest = Project.order(Column("slug"))
     if let slug {
@@ -79,9 +91,14 @@ extension CatalogUsage {
       conditions.append("p.slug = ?")
       arguments.append(slug)
     }
-    if let assetID {
-      conditions.append("u.asset_id = ?")
-      arguments.append(assetID)
+    if let wantedIDs {
+      if wantedIDs.isEmpty {
+        conditions.append("0")
+      } else {
+        conditions.append(
+          "u.asset_id IN (\(wantedIDs.map { _ in "?" }.joined(separator: ",")))")
+        arguments.append(contentsOf: wantedIDs.map { $0 as DatabaseValueConvertible? })
+      }
     }
     let rows = try Row.fetchAll(
       db,

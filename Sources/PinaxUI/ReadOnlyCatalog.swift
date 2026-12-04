@@ -115,6 +115,11 @@ public struct ReadOnlyCatalog: Sendable, ExternalUsageReading {
     try await CatalogUsage.liveUsage(project: slug, assetID: assetID, in: database)
   }
 
+  /// The live references to any of `assetIDs`, across every project.
+  public func liveUsage(assetIDs: [Int64]) async throws -> LiveUsageSet {
+    try await CatalogUsage.liveUsage(assetIDs: assetIDs, in: database)
+  }
+
   /// The links under each prefix in the latest
   /// scans, in the catalog or not (`domainLinkCounts`' count).
   public func domainLinks(prefixes: [String], project slug: String?) async throws -> [String: Int] {

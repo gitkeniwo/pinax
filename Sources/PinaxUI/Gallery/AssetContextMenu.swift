@@ -83,6 +83,12 @@ struct AssetContextMenuItems: View {
           }
         }
       }
+    case let .optimize(target, count):
+      // Its own group, right above Archive.
+      Divider()
+      Button("Optimize \(PinaxFormat.count(count, singular: "Image"))…") {
+        model.openInOptimize(target)
+      }
     case let .archive(target, putBack):
       Divider()
       Button(putBack ? "Put Back" : "Archive") {
