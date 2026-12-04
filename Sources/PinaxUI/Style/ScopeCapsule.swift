@@ -1,0 +1,76 @@
+import SwiftUI
+
+/// The soft capsule on the right of a page's scope bar: an icon, a short
+/// message in secondary text, and an accent-filled pill inside for the
+/// page's one action. It gives way to the room the bar has: the message goes
+/// first, then the icon.
+struct ScopeCapsule: View {
+  /// How much of the capsule the bar has room for.
+  enum Style: CaseIterable {
+    /// The icon, the message and the pill.
+    case full
+    /// The icon and the pill.
+    case icon
+    /// The pill alone (the icon alone when there is no pill).
+    case bare
+
+    func showsText(_ hasMessage: Bool = true) -> Bool { self == .full && hasMessage }
+
+    func showsIcon(hasPill: Bool) -> Bool { self != .bare || !hasPill }
+  }
+
+  /// The inline action.
+  struct Pill {
+    let title: String
+    var isEnabled = true
+    let perform: () -> Void
+  }
+
+  var symbol: String?
+  /// A spinner in place of the icon, for a check in progress.
+  var showsSpinner = false
+  let text: String
+  var pill: Pill?
+  var style: Style = .full
+
+  var body: some View {
+    let showsIcon = (symbol != nil || showsSpinner) && style.showsIcon(hasPill: pill != nil)
+    let showsText = style.showsText()
+    HStack(spacing: DesignMetrics.spacing.xs) {
+      if showsIcon {
+        if showsSpinner {
+          ProgressView().controlSize(.small).scaleEffect(0.7)
+            .frame(width: 14, height: 14)
+        } else if let symbol {
+          Image(systemName: symbol)
+        }
+      }
+      if showsText {
+        Text(text)
+          .monospacedDigit()
+          .lineLimit(1)
+      }
+      if let pill {
+        Button(action: pill.perform) {
+          Text(pill.title)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
+            .background(
+              pill.isEnabled ? PinaxPalette.accentFill : Color.secondary.opacity(0.45),
+              in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(!pill.isEnabled)
+      }
+    }
+    .pinaxCapsuleLabel()
+    .foregroundStyle(.secondary)
+    .padding(.leading, showsIcon || showsText ? DesignMetrics.soft.capsuleHorizontalPadding : 3)
+    .padding(.trailing, pill != nil ? 3 : DesignMetrics.soft.capsuleHorizontalPadding)
+    .frame(height: DesignMetrics.soft.capsuleHeight)
+    .background(PinaxPalette.soft, in: Capsule())
+    .fixedSize()
+  }
+}
