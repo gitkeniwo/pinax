@@ -3,7 +3,9 @@ import GRDB
 
 public enum OptimizeError: Error, Equatable, CustomStringConvertible {
   /// No active JPEG on the backend matches.
-  case noImages(backend: String, prefix: String, names: [String], matches: [String] = [])
+  case noImages(
+    backend: String, prefix: String, names: [String], matches: [String] = [],
+    assetIDs: [Int64] = [])
   /// Not one sampled object could be read. The run is recorded as failed.
   case nothingRead(runID: Int64, sampled: Int, firstFailure: String)
   /// The `--from-run` identifier does not exist.
@@ -23,7 +25,7 @@ public enum OptimizeError: Error, Equatable, CustomStringConvertible {
 
   public var description: String {
     switch self {
-    case let .noImages(backend, prefix, names, matches):
+    case let .noImages(backend, prefix, names, matches, assetIDs):
       var what = "No active JPEG assets on backend \(backend)"
       if !prefix.isEmpty { what += " under \"\(prefix)\"" }
       if !names.isEmpty {
@@ -31,6 +33,9 @@ public enum OptimizeError: Error, Equatable, CustomStringConvertible {
       }
       if !matches.isEmpty {
         what += " matching " + matches.map { "\"\($0)\"" }.joined(separator: " or ")
+      }
+      if !assetIDs.isEmpty {
+        what += " with asset ID " + assetIDs.map(String.init).joined(separator: " or ")
       }
       return what + "."
     case let .nothingRead(runID, sampled, firstFailure):
@@ -84,6 +89,7 @@ public enum OptimizeDryRun {
   ///   - names: file names to keep, any of them; empty keeps all.
   ///   - matches: `KeyGlob` patterns over the whole key, any of them; empty
   ///     keeps all.
+  ///   - assetIDs: catalog asset IDs to keep, any of them; empty keeps all.
   ///   - sample: how many to measure; nil measures every selected image.
   ///   - seed: which sample to draw; nil takes the run's number.
   public static func run(
@@ -91,6 +97,7 @@ public enum OptimizeDryRun {
     prefix: String = "",
     names: [String] = [],
     matches: [String] = [],
+    assetIDs: [Int64] = [],
     options: CompressionOptions = .default,
     sample sampleCount: Int?,
     seed requestedSeed: UInt64? = nil,
@@ -104,15 +111,17 @@ public enum OptimizeDryRun {
       throw CatalogConfigurationError.backendNotFound(backend.slug)
     }
     let selection = try OptimizeSelection.read(
-      backendID: backendID, prefix: prefix, names: names, matches: matches, in: database)
+      backendID: backendID, prefix: prefix, names: names, matches: matches, assetIDs: assetIDs,
+      in: database)
     guard !selection.images.isEmpty else {
       throw OptimizeError.noImages(
-        backend: backend.slug, prefix: prefix, names: names, matches: matches)
+        backend: backend.slug, prefix: prefix, names: names, matches: matches,
+        assetIDs: assetIDs)
     }
 
     let params = OptimizeRunParams(
-      backend: backend.slug, prefix: prefix, names: names, matches: matches, options: options,
-      sample: sampleCount, seed: requestedSeed)
+      backend: backend.slug, prefix: prefix, names: names, matches: matches, assetIDs: assetIDs,
+      options: options, sample: sampleCount, seed: requestedSeed)
     let runID = try RunLog.start(
       kind: .optimize, backendID: backendID, dryRun: true, params: params, in: database, now: now)
     do {

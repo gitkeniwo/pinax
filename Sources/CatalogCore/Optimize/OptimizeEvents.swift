@@ -8,6 +8,8 @@ public struct OptimizeRunParams: Codable, Equatable, Sendable {
   public var names: [String]
   /// Globs over the whole key.
   public var matches: [String]
+  /// Asset IDs to select; empty keeps all.
+  public var assetIDs: [Int64]
   /// Nil keeps the size.
   public var longestEdge: Int?
   public var quality: CompressionQuality
@@ -20,12 +22,13 @@ public struct OptimizeRunParams: Codable, Equatable, Sendable {
 
   public init(
     backend: String, prefix: String, names: [String], matches: [String] = [],
-    options: CompressionOptions, sample: Int?, seed: UInt64?
+    assetIDs: [Int64] = [], options: CompressionOptions, sample: Int?, seed: UInt64?
   ) {
     self.backend = backend
     self.prefix = prefix
     self.names = names
     self.matches = matches
+    self.assetIDs = assetIDs
     longestEdge = options.longestEdge
     quality = options.quality
     keepMetadata = !options.removesMetadata
@@ -36,6 +39,7 @@ public struct OptimizeRunParams: Codable, Equatable, Sendable {
 
   enum CodingKeys: String, CodingKey {
     case backend, prefix, names, matches, quality, fingerprint, sample, seed
+    case assetIDs = "asset_ids"
     case longestEdge = "longest_edge"
     case keepMetadata = "keep_metadata"
   }
@@ -49,13 +53,14 @@ public struct OptimizeRunParams: Codable, Equatable, Sendable {
     )
   }
 
-  /// A run recorded without `matches` had none.
+  /// A run recorded without `matches` or `asset_ids` had none.
   public init(from decoder: Decoder) throws {
     let values = try decoder.container(keyedBy: CodingKeys.self)
     backend = try values.decode(String.self, forKey: .backend)
     prefix = try values.decode(String.self, forKey: .prefix)
     names = try values.decode([String].self, forKey: .names)
     matches = try values.decodeIfPresent([String].self, forKey: .matches) ?? []
+    assetIDs = try values.decodeIfPresent([Int64].self, forKey: .assetIDs) ?? []
     longestEdge = try values.decodeIfPresent(Int.self, forKey: .longestEdge)
     quality = try values.decode(CompressionQuality.self, forKey: .quality)
     keepMetadata = try values.decode(Bool.self, forKey: .keepMetadata)

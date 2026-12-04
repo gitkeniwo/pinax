@@ -156,19 +156,97 @@ import Testing
         == "No active JPEG assets on backend r2 under \"p/\" matching \"a/*\" or \"b/*\".")
   }
 
-  @Test("Parameters recorded without globs still decode, as none")
+  @Test("Parameters recorded without globs or asset_ids still decode, as none")
   func paramsWithoutMatches() throws {
     let params = OptimizeRunParams(
-      backend: "r2", prefix: "p/", names: ["a.jpg"], matches: ["p/**"], options: .default,
-      sample: 5, seed: 9)
+      backend: "r2", prefix: "p/", names: ["a.jpg"], matches: ["p/**"], assetIDs: [1, 2],
+      options: .default, sample: 5, seed: 9)
     var object = try #require(
       try JSONSerialization.jsonObject(with: JSONEncoder().encode(params)) as? [String: Any])
     #expect(object.removeValue(forKey: "matches") as? [String] == ["p/**"])
+    #expect(object.removeValue(forKey: "asset_ids") as? [Int] == [1, 2])
     let old = try JSONDecoder().decode(
       OptimizeRunParams.self, from: JSONSerialization.data(withJSONObject: object))
     var expected = params
     expected.matches = []
+    expected.assetIDs = []
     #expect(old == expected)
+  }
+
+  @Test("Asset IDs select active JPEGs on the backend and combine with prefix, names and globs")
+  func assetIDsSelection() throws {
+    let catalog = try Catalog()
+    defer { catalog.remove() }
+    let id1 = try catalog.add("p/a.jpg", bytes: 10)
+    let id2 = try catalog.add("p/b.jpg", bytes: 20)
+    let id3 = try catalog.add("q/a.jpg", bytes: 30)
+    let pngID = try catalog.add("p/c.png", bytes: 40, mime: "image/png")
+    let archivedID = try catalog.add("p/archived.jpg", bytes: 50, state: "archived")
+    let elsewhereID = try catalog.add("p/elsewhere.jpg", bytes: 60, backendID: 2)
+
+    // Empty keeps all active assets on the backend.
+    #expect(try catalog.select(assetIDs: []).images.map(\.key) == ["p/a.jpg", "p/b.jpg", "q/a.jpg"])
+    // Single, multiple, and duplicate IDs preserve asset-id order without duplicates.
+    #expect(try catalog.select(assetIDs: [id2]).images.map(\.key) == ["p/b.jpg"])
+    #expect(
+      try catalog.select(assetIDs: [id3, id1, id3]).images.map(\.key) == ["p/a.jpg", "q/a.jpg"])
+    // Unknown, archived, other-backend, and non-JPEG IDs.
+    #expect(try catalog.select(assetIDs: [999_999]).images.isEmpty)
+    #expect(try catalog.select(assetIDs: [id1, 999_999]).images.map(\.key) == ["p/a.jpg"])
+    let pngSelection = try catalog.select(assetIDs: [pngID])
+    #expect(pngSelection.images.isEmpty)
+    #expect(pngSelection.png == OptimizeTotals(images: 1, bytes: 40))
+    let ignored = try catalog.select(assetIDs: [archivedID, elsewhereID])
+    #expect(ignored.images.isEmpty && ignored.png.images == 0 && ignored.other.images == 0)
+
+    // Combined with prefix, names, and matches.
+    #expect(
+      try catalog.select(prefix: "p/", assetIDs: [id1, id3]).images.map(\.key) == ["p/a.jpg"])
+    #expect(
+      try catalog.select(names: ["a.jpg"], assetIDs: [id1, id2]).images.map(\.key) == ["p/a.jpg"])
+    #expect(
+      try catalog.select(matches: ["q/**"], assetIDs: [id1, id3]).images.map(\.key) == ["q/a.jpg"])
+    #expect(
+      try catalog.select(prefix: "q/", names: ["b.jpg"], assetIDs: [id1, id2]).images.isEmpty)
+  }
+
+  @Test("A run measures and records only what its asset IDs cover")
+  func assetIDsRun() async throws {
+    let catalog = try Catalog()
+    defer { catalog.remove() }
+    let bucket = FakeBucket()
+    let id1 = try catalog.add("p/a.jpg", data: Data("a".utf8))
+    _ = try catalog.add("p/b.jpg", data: Data("b".utf8))
+    let id3 = try catalog.add("q/c.jpg", data: Data("c".utf8))
+    let pngID = try catalog.add("p/d.png", data: Data("d".utf8), mime: "image/png")
+    for key in ["p/a.jpg", "p/b.jpg", "q/c.jpg", "p/d.png"] {
+      bucket.put(key, Data(key.suffix(1).utf8))
+    }
+
+    let wanted = [id3, id1, 999_999]
+    let result = try await catalog.run(bucket, assetIDs: wanted, sample: nil)
+    #expect(bucket.reads.sorted() == ["p/a.jpg", "q/c.jpg"])
+    #expect(result.report.params.assetIDs == wanted)
+    let record = try #require(try RunLog.run(result.runID, in: catalog.database))
+    let params = try JSONDecoder().decode(OptimizeRunParams.self, from: Data(record.params.utf8))
+    #expect(params.assetIDs == wanted)
+    let events = try RunLog.events(of: result.runID, in: catalog.database).map(\.event)
+    guard case let .optimizeSelected(selected) = events.first else {
+      Issue.record("no selection")
+      return
+    }
+    #expect(selected.images.map(\.key) == ["p/a.jpg", "q/c.jpg"])
+
+    await #expect(
+      throws: OptimizeError.noImages(
+        backend: "r2", prefix: "", names: [], matches: [], assetIDs: [pngID, 999_999])
+    ) {
+      _ = try await catalog.run(bucket, assetIDs: [pngID, 999_999], sample: nil)
+    }
+    #expect(
+      OptimizeError.noImages(backend: "r2", prefix: "p/", names: [], matches: [], assetIDs: [10, 20])
+        .description
+        == "No active JPEG assets on backend r2 under \"p/\" with asset ID 10 or 20.")
   }
 
   @Test("A seed names one sample; a different seed names another; nil takes everything")
@@ -544,37 +622,41 @@ private struct Catalog {
   func remove() { try? FileManager.default.removeItem(at: directory) }
 
   /// With `data`, the row describes those bytes.
+  @discardableResult
   func add(
     _ key: String, data: Data? = nil, sha: String? = nil, bytes: Int64 = 1,
     mime: String = "image/jpeg", state: String = "active", backendID: Int64 = 1,
     sourceSHA256: String? = nil
-  ) throws {
+  ) throws -> Int64 {
     let date = "2026-01-01T00:00:00Z"
-    try database.write { db in
-      _ = try Asset(
+    let asset = try database.write { db in
+      try Asset(
         sha256: sha ?? Hashing.sha256(of: data ?? Data("row \(backendID) \(key)".utf8)),
         backendID: backendID, key: key, byteSize: data.map { Int64($0.count) } ?? bytes,
         mime: mime, state: state, uploadedAt: date, createdAt: date, updatedAt: date,
         sourceSHA256: sourceSHA256
       ).insertAndFetch(db)
     }
+    return asset.id!
   }
 
   func select(
-    prefix: String = "", names: [String] = [], matches: [String] = []
+    prefix: String = "", names: [String] = [], matches: [String] = [], assetIDs: [Int64] = []
   ) throws -> OptimizeSelection {
     try OptimizeSelection.read(
-      backendID: 1, prefix: prefix, names: names, matches: matches, in: database)
+      backendID: 1, prefix: prefix, names: names, matches: matches, assetIDs: assetIDs,
+      in: database)
   }
 
   func run(
     _ bucket: FakeBucket, prefix: String = "", names: [String] = [], matches: [String] = [],
-    options: CompressionOptions = .default, sample: Int?, seed: UInt64? = nil
+    assetIDs: [Int64] = [], options: CompressionOptions = .default, sample: Int?,
+    seed: UInt64? = nil
   ) async throws -> OptimizeDryRunResult {
     try await OptimizeDryRun.run(
       backend: try CatalogConfiguration.backend(slug: "r2", in: database), prefix: prefix,
-      names: names, matches: matches, options: options, sample: sample, seed: seed, reader: bucket,
-      database: database)
+      names: names, matches: matches, assetIDs: assetIDs, options: options, sample: sample,
+      seed: seed, reader: bucket, database: database)
   }
 
   func assetRows() throws -> [String] {
