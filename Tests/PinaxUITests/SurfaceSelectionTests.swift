@@ -25,6 +25,8 @@ import Testing
     #expect(!GalleryModel.showsAssetSelection(on: .externals))
     // Overview draws no assets.
     #expect(!GalleryModel.showsAssetSelection(on: .overview))
+    // Bucket ▸ Not in Library owns its own bucket selection.
+    #expect(!GalleryModel.showsAssetSelection(on: .notInLibrary))
   }
 
   /// The jump bar's last segment, as its body declares it.
@@ -43,6 +45,9 @@ import Testing
     let body = AssetInspectorView(model: model).body
     if let externals = collectViews(body, as: ExternalInspector.self).first {
       return collectViews(externals.body, as: InspectorEmptyState.self).first?.kind
+    }
+    if let notInLibrary = collectViews(body, as: NotInLibraryInspector.self).first {
+      return collectViews(notInLibrary.body, as: InspectorEmptyState.self).first?.kind
     }
     return collectViews(body, as: InspectorEmptyState.self).first?.kind
   }
@@ -85,16 +90,20 @@ import Testing
     }
     expectShown("All Assets")
 
-    for surface: SidebarSelection in [.externals, .overview] {
+    for surface: SidebarSelection in [.externals, .overview, .notInLibrary] {
       model.select(surface, in: SidebarModel.navigator(for: surface))
       await model.reload()
       #expect(model.sidebarSelection == surface)
       #expect(!jumpBarLabels(model).contains("photo-1.png"), "\(surface): jump bar")
       #expect(GalleryStatusBar(model: model).selectionSummary == nil, "\(surface): status bar")
-      // Overview has nothing to inspect; Externals keeps its own words.
-      #expect(
-        inspectorEmptyKind(model) == (surface == .overview ? .nothingToInspect : .noReferenceSelected),
-        "\(surface): inspector")
+      let expectedKind: EmptyStateKind =
+        switch surface {
+        case .overview: .nothingToInspect
+        case .externals: .noReferenceSelected
+        case .notInLibrary: .noBucketObjectSelected
+        default: .noSelection
+        }
+      #expect(inspectorEmptyKind(model) == expectedKind, "\(surface): inspector")
       #expect(model.selectedIDs == [picked.id], "\(surface): the model keeps the selection")
     }
 

@@ -111,9 +111,9 @@ import Testing
       }
     }
     let library = entries(.library).map(\.selection)
-    #expect(!library.contains(.orphans) && !library.contains(.externals))
+    #expect(!library.contains(.orphans) && !library.contains(.externals) && !library.contains(.notInLibrary))
     let reports = entries(.reports).map(\.selection)
-    #expect(reports.contains(.orphans) && reports.contains(.externals))
+    #expect(reports.contains(.orphans) && reports.contains(.externals) && reports.contains(.notInLibrary))
   }
 
   /// A project row in Collections counts its assets; the
@@ -129,7 +129,7 @@ import Testing
     let reports = entries(.reports)
     // Usage is one leaf over the current project, no per-project rows and
     // no counts. Overview comes first.
-    #expect(reports.map(\.selection) == [.overview, .usage, .orphans, .externals])
+    #expect(reports.map(\.selection) == [.overview, .usage, .orphans, .externals, .notInLibrary])
     #expect(reports.allSatisfy { $0.count == nil })
   }
 
@@ -139,13 +139,13 @@ import Testing
     #expect(Set(ids).count == ids.count)
     // library: All Assets, Recent, Favorites, Archived + the backend's
     // root + 4 Catalog prefixes (blog, its two months, notes). time: 2 years + 3 months.
-    // collections: 2 projects + 2 tags. reports: Overview, Usage, Orphans,
-    // Externals.
-    #expect(ids.count == 22)
+    // collections: 2 projects + 2 tags. reports: Overview, Usage, Unused Images,
+    // Externals, Not in Library.
+    #expect(ids.count == 23)
     #expect(entries(.library).count == 9)
     #expect(entries(.time).count == 5)
     #expect(entries(.collections).count == 4)
-    #expect(entries(.reports).count == 4)
+    #expect(entries(.reports).count == 5)
   }
 
   @Test("A project row and its usage row are distinct identities")
@@ -197,16 +197,22 @@ import Testing
     #expect(sectionIDs(.library) == ["library", "catalog"])
     #expect(sectionIDs(.time) == ["time"])
     #expect(sectionIDs(.collections) == ["projects", "tags"])
-    #expect(sectionIDs(.reports) == ["reports", "project"])
+    #expect(sectionIDs(.reports) == ["reports", "project", "bucket"])
     let reportSections = SidebarModel.sections(
       navigator: .reports, projects: projects, tags: tags, months: months,
       folderChildren: folderChildren, catalogRoots: [FixtureBackend.root])
-    #expect(reportSections.map(\.title) == ["Reports", "Project"])
+    #expect(reportSections.map(\.title) == ["Reports", "Project", "Bucket"])
     #expect(reportSections.allSatisfy { $0.shortcut == nil && $0.action == nil })
     #expect(reportSections[0].entries.map(\.selection) == [.overview])
     #expect(reportSections[0].entries.map(\.label) == ["Overview"])
     #expect(reportSections[1].entries.map(\.selection) == [.usage, .orphans, .externals])
     #expect(reportSections[1].entries.map(\.label) == ["Usage", "Unused Images", "Externals"])
+    #expect(reportSections[2].entries.map(\.selection) == [.notInLibrary])
+    #expect(reportSections[2].entries.map(\.label) == ["Not in Library"])
+    let notInLibrary = reportSections[2].entries[0]
+    #expect(notInLibrary.systemImage == "externaldrive.fill.badge.plus")
+    #expect(notInLibrary.iconTint == .notInLibrary)
+    #expect(notInLibrary.iconTint.token == .yellow)
     let unused = reportSections[1].entries[1]
     #expect(unused.systemImage == "questionmark.folder.fill")
     #expect(unused.iconTint == .orphans)

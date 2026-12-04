@@ -92,7 +92,7 @@ import Testing
         }
       }
       if navigator == .reports {
-        #expect(headerCount == 2, "Reports and Project headers")
+        #expect(headerCount == 3, "Reports, Project, and Bucket headers")
       }
       if navigator == .collections {
         let plus = try #require(plusEdge, "no `+` on the Projects header")

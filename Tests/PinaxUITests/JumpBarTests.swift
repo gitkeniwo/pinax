@@ -56,6 +56,7 @@ import Testing
     #expect(labels(.recent) == ["Library", "Recent"])
     #expect(labels(.orphans) == ["Project", "Unused Images"])
     #expect(labels(.externals) == ["Project", "Externals"])
+    #expect(labels(.notInLibrary) == ["Bucket", "Not in Library"])
     #expect(labels(.project("blog")) == ["Projects", "Blog"])
     #expect(labels(.usage) == ["Project", "Usage"])
     #expect(labels(.tag("screenshots")) == ["Tags", "screenshots"])
@@ -174,10 +175,8 @@ import Testing
       }
     }
     // 4 library rows + the backend's root + 4 Catalog prefixes + 2 years
-    // + 3 months + 2 projects + 1 tag + 2 labels + 4 report rows (Usage and
-    // Overview among them). The prefixes are checked by name like every
-    // other row, the Catalog tree's nested levels included.
-    #expect(checkedRows == 23)
+    // + 3 months + 2 projects + 1 tag + 2 labels + 5 report rows.
+    #expect(checkedRows == 24)
   }
 
   /// The path is the row's ancestor chain in
@@ -214,7 +213,7 @@ import Testing
         }
       }
     }
-    #expect(checkedRows == 23)
+    #expect(checkedRows == 24)
   }
 
   @Test("Selecting through a segment is the same write the sidebar makes")
@@ -279,7 +278,7 @@ import Testing
               "\(entry.id)")
             let isReport: Bool
             switch entry.selection {
-            case .overview, .orphans, .externals, .usage: isReport = true
+            case .overview, .orphans, .externals, .usage, .notInLibrary: isReport = true
             default: isReport = false
             }
             // Usage's images are the library's grid, its display
@@ -306,7 +305,7 @@ import Testing
         }
       }
     }
-    #expect(checkedRows == 23 * 2 * 3 * 2)
+    #expect(checkedRows == 24 * 2 * 3 * 2)
   }
 
   /// The pure `controls(...)` list above cannot see the view drop or hide
