@@ -28,6 +28,14 @@ public enum ImageCompressor {
   static let outputExtension = "jpg"
 
   public static func compress(_ data: Data, options: CompressionOptions) -> CompressionResult {
+    compress(data, options: options, notSmallerSize: nil)
+  }
+
+  /// `compress`, and for a copy that saves too little, its size handed to
+  /// `notSmallerSize` before the original is kept.
+  static func compress(
+    _ data: Data, options: CompressionOptions, notSmallerSize: ((Int) -> Void)?
+  ) -> CompressionResult {
     if looksLikeMarkup(data) {
       return .skipped(.unsupportedFormat)
     }
@@ -99,6 +107,7 @@ public enum ImageCompressor {
     if format.compressesOnlyWhenSmaller
       && !savesEnough(sourceByteSize: data.count, outputByteSize: encoded.count)
     {
+      notSmallerSize?(encoded.count)
       return .skipped(.notSmaller)
     }
 

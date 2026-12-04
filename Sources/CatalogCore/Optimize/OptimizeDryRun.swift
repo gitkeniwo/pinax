@@ -229,10 +229,16 @@ public enum OptimizeDryRun {
       return ending(.hashMismatch)
     }
 
-    let result = autoreleasepool { ImageCompressor.compress(object.data, options: options) }
+    var notSmallerSize: Int?
+    let result = autoreleasepool {
+      ImageCompressor.compress(object.data, options: options) { notSmallerSize = $0 }
+    }
     let copy: CompressedImage
     switch result {
     case let .skipped(reason):
+      // A copy that saves too little keeps its size, so the inspector can
+      // say what it would have been.
+      event.bytesAfter = notSmallerSize.map(Int64.init)
       return ending(OptimizeOutcome(reason))
     case let .compressed(image):
       copy = image

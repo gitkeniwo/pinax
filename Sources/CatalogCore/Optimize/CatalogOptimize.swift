@@ -643,6 +643,19 @@ public enum CatalogOptimize {
   private static func checkNoActiveRemoteRun(
     in database: CatalogDatabasePool, processExists: (Int32) -> Bool
   ) throws {
+    if let run = try activeRun(in: database, processExists: processExists) {
+      throw OptimizeError.busy(
+        "Another \(run.kind) run (#\(run.id), pid \(run.pid)) is currently running.")
+    }
+  }
+
+  /// A run that rewrites objects, started by a process that is still
+  /// alive: an optimize or a migration. `excludingPID` leaves out the
+  /// caller's own runs. Apply refuses to start while there is one.
+  public static func activeRun(
+    in database: CatalogDatabasePool, excludingPID: Int32? = nil,
+    processExists: (Int32) -> Bool = RunLog.processExists
+  ) throws -> OptimizeActiveRun? {
     let running: [(id: Int64, kind: String, pid: Int32?)] = try database.read { db in
       try Row.fetchAll(
         db,
@@ -654,11 +667,11 @@ public enum CatalogOptimize {
       ).map { (id: $0["id"], kind: $0["kind"], pid: $0["pid"]) }
     }
     for run in running {
-      if let pid = run.pid, processExists(pid) {
-        throw OptimizeError.busy(
-          "Another \(run.kind) run (#\(run.id), pid \(pid)) is currently running.")
+      if let pid = run.pid, pid != excludingPID, processExists(pid) {
+        return OptimizeActiveRun(id: run.id, kind: run.kind, pid: pid)
       }
     }
+    return nil
   }
 
   /// Builds replacement `x-amz-meta-*` values, decoding existing RFC 2047
@@ -739,5 +752,19 @@ public enum CatalogOptimize {
     default: text = String(describing: error)
     }
     return String(text.prefix(300))
+  }
+}
+
+/// A running optimize or migration run, as `CatalogOptimize.activeRun` finds it.
+public struct OptimizeActiveRun: Equatable, Sendable {
+  public let id: Int64
+  /// The run's kind: `optimize`, `external_migrate` or `domain_migrate`.
+  public let kind: String
+  public let pid: Int32
+
+  public init(id: Int64, kind: String, pid: Int32) {
+    self.id = id
+    self.kind = kind
+    self.pid = pid
   }
 }
