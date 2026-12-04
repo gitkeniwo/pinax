@@ -29,6 +29,13 @@ struct OptimizeCommand: AsyncParsableCommand {
       valueName: "glob"))
   var match: [String] = []
 
+  @Option(
+    help: ArgumentHelp(
+      "Only assets with this catalog ID. Repeatable: any one is enough. "
+        + "--prefix, --name and --match still apply.",
+      valueName: "id"))
+  var asset: [Int64] = []
+
   @Flag(help: "Measure only; nothing in the bucket or on an asset changes.")
   var dryRun = false
 
@@ -103,6 +110,9 @@ struct OptimizeCommand: AsyncParsableCommand {
           throw ValidationError("--match: \(error)")
         }
       }
+      guard !asset.contains(where: { $0 <= 0 }) else {
+        throw ValidationError("--asset takes a positive asset ID.")
+      }
     } else {
       guard fromRun != nil else {
         throw ValidationError("--apply requires --from-run.")
@@ -114,7 +124,7 @@ struct OptimizeCommand: AsyncParsableCommand {
         throw ValidationError(
           "--limit must be between 1 and \(CatalogOptimize.maxPerConfirmation).")
       }
-      if backend != nil || prefixOption != nil || !name.isEmpty || !match.isEmpty
+      if backend != nil || prefixOption != nil || !name.isEmpty || !match.isEmpty || !asset.isEmpty
         || longestEdgeOption != nil || qualityOption != nil || keepMetadata
         || sampleOption != nil || seed != nil
       {
@@ -191,8 +201,8 @@ struct OptimizeCommand: AsyncParsableCommand {
     backend: Backend, reader: any ObjectReading, database: CatalogDatabasePool
   ) async throws -> (stdout: String, warnings: [String]) {
     let result = try await OptimizeDryRun.run(
-      backend: backend, prefix: prefix, names: name, matches: match, options: options,
-      sample: sample.count, seed: seed, reader: reader, database: database)
+      backend: backend, prefix: prefix, names: name, matches: match, assetIDs: asset,
+      options: options, sample: sample.count, seed: seed, reader: reader, database: database)
     let report = result.report
     var warnings: [String] = []
     if report.hasManyHashMismatches {
@@ -286,11 +296,8 @@ struct LongestEdge: ExpressibleByArgument, Equatable {
 // MARK: - Table
 
 enum OptimizeTable {
-  static func text(_ result: OptimizeDryRunResult) -> String {
-    let report = result.report
-    let params = report.params
+  private static func parameterLines(_ params: OptimizeRunParams) -> [String] {
     var lines = [
-      "Run \(result.runID) · dry run · nothing was changed",
       "backend: \(params.backend)",
       "prefix: \(params.prefix.isEmpty ? "(every key)" : params.prefix)",
     ]
@@ -298,12 +305,23 @@ enum OptimizeTable {
     if !params.matches.isEmpty {
       lines.append("match: \(params.matches.joined(separator: ", "))")
     }
-    lines += [
-      "options: \(params.fingerprint)",
-      "selected: \(images(report.selection.images, "JPEG")), \(size(report.selection.bytes))",
-      "sample: \(report.sampled) (seed \(report.seed)), \(report.savings.measured) read",
-      "measured: \(change(report.savings))",
-    ]
+    if !params.assetIDs.isEmpty {
+      lines.append("assets: \(params.assetIDs.map(String.init).joined(separator: ", "))")
+    }
+    lines.append("options: \(params.fingerprint)")
+    return lines
+  }
+
+  static func text(_ result: OptimizeDryRunResult) -> String {
+    let report = result.report
+    let params = report.params
+    var lines = ["Run \(result.runID) · dry run · nothing was changed"]
+      + parameterLines(params)
+      + [
+        "selected: \(images(report.selection.images, "JPEG")), \(size(report.selection.bytes))",
+        "sample: \(report.sampled) (seed \(report.seed)), \(report.savings.measured) read",
+        "measured: \(change(report.savings))",
+      ]
     if let after = report.estimatedBytesAfter, let saved = report.estimatedSavedBytes {
       lines.append(
         "estimate for all: \(size(report.selection.bytes)) → about \(size(after)), "
@@ -337,22 +355,14 @@ enum OptimizeTable {
 
   static func applyPlanText(_ plan: OptimizeApplyPlan) -> String {
     let params = plan.params
-    var lines = [
-      "Optimize plan from run \(plan.fromRunID) · confirmation required · nothing was changed",
-      "backend: \(params.backend)",
-      "prefix: \(params.prefix.isEmpty ? "(every key)" : params.prefix)",
-    ]
-    if !params.names.isEmpty { lines.append("names: \(params.names.joined(separator: ", "))") }
-    if !params.matches.isEmpty {
-      lines.append("match: \(params.matches.joined(separator: ", "))")
-    }
-    lines += [
-      "options: \(params.fingerprint)",
-      "limit: \(plan.limit) (max \(CatalogOptimize.maxPerConfirmation))",
-      "candidates: \(plan.candidates.count) of \(plan.totalRemaining) remaining, \(size(plan.totalBytes))",
-      "",
-      "KEY\tBYTES",
-    ]
+    var lines = ["Optimize plan from run \(plan.fromRunID) · confirmation required · nothing was changed"]
+      + parameterLines(params)
+      + [
+        "limit: \(plan.limit) (max \(CatalogOptimize.maxPerConfirmation))",
+        "candidates: \(plan.candidates.count) of \(plan.totalRemaining) remaining, \(size(plan.totalBytes))",
+        "",
+        "KEY\tBYTES",
+      ]
     for item in plan.candidates {
       lines.append("\(item.key)\t\(size(item.bytes))")
     }
@@ -362,21 +372,13 @@ enum OptimizeTable {
   static func applyText(_ result: OptimizeApplyResult) -> String {
     let report = result.report
     let params = report.params
-    var lines = [
-      "Run \(result.runID) · apply from run \(report.fromRunID)",
-      "backend: \(params.backend)",
-      "prefix: \(params.prefix.isEmpty ? "(every key)" : params.prefix)",
-    ]
-    if !params.names.isEmpty { lines.append("names: \(params.names.joined(separator: ", "))") }
-    if !params.matches.isEmpty {
-      lines.append("match: \(params.matches.joined(separator: ", "))")
-    }
-    lines += [
-      "options: \(params.fingerprint)",
-      "originals: \(report.originalsDir)",
-      "",
-      "KEY\tBEFORE\tAFTER\tOUTCOME",
-    ]
+    var lines = ["Run \(result.runID) · apply from run \(report.fromRunID)"]
+      + parameterLines(params)
+      + [
+        "originals: \(report.originalsDir)",
+        "",
+        "KEY\tBEFORE\tAFTER\tOUTCOME",
+      ]
     for item in report.items {
       let after = item.bytesAfter.map(size) ?? "-"
       let outcome = item.detail.map { "\(item.outcome) (\($0))" } ?? item.outcome
@@ -432,6 +434,7 @@ struct OptimizeDocument: Encodable {
   let prefix: String
   let names: [String]
   let matches: [String]
+  let assetIDs: [Int64]
   let options: Options
   let seed: UInt64
   let selection: OptimizeTotals
@@ -521,6 +524,7 @@ struct OptimizeDocument: Encodable {
     prefix = params.prefix
     names = params.names
     matches = params.matches
+    assetIDs = params.assetIDs
     options = Options(
       fingerprint: params.fingerprint, longestEdge: params.longestEdge,
       quality: params.quality.percent, keepMetadata: params.keepMetadata)
@@ -553,6 +557,7 @@ struct OptimizeDocument: Encodable {
     case schema, mode, backend, prefix, names, matches, options, seed, selection, sample, skipped
     case estimate, untouched
     case runID = "run_id"
+    case assetIDs = "asset_ids"
     case hashMismatch = "hash_mismatch"
     case readFailures = "read_failures"
     case byName = "by_name"
@@ -567,6 +572,7 @@ struct OptimizeApplyPlanDocument: Encodable {
   let prefix: String
   let names: [String]
   let matches: [String]
+  let assetIDs: [Int64]
   let options: OptimizeDocument.Options
   let limit: Int
   let maxLimit = CatalogOptimize.maxPerConfirmation
@@ -580,6 +586,7 @@ struct OptimizeApplyPlanDocument: Encodable {
     prefix = params.prefix
     names = params.names
     matches = params.matches
+    assetIDs = params.assetIDs
     options = OptimizeDocument.Options(
       fingerprint: params.fingerprint, longestEdge: params.longestEdge,
       quality: params.quality.percent, keepMetadata: params.keepMetadata)
@@ -591,6 +598,7 @@ struct OptimizeApplyPlanDocument: Encodable {
   enum CodingKeys: String, CodingKey {
     case schema, mode, backend, prefix, names, matches, options, limit, candidates
     case fromRunID = "from_run_id"
+    case assetIDs = "asset_ids"
     case maxLimit = "max_limit"
     case totalRemaining = "total_remaining"
   }
@@ -605,6 +613,7 @@ struct OptimizeApplyDocument: Encodable {
   let prefix: String
   let names: [String]
   let matches: [String]
+  let assetIDs: [Int64]
   let options: OptimizeDocument.Options
   let limit: Int
   let originalsDir: String
@@ -625,6 +634,7 @@ struct OptimizeApplyDocument: Encodable {
     prefix = params.prefix
     names = params.names
     matches = params.matches
+    assetIDs = params.assetIDs
     options = OptimizeDocument.Options(
       fingerprint: params.fingerprint, longestEdge: params.longestEdge,
       quality: params.quality.percent, keepMetadata: params.keepMetadata)
@@ -647,6 +657,7 @@ struct OptimizeApplyDocument: Encodable {
     case items
     case runID = "run_id"
     case fromRunID = "from_run_id"
+    case assetIDs = "asset_ids"
     case originalsDir = "originals_dir"
     case bytesBefore = "bytes_before"
     case bytesAfter = "bytes_after"
