@@ -63,6 +63,32 @@ public enum PinaxFormat {
     return formatter.localizedString(for: date, relativeTo: now)
   }
 
+  /// "22:04" today, "yesterday", otherwise "3 Dec" (with the year when it is
+  /// not this one).
+  public static func checkedLabel(
+    _ date: Date,
+    now: Date = Date(),
+    locale: Locale = .current,
+    calendar: Calendar = .current
+  ) -> String {
+    if calendar.isDate(date, inSameDayAs: now) {
+      var style = Date.FormatStyle.dateTime.locale(locale).hour().minute(.twoDigits)
+      style.calendar = calendar
+      style.timeZone = calendar.timeZone
+      return date.formatted(style)
+    }
+    if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+      calendar.isDate(date, inSameDayAs: yesterday)
+    {
+      return "yesterday"
+    }
+    var style = Date.FormatStyle.dateTime.locale(locale).day().month(.abbreviated)
+    if !calendar.isDate(date, equalTo: now, toGranularity: .year) { style = style.year() }
+    style.calendar = calendar
+    style.timeZone = calendar.timeZone
+    return date.formatted(style)
+  }
+
   /// "today at 21:10", "yesterday at 9:05", or "23 Sep 2024 at 0:45".
   public static func checkedTime(
     _ date: Date,

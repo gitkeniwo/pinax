@@ -48,7 +48,7 @@ struct NotInLibraryView: View {
     VStack(alignment: .leading, spacing: 0) {
       BucketInfoBar(
         content: BucketInfoBarContent(
-          sentence: model.infoSentence,
+          info: model.infoText,
           count: snapshot.objects.count,
           nounSingular: "object",
           totalBytes: snapshot.totalBytes,

@@ -69,7 +69,7 @@ struct MissingObjectsView: View {
     VStack(alignment: .leading, spacing: 0) {
       BucketInfoBar(
         content: BucketInfoBarContent(
-          sentence: model.infoSentence,
+          info: model.infoText,
           count: snapshot.records.count,
           nounSingular: "record",
           totalBytes: nil,

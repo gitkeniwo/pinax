@@ -253,8 +253,8 @@ public final class BucketMissingObjectsModel: ObservableObject {
     BucketBrowserHelpers.toolbarSubtitle(for: activeBackend)
   }
 
-  public var infoSentence: String {
-    "Library records whose object is gone from \(backendDisplayName)"
+  public var infoText: String {
+    "Library records whose file is gone from \(backendDisplayName). Archive them to clear the list."
   }
 
   public var emptyMatchTitle: String {

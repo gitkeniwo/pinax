@@ -88,3 +88,34 @@ extension View {
       .contentShape(Capsule())
   }
 }
+
+/// ⓘ on a scope bar: a round glyph whose popover says what the page lists,
+/// on hover or on a click.
+struct ScopeInfoButton: View {
+  let text: String
+  @State private var isShown = false
+
+  static let symbol = "info.circle"
+
+  var body: some View {
+    Button {
+      isShown.toggle()
+    } label: {
+      Image(systemName: Self.symbol)
+        .imageScale(.medium)
+        .foregroundStyle(.secondary)
+        .contentShape(Circle())
+    }
+    .buttonStyle(.plain)
+    .onHover { isShown = $0 }
+    .popover(isPresented: $isShown, arrowEdge: .bottom) {
+      Text(text)
+        .pinaxSecondary()
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(DesignMetrics.spacing.l)
+        .frame(width: 260, alignment: .leading)
+    }
+    .accessibilityLabel("About this page")
+    .help(text)
+  }
+}
