@@ -54,10 +54,10 @@ import Testing
   func pathMatchesTheSelection() {
     #expect(labels(.all) == ["Library", "All Assets"])
     #expect(labels(.recent) == ["Library", "Recent"])
-    #expect(labels(.orphans) == ["Reports", "Orphans"])
-    #expect(labels(.externals) == ["Reports", "Externals"])
+    #expect(labels(.orphans) == ["Project", "Unused Images"])
+    #expect(labels(.externals) == ["Project", "Externals"])
     #expect(labels(.project("blog")) == ["Projects", "Blog"])
-    #expect(labels(.usage) == ["Reports", "Usage"])
+    #expect(labels(.usage) == ["Project", "Usage"])
     #expect(labels(.tag("screenshots")) == ["Tags", "screenshots"])
     // A nested row names every level above it.
     let december = PinaxFormat.monthTitle("2026-12").month
@@ -88,9 +88,9 @@ import Testing
     #expect(path[2].current == .keyPrefix("blog"))
     #expect(path[3].destinations.map(\.selection)
       == [.keyPrefix("blog/202603"), .keyPrefix("blog/202604")])
-    // Orphans and Externals are Reports rows and are named the same there.
+    // Unused Images and Externals are Project rows and are named the same there.
     #expect(navigator(for: .orphans) == .reports)
-    #expect(labels(.externals) == ["Reports", "Externals"])
+    #expect(labels(.externals) == ["Project", "Externals"])
     // A prefix whose levels have not loaded still states where it is.
     #expect(labels(.keyPrefix("photos/2019")) == ["Storage", "2019"])
   }
@@ -125,7 +125,7 @@ import Testing
 
     #expect(destinations(.all) == section(.library, "library"))
     #expect(destinations(.project("blog")) == section(.collections, "projects"))
-    #expect(destinations(.usage) == section(.reports, "reports"))
+    #expect(destinations(.usage) == section(.reports, "project"))
     #expect(destinations(.tag("screenshots")) == section(.collections, "tags"))
     #expect(destinations(.year("2025")) == section(.time, "time"))
     // A month offers its own year's months, not every month.

@@ -823,12 +823,12 @@ import Testing
     }
 
     model.showsInspector = true
-    // One grid surface and one report surface. Orphans is a Reports row,
-    // so its case switches navigator first; the outline is looked up again
-    // because each navigator has its own. Usage sits above it, Overview
-    // above both.
+    // One grid surface and one report surface. Unused Images is a Project row
+    // under the reports navigator (row 0 Reports header, row 1 Overview,
+    // row 2 Project header, row 3 Usage, row 4 Unused Images); the outline
+    // is looked up again because each navigator has its own.
     for (navigator, row, selection) in [
-      (SidebarNavigator.library, 2, SidebarSelection.recent), (.reports, 3, .orphans),
+      (SidebarNavigator.library, 2, SidebarSelection.recent), (.reports, 4, .orphans),
     ] {
       model.navigator = navigator
       await spin(0.3)

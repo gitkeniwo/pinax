@@ -1,7 +1,7 @@
 import AppKit
 import CatalogCore
 import Foundation
-import PinaxUI
+@testable import PinaxUI
 import Testing
 
 /// The sidebar model. The property that matters: a project row and its
@@ -197,7 +197,20 @@ import Testing
     #expect(sectionIDs(.library) == ["library", "catalog"])
     #expect(sectionIDs(.time) == ["time"])
     #expect(sectionIDs(.collections) == ["projects", "tags"])
-    #expect(sectionIDs(.reports) == ["reports"])
+    #expect(sectionIDs(.reports) == ["reports", "project"])
+    let reportSections = SidebarModel.sections(
+      navigator: .reports, projects: projects, tags: tags, months: months,
+      folderChildren: folderChildren, catalogRoots: [FixtureBackend.root])
+    #expect(reportSections.map(\.title) == ["Reports", "Project"])
+    #expect(reportSections.allSatisfy { $0.shortcut == nil && $0.action == nil })
+    #expect(reportSections[0].entries.map(\.selection) == [.overview])
+    #expect(reportSections[0].entries.map(\.label) == ["Overview"])
+    #expect(reportSections[1].entries.map(\.selection) == [.usage, .orphans, .externals])
+    #expect(reportSections[1].entries.map(\.label) == ["Usage", "Unused Images", "Externals"])
+    let unused = reportSections[1].entries[1]
+    #expect(unused.systemImage == "questionmark.folder.fill")
+    #expect(unused.iconTint == .orphans)
+    #expect(unused.iconTint.token == .purple)
     // No months, no time section — not a header over nothing.
     #expect(
       SidebarModel.sections(navigator: .time, projects: projects, tags: tags, months: [], folderChildren: folderChildren, catalogRoots: [FixtureBackend.root]).isEmpty)
@@ -244,6 +257,24 @@ import Testing
           systemSymbolName: entry.systemImage,
           accessibilityDescription: entry.label) != nil,
         "Missing SF Symbol: \(entry.systemImage)")
+    }
+  }
+
+  /// Reports and Project labels fit without truncation at the narrowest sidebar width.
+  @Test("Reports and Project labels fit at the narrowest sidebar width")
+  func reportsLabelsFitNarrowestSidebar() {
+    let availableTextWidth =
+      GalleryWidthBudget.sidebarMin
+      - 2 * DesignMetrics.sidebarRow.selectionInset
+      - 2 * DesignMetrics.sidebarRow.listContentInset
+      - DesignMetrics.colorSquare.sidebar
+      - DesignMetrics.sidebarRow.iconSpacing
+    let font = NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .medium)
+    for entry in entries(.reports) {
+      let labelWidth = (entry.label as NSString).size(withAttributes: [.font: font]).width
+      #expect(
+        labelWidth <= availableTextWidth,
+        "\(entry.label) (\(labelWidth) pt) exceeds narrowest sidebar text budget (\(availableTextWidth) pt)")
     }
   }
 }

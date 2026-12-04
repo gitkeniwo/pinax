@@ -1,7 +1,9 @@
+import AppKit
 import CatalogCore
 import Foundation
 import GRDB
 @testable import PinaxUI
+import SwiftUI
 import Testing
 
 /// The usage and orphan surfaces. The views are thin; everything worth
@@ -178,6 +180,111 @@ import Testing
     #expect(externals.presentation == .empty)
     // The empty externals report's words come from `EmptyStates`.
     #expect(EmptyStates.text(for: .noExternalReferences).title == "No External References")
+  }
+
+  @Test("Unused Images naming matches across sidebar, commands, window title, jump bar, and view")
+  func unusedImagesNamingAcrossSurfaces() async throws {
+    try await withTempDatabase { database in
+      try seedAsset(database, index: 0, uploadedAt: "2026-08-20T12:00:00Z")
+      let projects = [
+        ProjectSummary(
+          slug: "blog", name: "Blog", assetCount: 1, liveUsageCount: 0,
+          lastScanAt: "2026-08-20T13:00:00Z")
+      ]
+      let sections = SidebarModel.sections(
+        navigator: .reports, projects: projects, tags: [], months: [], folderChildren: [:])
+      #expect(sections.map(\.title) == ["Reports", "Project"])
+      #expect(sections[0].entries.map(\.label) == ["Overview"])
+      #expect(sections[1].entries.map(\.label) == ["Usage", "Unused Images", "Externals"])
+
+      #expect(PinaxCommands.unusedImagesTitle == "Unused Images")
+      #expect(
+        WindowTitle.compose(selection: .orphans, projects: projects, currentProjectSlug: nil).title
+          == "Unused Images")
+      #expect(
+        JumpBar.components(
+          selection: .orphans, navigator: .reports, projects: projects, tags: [], months: [],
+          folderChildren: [:], selectedName: nil
+        ).map(\.label) == ["Project", "Unused Images"])
+      #expect(
+        NSImage(
+          systemSymbolName: UnusedImagesInfoButton.symbol,
+          accessibilityDescription: "About Unused Images") != nil)
+
+      let model = makeModel(database)
+      await model.loadInitialData()
+      model.select(.orphans, in: .reports)
+      await model.reload()
+
+      let strip = try #require(
+        firstView(in: OrphanView(model: model).body, typePrefix: "UnusedImagesControlStrip")
+          as? UnusedImagesControlStrip)
+      #expect(strip.header.info.title == "Unused Images")
+    }
+  }
+
+  @Test("Unused Images strip and info popover compose singular, plural, unknown-usage, and scan lines")
+  func unusedImagesControlStripAndInfo() {
+    let scannedHealth = OrphanScanHealth(
+      status: .scanned, name: "Astro", slug: "astro", lastScanAt: "2026-11-14T00:28:00Z")
+    let neverHealth = OrphanScanHealth(
+      status: .neverScanned, name: "Notes", slug: "notes", lastScanAt: nil)
+    let astroProject = ProjectSummary(
+      slug: "astro", name: "Astro", assetCount: 4, liveUsageCount: 3,
+      lastScanAt: "2026-11-14T00:28:00Z")
+    let notesProject = ProjectSummary(
+      slug: "notes", name: "Notes", assetCount: 2, liveUsageCount: 0, lastScanAt: nil)
+
+    let single = ReportHeaderModel.composeUnusedImages(
+      orphanCandidates: 1, health: [scannedHealth], projects: [astroProject])
+    #expect(single.countLabel == "1 image")
+    #expect(single.summary == "No scanned project uses it. Nothing here is deleted.")
+    #expect(single.info.title == "Unused Images")
+    let expectedDate = PinaxFormat.date("2026-11-14T00:28:00Z", style: .dayTime)
+    #expect(
+      single.info.message == "Based on each project's last scan. Last scan: Astro, \(expectedDate).")
+
+    let plural = ReportHeaderModel.composeUnusedImages(
+      orphanCandidates: 3, health: [scannedHealth, neverHealth],
+      projects: [astroProject, notesProject], untracked: 1)
+    #expect(plural.countLabel == "3 images")
+    #expect(plural.summary == "No scanned project uses them. Nothing here is deleted.")
+    #expect(plural.info.message.contains("Last scan: Astro, \(expectedDate)."))
+    #expect(plural.info.message.contains("Never scanned: Notes."))
+    #expect(plural.info.message.contains("1 asset in not-tracked projects is not listed."))
+
+    let unknown = ReportHeaderModel.composeUnusedImages(
+      orphanCandidates: 2, health: [neverHealth], projects: [notesProject])
+    #expect(unknown.content == .usageUnknown(projectNames: ["Notes"]))
+    #expect(unknown.countLabel == nil)
+    #expect(unknown.summary == "Notes never scanned")
+  }
+
+  @Test("Unused Images info popover keeps Scan Now wired to scoped sourced projects")
+  func unusedImagesInfoPopoverScanNow() async throws {
+    try await withTempDatabase { database in
+      try seedAsset(database, index: 0, uploadedAt: "2026-08-20T12:00:00Z")
+      try CatalogConfiguration.setProjectSources(
+        slug: "blog", [ProjectSource(label: "src", path: "/tmp/blog")], in: database)
+      let model = makeModel(database)
+      await model.loadInitialData()
+      model.select(.orphans, in: .reports)
+      await model.reload()
+
+      var scanned: [[String]] = []
+      var dismissed = false
+      model.onScanNow = { scanned.append($0) }
+
+      let infoView = UnusedImagesInfoView(
+        model: model,
+        info: UnusedImagesInfo(message: "Based on each project's last scan."),
+        dismiss: { dismissed = true })
+      let button = try #require(
+        firstView(in: infoView.body, typePrefix: "ScanNowButton") as? ScanNowButton)
+      button.action()
+      #expect(dismissed)
+      #expect(scanned == [["blog"]])
+    }
   }
 
   private func withTempDatabase(_ body: (DatabasePool) async throws -> Void) async throws {

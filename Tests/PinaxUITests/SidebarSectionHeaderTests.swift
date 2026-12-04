@@ -66,6 +66,7 @@ import Testing
       }
       var capsuleEdge: CGFloat?
       var plusEdge: CGFloat?
+      var headerCount = 0
       for row in 0..<outline.numberOfRows {
         guard let rowView = outline.rowView(atRow: row, makeIfNecessary: false) else { continue }
         var stack: [NSView] = [rowView]
@@ -77,6 +78,7 @@ import Testing
           stack.append(contentsOf: next.subviews)
         }
         if isHeader {
+          headerCount += 1
           #expect(
             !stack.isEmpty || leaves.allSatisfy { !($0 is NSButton) },
             "\(navigator): a button in header row \(row)")
@@ -88,6 +90,9 @@ import Testing
         } else if capsuleEdge == nil {
           capsuleEdge = rightEdges(under: rowView, in: outline).max()
         }
+      }
+      if navigator == .reports {
+        #expect(headerCount == 2, "Reports and Project headers")
       }
       if navigator == .collections {
         let plus = try #require(plusEdge, "no `+` on the Projects header")
