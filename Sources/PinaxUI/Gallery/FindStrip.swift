@@ -186,7 +186,7 @@ struct FindStrip: View {
   /// report re-run nothing.
   private var appliesHere: Bool {
     switch model.sidebarSelection {
-    case .overview, .orphans, .externals, .usage: return false
+    case .overview, .optimize, .orphans, .externals, .usage: return false
     default: return true
     }
   }

@@ -33,6 +33,8 @@ struct GalleryStatusBar: View {
       if model.shownSelection == .externals {
         // The page's own selection, as Orphans'.
         ExternalSelectionStatus(model: model.externals)
+      } else if model.shownSelection == .optimize, let optimize = model.optimize {
+        OptimizeStatusText(optimize: optimize)
       } else if let leadingText {
         statusText(leadingText)
       }
@@ -71,7 +73,10 @@ struct GalleryStatusBar: View {
 
   /// The left side: the asset count, then what is selected.
   var leadingText: String? {
-    Self.leadingText(
+    if model.shownSelection == .optimize {
+      return model.optimize?.statusBarText
+    }
+    return Self.leadingText(
       count: showsAssetCount
         ? WindowTitle.countSentence(
           totalCount: model.totalCount, unfilteredTotalCount: model.unfilteredTotalCount,
@@ -88,7 +93,7 @@ struct GalleryStatusBar: View {
 
   private var showsAssetCount: Bool {
     switch model.shownSelection {
-    case .overview, .orphans, .externals, .usage: return false
+    case .overview, .optimize, .orphans, .externals, .usage: return false
     default: return true
     }
   }
@@ -113,5 +118,15 @@ struct GalleryStatusBar: View {
 
   private func statusText(_ text: String) -> some View {
     ChromeMetrics.text(text)
+  }
+}
+
+private struct OptimizeStatusText: View {
+  @ObservedObject var optimize: OptimizeModel
+
+  var body: some View {
+    if let text = optimize.statusBarText {
+      ChromeMetrics.text(text)
+    }
   }
 }

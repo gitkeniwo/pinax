@@ -525,6 +525,7 @@ public final class PinaxAppModel: ObservableObject {
         await galleryModel?.activityPanel.refresh()
       })
     optimize = optimizeModel
+    galleryModel.optimize = optimizeModel
     Task { await optimizeModel.runStartupRecovery() }
     // One model behind Settings ▸ Backup, File ▸ Import /
     // Export Catalog Backup… and the empty catalog's Restore from Backup….

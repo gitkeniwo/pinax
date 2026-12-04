@@ -363,7 +363,7 @@ struct JumpBar: View {
   ) -> (leading: [ControlState], trailing: [ControlState]) {
     let showsAssets: Bool
     switch selection {
-    case .overview, .orphans, .externals, .usage: showsAssets = false
+    case .overview, .optimize, .orphans, .externals, .usage: showsAssets = false
     default: showsAssets = true
     }
     // Usage's images are the library's grid: its display options
@@ -560,7 +560,7 @@ struct JumpBar: View {
   private static func fallbackSectionID(for selection: SidebarSelection) -> String {
     switch selection {
     case .all, .recent, .favorites, .archived: return "library"
-    case .overview: return "reports"
+    case .overview, .optimize: return "reports"
     case .orphans, .externals, .usage: return "project"
     case .project, .projectFolder, .projectFile: return "projects"
     case .tag: return "tags"
@@ -579,6 +579,7 @@ struct JumpBar: View {
     case .orphans: return "Unused Images"
     case .externals: return "Externals"
     case .overview: return "Overview"
+    case .optimize: return "Optimize"
     case .project(let slug): return slug
     case .usage: return "Usage"
     case .tag(let name): return name

@@ -52,6 +52,8 @@ public enum SidebarSelection: Hashable, Sendable {
   case externals
   /// The dashboard, Reports' first row.
   case overview
+  /// In-place JPEG compression measurement and apply.
+  case optimize
   case project(String)
   /// The current project's usage — one leaf, no slug.
   case usage
@@ -219,6 +221,7 @@ public enum SidebarIconTint: Hashable, Sendable {
   case orphans
   case externals
   case overview
+  case optimize
   case project
   /// A project's source directory or file — grey.
   case projectSource
@@ -353,6 +356,7 @@ public enum SidebarModel {
     case .orphans: return "library:orphans"
     case .externals: return "library:externals"
     case .overview: return "library:overview"
+    case .optimize: return "library:optimize"
     case let .project(slug): return "project:\(slug)"
     case .usage: return "library:usage"
     case let .tag(name): return "tag:\(name)"
@@ -375,7 +379,7 @@ public enum SidebarModel {
     case .all, .recent, .favorites, .archived, .keyPrefix, .backend: return .library
     case .year, .month: return .time
     case .project, .tag, .label, .projectFolder, .projectFile: return .collections
-    case .overview, .orphans, .externals, .usage: return .reports
+    case .overview, .optimize, .orphans, .externals, .usage: return .reports
     }
   }
 
@@ -508,6 +512,9 @@ public enum SidebarModel {
           SidebarEntry(
             navigator: navigator, selection: .overview, label: "Overview",
             systemImage: "chart.bar.xaxis", iconTint: .overview),
+          SidebarEntry(
+            navigator: navigator, selection: .optimize, label: "Optimize",
+            systemImage: "arrow.down.right.and.arrow.up.left", iconTint: .optimize),
         ]),
         SidebarSection(id: "project", title: "Project", entries: [
           SidebarEntry(
