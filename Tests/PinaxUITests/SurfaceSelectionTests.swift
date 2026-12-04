@@ -26,6 +26,8 @@ import Testing
     // Overview and Optimize draw no asset list.
     #expect(!GalleryModel.showsAssetSelection(on: .overview))
     #expect(!GalleryModel.showsAssetSelection(on: .optimize))
+    // Bucket ▸ Not in Library owns its own bucket selection.
+    #expect(!GalleryModel.showsAssetSelection(on: .notInLibrary))
   }
 
   /// The jump bar's last segment, as its body declares it.
@@ -44,6 +46,9 @@ import Testing
     let body = AssetInspectorView(model: model).body
     if let externals = collectViews(body, as: ExternalInspector.self).first {
       return collectViews(externals.body, as: InspectorEmptyState.self).first?.kind
+    }
+    if let notInLibrary = collectViews(body, as: NotInLibraryInspector.self).first {
+      return collectViews(notInLibrary.body, as: InspectorEmptyState.self).first?.kind
     }
     return collectViews(body, as: InspectorEmptyState.self).first?.kind
   }
@@ -86,17 +91,20 @@ import Testing
     }
     expectShown("All Assets")
 
-    for surface: SidebarSelection in [.externals, .overview, .optimize] {
+    for surface: SidebarSelection in [.externals, .overview, .optimize, .notInLibrary] {
       model.select(surface, in: SidebarModel.navigator(for: surface))
       await model.reload()
       #expect(model.sidebarSelection == surface)
       #expect(!jumpBarLabels(model).contains("photo-1.png"), "\(surface): jump bar")
       #expect(GalleryStatusBar(model: model).selectionSummary == nil, "\(surface): status bar")
-      // Overview and Optimize have nothing to inspect; Externals keeps its own words.
+      // Overview and Optimize have nothing to inspect; Externals and Not in Library
+      // keep their own words.
       let expectedKind: EmptyStateKind = switch surface {
       case .overview: .nothingToInspect
       case .optimize: .nothingToInspectOptimize
-      default: .noReferenceSelected
+      case .externals: .noReferenceSelected
+      case .notInLibrary: .noBucketObjectSelected
+      default: .noSelection
       }
       #expect(inspectorEmptyKind(model) == expectedKind, "\(surface): inspector")
       #expect(model.selectedIDs == [picked.id], "\(surface): the model keeps the selection")

@@ -17,6 +17,7 @@ import SwiftUI
 struct ProjectTitleItem: View {
   @ObservedObject var model: GalleryModel
   let title: WindowTitle
+  @State private var isBucketPickerPresented = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: DesignMetrics.projectPicker.stackSpacing) {
@@ -24,23 +25,41 @@ struct ProjectTitleItem: View {
         .pinaxBody()
         .bold()
         .lineLimit(1)
-      Button {
-        model.isProjectPickerPresented.toggle()
-      } label: {
-        // The project's symbol,
-        // its name and a chevron, all secondary, on no ground.
-        HStack(spacing: DesignMetrics.projectPicker.chevronSpacing) {
-          Image(systemName: Self.projectSymbol(model.currentProjectSlug))
-            .imageScale(.small)
-          Text(title.subtitle)
-            .lineLimit(1)
-          Image(systemName: "chevron.down")
-            .imageScale(.small)
+      if model.shownSelection == .notInLibrary {
+        Button {
+          isBucketPickerPresented.toggle()
+        } label: {
+          HStack(spacing: DesignMetrics.projectPicker.chevronSpacing) {
+            Image(systemName: "externaldrive.fill")
+              .imageScale(.small)
+            Text(model.notInLibrary.toolbarSubtitle)
+              .lineLimit(1)
+            Image(systemName: "chevron.down")
+              .imageScale(.small)
+          }
+          .pinaxSecondary()
         }
-        .pinaxSecondary()
+        .buttonStyle(.plain)
+        .modifier(BucketPickerPopover(model: model, isPresented: $isBucketPickerPresented))
+      } else {
+        Button {
+          model.isProjectPickerPresented.toggle()
+        } label: {
+          // The project's symbol,
+          // its name and a chevron, all secondary, on no ground.
+          HStack(spacing: DesignMetrics.projectPicker.chevronSpacing) {
+            Image(systemName: Self.projectSymbol(model.currentProjectSlug))
+              .imageScale(.small)
+            Text(title.subtitle)
+              .lineLimit(1)
+            Image(systemName: "chevron.down")
+              .imageScale(.small)
+          }
+          .pinaxSecondary()
+        }
+        .buttonStyle(.plain)
+        .modifier(ProjectPickerPopover(model: model))
       }
-      .buttonStyle(.plain)
-      .modifier(ProjectPickerPopover(model: model))
     }
   }
 

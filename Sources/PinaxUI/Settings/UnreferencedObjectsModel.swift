@@ -19,6 +19,37 @@ public enum BucketImportError: Error, Equatable, CustomStringConvertible {
   }
 }
 
+/// What the Not-in-Library page receives from one signed List + SQLite
+/// usage lookup: unreferenced objects plus referenced objects not yet in the library.
+public struct NotInLibraryListing: Equatable, Sendable {
+  public let unreferenced: UnreferencedObjects
+  public let bucket: String
+  public let urlPrefix: String
+  public let usage: BucketUsageSnapshot
+
+  public init(
+    unreferenced: UnreferencedObjects,
+    bucket: String,
+    urlPrefix: String,
+    usage: BucketUsageSnapshot = BucketUsageSnapshot(usageByKey: [:], projectSources: [:])
+  ) {
+    self.unreferenced = unreferenced
+    self.bucket = bucket
+    self.urlPrefix = urlPrefix
+    self.usage = usage
+  }
+
+  /// Every bucket object not in the library (unreferenced candidates plus
+  /// referenced keys), preserving listing order without duplicates.
+  public var allObjects: [S3ObjectSummary] {
+    let allowed = Set(unreferenced.candidates.map(\.key)).union(unreferenced.referenced)
+    var seen = Set<String>()
+    return unreferenced.objects.filter { object in
+      allowed.contains(object.key) && seen.insert(object.key).inserted
+    }
+  }
+}
+
 /// Find is the signed List alone; Import claims what it found with the
 /// Externals claim core.
 public protocol BucketImporting: Sendable {
@@ -28,6 +59,65 @@ public protocol BucketImporting: Sendable {
     cancellation: ExternalsClaimCancellation,
     progress: @escaping @Sendable (ExternalsClaimProgress) -> Void
   ) async throws -> BucketClaimResult
+  func loadNotInLibrary(backendSlug: String) async throws -> NotInLibraryListing
+  func probeMetadata(backendSlug: String, objects: [S3ObjectSummary]) async
+    -> [String: BucketObjectMetadata]
+  func importSelection(
+    keys: Set<String>,
+    instantCandidates: [String: ReindexCandidate],
+    found: UnreferencedObjects,
+    backendSlug: String,
+    includeInstant: Bool,
+    includeDownloads: Bool,
+    cancellation: ExternalsClaimCancellation,
+    progress: @escaping @Sendable (ExternalsClaimProgress) -> Void
+  ) async throws -> BucketClaimResult
+}
+
+extension BucketImporting {
+  public func loadNotInLibrary(backendSlug: String) async throws -> NotInLibraryListing {
+    let found = try await find(backendSlug: backendSlug)
+    return NotInLibraryListing(unreferenced: found, bucket: "", urlPrefix: "")
+  }
+
+  public func probeMetadata(backendSlug: String, objects: [S3ObjectSummary]) async
+    -> [String: BucketObjectMetadata]
+  {
+    Dictionary(
+      uniqueKeysWithValues: objects.map {
+        ($0.key, .needsDownload(mime: nil, lastModified: $0.lastModified, byteSize: $0.byteSize))
+      })
+  }
+
+  public func importSelection(
+    keys: Set<String>,
+    instantCandidates: [String: ReindexCandidate],
+    found: UnreferencedObjects,
+    backendSlug: String,
+    includeInstant: Bool,
+    includeDownloads: Bool,
+    cancellation: ExternalsClaimCancellation,
+    progress: @escaping @Sendable (ExternalsClaimProgress) -> Void
+  ) async throws -> BucketClaimResult {
+    let filtered = UnreferencedObjects(
+      backend: found.backend,
+      objects: found.objects.filter { keys.contains($0.key) },
+      candidates: found.candidates.filter { keys.contains($0.key) },
+      alreadyInCatalog: found.alreadyInCatalog,
+      pendingDeletion: found.pendingDeletion,
+      badKeys: found.badKeys,
+      referenced: found.referenced.filter { keys.contains($0) },
+      cdnSamples: found.cdnSamples)
+    guard includeDownloads else {
+      return BucketClaimResult(
+        dryRun: false, backend: backendSlug, listed: filtered.objects.count,
+        alreadyInCatalog: found.alreadyInCatalog, referenced: filtered.referenced,
+        candidates: 0, claimed: [], skipped: [], cdnCheck: [], refused: false,
+        cancelled: false, remaining: 0)
+    }
+    return try await importObjects(
+      filtered, backendSlug: backendSlug, cancellation: cancellation, progress: progress)
+  }
 }
 
 public struct CatalogBucketImporter: BucketImporting {
@@ -57,15 +147,7 @@ public struct CatalogBucketImporter: BucketImporting {
   }
 
   public func find(backendSlug: String) async throws -> UnreferencedObjects {
-    let database = database
-    let loadCredentials = loadCredentials
-    let (backend, credentials) = try await Task.detached {
-      let backend = try CatalogConfiguration.backend(slug: backendSlug, in: database)
-      guard let credentials = try loadCredentials(backend) else {
-        throw BucketImportError.credentialsNotConfigured(backendSlug)
-      }
-      return (backend, credentials)
-    }.value
+    let (backend, credentials) = try await loadBackendAndCredentials(slug: backendSlug)
     do {
       return try await BucketClaim.find(
         backend: backend, inventory: inventoryFactory(backend, credentials), in: database)
@@ -77,6 +159,37 @@ public struct CatalogBucketImporter: BucketImporting {
     }
   }
 
+  public func loadNotInLibrary(backendSlug: String) async throws -> NotInLibraryListing {
+    let (backend, credentials) = try await loadBackendAndCredentials(slug: backendSlug)
+    let found: UnreferencedObjects
+    do {
+      found = try await BucketClaim.find(
+        backend: backend, inventory: inventoryFactory(backend, credentials), in: database)
+    } catch {
+      guard let message = BucketClaim.listRefusalMessage(for: error, backend: backend) else {
+        throw error
+      }
+      throw BucketImportError.listRefused(message)
+    }
+    let usage = try await BucketClaim.unmatchedUsage(backend: backend, in: database)
+    return NotInLibraryListing(
+      unreferenced: found, bucket: backend.bucket, urlPrefix: backend.urlPrefix, usage: usage)
+  }
+
+  public func probeMetadata(backendSlug: String, objects: [S3ObjectSummary]) async
+    -> [String: BucketObjectMetadata]
+  {
+    guard let (backend, credentials) = try? await loadBackendAndCredentials(slug: backendSlug)
+    else {
+      return Dictionary(
+        uniqueKeysWithValues: objects.map {
+          ($0.key, .needsDownload(mime: nil, lastModified: $0.lastModified, byteSize: $0.byteSize))
+        })
+    }
+    return await BucketClaim.probeMetadata(
+      objects: objects, inventory: inventoryFactory(backend, credentials))
+  }
+
   public func importObjects(
     _ found: UnreferencedObjects, backendSlug: String,
     cancellation: ExternalsClaimCancellation,
@@ -86,6 +199,37 @@ public struct CatalogBucketImporter: BucketImporting {
     return try await BucketClaim.run(
       found, backend: backend, in: database, fetcher: fetcher, cancellation: cancellation,
       progress: progress)
+  }
+
+  public func importSelection(
+    keys: Set<String>,
+    instantCandidates: [String: ReindexCandidate],
+    found: UnreferencedObjects,
+    backendSlug: String,
+    includeInstant: Bool,
+    includeDownloads: Bool,
+    cancellation: ExternalsClaimCancellation,
+    progress: @escaping @Sendable (ExternalsClaimProgress) -> Void
+  ) async throws -> BucketClaimResult {
+    let backend = try CatalogConfiguration.backend(slug: backendSlug, in: database)
+    return try await BucketClaim.importNotInLibrarySelection(
+      keys: keys, instantCandidates: instantCandidates, objects: found.objects, backend: backend,
+      in: database, fetcher: fetcher, includeInstant: includeInstant,
+      includeDownloads: includeDownloads, cancellation: cancellation, progress: progress)
+  }
+
+  private func loadBackendAndCredentials(slug backendSlug: String) async throws
+    -> (Backend, BackendCredentials)
+  {
+    let database = database
+    let loadCredentials = loadCredentials
+    return try await Task.detached {
+      let backend = try CatalogConfiguration.backend(slug: backendSlug, in: database)
+      guard let credentials = try loadCredentials(backend) else {
+        throw BucketImportError.credentialsNotConfigured(backendSlug)
+      }
+      return (backend, credentials)
+    }.value
   }
 }
 
@@ -359,6 +503,77 @@ public final class UnreferencedObjectsModel: ObservableObject {
 
   public func cancelImport() {
     cancellation?.cancel()
+  }
+
+  public func loadNotInLibrary(backendSlug: String) async throws -> NotInLibraryListing? {
+    guard let importer else { return nil }
+    generation += 1
+    let current = generation
+    state = .finding
+    finds += 1
+    defer { finds -= 1 }
+    do {
+      let listing = try await importer.loadNotInLibrary(backendSlug: backendSlug)
+      guard current == generation else { return nil }
+      found = listing.unreferenced
+      state = .found(listing.unreferenced)
+      return listing
+    } catch {
+      guard current == generation else { return nil }
+      found = nil
+      state = .failed(Self.message(for: error))
+      throw error
+    }
+  }
+
+  public func probeNotInLibraryMetadata(backendSlug: String, objects: [S3ObjectSummary]) async
+    -> [String: BucketObjectMetadata]
+  {
+    guard let importer else { return [:] }
+    return await importer.probeMetadata(backendSlug: backendSlug, objects: objects)
+  }
+
+  public func importNotInLibrarySelection(
+    keys: Set<String>,
+    instantCandidates: [String: ReindexCandidate],
+    found overrideFound: UnreferencedObjects? = nil,
+    backendSlug: String,
+    includeInstant: Bool,
+    includeDownloads: Bool
+  ) async throws -> BucketClaimResult? {
+    guard let importer, let targetFound = found ?? overrideFound, !isBusy else { return nil }
+    let total = keys.count
+    confirmation = nil
+    generation += 1
+    let current = generation
+    let cancellation = ExternalsClaimCancellation()
+    self.cancellation = cancellation
+    state = .importing(completed: 0, total: total)
+    imports += 1
+    defer {
+      imports -= 1
+      self.cancellation = nil
+    }
+    do {
+      let result = try await importer.importSelection(
+        keys: keys,
+        instantCandidates: instantCandidates,
+        found: targetFound,
+        backendSlug: backendSlug,
+        includeInstant: includeInstant,
+        includeDownloads: includeDownloads,
+        cancellation: cancellation,
+        progress: { [weak self] progress in
+          Task { @MainActor in self?.apply(progress, generation: current) }
+        })
+      guard current == generation else { return nil }
+      state = .imported(result)
+      return result
+    } catch {
+      guard current == generation else { return nil }
+      state = .failed(Self.message(for: error))
+      throw error
+    }
   }
 
   public func showOrphans() {

@@ -50,6 +50,7 @@ public enum SidebarSelection: Hashable, Sendable {
   case archived
   case orphans
   case externals
+  case notInLibrary
   /// The dashboard, Reports' first row.
   case overview
   /// In-place JPEG compression measurement and apply.
@@ -220,6 +221,7 @@ public enum SidebarIconTint: Hashable, Sendable {
   case archived
   case orphans
   case externals
+  case notInLibrary
   case overview
   case optimize
   case project
@@ -355,6 +357,7 @@ public enum SidebarModel {
     case .archived: return "library:archived"
     case .orphans: return "library:orphans"
     case .externals: return "library:externals"
+    case .notInLibrary: return "bucket:notInLibrary"
     case .overview: return "library:overview"
     case .optimize: return "library:optimize"
     case let .project(slug): return "project:\(slug)"
@@ -379,7 +382,7 @@ public enum SidebarModel {
     case .all, .recent, .favorites, .archived, .keyPrefix, .backend: return .library
     case .year, .month: return .time
     case .project, .tag, .label, .projectFolder, .projectFile: return .collections
-    case .overview, .optimize, .orphans, .externals, .usage: return .reports
+    case .overview, .optimize, .orphans, .externals, .usage, .notInLibrary: return .reports
     }
   }
 
@@ -526,6 +529,11 @@ public enum SidebarModel {
           SidebarEntry(
             navigator: navigator, selection: .externals, label: "Externals",
             systemImage: "link.badge.plus", iconTint: .externals),
+        ]),
+        SidebarSection(id: "bucket", title: "Bucket", entries: [
+          SidebarEntry(
+            navigator: navigator, selection: .notInLibrary, label: "Not in Library",
+            systemImage: "externaldrive.fill.badge.plus", iconTint: .notInLibrary),
         ]),
       ]
     }

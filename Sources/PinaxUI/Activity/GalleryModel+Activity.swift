@@ -29,6 +29,9 @@ extension GalleryModel {
     feed(
       .externalsImport,
       externals.$importActivity.combineLatest(externals.$importError).map(Self.importItem))
+    feed(
+      .bucketImport,
+      notInLibrary.$importActivity.combineLatest(notInLibrary.$importError).map(Self.importItem))
     feed(.previews, externals.$previewActivity.map { $0.map(Self.previewItem) })
     // Externals' migration and the domain move
     // share the slot (and the lock); the newer of the two shows.
@@ -49,6 +52,9 @@ extension GalleryModel {
 
     center.setHandler(for: .externalsImport) { [weak self] link in
       if link == nil { self?.externals.stopImport() }
+    }
+    center.setHandler(for: .bucketImport) { [weak self] link in
+      if link == nil { self?.notInLibrary.stopImport() }
     }
     center.setHandler(for: .previews) { [weak self] link in
       if link == nil { self?.externals.stopPreviews() }

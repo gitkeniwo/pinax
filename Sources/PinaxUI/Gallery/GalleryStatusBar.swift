@@ -33,6 +33,8 @@ struct GalleryStatusBar: View {
       if model.shownSelection == .externals {
         // The page's own selection, as Orphans'.
         ExternalSelectionStatus(model: model.externals)
+      } else if model.shownSelection == .notInLibrary {
+        NotInLibrarySelectionStatus(model: model.notInLibrary)
       } else if model.shownSelection == .optimize, let optimize = model.optimize {
         OptimizeStatusText(optimize: optimize)
       } else if let leadingText {
@@ -93,7 +95,7 @@ struct GalleryStatusBar: View {
 
   private var showsAssetCount: Bool {
     switch model.shownSelection {
-    case .overview, .optimize, .orphans, .externals, .usage: return false
+    case .overview, .optimize, .orphans, .externals, .usage, .notInLibrary: return false
     default: return true
     }
   }
@@ -102,6 +104,7 @@ struct GalleryStatusBar: View {
   /// members' total bytes. Empty on the surfaces that list references.
   var selectionSummary: String? {
     if model.shownSelection == .externals { return model.externals.selectionStatusText }
+    if model.shownSelection == .notInLibrary { return model.notInLibrary.selectionStatusText }
     guard model.showsAssetSelection else { return nil }
     let count = model.selectedIDs.count
     if count > 1 {

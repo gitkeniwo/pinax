@@ -93,6 +93,8 @@ struct AssetInspectorView: View {
         if model.shownSelection == .externals {
           // A reference, not an asset — its own sections.
           ExternalInspector(model: model.externals)
+        } else if model.shownSelection == .notInLibrary {
+          NotInLibraryInspector(model: model.notInLibrary)
         } else if showsNoSelection {
           InspectorEmptyState(kind: EmptyStates.inspectorKind(on: model.shownSelection))
             .containerRelativeFrame(.vertical)

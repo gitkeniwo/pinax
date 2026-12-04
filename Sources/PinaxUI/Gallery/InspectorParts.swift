@@ -267,6 +267,8 @@ struct InspectorTitleBar: View {
           // "On another host · domain". The nested model is what changes
           // when a row is selected, so it is its own observer.
           ExternalInspectorTitle(externals: model.externals)
+        } else if model.shownSelection == .notInLibrary {
+          NotInLibraryInspectorTitle(model: model.notInLibrary)
         }
       }
       // Clear of the toggle at the strip's trailing end.

@@ -52,7 +52,9 @@ struct JumpBar: View {
       libraryShortcuts: model.libraryShortcuts,
       projectFolders: model.projectFolders,
       usageFileName: model.usageContextFile?.name,
-      selectedName: selectedAssetName,
+      bucketFolder: model.shownSelection == .notInLibrary ? model.notInLibrary.jumpBarFolderLabel : nil,
+      selectedName: model.shownSelection == .notInLibrary
+        ? model.notInLibrary.jumpBarSelectedName : selectedAssetName,
       libraryName: model.libraryName)
   }
 
@@ -363,7 +365,7 @@ struct JumpBar: View {
   ) -> (leading: [ControlState], trailing: [ControlState]) {
     let showsAssets: Bool
     switch selection {
-    case .overview, .optimize, .orphans, .externals, .usage: showsAssets = false
+    case .overview, .optimize, .orphans, .externals, .usage, .notInLibrary: showsAssets = false
     default: showsAssets = true
     }
     // Usage's images are the library's grid: its display options
@@ -472,6 +474,7 @@ struct JumpBar: View {
     libraryShortcuts: Set<LibraryShortcut> = [],
     projectFolders: ProjectUsageTree = [:],
     usageFileName: String? = nil,
+    bucketFolder: String? = nil,
     selectedName: String?,
     libraryName: String = "Library"
   ) -> [Component] {
@@ -535,6 +538,10 @@ struct JumpBar: View {
           "usageFile", label: usageFileName, help: "Show this file in Usage ▸ Files",
           target: .usageFile))
     }
+    if selection == .notInLibrary, let bucketFolder {
+      path.append(
+        Component.inert("bucketFolder", label: bucketFolder, help: bucketFolder))
+    }
     if let selectedName {
       path.append(
         Component.inert(
@@ -562,6 +569,7 @@ struct JumpBar: View {
     case .all, .recent, .favorites, .archived: return "library"
     case .overview, .optimize: return "reports"
     case .orphans, .externals, .usage: return "project"
+    case .notInLibrary: return "bucket"
     case .project, .projectFolder, .projectFile: return "projects"
     case .tag: return "tags"
     case .label: return "labels"
@@ -578,6 +586,7 @@ struct JumpBar: View {
     case .archived: return "Archived"
     case .orphans: return "Unused Images"
     case .externals: return "Externals"
+    case .notInLibrary: return "Not in Library"
     case .overview: return "Overview"
     case .optimize: return "Optimize"
     case .project(let slug): return slug
@@ -599,7 +608,7 @@ struct JumpBar: View {
     case "usage": return "Switch usage report"
     case "tags": return "Switch tag"
     case "labels": return "Switch label"
-    case "reports", "project": return "Switch report"
+    case "reports", "project", "bucket": return "Switch report"
     case "time": return "Switch year or month"
     case "catalog": return "Switch folder"
     default: return "Switch library view"
