@@ -123,6 +123,10 @@ private struct MissingObjectsMultiInspector: View {
   static let stripLimit = 9
   static let stripColumns = 3
 
+  static func archiveButtonTitle(count: Int) -> String {
+    "Archive \(count.formatted())…"
+  }
+
   var body: some View {
     VStack(alignment: .leading, spacing: DesignMetrics.inspector.bandSpacing) {
       VStack(alignment: .leading, spacing: DesignMetrics.inspector.heroSpacing) {
@@ -171,7 +175,7 @@ private struct MissingObjectsMultiInspector: View {
       Button {
         model.requestArchiveSelection()
       } label: {
-        Text("Archive \(items.count.formatted())…")
+        Text(Self.archiveButtonTitle(count: items.count))
           .fontWeight(.semibold)
           .lineLimit(1)
           .frame(maxWidth: .infinity)

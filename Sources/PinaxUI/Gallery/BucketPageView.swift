@@ -520,7 +520,21 @@ struct BucketGridTileFrame<Media: View>: View {
   let helpKey: String
   let isSelected: Bool
   let placeholderColor: Color
-  @ViewBuilder let media: () -> Media
+  let media: Media
+
+  init(
+    filename: String,
+    helpKey: String,
+    isSelected: Bool,
+    placeholderColor: Color,
+    @ViewBuilder media: () -> Media
+  ) {
+    self.filename = filename
+    self.helpKey = helpKey
+    self.isSelected = isSelected
+    self.placeholderColor = placeholderColor
+    self.media = media()
+  }
 
   static var selectionRingColor: Color { PinaxPalette.accentFill }
 
@@ -534,7 +548,7 @@ struct BucketGridTileFrame<Media: View>: View {
             .fill(placeholderColor)
         )
         .overlay {
-          media()
+          media
         }
         .clipShape(RoundedRectangle(cornerRadius: thumbRadius, style: .continuous))
         .overlay {
@@ -606,32 +620,41 @@ struct BucketSingleUsedInCard: View {
         } else {
           ForEach(Array(usages.enumerated()), id: \.offset) { index, usage in
             if index > 0 { InspectorCardDivider() }
-            Button {
-              if let url = usage.fileURL { NSWorkspace.shared.open(url) }
-            } label: {
-              HStack(spacing: DesignMetrics.inspectorUsedIn.spacing) {
-                Image(systemName: "doc")
-                  .pinaxGlyph(DesignMetrics.inspectorUsedIn.glyph)
-                  .foregroundStyle(.secondary)
-                Text(usage.row.fileName)
-                  .pinaxLinkName()
-                  .lineLimit(1)
-                  .truncationMode(.middle)
-                Spacer(minLength: 0)
-                if let line = usage.row.line {
-                  LineCapsule(line)
-                }
-              }
-              .inspectorCardRow()
-              .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(usage.fileURL == nil)
-            .help(usage.row.text)
+            BucketUsedInRowView(usage: usage)
           }
         }
       }
     }
+  }
+}
+
+/// One clickable broken/live reference row inside `BucketSingleUsedInCard`.
+struct BucketUsedInRowView: View {
+  let usage: BucketUsageEntry
+
+  var body: some View {
+    Button {
+      if let url = usage.fileURL { NSWorkspace.shared.open(url) }
+    } label: {
+      HStack(spacing: DesignMetrics.inspectorUsedIn.spacing) {
+        Image(systemName: "doc")
+          .pinaxGlyph(DesignMetrics.inspectorUsedIn.glyph)
+          .foregroundStyle(.secondary)
+        Text(usage.row.fileName)
+          .pinaxLinkName()
+          .lineLimit(1)
+          .truncationMode(.middle)
+        Spacer(minLength: 0)
+        if let line = usage.row.line {
+          LineCapsule(line)
+        }
+      }
+      .inspectorCardRow()
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .disabled(usage.fileURL == nil)
+    .help(usage.row.text)
   }
 }
 
