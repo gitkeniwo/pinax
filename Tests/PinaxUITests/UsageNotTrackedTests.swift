@@ -255,7 +255,7 @@ struct UsageNotTrackedTests {
   func usagePicker() async throws {
     try await Self.withFixture { database in
       #expect(
-        ProjectUsageTrackingSection.note == "Untracked images never count as orphans.")
+        ProjectUsageTrackingSection.note == "Untracked images never count as unused.")
       let app = try await start(database)
       let gallery = try #require(app.gallery)
       let settings = try #require(app.projectSettings)

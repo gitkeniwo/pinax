@@ -28,4 +28,35 @@ extension View {
       .foregroundStyle(.primary)
       .monospacedDigit()
   }
+
+  /// Filter capsule prefix (`In`, `Match`, `Source`).
+  public func pinaxFilterCapsuleLabel() -> some View {
+    font(.subheadline)
+      .foregroundStyle(.secondary)
+  }
+
+  /// Filter capsule selected value (medium weight, accent when filtered).
+  public func pinaxFilterCapsuleValue(isActive: Bool) -> some View {
+    font(.subheadline.weight(.medium))
+      .foregroundStyle(
+        isActive ? AnyShapeStyle(PinaxPalette.FilterBar.activeInk) : AnyShapeStyle(.primary))
+  }
+
+  /// Small `Aa` badge inside the `Match` capsule when Match case is enabled.
+  public func pinaxFilterCaseBadge() -> some View {
+    font(.system(size: 10, weight: .bold))
+      .foregroundStyle(PinaxPalette.FilterBar.activeInk)
+  }
+
+  /// Numeric count badge inside the compact `Filters` button.
+  public func pinaxFilterCountBadge() -> some View {
+    font(.system(size: 10, weight: .bold))
+      .monospacedDigit()
+      .foregroundStyle(.white)
+  }
+
+  /// Pop-up chevron inside filter capsules.
+  public func pinaxFilterPopUpChevron() -> some View {
+    font(.system(size: DesignMetrics.filterBar.indicatorGlyphSize, weight: .semibold))
+  }
 }

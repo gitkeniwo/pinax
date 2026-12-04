@@ -16,8 +16,8 @@ struct ProjectsSettingsPane: View {
 
   var body: some View {
     if let model = app.projectSettings {
-      ProjectsSettingsContent(model: model, addBackend: { app.addBackendInSettings() })
-        .usageEmptyScanConfirmation(app.usageSync, presenter: .settings)
+      ProjectsSettingsContent(
+        model: model, usageSync: app.usageSync, addBackend: { app.addBackendInSettings() })
     } else {
       Text("The library is not open yet.")
         .pinaxSecondary()
@@ -31,6 +31,7 @@ struct ProjectsSettingsPane: View {
 /// one's page beside it.
 struct ProjectsSettingsContent: View {
   @ObservedObject var model: ProjectSettingsModel
+  var usageSync: UsageSyncModel? = nil
   /// Settings ▸ Backends with New Backend open.
   var addBackend: () -> Void = {}
   @State private var selectedSlug: String?
@@ -187,7 +188,8 @@ struct ProjectsSettingsContent: View {
   @ViewBuilder
   private func editor(_ snapshot: ProjectSettingsSnapshot) -> some View {
     if let row = shownRow(snapshot) {
-      ProjectEditorView(row: row, backendSlugs: snapshot.backendSlugs, model: model)
+      ProjectEditorView(
+        row: row, backendSlugs: snapshot.backendSlugs, model: model, usageSync: usageSync)
         // Identity covers the stored prefix and template too: a committed,
         // normalized write rebuilds the editor so the fields show the row as
         // stored, without needing change-triggered state surgery.
@@ -283,15 +285,17 @@ struct RenameProjectSheet: View {
   }
 }
 
-/// Whether Pinax can see where a project's images are used, as Usage's one
-/// switch. A flip is the commit, as
-/// with the backend menu.
+/// Whether Pinax can see where a project's images are used, and importing usage
+/// recorded outside Pinax for that project.
 struct ProjectUsageTrackingSection: View {
   let row: ProjectSettingsRow
   @ObservedObject var model: ProjectSettingsModel
+  var usageSync: UsageSyncModel? = nil
 
   static let title = "Track where images are used"
-  static let note = "Untracked images never count as orphans."
+  static let note = "Untracked images never count as unused."
+  static let usageDocumentTitle = "Usage document"
+  static let usageDocumentNote = "Import usage recorded outside Pinax."
 
   var selection: Binding<UsageTracking> {
     Binding(
@@ -311,7 +315,54 @@ struct ProjectUsageTrackingSection: View {
               get: { selection.wrappedValue == .tracked },
               set: { selection.wrappedValue = $0 ? .tracked : .notTracked }))
         }
+        SettingsRowDivider()
+        if let usageSync {
+          ProjectUsageDocumentRows(projectSlug: row.slug, model: usageSync)
+        } else {
+          SettingsRow(Self.usageDocumentTitle, subtitle: Self.usageDocumentNote) {
+            Button("Choose…") {}
+              .disabled(true)
+          }
+        }
       }
+    }
+  }
+}
+
+struct ProjectUsageDocumentRows: View {
+  let projectSlug: String
+  @ObservedObject var model: UsageSyncModel
+
+  private var isSyncingThisProject: Bool {
+    model.syncingDocumentProject == projectSlug
+  }
+
+  var body: some View {
+    SettingsRow(
+      ProjectUsageTrackingSection.usageDocumentTitle,
+      subtitle: isSyncingThisProject
+        ? "Syncing may take a few minutes."
+        : ProjectUsageTrackingSection.usageDocumentNote
+    ) {
+      if isSyncingThisProject { ProgressView().controlSize(.small) }
+      Button("Choose…") { Task { await model.chooseAndSync(project: projectSlug) } }
+        .disabled(model.isSyncing)
+    }
+    if let result = model.documentResult(for: projectSlug) {
+      SettingsRowDivider()
+      SettingsRow("Scan ID: \(result.scanID)", subtitle: "Found references: \(result.foundCount)")
+        .monospacedDigit()
+        .textSelection(.enabled)
+    }
+    if let errorMessage = model.documentError(for: projectSlug) {
+      SettingsRowDivider()
+      Text(errorMessage)
+        .pinaxBody()
+        .pinaxError()
+        .textSelection(.enabled)
+        .padding(.vertical, Metrics.rowVerticalPadding)
+        .padding(.horizontal, Metrics.rowHorizontalPadding)
+        .frame(maxWidth: .infinity, minHeight: Metrics.rowMinHeight, alignment: .leading)
     }
   }
 }
@@ -422,13 +473,18 @@ struct ProjectEditorView: View {
   let row: ProjectSettingsRow
   let backendSlugs: [String]
   @ObservedObject var model: ProjectSettingsModel
+  var usageSync: UsageSyncModel? = nil
   @State private var prefixDraft: String
   @FocusState private var prefixFocused: Bool
 
-  init(row: ProjectSettingsRow, backendSlugs: [String], model: ProjectSettingsModel) {
+  init(
+    row: ProjectSettingsRow, backendSlugs: [String], model: ProjectSettingsModel,
+    usageSync: UsageSyncModel? = nil
+  ) {
     self.row = row
     self.backendSlugs = backendSlugs
     self.model = model
+    self.usageSync = usageSync
     _prefixDraft = State(initialValue: row.keyPrefix)
   }
 
@@ -517,7 +573,7 @@ struct ProjectEditorView: View {
       ProjectSourcesSection(
         row: row, model: model, isScanning: model.scanActivity.map(Self.isRunning) ?? false)
 
-      ProjectUsageTrackingSection(row: row, model: model)
+      ProjectUsageTrackingSection(row: row, model: model, usageSync: usageSync)
 
       if let saveError = model.saveError {
         Text(saveError)
