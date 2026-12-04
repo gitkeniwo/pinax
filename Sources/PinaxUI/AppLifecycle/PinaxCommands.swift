@@ -27,6 +27,9 @@ public struct PinaxCommands: Commands {
     isOpen ? "Hide Activity Panel" : "Show Activity Panel"
   }
 
+  /// Menu label for `.orphans` in View ▸ Library.
+  static let unusedImagesTitle = "Unused Images"
+
   /// Navigate ▸ Focus / Hide Search.
   static func searchCommandTitle(isOpen: Bool) -> String {
     isOpen ? "Hide Search" : "Focus Search"
@@ -272,7 +275,7 @@ public struct PinaxCommands: Commands {
           .keyboardShortcut("1", modifiers: [.command, .option])
         Text("Recent").tag(SidebarSelection.recent)
           .keyboardShortcut("2", modifiers: [.command, .option])
-        Text("Orphans").tag(SidebarSelection.orphans)
+        Text(Self.unusedImagesTitle).tag(SidebarSelection.orphans)
           .keyboardShortcut("3", modifiers: [.command, .option])
         Text("Externals").tag(SidebarSelection.externals)
           .keyboardShortcut("4", modifiers: [.command, .option])
@@ -329,7 +332,7 @@ public struct PinaxCommands: Commands {
   }
 
   /// The Library menu's four items live in two trees: All Assets and
-  /// Recent in Library, Orphans and Externals in Reports. Each write goes
+  /// Recent in Library, Unused Images and Externals in Project. Each write goes
   /// to the navigator whose tree has its row — writing it into whichever
   /// navigator happened to be showing would select a row that tree does
   /// not have —

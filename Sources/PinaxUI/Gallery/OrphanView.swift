@@ -1,16 +1,15 @@
 import CatalogCore
 import SwiftUI
 
-/// The orphan view. It is strictly read-only:
+/// The Unused Images view. It is strictly read-only:
 /// no delete, no archive, no multi-select action of any kind. A click
 /// selects as in the main grid, and a double-click opens Quick Look.
 ///
-/// A `ReportHeader` — "Orphans", the candidate count and
-/// any never-scanned projects in the summary, the caveat and scan-health
-/// text in its Details — over the main grid's own cells:
-/// `AssetGridCell` with the selection ring and the context menu, the grid's
-/// gaps and inset, and the grid's column count. No paging and no rung fade:
-/// the report is one list. When every project with assets has never
+/// A one-line control strip — image count, short summary, and an `ⓘ` popover
+/// showing last-scan info and `Scan Now` — sits over the main grid's own
+/// cells: `AssetGridCell` with the selection ring and the context menu, the
+/// grid's gaps and inset, and the grid's column count. No paging and no rung
+/// fade: the report is one list. When every project with assets has never
 /// completed a scan the list says nothing, so it is not shown; when only
 /// some have, candidates only in those projects wait in a collapsed group
 /// under the grid.
@@ -23,25 +22,15 @@ struct OrphanView: View {
   private static let hoverSpace = "pinax.orphans.grid"
 
   var body: some View {
-    let composed = ReportHeaderModel.compose(
+    let header = ReportHeaderModel.composeUnusedImages(
       orphanCandidates: model.orphanReport?.assets.count,
       health: model.orphanHealth,
       projects: model.orphanScopeProjects,
       untracked: model.orphanReport?.untracked.count ?? 0,
       notTrackedProjects: model.orphanReport?.notTrackedProjects.count ?? 0)
     VStack(spacing: 0) {
-      ReportHeader(
-        title: "Orphans",
-        summary: composed.header.summary,
-        details: composed.header.details
-      ) {
-        EmptyView()
-      } accessory: {
-        if composed.header.offersMaintenance {
-          OpenMaintenanceButton()
-        }
-      }
-      content(composed.content)
+      UnusedImagesControlStrip(model: model, header: header)
+      content(header.content)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
   }
@@ -141,6 +130,87 @@ struct OrphanView: View {
       }
     }
     .onChange(of: model.gridColumns) { _, _ in hover.clear() }
+  }
+}
+
+struct UnusedImagesControlStrip: View {
+  @ObservedObject var model: GalleryModel
+  let header: UnusedImagesHeader
+
+  var body: some View {
+    HStack(spacing: DesignMetrics.usageScope.spacing) {
+      if let countLabel = header.countLabel {
+        Text(countLabel)
+          .pinaxScopeFigure()
+      }
+      if !header.summary.isEmpty {
+        Text(header.summary)
+          .pinaxScopeSummary()
+          .lineLimit(1)
+      }
+      UnusedImagesInfoButton(model: model, info: header.info)
+      Spacer(minLength: 0)
+    }
+    .padding(.horizontal, DesignMetrics.usageScope.horizontalPadding)
+    .frame(height: DesignMetrics.usageScope.height)
+    .background(.bar)
+    .overlay(alignment: .bottom) {
+      Divider()
+    }
+  }
+}
+
+struct UnusedImagesInfoButton: View {
+  @ObservedObject var model: GalleryModel
+  let info: UnusedImagesInfo
+  @State private var isShown = false
+
+  static let symbol = "info.circle"
+
+  var body: some View {
+    Button {
+      isShown.toggle()
+    } label: {
+      Label("About Unused Images", systemImage: Self.symbol)
+        .labelStyle(.iconOnly)
+    }
+    .buttonStyle(.borderless)
+    .foregroundStyle(.secondary)
+    .help("About Unused Images")
+    .popover(isPresented: $isShown, arrowEdge: .bottom) {
+      UnusedImagesInfoView(model: model, info: info, dismiss: { isShown = false })
+    }
+  }
+}
+
+struct UnusedImagesInfoView: View {
+  @ObservedObject var model: GalleryModel
+  let info: UnusedImagesInfo
+  var dismiss: () -> Void = {}
+
+  private var sourcedProjects: [String] {
+    model.orphanScopeProjects.map(\.slug).filter(model.sourcedProjects.contains)
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: DesignMetrics.spacing.s) {
+      Text(info.title)
+        .font(.body.weight(.semibold))
+      Text(info.message)
+        .pinaxSecondary()
+        .fixedSize(horizontal: false, vertical: true)
+        .textSelection(.enabled)
+      HStack {
+        Spacer()
+        ScanNowButton {
+          dismiss()
+          model.onScanNow?(sourcedProjects)
+        }
+        .disabled(sourcedProjects.isEmpty || model.onScanNow == nil)
+      }
+    }
+    .padding(DesignMetrics.spacing.l)
+    .frame(width: DesignMetrics.externals.infoWidth, alignment: .leading)
   }
 }
 

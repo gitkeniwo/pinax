@@ -29,7 +29,7 @@ import Testing
     }
     #expect(compose(.all).title == "All Assets")
     #expect(compose(.keyPrefix("blog/202603")).title == "202603")
-    #expect(compose(.orphans).title == "Orphans")
+    #expect(compose(.orphans).title == "Unused Images")
     #expect(compose(.month("2026-03")).title == "March 2026")
     #expect(compose(.project("blog")).title == "Blog")
   }

@@ -560,7 +560,8 @@ struct JumpBar: View {
   private static func fallbackSectionID(for selection: SidebarSelection) -> String {
     switch selection {
     case .all, .recent, .favorites, .archived: return "library"
-    case .overview, .orphans, .externals, .usage: return "reports"
+    case .overview: return "reports"
+    case .orphans, .externals, .usage: return "project"
     case .project, .projectFolder, .projectFile: return "projects"
     case .tag: return "tags"
     case .label: return "labels"
@@ -575,7 +576,7 @@ struct JumpBar: View {
     case .recent: return "Recent"
     case .favorites: return "Favorites"
     case .archived: return "Archived"
-    case .orphans: return "Orphans"
+    case .orphans: return "Unused Images"
     case .externals: return "Externals"
     case .overview: return "Overview"
     case .project(let slug): return slug
@@ -597,7 +598,7 @@ struct JumpBar: View {
     case "usage": return "Switch usage report"
     case "tags": return "Switch tag"
     case "labels": return "Switch label"
-    case "reports": return "Switch report"
+    case "reports", "project": return "Switch report"
     case "time": return "Switch year or month"
     case "catalog": return "Switch folder"
     default: return "Switch library view"

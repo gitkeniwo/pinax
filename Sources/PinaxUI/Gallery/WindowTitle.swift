@@ -49,7 +49,7 @@ struct WindowTitle: Equatable {
     case .recent: return "Recent"
     case .favorites: return "Favorites"
     case .archived: return "Archived"
-    case .orphans: return "Orphans"
+    case .orphans: return "Unused Images"
     case .externals: return "Externals"
     case .overview: return "Overview"
     case .usage: return "Usage"
