@@ -502,7 +502,10 @@ struct GallerySurface: View {
 
   var body: some View {
     ZStack {
+      // The same grid view sits in every tab's slot, so without a new
+      // identity per tab it would keep its scroll offset across a switch.
       surface
+        .id(model.scrollResetToken)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .sheet(isPresented: setupSheetPresented) {

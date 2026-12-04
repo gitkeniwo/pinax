@@ -427,6 +427,13 @@ public final class GalleryModel: ObservableObject {
     didSet { groupingModeMayHaveChanged() }
   }
   public var shownSelection: SidebarSelection { shownPlace.selection }
+  /// Identity of the scrolling content the centre column shows. It moves
+  /// with the sidebar tab and with nothing else, so the grid or table is
+  /// rebuilt (and starts at the top) on a tab switch, while a move within
+  /// one tab keeps its scroll view. It follows `navigator`, not
+  /// `shownPlace`: two tabs can show the same selection (All Assets), where
+  /// no reload runs and the shown place never changes.
+  public var scrollResetToken: SidebarNavigator { navigator }
   /// A switch past this long without its rows shows the status
   /// bar's spinner; before it the old place stays, unmarked.
   static let slowSwitchDelay: Duration = .milliseconds(300)
