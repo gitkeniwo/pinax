@@ -224,6 +224,16 @@ struct AssetInspectorView: View {
       }
       band(.tagsLabels) { tagsLabelsFields }
       if !leadsWithUsedIn, selectionSummary == nil { usedInBand }
+      if selectionSummary == nil, let scope = model.singleOptimizeScope,
+        let optimize = model.optimize
+      {
+        // After the image's facts and usage: measuring savings is not the
+        // first thing to read.
+        InspectorOptimizeBand(
+          model: model, optimize: optimize, scope: scope,
+          fileName: details.map(InspectorOptimizeBand.fileName) ?? "",
+          pages: InspectorOptimizeBand.pages(model.usedIn))
+      }
       band(.projects) { projectsRows }
       identityGroup
     }
