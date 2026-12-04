@@ -35,6 +35,8 @@ struct GalleryStatusBar: View {
         ExternalSelectionStatus(model: model.externals)
       } else if model.shownSelection == .notInLibrary {
         NotInLibrarySelectionStatus(model: model.notInLibrary)
+      } else if model.shownSelection == .missingObjects {
+        MissingObjectsSelectionStatus(model: model.missingObjects)
       } else if model.shownSelection == .optimize, let optimize = model.optimize {
         OptimizeStatusText(optimize: optimize)
       } else if let leadingText {
@@ -95,7 +97,7 @@ struct GalleryStatusBar: View {
 
   private var showsAssetCount: Bool {
     switch model.shownSelection {
-    case .overview, .optimize, .orphans, .externals, .usage, .notInLibrary: return false
+    case .overview, .optimize, .orphans, .externals, .usage, .notInLibrary, .missingObjects: return false
     default: return true
     }
   }
@@ -105,6 +107,7 @@ struct GalleryStatusBar: View {
   var selectionSummary: String? {
     if model.shownSelection == .externals { return model.externals.selectionStatusText }
     if model.shownSelection == .notInLibrary { return model.notInLibrary.selectionStatusText }
+    if model.shownSelection == .missingObjects { return model.missingObjects.selectionStatusText }
     guard model.showsAssetSelection else { return nil }
     let count = model.selectedIDs.count
     if count > 1 {

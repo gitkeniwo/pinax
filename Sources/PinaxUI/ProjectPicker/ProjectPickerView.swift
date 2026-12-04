@@ -17,7 +17,6 @@ import SwiftUI
 struct ProjectTitleItem: View {
   @ObservedObject var model: GalleryModel
   let title: WindowTitle
-  @State private var isBucketPickerPresented = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: DesignMetrics.projectPicker.stackSpacing) {
@@ -25,22 +24,8 @@ struct ProjectTitleItem: View {
         .pinaxBody()
         .bold()
         .lineLimit(1)
-      if model.shownSelection == .notInLibrary {
-        Button {
-          isBucketPickerPresented.toggle()
-        } label: {
-          HStack(spacing: DesignMetrics.projectPicker.chevronSpacing) {
-            Image(systemName: "externaldrive.fill")
-              .imageScale(.small)
-            Text(model.notInLibrary.toolbarSubtitle)
-              .lineLimit(1)
-            Image(systemName: "chevron.down")
-              .imageScale(.small)
-          }
-          .pinaxSecondary()
-        }
-        .buttonStyle(.plain)
-        .modifier(BucketPickerPopover(model: model, isPresented: $isBucketPickerPresented))
+      if model.shownSelection == .notInLibrary || model.shownSelection == .missingObjects {
+        BucketSubtitlePickerButton(model: model)
       } else {
         Button {
           model.isProjectPickerPresented.toggle()
@@ -66,6 +51,65 @@ struct ProjectTitleItem: View {
   /// The project line's symbol, the picker rows' too: all projects, or one.
   static func projectSymbol(_ slug: String?) -> String {
     slug == nil ? "rectangle.stack.fill" : "folder.fill"
+  }
+}
+
+private struct BucketSubtitlePickerButton: View {
+  @ObservedObject var model: GalleryModel
+  @State private var isBucketPickerPresented = false
+
+  var body: some View {
+    Group {
+      switch model.shownSelection {
+      case .missingObjects:
+        ObservedBucketSubtitleButton(
+          backends: model.domainBackends,
+          subtitle: model.missingObjects.toolbarSubtitle,
+          selectedSlug: model.missingObjects.activeBackend?.slug
+            ?? model.missingObjects.selectedBackendSlug,
+          isPresented: $isBucketPickerPresented,
+          select: { slug in Task { await model.missingObjects.selectBackend(slug) } })
+      default:
+        ObservedBucketSubtitleButton(
+          backends: model.domainBackends,
+          subtitle: model.notInLibrary.toolbarSubtitle,
+          selectedSlug: model.notInLibrary.activeBackend?.slug
+            ?? model.notInLibrary.selectedBackendSlug,
+          isPresented: $isBucketPickerPresented,
+          select: { slug in Task { await model.notInLibrary.selectBackend(slug) } })
+      }
+    }
+  }
+}
+
+private struct ObservedBucketSubtitleButton: View {
+  let backends: [DomainBackend]
+  let subtitle: String
+  let selectedSlug: String?
+  @Binding var isPresented: Bool
+  let select: (String) -> Void
+
+  var body: some View {
+    Button {
+      isPresented.toggle()
+    } label: {
+      HStack(spacing: DesignMetrics.projectPicker.chevronSpacing) {
+        Image(systemName: "externaldrive.fill")
+          .imageScale(.small)
+        Text(subtitle)
+          .lineLimit(1)
+        Image(systemName: "chevron.down")
+          .imageScale(.small)
+      }
+      .pinaxSecondary()
+    }
+    .buttonStyle(.plain)
+    .modifier(
+      BucketPickerPopover(
+        backends: backends,
+        selectedSlug: selectedSlug,
+        isPresented: $isPresented,
+        choose: select))
   }
 }
 

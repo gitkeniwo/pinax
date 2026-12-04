@@ -1,9 +1,54 @@
+import AppKit
+import CatalogCore
 import Foundation
 
 /// Any bucket object or catalog record rendered inside the shared two-column Bucket page.
 public protocol BucketObjectItem: Identifiable, Sendable {
   var key: String { get }
   var byteSize: Int64 { get }
+  var folderID: String { get }
+  var folderLabel: String { get }
+  var url: String { get }
+}
+
+/// One referencing location for an item displayed on a Bucket report page.
+public struct BucketUsageEntry: Equatable, Sendable {
+  public let row: UsedInRow
+  public let fileURL: URL?
+
+  public init(row: UsedInRow, fileURL: URL?) {
+    self.row = row
+    self.fileURL = fileURL
+  }
+
+  public static func make(
+    projectSlug: String,
+    sourceReference: String,
+    projectSources: [String: [ProjectSource]]
+  ) -> BucketUsageEntry {
+    let (file, line) = UsageReferenceRow.split(sourceReference)
+    let displayPath = UsageSourceFile.displayPath(
+      project: projectSlug, path: file, sources: projectSources)
+    let fileURL = UsageSourceFile.url(
+      project: projectSlug, path: file, sources: projectSources)
+    return BucketUsageEntry(
+      row: UsedInRow(project: projectSlug, path: displayPath, line: line),
+      fileURL: fileURL)
+  }
+}
+
+/// Multi-selection `Used In` aggregate row: filename + ref count across selected objects.
+public struct BucketGroupedUsageRow: Identifiable, Equatable, Sendable {
+  public var id: String { "\(row.project)\u{0}\(row.path)" }
+  public let row: UsedInRow
+  public let count: Int
+  public let fileURL: URL?
+
+  public init(row: UsedInRow, count: Int, fileURL: URL?) {
+    self.row = row
+    self.count = count
+    self.fileURL = fileURL
+  }
 }
 
 /// A folder bucketed by path prefix (`202409/`, `09/`, or `/` for root keys).
@@ -211,6 +256,123 @@ public enum BucketFolderGrouping {
         return sort.ascending ? lhs.totalBytes < rhs.totalBytes : lhs.totalBytes > rhs.totalBytes
       }
       return byName()
+    }
+  }
+}
+
+/// Shared selection, usage-grouping, and formatting helpers for Bucket report models.
+public enum BucketBrowserHelpers {
+  public static func toolbarSubtitle(for backend: DomainBackend?) -> String {
+    guard let backend else { return "No Backend" }
+    return backend.bucket.isEmpty ? backend.slug : "\(backend.slug) · \(backend.bucket)"
+  }
+
+  public static func displayedItems<Item: BucketObjectItem & Equatable>(
+    in tree: BucketFolderTree<Item>?,
+    allItems: [Item],
+    selectedFolderID: String?
+  ) -> [Item] {
+    guard let tree else { return [] }
+    if let id = selectedFolderID {
+      return tree.itemsByFolderID[id] ?? []
+    }
+    return allItems
+  }
+
+  public static func resolvedSelection<Item: BucketObjectItem>(
+    selectedIDs: Set<Item.ID>,
+    displayed: [Item],
+    byID: [Item.ID: Item]
+  ) -> [Item] {
+    let ordered = displayed.filter { selectedIDs.contains($0.id) }
+    if ordered.count == selectedIDs.count { return ordered }
+    var extras = ordered
+    for id in selectedIDs where !ordered.contains(where: { $0.id == id }) {
+      if let item = byID[id] { extras.append(item) }
+    }
+    return extras
+  }
+
+  public static func selectionStatusText<Item: BucketObjectItem>(for items: [Item]) -> String? {
+    guard !items.isEmpty else { return nil }
+    let bytes = items.reduce(0) { $0 + $1.byteSize }
+    return "\(items.count.formatted()) selected · \(PinaxFormat.fileSize(bytes))"
+  }
+
+  public static func multiSelectionHeaderSubtitle<Item: BucketObjectItem>(for items: [Item]) -> String {
+    let folderIDs = Set(items.map(\.folderID))
+    let totalBytes = items.reduce(0) { $0 + $1.byteSize }
+    let folderPart: String
+    if folderIDs.count == 1, let only = items.first?.folderLabel {
+      folderPart = only
+    } else {
+      folderPart = PinaxFormat.count(folderIDs.count, singular: "folder")
+    }
+    return "\(folderPart) · \(PinaxFormat.fileSize(totalBytes))"
+  }
+
+  public static func groupedUsedIn<Item>(
+    for items: [Item],
+    usages: (Item) -> [BucketUsageEntry]
+  ) -> [BucketGroupedUsageRow] {
+    var counts: [String: (row: UsedInRow, count: Int, fileURL: URL?)] = [:]
+    for item in items {
+      for entry in usages(item) {
+        let key = "\(entry.row.project)\u{0}\(entry.row.path)"
+        if let existing = counts[key] {
+          counts[key] = (existing.row, existing.count + 1, existing.fileURL)
+        } else {
+          counts[key] = (entry.row, 1, entry.fileURL)
+        }
+      }
+    }
+    return counts.values.map {
+      BucketGroupedUsageRow(row: $0.row, count: $0.count, fileURL: $0.fileURL)
+    }.sorted { lhs, rhs in
+      if lhs.count != rhs.count { return lhs.count > rhs.count }
+      return lhs.row.title < rhs.row.title
+    }
+  }
+
+  @MainActor
+  public static func clickMode(from event: NSEvent?) -> GalleryModel.SelectionMode {
+    let mouse: Set<NSEvent.EventType> = [
+      .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp,
+    ]
+    let clickCount = event.flatMap { mouse.contains($0.type) ? $0.clickCount : nil } ?? 1
+    return GalleryModel.cellClick(clickCount: clickCount, modifiers: event?.modifierFlags ?? []).mode
+  }
+
+  public static func applySelection<ID: Hashable>(
+    _ targetID: ID,
+    mode: GalleryModel.SelectionMode,
+    order: [ID],
+    selectedIDs: inout Set<ID>,
+    anchor: inout ID?,
+    cursor: inout ID?
+  ) {
+    cursor = targetID
+    switch mode {
+    case .replace:
+      selectedIDs = [targetID]
+      anchor = targetID
+    case .toggle:
+      if selectedIDs.contains(targetID) {
+        selectedIDs.remove(targetID)
+      } else {
+        selectedIDs.insert(targetID)
+      }
+      anchor = targetID
+    case .extend:
+      guard let anchorID = anchor,
+        let from = order.firstIndex(of: anchorID),
+        let to = order.firstIndex(of: targetID)
+      else {
+        selectedIDs = [targetID]
+        anchor = targetID
+        return
+      }
+      selectedIDs.formUnion(order[min(from, to)...max(from, to)])
     }
   }
 }

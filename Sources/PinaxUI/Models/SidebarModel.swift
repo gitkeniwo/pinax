@@ -51,6 +51,7 @@ public enum SidebarSelection: Hashable, Sendable {
   case orphans
   case externals
   case notInLibrary
+  case missingObjects
   /// The dashboard, Reports' first row.
   case overview
   /// In-place JPEG compression measurement and apply.
@@ -222,6 +223,7 @@ public enum SidebarIconTint: Hashable, Sendable {
   case orphans
   case externals
   case notInLibrary
+  case missingObjects
   case overview
   case optimize
   case project
@@ -358,6 +360,7 @@ public enum SidebarModel {
     case .orphans: return "library:orphans"
     case .externals: return "library:externals"
     case .notInLibrary: return "bucket:notInLibrary"
+    case .missingObjects: return "bucket:missingObjects"
     case .overview: return "library:overview"
     case .optimize: return "library:optimize"
     case let .project(slug): return "project:\(slug)"
@@ -382,7 +385,7 @@ public enum SidebarModel {
     case .all, .recent, .favorites, .archived, .keyPrefix, .backend: return .library
     case .year, .month: return .time
     case .project, .tag, .label, .projectFolder, .projectFile: return .collections
-    case .overview, .optimize, .orphans, .externals, .usage, .notInLibrary: return .reports
+    case .overview, .optimize, .orphans, .externals, .usage, .notInLibrary, .missingObjects: return .reports
     }
   }
 
@@ -534,6 +537,9 @@ public enum SidebarModel {
           SidebarEntry(
             navigator: navigator, selection: .notInLibrary, label: "Not in Library",
             systemImage: "externaldrive.fill.badge.plus", iconTint: .notInLibrary),
+          SidebarEntry(
+            navigator: navigator, selection: .missingObjects, label: "Missing Objects",
+            systemImage: "externaldrive.fill.badge.exclamationmark", iconTint: .missingObjects),
         ]),
       ]
     }

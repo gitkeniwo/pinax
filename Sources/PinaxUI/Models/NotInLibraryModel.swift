@@ -5,15 +5,7 @@ import Foundation
 import UniformTypeIdentifiers
 
 /// One referencing location for an object in Bucket ▸ Not in Library.
-public struct NotInLibraryUsageEntry: Equatable, Sendable {
-  public let row: UsedInRow
-  public let fileURL: URL?
-
-  public init(row: UsedInRow, fileURL: URL?) {
-    self.row = row
-    self.fileURL = fileURL
-  }
-}
+public typealias NotInLibraryUsageEntry = BucketUsageEntry
 
 /// One bucket object listed in Bucket ▸ Not in Library.
 public struct NotInLibraryObject: BucketObjectItem, Equatable, Sendable {
@@ -68,25 +60,16 @@ public struct NotInLibraryObject: BucketObjectItem, Equatable, Sendable {
       : (UTType(filenameExtension: ext)?.preferredMIMEType ?? "")
 
     self.usedIn = usages.map { usage in
-      let (file, line) = UsageReferenceRow.split(usage.sourceReference)
-      let displayPath = UsageSourceFile.displayPath(
-        project: usage.projectSlug, path: file, sources: projectSources)
-      let fileURL = UsageSourceFile.url(
-        project: usage.projectSlug, path: file, sources: projectSources)
-      return NotInLibraryUsageEntry(
-        row: UsedInRow(project: usage.projectSlug, path: displayPath, line: line),
-        fileURL: fileURL)
+      BucketUsageEntry.make(
+        projectSlug: usage.projectSlug,
+        sourceReference: usage.sourceReference,
+        projectSources: projectSources)
     }
   }
 }
 
 /// Multi-selection `Used In` aggregate row: filename + ref count across selected objects.
-public struct NotInLibraryGroupedUsageRow: Identifiable, Equatable, Sendable {
-  public var id: String { "\(row.project)\u{0}\(row.path)" }
-  public let row: UsedInRow
-  public let count: Int
-  public let fileURL: URL?
-}
+public typealias NotInLibraryGroupedUsageRow = BucketGroupedUsageRow
 
 /// Add to Library sheet presentation data (folder, selection, or single object).
 public struct AddToLibrarySheetState: Identifiable, Equatable, Sendable {
@@ -289,8 +272,7 @@ public final class NotInLibraryModel: ObservableObject {
   }
 
   public var toolbarSubtitle: String {
-    guard let backend = activeBackend else { return "No Backend" }
-    return backend.bucket.isEmpty ? backend.slug : "\(backend.slug) · \(backend.bucket)"
+    BucketBrowserHelpers.toolbarSubtitle(for: activeBackend)
   }
 
   public var infoSentence: String {
@@ -310,11 +292,10 @@ public final class NotInLibraryModel: ObservableObject {
 
   /// Items shown in the right column for `selectedFolderID` (or all objects when `nil`).
   public var displayedObjects: [NotInLibraryObject] {
-    guard let snapshot = presentation.snapshot else { return [] }
-    if let id = selectedFolderID {
-      return snapshot.tree.itemsByFolderID[id] ?? []
-    }
-    return snapshot.objects
+    BucketBrowserHelpers.displayedItems(
+      in: presentation.snapshot?.tree,
+      allItems: presentation.snapshot?.objects ?? [],
+      selectedFolderID: selectedFolderID)
   }
 
   public var folderHeaderTitle: String {
@@ -335,16 +316,10 @@ public final class NotInLibraryModel: ObservableObject {
   }
 
   public var selectedItems: [NotInLibraryObject] {
-    let items = displayedObjects
-    let set = selectedKeys
-    let ordered = items.filter { set.contains($0.key) }
-    if ordered.count == set.count { return ordered }
-    guard let snapshot = presentation.snapshot else { return ordered }
-    var extras = ordered
-    for key in set where !ordered.contains(where: { $0.key == key }) {
-      if let item = snapshot.itemsByKey[key] { extras.append(item) }
-    }
-    return extras
+    BucketBrowserHelpers.resolvedSelection(
+      selectedIDs: selectedKeys,
+      displayed: displayedObjects,
+      byID: presentation.snapshot?.itemsByKey ?? [:])
   }
 
   public var singleSelectedItem: NotInLibraryObject? {
@@ -365,22 +340,11 @@ public final class NotInLibraryModel: ObservableObject {
   }
 
   public var selectionStatusText: String? {
-    let items = selectedItems
-    guard !items.isEmpty else { return nil }
-    let bytes = items.reduce(0) { $0 + $1.byteSize }
-    return "\(items.count.formatted()) selected · \(PinaxFormat.fileSize(bytes))"
+    BucketBrowserHelpers.selectionStatusText(for: selectedItems)
   }
 
   public var multiSelectionHeaderSubtitle: String {
-    let items = selectedItems
-    let folderIDs = Set(items.map(\.folderID))
-    let folderPart: String
-    if folderIDs.count == 1, let only = items.first?.folderLabel {
-      folderPart = only
-    } else {
-      folderPart = PinaxFormat.count(folderIDs.count, singular: "folder")
-    }
-    return "\(folderPart) · \(PinaxFormat.fileSize(selectedByteTotal))"
+    BucketBrowserHelpers.multiSelectionHeaderSubtitle(for: selectedItems)
   }
 
   public var selectedNeedsDownloadCount: Int {
@@ -388,23 +352,7 @@ public final class NotInLibraryModel: ObservableObject {
   }
 
   public var groupedUsedInForSelection: [NotInLibraryGroupedUsageRow] {
-    var counts: [String: (row: UsedInRow, count: Int, fileURL: URL?)] = [:]
-    for item in selectedItems {
-      for entry in item.usedIn {
-        let key = "\(entry.row.project)\u{0}\(entry.row.path)"
-        if let existing = counts[key] {
-          counts[key] = (existing.row, existing.count + 1, existing.fileURL)
-        } else {
-          counts[key] = (entry.row, 1, entry.fileURL)
-        }
-      }
-    }
-    return counts.values.map {
-      NotInLibraryGroupedUsageRow(row: $0.row, count: $0.count, fileURL: $0.fileURL)
-    }.sorted { lhs, rhs in
-      if lhs.count != rhs.count { return lhs.count > rhs.count }
-      return lhs.row.title < rhs.row.title
-    }
+    BucketBrowserHelpers.groupedUsedIn(for: selectedItems, usages: \.usedIn)
   }
 
   public func setBackends(_ backends: [DomainBackend]) {
@@ -494,39 +442,17 @@ public final class NotInLibraryModel: ObservableObject {
   // MARK: - Selection
 
   public func clickItem(_ item: NotInLibraryObject) {
-    let event = currentEvent()
-    let mouse: Set<NSEvent.EventType> = [
-      .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp,
-    ]
-    let clickCount = event.flatMap { mouse.contains($0.type) ? $0.clickCount : nil } ?? 1
-    let click = GalleryModel.cellClick(clickCount: clickCount, modifiers: event?.modifierFlags ?? [])
-    select(item, mode: click.mode)
+    select(item, mode: BucketBrowserHelpers.clickMode(from: currentEvent()))
   }
 
   public func select(_ item: NotInLibraryObject, mode: GalleryModel.SelectionMode = .replace) {
-    selectionCursor = item.key
-    switch mode {
-    case .replace:
-      selectedKeys = [item.key]
-      selectionAnchor = item.key
-    case .toggle:
-      if selectedKeys.contains(item.key) {
-        selectedKeys.remove(item.key)
-      } else {
-        selectedKeys.insert(item.key)
-      }
-      selectionAnchor = item.key
-    case .extend:
-      let order = displayedObjects.map(\.key)
-      guard let anchor = selectionAnchor,
-        let from = order.firstIndex(of: anchor),
-        let to = order.firstIndex(of: item.key)
-      else {
-        select(item, mode: .replace)
-        return
-      }
-      selectedKeys.formUnion(order[min(from, to)...max(from, to)])
-    }
+    BucketBrowserHelpers.applySelection(
+      item.key,
+      mode: mode,
+      order: displayedObjects.map(\.key),
+      selectedIDs: &selectedKeys,
+      anchor: &selectionAnchor,
+      cursor: &selectionCursor)
   }
 
   public func selectAllInFolder() {

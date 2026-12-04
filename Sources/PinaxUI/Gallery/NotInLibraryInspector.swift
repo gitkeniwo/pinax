@@ -137,46 +137,16 @@ private struct NotInLibrarySingleInspector: View {
       }
 
       if !item.usedIn.isEmpty {
-        InspectorCardSection(
-          "Used In",
-          storageKey: "pinax.inspector.notInLibrary.usedIn",
-          count: item.usedIn.count.formatted()
-        ) {
-          VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(item.usedIn.enumerated()), id: \.offset) { index, usage in
-              if index > 0 { InspectorCardDivider() }
-              Button {
-                if let url = usage.fileURL { NSWorkspace.shared.open(url) }
-              } label: {
-                HStack(spacing: DesignMetrics.inspectorUsedIn.spacing) {
-                  Image(systemName: "doc")
-                    .pinaxGlyph(DesignMetrics.inspectorUsedIn.glyph)
-                    .foregroundStyle(.secondary)
-                  Text(usage.row.fileName)
-                    .pinaxLinkName()
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                  Spacer(minLength: 0)
-                  if let line = usage.row.line {
-                    LineCapsule(line)
-                  }
-                }
-                .inspectorCardRow()
-                .contentShape(Rectangle())
-              }
-              .buttonStyle(.plain)
-              .disabled(usage.fileURL == nil)
-              .help(usage.row.text)
-            }
-          }
-        }
+        BucketSingleUsedInCard(
+          usages: item.usedIn,
+          storageKey: "pinax.inspector.notInLibrary.usedIn")
       }
 
       InspectorCardSection("Details", storageKey: "pinax.inspector.notInLibrary.details") {
         VStack(alignment: .leading, spacing: 0) {
-          detailsRow("Metadata", value: metadataLabel)
+          BucketKVRow(key: "Metadata", value: metadataLabel)
           InspectorCardDivider()
-          detailsRow("Last modified", value: lastModifiedText)
+          BucketKVRow(key: "Last modified", value: lastModifiedText)
           InspectorCardDivider()
           HStack(spacing: DesignMetrics.spacing.s) {
             Button {
@@ -201,25 +171,6 @@ private struct NotInLibrarySingleInspector: View {
         }
       }
     }
-  }
-
-  private func detailsRow(_ key: String, value: String) -> some View {
-    HStack(spacing: DesignMetrics.spacing.s) {
-      Text(key)
-        .font(.callout)
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
-      Spacer(minLength: DesignMetrics.spacing.s)
-      Text(value)
-        .font(.callout.weight(.medium))
-        .foregroundStyle(.primary)
-        .monospacedDigit()
-        .lineLimit(1)
-        .truncationMode(.middle)
-    }
-    .padding(.horizontal, DesignMetrics.inspectorCard.rowHorizontalPadding)
-    .padding(.vertical, DesignMetrics.externalsInspector.kvRowVerticalPadding)
-    .frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 
@@ -290,41 +241,9 @@ private struct NotInLibraryMultiInspector: View {
 
       let usedIn = model.groupedUsedInForSelection
       if !usedIn.isEmpty {
-        InspectorCardSection(
-          "Used In",
-          storageKey: "pinax.inspector.notInLibrary.multiUsedIn",
-          count: usedIn.count.formatted()
-        ) {
-          VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(usedIn.enumerated()), id: \.element.id) { index, entry in
-              if index > 0 { InspectorCardDivider() }
-              Button {
-                if let url = entry.fileURL { NSWorkspace.shared.open(url) }
-              } label: {
-                HStack(spacing: DesignMetrics.externalsInspector.usedInSpacing) {
-                  Image(systemName: "doc")
-                    .pinaxGlyph(DesignMetrics.externalsInspector.usedInGlyph)
-                    .foregroundStyle(.secondary)
-                  Text(entry.row.fileName)
-                    .pinaxLinkName()
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                  Spacer(minLength: 0)
-                  Text(entry.count.formatted())
-                    .pinaxSecondary()
-                    .monospacedDigit()
-                }
-                .padding(.horizontal, DesignMetrics.inspectorCard.rowHorizontalPadding)
-                .padding(.vertical, DesignMetrics.externalsInspector.compactUsedInVerticalPadding)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-              }
-              .buttonStyle(.plain)
-              .disabled(entry.fileURL == nil)
-              .help(entry.row.title)
-            }
-          }
-        }
+        BucketMultiUsedInCard(
+          entries: usedIn,
+          storageKey: "pinax.inspector.notInLibrary.multiUsedIn")
       }
     }
   }

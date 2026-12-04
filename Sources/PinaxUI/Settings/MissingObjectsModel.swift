@@ -23,7 +23,31 @@ public protocol MissingObjectsChecking: Sendable {
     progress: @escaping @Sendable (MissingObjectsProgress) -> Void
   ) async throws -> MissingObjectsReport
 
+  func loadMissingListing(
+    backendSlug: String,
+    progress: @escaping @Sendable (MissingObjectsProgress) -> Void
+  ) async throws -> MissingObjectsListing
+
   func remove(_ records: [MissingRemovableRecord]) async throws -> MissingRemovalResult
+}
+
+extension MissingObjectsChecking {
+  public func loadMissingListing(
+    backendSlug: String,
+    progress: @escaping @Sendable (MissingObjectsProgress) -> Void
+  ) async throws -> MissingObjectsListing {
+    let report = try await check(backendSlug: backendSlug, progress: progress)
+    return MissingObjectsListing(
+      backendSlug: report.backendSlug,
+      bucket: report.bucket,
+      urlPrefix: "",
+      checkedCount: report.checkedCount,
+      records: [],
+      unverified: report.unverified,
+      projectSources: [:],
+      cancelled: report.cancelled
+    )
+  }
 }
 
 public struct CatalogMissingObjectsChecker: MissingObjectsChecking {
@@ -56,16 +80,7 @@ public struct CatalogMissingObjectsChecker: MissingObjectsChecking {
     backendSlug: String,
     progress: @escaping @Sendable (MissingObjectsProgress) -> Void
   ) async throws -> MissingObjectsReport {
-    let database = database
-    let loadCredentials = loadCredentials
-    let (backend, credentials) = try await Task.detached {
-      let backend = try CatalogConfiguration.backend(slug: backendSlug, in: database)
-      guard let credentials = try loadCredentials(backend) else {
-        throw MissingObjectsError.credentialsNotConfigured(backendSlug)
-      }
-      return (backend, credentials)
-    }.value
-
+    let (backend, credentials) = try await loadBackendAndCredentials(slug: backendSlug)
     let checker = headCheckerFactory(backend, credentials)
     return try await CatalogMissingObjects.check(
       backend: backend,
@@ -74,6 +89,35 @@ public struct CatalogMissingObjectsChecker: MissingObjectsChecking {
       maxConcurrency: maxConcurrency,
       progress: progress
     )
+  }
+
+  public func loadMissingListing(
+    backendSlug: String,
+    progress: @escaping @Sendable (MissingObjectsProgress) -> Void
+  ) async throws -> MissingObjectsListing {
+    let (backend, credentials) = try await loadBackendAndCredentials(slug: backendSlug)
+    let checker = headCheckerFactory(backend, credentials)
+    return try await CatalogMissingObjects.checkActive(
+      backend: backend,
+      checker: checker,
+      in: database,
+      maxConcurrency: maxConcurrency,
+      progress: progress
+    )
+  }
+
+  private func loadBackendAndCredentials(slug backendSlug: String) async throws -> (
+    Backend, BackendCredentials
+  ) {
+    let database = database
+    let loadCredentials = loadCredentials
+    return try await Task.detached {
+      let backend = try CatalogConfiguration.backend(slug: backendSlug, in: database)
+      guard let credentials = try loadCredentials(backend) else {
+        throw MissingObjectsError.credentialsNotConfigured(backendSlug)
+      }
+      return (backend, credentials)
+    }.value
   }
 
   public func remove(_ records: [MissingRemovableRecord]) async throws -> MissingRemovalResult {

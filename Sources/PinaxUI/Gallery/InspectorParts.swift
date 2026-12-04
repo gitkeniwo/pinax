@@ -269,6 +269,8 @@ struct InspectorTitleBar: View {
           ExternalInspectorTitle(externals: model.externals)
         } else if model.shownSelection == .notInLibrary {
           NotInLibraryInspectorTitle(model: model.notInLibrary)
+        } else if model.shownSelection == .missingObjects {
+          MissingObjectsInspectorTitle(model: model.missingObjects)
         }
       }
       // Clear of the toggle at the strip's trailing end.

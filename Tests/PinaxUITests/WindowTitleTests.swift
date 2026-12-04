@@ -20,7 +20,7 @@ import Testing
   @Test("Every sidebar selection yields a non-empty title")
   func everySelectionHasATitle() {
     let selections: [SidebarSelection] = [
-      .all, .recent, .overview, .optimize, .orphans, .externals, .notInLibrary,
+      .all, .recent, .overview, .optimize, .orphans, .externals, .notInLibrary, .missingObjects,
       .project("blog"), .project("gone"),
       .usage, .tag("cover"), .year("2026"), .month("2026-03"),
       .keyPrefix("blog/202603"),
@@ -33,6 +33,7 @@ import Testing
     #expect(compose(.keyPrefix("blog/202603")).title == "202603")
     #expect(compose(.orphans).title == "Unused Images")
     #expect(compose(.notInLibrary).title == "Not in Library")
+    #expect(compose(.missingObjects).title == "Missing Objects")
     #expect(compose(.month("2026-03")).title == "March 2026")
     #expect(compose(.project("blog")).title == "Blog")
   }
@@ -76,10 +77,10 @@ import Testing
         #expect(title == expected, "\(navigator.rawValue): \(entry.id)")
       }
     }
-    // Same fixture as JumpBarTests' walk: 25 rows, the backend's root among them, Favorites and Archived
+    // Same fixture as JumpBarTests' walk: 26 rows, the backend's root among them, Favorites and Archived
     // among the four library rows; Reports is Overview, Optimize, Usage, Unused Images,
-    // Externals, Not in Library.
-    #expect(checkedRows == 25)
+    // Externals, Not in Library, Missing Objects.
+    #expect(checkedRows == 26)
   }
 
   /// The subtitle names the current project on every surface — asset and

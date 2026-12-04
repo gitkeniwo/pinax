@@ -3,18 +3,20 @@ import SwiftUI
 
 /// Popover for picking which storage backend a Bucket report displays.
 struct BucketPickerPopover: ViewModifier {
-  @ObservedObject var model: GalleryModel
+  let backends: [DomainBackend]
+  let selectedSlug: String?
   @Binding var isPresented: Bool
+  let choose: (String) -> Void
 
   func body(content: Content) -> some View {
     content
       .popover(isPresented: $isPresented, arrowEdge: .bottom) {
         BucketPickerView(
-          backends: model.domainBackends,
-          selectedSlug: model.notInLibrary.activeBackend?.slug ?? model.notInLibrary.selectedBackendSlug,
+          backends: backends,
+          selectedSlug: selectedSlug,
           choose: { slug in
             isPresented = false
-            Task { await model.notInLibrary.selectBackend(slug) }
+            choose(slug)
           })
       }
   }

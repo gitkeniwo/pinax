@@ -166,7 +166,7 @@ struct BackendsSettingsContent: View {
             SettingsRowDivider()
             BackendNotInLibraryControls(details: details, model: model)
             SettingsRowDivider()
-            BackendMissingObjectsControls(details: details, model: model.missingObjects)
+            BackendMissingObjectsLinkControls(details: details, model: model)
           }
         }
         .id(AnyHashable(BackendsModel.Section.tools))
@@ -438,7 +438,6 @@ private struct PicGoImportResultView: View {
 struct BackendNotInLibraryControls: View {
   let details: BackendDetails
   @ObservedObject var model: BackendsModel
-  @Environment(\.openWindow) private var openWindow
 
   static let title = "Not in Library"
   static let buttonTitle = "Open…"
@@ -448,12 +447,57 @@ struct BackendNotInLibraryControls: View {
   }
 
   var body: some View {
-    SettingsRow(Self.title, subtitle: Self.subtitle(bucket: details.bucket)) {
-      Button(Self.buttonTitle) {
+    BackendToolJumpLinkRow(
+      title: Self.title,
+      subtitle: Self.subtitle(bucket: details.bucket),
+      buttonTitle: Self.buttonTitle,
+      helpText: "Open Bucket ▸ Not in Library for \(details.slug)"
+    ) {
+      model.openNotInLibrary(backendSlug: details.slug)
+    }
+  }
+}
+
+/// Tools ▸ Missing Objects: compact jump link opening Bucket ▸ Missing Objects
+/// in the main window for this backend.
+struct BackendMissingObjectsLinkControls: View {
+  let details: BackendDetails
+  @ObservedObject var model: BackendsModel
+
+  static let title = "Missing Objects"
+  static let buttonTitle = "Open…"
+
+  static func subtitle(bucket: String) -> String {
+    "Library records whose object is gone from \(bucket)."
+  }
+
+  var body: some View {
+    BackendToolJumpLinkRow(
+      title: Self.title,
+      subtitle: Self.subtitle(bucket: details.bucket),
+      buttonTitle: Self.buttonTitle,
+      helpText: "Open Bucket ▸ Missing Objects for \(details.slug)"
+    ) {
+      model.openMissingObjects(backendSlug: details.slug)
+    }
+  }
+}
+
+private struct BackendToolJumpLinkRow: View {
+  let title: String
+  let subtitle: String
+  let buttonTitle: String
+  let helpText: String
+  let action: () -> Void
+  @Environment(\.openWindow) private var openWindow
+
+  var body: some View {
+    SettingsRow(title, subtitle: subtitle) {
+      Button(buttonTitle) {
         openWindow(id: "gallery")
-        model.openNotInLibrary(backendSlug: details.slug)
+        action()
       }
-      .help("Open Bucket ▸ Not in Library for \(details.slug)")
+      .help(helpText)
     }
   }
 }

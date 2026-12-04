@@ -57,7 +57,7 @@ struct NotInLibraryView: View {
         onRefresh: { Task { await model.refresh() } })
 
       if let error = model.importError {
-        importErrorBanner(error)
+        BucketNoticeBanner(message: error)
       }
 
       if snapshot.objects.isEmpty {
@@ -103,21 +103,6 @@ struct NotInLibraryView: View {
     }
     return isNarrow ? "Add Folder…" : "Add Folder to Library…"
   }
-
-  private func importErrorBanner(_ message: String) -> some View {
-    HStack(spacing: DesignMetrics.spacing.s) {
-      Image(systemName: "exclamationmark.triangle.fill")
-        .foregroundStyle(PinaxPalette.orange)
-      Text(message)
-        .pinaxBody()
-        .lineLimit(2)
-      Spacer(minLength: 0)
-    }
-    .padding(.horizontal, DesignMetrics.bucket.infoBarHorizontalPadding)
-    .padding(.vertical, DesignMetrics.spacing.s)
-    .background(PinaxPalette.band)
-    .overlay(alignment: .bottom) { Divider() }
-  }
 }
 
 // MARK: - Grid View
@@ -127,9 +112,6 @@ struct NotInLibraryGridView: View {
   @ObservedObject var model: NotInLibraryModel
   let items: [NotInLibraryObject]
   let backendSlug: String
-
-  @State private var pinchAccumulator = PinchZoomAccumulator()
-  @State private var pinchPreviousScale: CGFloat?
 
   private var gridItems: [GridItem] {
     Array(
@@ -171,24 +153,7 @@ struct NotInLibraryGridView: View {
     .onCommand(#selector(NSText.copy(_:))) {
       model.copySelectionURLs()
     }
-    .simultaneousGesture(
-      MagnifyGesture()
-        .onChanged { value in pinch(scale: value.magnification) }
-        .onEnded { _ in
-          pinchPreviousScale = nil
-          pinchAccumulator.reset()
-        }
-    )
-  }
-
-  private func pinch(scale: CGFloat) {
-    defer { pinchPreviousScale = scale }
-    guard let previous = pinchPreviousScale else { return }
-    var rungs = pinchAccumulator.advance(by: scale - previous)
-    while rungs != 0 {
-      if rungs > 0 { gallery.zoomIn() } else { gallery.zoomOut() }
-      rungs += rungs > 0 ? -1 : 1
-    }
+    .modifier(BucketPinchZoomModifier(gallery: gallery))
   }
 }
 
@@ -200,24 +165,20 @@ struct NotInLibraryTile: View {
   let cache: ThumbnailCache?
   let isSelected: Bool
 
-  static var selectionRingColor: Color { PinaxPalette.accentFill }
+  static var selectionRingColor: Color { BucketGridTileFrame<EmptyView>.selectionRingColor }
 
   var body: some View {
-    let thumbRadius = DesignMetrics.radius.thumbnail
-    VStack(alignment: .leading, spacing: DesignMetrics.grid.captionSpacing) {
-      Color.clear
-        .aspectRatio(1, contentMode: .fit)
-        .background(
-          RoundedRectangle(cornerRadius: thumbRadius, style: .continuous)
-            .fill(PinaxPalette.band)
-        )
-        .overlay {
-          BucketThumbnailView(
-            item: item,
-            backendSlug: backendSlug,
-            cache: cache,
-            confined: true)
-        }
+    BucketGridTileFrame(
+      filename: item.filename,
+      helpKey: item.key,
+      isSelected: isSelected,
+      placeholderColor: PinaxPalette.band
+    ) {
+      BucketThumbnailView(
+        item: item,
+        backendSlug: backendSlug,
+        cache: cache,
+        confined: true)
         .overlay(alignment: .bottomLeading) {
           if let usedBadge = Self.usedInChipText(for: item) {
             Text(usedBadge)
@@ -233,25 +194,6 @@ struct NotInLibraryTile: View {
               .padding(DesignMetrics.bucket.usedInChipInset)
           }
         }
-        .clipShape(RoundedRectangle(cornerRadius: thumbRadius, style: .continuous))
-        .overlay {
-          RoundedRectangle(cornerRadius: thumbRadius, style: .continuous)
-            .strokeBorder(
-              isSelected ? Self.selectionRingColor : PinaxPalette.inspectorCardRing,
-              lineWidth: isSelected ? DesignMetrics.bucket.tileSelectionRingWidth : 0.5)
-        }
-
-      Text(item.filename)
-        .pinaxCaption()
-        .foregroundStyle(isSelected ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
-        .lineLimit(1)
-        .truncationMode(.middle)
-        .padding(.horizontal, isSelected ? 5 : 0)
-        .background(
-          RoundedRectangle(cornerRadius: 4, style: .continuous)
-            .fill(isSelected ? PinaxPalette.accentFill : .clear)
-        )
-        .help(item.key)
     }
   }
 

@@ -98,6 +98,16 @@ extension PinaxPalette {
   public static let inspectorLabelBandRing = inspectorDynamic("pinax.inspector.labelBandRing") {
     $0 ? RGBA(255, 255, 255, 0.12) : RGBA(0, 0, 0, 0.14)
   }
+
+  /// Neutral solid placeholder ground for uncached missing objects.
+  public static let missingPlaceholderFill = inspectorDynamic("pinax.bucket.missingPlaceholder") {
+    $0 ? RGBA(hex: 0x2c2c2e) : RGBA(hex: 0xd8d8dc)
+  }
+
+  /// Red "Gone" badge fill on Bucket ▸ Missing Objects tiles and inspector previews.
+  public static let goneBadgeFill = inspectorDynamic("pinax.bucket.goneBadge") {
+    $0 ? RGBA(hex: 0xe54840) : RGBA(hex: 0xd93a30)
+  }
 }
 
 // The inspector's text fields: white 75 % over a 0.5 pt black 14 % line in

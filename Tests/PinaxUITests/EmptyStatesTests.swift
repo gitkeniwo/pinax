@@ -37,6 +37,10 @@ import Testing
     (.nothingToInspectOptimize, "arrow.down.right.and.arrow.up.left", "Nothing to Inspect",
      "Optimize measures and compresses JPEGs across a backend or prefix."),
     (.noReferenceSelected, "photo", "No Selection", "Pick a reference to see its link and where it's used."),
+    (.noBucketObjectSelected, "photo", "No Selection",
+     "Select an object to inspect it or add it to the library."),
+    (.noMissingObjectSelected, "photo", "No Selection",
+     "Select a missing record to inspect or archive it."),
   ]
 
   @Test("Every empty state's title, sentence and symbol match the table, word for word")
@@ -85,6 +89,8 @@ import Testing
     #expect(EmptyStates.inspectorKind(on: .overview) == .nothingToInspect)
     #expect(EmptyStates.inspectorKind(on: .optimize) == .nothingToInspectOptimize)
     #expect(EmptyStates.inspectorKind(on: .externals) == .noReferenceSelected)
+    #expect(EmptyStates.inspectorKind(on: .notInLibrary) == .noBucketObjectSelected)
+    #expect(EmptyStates.inspectorKind(on: .missingObjects) == .noMissingObjectSelected)
     for surface: SidebarSelection in [.all, .favorites, .archived, .usage, .orphans] {
       #expect(EmptyStates.inspectorKind(on: surface) == .noSelection, "\(surface)")
     }

@@ -17,7 +17,7 @@ import Testing
     #expect(sections.map(\.id) == ["reports", "project", "bucket"])
     let bucketSection = try #require(sections.last)
     #expect(bucketSection.title == "Bucket")
-    #expect(bucketSection.entries.count == 1)
+    #expect(bucketSection.entries.count == 2)
     let entry = try #require(bucketSection.entries.first)
     #expect(entry.selection == .notInLibrary)
     #expect(entry.label == "Not in Library")
@@ -334,7 +334,8 @@ import Testing
     #expect(collectViews(contentView.body, as: BackendUnreferencedObjectsControls.self).isEmpty)
     #expect(!collectViews(contentView.body, as: BackendPicGoImportControls.self).isEmpty)
     #expect(!collectViews(contentView.body, as: BackendReindexControls.self).isEmpty)
-    #expect(!collectViews(contentView.body, as: BackendMissingObjectsControls.self).isEmpty)
+    #expect(collectViews(contentView.body, as: BackendMissingObjectsControls.self).isEmpty)
+    #expect(!collectViews(contentView.body, as: BackendMissingObjectsLinkControls.self).isEmpty)
 
     #expect(BackendNotInLibraryControls.title == "Not in Library")
     #expect(BackendNotInLibraryControls.subtitle(bucket: details.bucket) == "Objects in \(details.bucket) not in this library.")

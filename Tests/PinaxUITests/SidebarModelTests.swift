@@ -111,9 +111,13 @@ import Testing
       }
     }
     let library = entries(.library).map(\.selection)
-    #expect(!library.contains(.orphans) && !library.contains(.externals) && !library.contains(.notInLibrary))
+    #expect(
+      !library.contains(.orphans) && !library.contains(.externals)
+        && !library.contains(.notInLibrary) && !library.contains(.missingObjects))
     let reports = entries(.reports).map(\.selection)
-    #expect(reports.contains(.orphans) && reports.contains(.externals) && reports.contains(.notInLibrary))
+    #expect(
+      reports.contains(.orphans) && reports.contains(.externals)
+        && reports.contains(.notInLibrary) && reports.contains(.missingObjects))
   }
 
   /// A project row in Collections counts its assets; the
@@ -129,7 +133,10 @@ import Testing
     let reports = entries(.reports)
     // Usage is one leaf over the current project, no per-project rows and
     // no counts. Overview comes first, followed by Optimize.
-    #expect(reports.map(\.selection) == [.overview, .optimize, .usage, .orphans, .externals, .notInLibrary])
+    #expect(
+      reports.map(\.selection) == [
+        .overview, .optimize, .usage, .orphans, .externals, .notInLibrary, .missingObjects,
+      ])
     #expect(reports.allSatisfy { $0.count == nil })
   }
 
@@ -140,12 +147,12 @@ import Testing
     // library: All Assets, Recent, Favorites, Archived + the backend's
     // root + 4 Catalog prefixes (blog, its two months, notes). time: 2 years + 3 months.
     // collections: 2 projects + 2 tags. reports: Overview, Optimize, Usage, Unused Images,
-    // Externals, Not in Library.
-    #expect(ids.count == 24)
+    // Externals, Not in Library, Missing Objects.
+    #expect(ids.count == 25)
     #expect(entries(.library).count == 9)
     #expect(entries(.time).count == 5)
     #expect(entries(.collections).count == 4)
-    #expect(entries(.reports).count == 6)
+    #expect(entries(.reports).count == 7)
   }
 
   @Test("A project row and its usage row are distinct identities")
@@ -211,12 +218,16 @@ import Testing
     #expect(optimize.iconTint.token == .blue)
     #expect(reportSections[1].entries.map(\.selection) == [.usage, .orphans, .externals])
     #expect(reportSections[1].entries.map(\.label) == ["Usage", "Unused Images", "Externals"])
-    #expect(reportSections[2].entries.map(\.selection) == [.notInLibrary])
-    #expect(reportSections[2].entries.map(\.label) == ["Not in Library"])
+    #expect(reportSections[2].entries.map(\.selection) == [.notInLibrary, .missingObjects])
+    #expect(reportSections[2].entries.map(\.label) == ["Not in Library", "Missing Objects"])
     let notInLibrary = reportSections[2].entries[0]
     #expect(notInLibrary.systemImage == "externaldrive.fill.badge.plus")
     #expect(notInLibrary.iconTint == .notInLibrary)
     #expect(notInLibrary.iconTint.token == .yellow)
+    let missingObjects = reportSections[2].entries[1]
+    #expect(missingObjects.systemImage == "externaldrive.fill.badge.exclamationmark")
+    #expect(missingObjects.iconTint == .missingObjects)
+    #expect(missingObjects.iconTint.token == .red)
     let unused = reportSections[1].entries[1]
     #expect(unused.systemImage == "questionmark.folder.fill")
     #expect(unused.iconTint == .orphans)

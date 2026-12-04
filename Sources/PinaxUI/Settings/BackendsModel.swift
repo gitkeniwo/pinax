@@ -352,6 +352,8 @@ public final class BackendsModel: ObservableObject {
   public var onScanBackend: ((String) -> Void)?
   /// Tools ▸ Not in Library jump row (the app sets it).
   public var onOpenNotInLibrary: ((String) -> Void)?
+  /// Tools ▸ Missing Objects jump row (the app sets it).
+  public var onOpenMissingObjects: ((String) -> Void)?
   /// Unreferenced Objects under Reindex.
   public let unreferenced: UnreferencedObjectsModel
   /// Missing objects under Unreferenced Objects.
@@ -1000,6 +1002,10 @@ public final class BackendsModel: ObservableObject {
 
   public func openNotInLibrary(backendSlug: String) {
     onOpenNotInLibrary?(backendSlug)
+  }
+
+  public func openMissingObjects(backendSlug: String) {
+    onOpenMissingObjects?(backendSlug)
   }
 
   private func picGoMessage(for error: Error) -> String {

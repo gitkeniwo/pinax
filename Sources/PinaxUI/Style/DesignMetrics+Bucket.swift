@@ -26,6 +26,7 @@ extension DesignMetrics {
     public static let usedInChipVerticalPadding: CGFloat = 2
     public static let usedInChipRadius: CGFloat = 5
     public static let usedInChipOpacity: Double = 0.68
+    public static let goneBadgeFontSize: CGFloat = 10.5
 
     public static let tileSelectionRingWidth: CGFloat = 2.5
 
