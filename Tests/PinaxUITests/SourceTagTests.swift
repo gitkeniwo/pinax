@@ -297,7 +297,12 @@ import Testing
     await model.reload()
     await model.refreshSourceCounts()
     #expect(model.sourceCounts == GalleryModel.SourceCounts(all: 6, pinax: 1, picgo: 2, bucket: 2, migrated: 1))
-    #expect(FindStrip.sourceItemTitle("PicGo", 2) == "PicGo (2)")
+    #expect(
+      SourceFilterItems.entries(model.sourceCounts, selected: nil)
+        .first { $0.source == .picgo }
+        == SourceFilterItems.Entry(source: .picgo, title: "PicGo", count: 2))
+    #expect(FindStrip.sourceLabel(nil) == "All")
+    #expect(FindStrip.sourceLabel(.picgo) == "PicGo")
 
     // PicGo: exactly the assets the importer classifies as PicGo.
     model.sourceFilter = .picgo
@@ -335,16 +340,20 @@ import Testing
         rowsCount: model.rows.count) == "6 assets")
   }
 
-  @Test("A source filter keeps the strip up, restarts the query, and is not read on reports")
+  @Test("A source filter restarts the query, survives dismissing the strip, and is not read on reports")
   func sourceFilterKeepsStripAndToken() async throws {
     let (database, directory) = try makeUITestDatabase()
     defer { try? FileManager.default.removeItem(at: directory) }
     let model = makeModel(database)
     await model.loadInitialData()
     let plain = GalleryView(model: model).reloadToken
+    model.isSearchPresented = true
     model.sourceFilter = .bucket
     #expect(GalleryView(model: model).reloadToken != plain)
     #expect(GalleryView(model: model).showsFilterBar)
+    model.dismissSearch()
+    #expect(!GalleryView(model: model).showsFilterBar)
+    #expect(model.sourceFilter == .bucket)
     model.select(.orphans, in: .library)
     let report = GalleryView(model: model).reloadToken
     model.sourceFilter = .picgo

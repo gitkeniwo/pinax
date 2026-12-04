@@ -67,8 +67,11 @@ import Testing
           all: 7, pinax: 1, picgo: 1, bucket: 0, migrated: 3, otherImport: 2))
     #expect(
       SourceFilterItems.entries(model.sourceCounts, selected: nil).map(\.title) == [
-        "All Sources (7)", "Uploaded by Pinax (1)", "PicGo (1)", "Bucket (0)",
-        "Migrated (3)", "Other Imports (2)",
+        "All", "Uploaded by Pinax", "PicGo", "Bucket", "Migrated", "Other Imports",
+      ])
+    #expect(
+      SourceFilterItems.entries(model.sourceCounts, selected: nil).map(\.count) == [
+        7, 1, 1, 0, 3, 2,
       ])
 
     model.sourceFilter = .migrated
@@ -109,13 +112,18 @@ import Testing
     JumpBar(model: model).sourceFilterItems.source = .migrated
     #expect(model.sourceFilter == .migrated)
     #expect(FindStrip(model: model).sourceItems.source == .migrated)
-    // Set from the menu, the filter is visible: the strip comes up showing it.
-    #expect(GalleryView(model: model).showsFilterBar)
     await model.reload()
     #expect(model.rows.count == 3)
 
+    model.isSearchPresented = true
+    #expect(GalleryView(model: model).showsFilterBar)
     FindStrip(model: model).sourceItems.source = .picgo
     #expect(JumpBar(model: model).sourceFilterItems.source == .picgo)
+    // Dismissing preserves the chosen source filter while collapsing the strip.
+    model.dismissSearch()
+    #expect(!GalleryView(model: model).showsFilterBar)
+    #expect(model.sourceFilter == .picgo)
+
     FindStrip(model: model).sourceItems.source = nil
     #expect(model.sourceFilter == nil)
     #expect(!GalleryView(model: model).showsFilterBar)
