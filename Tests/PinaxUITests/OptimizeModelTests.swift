@@ -383,4 +383,56 @@ import Testing
       OptimizeReportSheet.conditionLine(report60, measuredAt: nil)
         == "pipeline · media/ · 2048 px, 60%, strip metadata")
   }
+
+  @Test @MainActor func measureExcludesNotSmallerFromRemainingCountAndButtonTitle() async throws {
+    let ops = StubOptimizeOperator()
+    let params = OptimizeRunParams(
+      backend: "pipeline", prefix: "media/", names: [], options: .default, sample: 50, seed: 1)
+    let encodedParams = String(decoding: try JSONEncoder().encode(params), as: UTF8.self)
+
+    // 24 selected/measured with 21 not_smaller -> remainingCount 3, button "Optimize 3…".
+    let partialJSON = """
+      {
+        "params": \(encodedParams),
+        "seed": 1,
+        "selection": {"images": 24, "bytes": 24000000},
+        "sampled": 24,
+        "savings": {"measured": 24, "bytes_before": 24000000, "bytes_after": 22000000},
+        "outcomes": {"smaller": 3, "not_smaller": 21},
+        "png": {"images": 0, "bytes": 0},
+        "other": {"images": 0, "bytes": 0},
+        "by_name": [],
+        "by_folder": []
+      }
+      """
+    ops.measureResult = OptimizeDryRunResult(
+      runID: 10, report: try JSONDecoder().decode(OptimizeReport.self, from: Data(partialJSON.utf8)))
+    let model = OptimizeModel(operator: ops, defaults: Self.makeIsolatedDefaults())
+    await model.loadBackends()
+    await model.measure()
+    #expect(model.remainingCount == 3)
+    #expect(model.optimizeButtonTitle == "Optimize 3…")
+
+    // All 24 not_smaller -> remainingCount 0, optimizeButtonTitle nil.
+    let noneSmallerJSON = """
+      {
+        "params": \(encodedParams),
+        "seed": 1,
+        "selection": {"images": 24, "bytes": 24000000},
+        "sampled": 24,
+        "savings": {"measured": 24, "bytes_before": 24000000, "bytes_after": 24000000},
+        "outcomes": {"not_smaller": 24},
+        "png": {"images": 0, "bytes": 0},
+        "other": {"images": 0, "bytes": 0},
+        "by_name": [],
+        "by_folder": []
+      }
+      """
+    ops.measureResult = OptimizeDryRunResult(
+      runID: 11,
+      report: try JSONDecoder().decode(OptimizeReport.self, from: Data(noneSmallerJSON.utf8)))
+    await model.measure()
+    #expect(model.remainingCount == 0)
+    #expect(model.optimizeButtonTitle == nil)
+  }
 }

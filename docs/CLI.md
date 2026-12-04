@@ -208,7 +208,7 @@ On a catalog that already exists, `init` prints its path, counts backends and pr
 |---|---|---|
 | `object head --backend B KEY` | Object headers | `--format` |
 | `object get --backend B KEY -o FILE` | Save object bytes; never overwrites | `--format` |
-| `optimize` | Measure (`--dry-run`) or apply (`--apply`) in-place JPEG recompression | dry-run: `--backend B` `--prefix` `--name` `--match GLOB` `--sample` `--longest-edge` `--quality` `--keep-metadata` `--seed` `--format`; apply: `--from-run ID` `--originals-dir DIR` `--limit` `--confirm` (else 77) `--format` |
+| `optimize` | Measure (`--dry-run`) or apply (`--apply`) in-place JPEG recompression | dry-run: `--backend B` `--prefix` `--name` `--match GLOB` `--asset ID` `--sample` `--longest-edge` `--quality` `--keep-metadata` `--seed` `--format`; apply: `--from-run ID` `--originals-dir DIR` `--limit` `--confirm` (else 77) `--format` |
 | `missing` | Check catalog records against the bucket; `--apply` removes confirmed-missing unused records | `--backend` `--apply` `--format` |
 | `init` | Create the database, print its path; on a terminal, offer to connect a bucket (see below) | `--format` `--no-input` |
 | `migrate` | Migrate the database | `--format` |

@@ -48,7 +48,9 @@ import Testing
   @Test("Defaults: fifty samples, 2048 pixels, high quality, no metadata")
   func defaults() throws {
     let command = try parse(["--backend", "r2", "--dry-run"])
-    #expect(command.backend == "r2" && command.prefix == "" && command.name == [])
+    #expect(
+      command.backend == "r2" && command.prefix == "" && command.name == []
+        && command.match == [] && command.asset == [])
     #expect(command.sample.count == 50 && command.seed == nil && command.format == .table)
     #expect(command.options == .default)
   }
@@ -80,6 +82,63 @@ import Testing
       "p/[!a-c]?\\*.jpg",
     ])
     #expect(command.match == ["status/originals/**/*.jpg", "p/[!a-c]?\\*.jpg"])
+  }
+
+  @Test("--asset repeats and rejects non-positive or non-numeric IDs")
+  func assetOption() throws {
+    #expect(try parse(["--backend", "r2", "--dry-run"]).asset == [])
+    let command = try parse([
+      "--backend", "r2", "--dry-run", "--asset", "4", "--asset", "9",
+    ])
+    #expect(command.asset == [4, 9])
+
+    for bad in ["--asset=0", "--asset=-1", "--asset=abc"] {
+      do {
+        _ = try Pinax.parseAsRoot(["optimize", "--backend", "r2", "--dry-run", bad])
+        Issue.record("parsed \(bad)")
+      } catch {
+        #expect(Pinax.exitCode(for: error) == .validationFailure, "\(bad)")
+      }
+    }
+  }
+
+  @Test("--asset narrows the run and shows in help, table, and JSON")
+  func assetOutput() async throws {
+    let help = OptimizeCommand.helpMessage(for: OptimizeCommand.self)
+    #expect(help.contains("--asset <id>"))
+
+    let (database, directory, backend, store) = try catalog()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let fullID = try #require(
+      try await database.read { db in
+        try Asset.filter(Column("key") == "p/full.jpg").fetchOne(db)?.id
+      })
+    let sqID = try #require(
+      try await database.read { db in
+        try Asset.filter(Column("key") == "p/sq.jpg").fetchOne(db)?.id
+      })
+
+    func output(_ arguments: [String]) async throws -> String {
+      try await parse(["--backend", "r2", "--dry-run"] + arguments)
+        .perform(backend: backend, reader: store, database: database).stdout
+    }
+    func json(_ arguments: [String]) async throws -> [String: Any] {
+      let text = try await output(arguments + ["--format", "json"])
+      return try #require(
+        try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+    }
+
+    let table = try await output(["--asset", "\(sqID)", "--asset", "999"])
+    #expect(table.contains("assets: \(sqID), 999\n"))
+    #expect(table.contains("selected: 1 JPEG, "))
+    #expect(table.contains("\nsq.jpg\t1\t"))
+    #expect(!table.contains("\nfull.jpg\t"))
+    #expect(try await !output([]).contains("assets:"))
+
+    let narrowed = try await json(["--asset", "\(fullID)"])
+    #expect(narrowed["asset_ids"] as? [Int64] == [fullID])
+    #expect((narrowed["selection"] as? [String: Int])?["images"] == 1)
+    #expect(try await json([])["asset_ids"] as? [Int64] == [])
   }
 
   @Test("--match narrows the run and shows in the table and the JSON")
@@ -156,9 +215,9 @@ import Testing
       try JSONSerialization.jsonObject(with: Data(output.stdout.utf8)) as? [String: Any])
     #expect(
       Set(document.keys) == [
-        "schema", "mode", "run_id", "backend", "prefix", "names", "matches", "options", "seed",
-        "selection", "sample", "skipped", "hash_mismatch", "read_failures", "estimate",
-        "untouched", "by_name",
+        "schema", "mode", "run_id", "backend", "prefix", "names", "matches", "asset_ids",
+        "options", "seed", "selection", "sample", "skipped", "hash_mismatch", "read_failures",
+        "estimate", "untouched", "by_name",
       ])
     #expect(document["schema"] as? String == "pinax.optimize.v1")
     #expect(document["mode"] as? String == "dry_run")
@@ -244,6 +303,13 @@ import Testing
     #expect(result.stderr.contains("--match: Bad pattern \"p/[a\""))
     #expect(
       !FileManager.default.fileExists(atPath: directory.appendingPathComponent("catalog.sqlite").path))
+
+    let badAsset = try CLIProcess.run(
+      ["optimize", "--backend", "r2", "--dry-run", "--asset", "0"], in: directory)
+    #expect(badAsset.status == 64)
+    #expect(badAsset.stderr.contains("--asset takes a positive asset ID."))
+    #expect(
+      !FileManager.default.fileExists(atPath: directory.appendingPathComponent("catalog.sqlite").path))
   }
 
   @Test("The binary: 64 without --dry-run, 66 for an unknown backend or no rows, 78 without credentials")
@@ -262,6 +328,13 @@ import Testing
     #expect(empty.status == 66)
     #expect(empty.stderr == "Error: No active JPEG assets on backend r2.\n")
     #expect(empty.stdout.isEmpty)
+
+    let unknownAsset = try CLIProcess.run(
+      ["optimize", "--backend", "r2", "--dry-run", "--asset", "999"], in: directory,
+      environment: ["PINAX_ACCESS_KEY_ID": "test", "PINAX_SECRET_ACCESS_KEY": "test"])
+    #expect(unknownAsset.status == 66)
+    #expect(unknownAsset.stderr == "Error: No active JPEG assets on backend r2 with asset ID 999.\n")
+    #expect(unknownAsset.stdout.isEmpty)
   }
 
   @Test("--apply rejects limit over cap, missing required flags, and mixed filter or compression options")
@@ -277,6 +350,7 @@ import Testing
       ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--prefix", "p/"],
       ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--name", "full.jpg"],
       ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--match", "p/**"],
+      ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--asset", "1"],
       ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--longest-edge", "1024"],
       ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--quality", "medium"],
       ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--keep-metadata"],
@@ -315,7 +389,7 @@ import Testing
 
     // Real dry-run optimize run with selection -> unconfirmed --apply exits 77, prints plan, writes nothing.
     let params = OptimizeRunParams(
-      backend: "r2", prefix: "p/", names: ["full.jpg"], matches: ["p/**/*.jpg"],
+      backend: "r2", prefix: "p/", names: ["full.jpg"], matches: ["p/**/*.jpg"], assetIDs: [1],
       options: CompressionOptions(longestEdge: 1600, quality: 75, removesMetadata: true),
       sample: 10, seed: 1)
     let dryRunID = try RunLog.start(
@@ -343,7 +417,20 @@ import Testing
     #expect(unconfirmed.stdout.contains("250.0 kB"))
     #expect(unconfirmed.stdout.contains("limit: 10"))
     #expect(unconfirmed.stdout.contains("match: p/**/*.jpg"))
+    #expect(unconfirmed.stdout.contains("assets: 1"))
     #expect(!FileManager.default.fileExists(atPath: originalsDir.path))
+
+    let unconfirmedJSON = try CLIProcess.run(
+      [
+        "optimize", "--apply", "--from-run", "\(dryRunID)", "--originals-dir", originalsDir.path,
+        "--limit", "10", "--format", "json",
+      ],
+      in: directory)
+    #expect(unconfirmedJSON.status == 77)
+    let planDoc = try #require(
+      try JSONSerialization.jsonObject(with: Data(unconfirmedJSON.stdout.utf8)) as? [String: Any])
+    #expect(planDoc["mode"] as? String == "apply_plan")
+    #expect(planDoc["asset_ids"] as? [Int] == [1])
   }
 
   @Test("--apply --confirm inherits dry-run filters and options, formats table and JSON, and emits Cloudflare cache note")
@@ -357,6 +444,7 @@ import Testing
       prefix: "p/",
       names: ["full.jpg"],
       matches: ["p/*.jpg"],
+      assetIDs: [1],
       options: CompressionOptions(longestEdge: 1200, quality: 75, removesMetadata: true),
       sample: nil,
       reader: store,
@@ -375,6 +463,7 @@ import Testing
     #expect(tableOut.stdout.contains("prefix: p/\n"))
     #expect(tableOut.stdout.contains("names: full.jpg\n"))
     #expect(tableOut.stdout.contains("match: p/*.jpg\n"))
+    #expect(tableOut.stdout.contains("assets: 1\n"))
     #expect(tableOut.stdout.contains("p/full.jpg"))
     #expect(
       tableOut.stderrNotes.contains(
@@ -394,6 +483,7 @@ import Testing
     #expect(doc["prefix"] as? String == "p/")
     #expect(doc["names"] as? [String] == ["full.jpg"])
     #expect(doc["matches"] as? [String] == ["p/*.jpg"])
+    #expect(doc["asset_ids"] as? [Int] == [1])
   }
 
   @Test("OptimizeError apply cases map to the expected exit codes")
