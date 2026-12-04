@@ -20,7 +20,8 @@ import Testing
   @Test("Every sidebar selection yields a non-empty title")
   func everySelectionHasATitle() {
     let selections: [SidebarSelection] = [
-      .all, .recent, .orphans, .externals, .notInLibrary, .project("blog"), .project("gone"),
+      .all, .recent, .orphans, .externals, .notInLibrary, .missingObjects,
+      .project("blog"), .project("gone"),
       .usage, .tag("cover"), .year("2026"), .month("2026-03"),
       .keyPrefix("blog/202603"),
     ]
@@ -31,6 +32,7 @@ import Testing
     #expect(compose(.keyPrefix("blog/202603")).title == "202603")
     #expect(compose(.orphans).title == "Unused Images")
     #expect(compose(.notInLibrary).title == "Not in Library")
+    #expect(compose(.missingObjects).title == "Missing Objects")
     #expect(compose(.month("2026-03")).title == "March 2026")
     #expect(compose(.project("blog")).title == "Blog")
   }
@@ -74,8 +76,8 @@ import Testing
         #expect(title == expected, "\(navigator.rawValue): \(entry.id)")
       }
     }
-    // Same fixture as JumpBarTests' walk: 24 rows, including the Bucket ▸ Not in Library row.
-    #expect(checkedRows == 24)
+    // Same fixture as JumpBarTests' walk: 25 rows, including the Bucket rows.
+    #expect(checkedRows == 25)
   }
 
   /// The subtitle names the current project on every surface — asset and
