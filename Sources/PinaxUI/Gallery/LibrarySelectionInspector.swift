@@ -258,15 +258,35 @@ struct LibrarySelectionBands: View {
   }
 
   private func optimizeRow(_ scope: OptimizeScope) -> some View {
-    Button {
+    OptimizeInspectorRow(title: "Measure \(PinaxFormat.count(scope.count, singular: "JPEG"))…") {
       showsOptimize = true
-    } label: {
+    }
+  }
+}
+
+/// The inspector's Optimize row: a grey sparkle square, the title, an
+/// optional result and a chevron. The popover hangs off it.
+struct OptimizeInspectorRow: View {
+  let title: String
+  var trailing: String? = nil
+  let action: () -> Void
+
+  private typealias Metrics = DesignMetrics.librarySelection
+
+  var body: some View {
+    Button(action: action) {
       HStack(spacing: Metrics.compactRowSpacing) {
         ColorSquare(size: .folder, color: PinaxPalette.gray, content: .symbol("sparkles"))
-        Text("Measure \(PinaxFormat.count(scope.count, singular: "JPEG"))…")
+        Text(title)
           .font(.callout)
           .lineLimit(1)
         Spacer(minLength: 0)
+        if let trailing {
+          Text(trailing)
+            .pinaxSecondary()
+            .monospacedDigit()
+            .lineLimit(1)
+        }
         Image(systemName: "chevron.right")
           .pinaxGlyph(Metrics.chevronGlyph, weight: .semibold)
           .foregroundStyle(.tertiary)
@@ -288,13 +308,16 @@ extension View {
   }
 }
 
-/// Optimize for a selection's JPEGs: the backend and settings, the
-/// quality, the measurement and Replace. Everything it shows lives in the
-/// Optimize model, so closing it loses nothing.
+/// Optimize for a selection's JPEGs, or for one image: the backend and
+/// settings, the quality, the measurement and Replace. Everything it shows
+/// lives in the Optimize model, so closing it loses nothing.
 struct OptimizeSelectionPopover: View {
   @ObservedObject var gallery: GalleryModel
   @ObservedObject var optimize: OptimizeModel
   let scope: OptimizeScope
+  /// Set for the single-image inspector: the popover names the file and
+  /// speaks of it alone.
+  var image: OptimizeImageSubject? = nil
   let dismiss: () -> Void
 
   private typealias Metrics = DesignMetrics.librarySelection
@@ -305,49 +328,115 @@ struct OptimizeSelectionPopover: View {
   }
 
   var body: some View {
-    let run = optimize.selectionRun(for: key)
-    let busy = Self.busyReason(run: run, optimize: optimize)
     VStack(alignment: .leading, spacing: Metrics.popoverSpacing) {
       VStack(alignment: .leading, spacing: DesignMetrics.spacing.xs / 2) {
-        Text("Optimize \(PinaxFormat.count(scope.count, singular: "JPEG"))")
-          .font(.headline)
+        Text(
+          image.map { "Optimize \($0.fileName)" }
+            ?? "Optimize \(PinaxFormat.count(scope.count, singular: "JPEG"))"
+        )
+        .font(.headline)
+        .lineLimit(1)
+        .truncationMode(.middle)
         Text("\(scope.backendSlug) · \(optimize.compressionSummaryText)")
           .pinaxSecondary()
           .lineLimit(1)
       }
-      HStack(spacing: Metrics.popoverSpacing) {
-        Text("Quality")
-        SettingsQualitySlider("Quality", quality: $optimize.quality)
-          .disabled(Self.isWorking(run) || busy != nil)
-      }
-      if let box = Self.resultBox(run: run, busy: busy) {
-        resultBox(box, working: Self.isWorking(run))
-      }
-      HStack(spacing: DesignMetrics.spacing.s) {
-        Spacer(minLength: 0)
-        Button("Open in Reports") {
-          dismiss()
-          gallery.openInOptimize(scope)
-        }
-        .disabled(Self.isWorking(run))
-        if let primary = Self.primaryTitle(run) {
-          Button(primary) {
-            Task {
-              if Self.isReplace(run) {
-                await optimize.replaceSelection(key)
-              } else {
-                await optimize.measureSelection(key)
-              }
-            }
-          }
-          .buttonStyle(.borderedProminent)
-          .tint(PinaxPalette.accentFill)
-          .disabled(Self.isWorking(run) || busy != nil)
-        }
+      if let image {
+        imageContent(image)
+      } else {
+        selectionContent
       }
     }
     .padding(Metrics.popoverPadding)
     .frame(width: Metrics.popoverWidth, alignment: .leading)
+    .task { await optimize.refreshOtherRun() }
+  }
+
+  private func qualityRow(locked: Bool) -> some View {
+    HStack(spacing: Metrics.popoverSpacing) {
+      Text("Quality")
+      SettingsQualitySlider("Quality", quality: $optimize.quality)
+        .disabled(locked)
+    }
+  }
+
+  @ViewBuilder
+  private var selectionContent: some View {
+    let run = optimize.selectionRun(for: key)
+    let busy = Self.busyReason(run: run, optimize: optimize)
+    qualityRow(locked: Self.isWorking(run) || busy != nil)
+    if let box = Self.resultBox(run: run, busy: busy) {
+      resultBox(box, working: Self.isWorking(run))
+    }
+    HStack(spacing: DesignMetrics.spacing.s) {
+      Spacer(minLength: 0)
+      Button("Open in Reports") {
+        dismiss()
+        gallery.openInOptimize(scope)
+      }
+      .disabled(Self.isWorking(run))
+      if let primary = Self.primaryTitle(run) {
+        Button(primary) {
+          Task {
+            if Self.isReplace(run) {
+              await optimize.replaceSelection(key)
+            } else {
+              await optimize.measureSelection(key)
+            }
+          }
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(PinaxPalette.accentFill)
+        .disabled(Self.isWorking(run) || busy != nil)
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func imageContent(_ image: OptimizeImageSubject) -> some View {
+    let state = Self.imageState(
+      run: optimize.selectionRun(for: key),
+      measurement: optimize.imageMeasurement(for: key),
+      replacement: scope.assetIDs.first.flatMap { optimize.imageReplacements[$0] },
+      busy: optimize.imageBusy(for: key))
+    qualityRow(locked: state.locksQuality)
+    if let box = Self.imageBox(state, quality: optimize.quality, pages: image.pages, now: Date()) {
+      resultBox(box, working: state == .measuring)
+    }
+    let buttons = Self.imageButtons(state)
+    if !buttons.isEmpty {
+      HStack(spacing: DesignMetrics.spacing.s) {
+        Spacer(minLength: 0)
+        ForEach(buttons, id: \.action) { button in
+          imageButton(button)
+        }
+      }
+    }
+  }
+
+  /// Each button takes only its action's shortcut, and Replace has none:
+  /// it rewrites the file, so only a click triggers it.
+  @ViewBuilder
+  private func imageButton(_ button: ImageButton) -> some View {
+    let run = {
+      Task {
+        switch button.action {
+        case .measure, .measureAgain: await optimize.measureSelection(key)
+        case .replace: await optimize.replaceSelection(key)
+        }
+      }
+    }
+    if button.isPrimary {
+      Button(button.action.title) { _ = run() }
+        .buttonStyle(.borderedProminent)
+        .tint(PinaxPalette.accentFill)
+        .keyboardShortcut(button.action.keyboardShortcut)
+        .disabled(!button.isEnabled)
+    } else {
+      Button(button.action.title) { _ = run() }
+        .keyboardShortcut(button.action.keyboardShortcut)
+        .disabled(!button.isEnabled)
+    }
   }
 
   // MARK: - Wording
@@ -359,6 +448,10 @@ struct OptimizeSelectionPopover: View {
     var saved: String?
     var detail: String?
     var isError = false
+    /// Quiet words at the end of the title's line.
+    var trailing: String?
+    /// A spinner line under the title: "Replacing…".
+    var progress: String?
   }
 
   static func isWorking(_ run: OptimizeSelectionRun?) -> Bool {
@@ -458,6 +551,20 @@ struct OptimizeSelectionPopover: View {
             .padding(.vertical, Metrics.pillVerticalPadding)
             .background(Capsule().fill(PinaxPalette.green.opacity(Metrics.pillFillOpacity)))
         }
+        if let trailing = box.trailing {
+          Spacer(minLength: 0)
+          Text(trailing)
+            .pinaxSecondary()
+            .lineLimit(1)
+        }
+      }
+      if let progress = box.progress {
+        HStack(spacing: DesignMetrics.spacing.s) {
+          ProgressView().controlSize(.small)
+          Text(progress)
+            .pinaxSecondary()
+        }
+        .padding(.top, DesignMetrics.spacing.xs / 2)
       }
       if let detail = box.detail {
         Text(detail)

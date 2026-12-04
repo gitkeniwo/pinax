@@ -525,7 +525,7 @@ public final class PinaxAppModel: ObservableObject {
       defaults: defaults,
       library: libraryDefaults,
       onCommittedSHA: { [weak galleryModel] sha in
-        await galleryModel?.forgetCachedImage(sha256: sha)
+        await galleryModel?.optimizeCommitted(sha256: sha)
       },
       onActivityRefresh: { [weak galleryModel] in
         await galleryModel?.activityPanel.refresh()

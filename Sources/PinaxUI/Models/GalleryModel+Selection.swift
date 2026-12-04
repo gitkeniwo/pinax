@@ -99,10 +99,22 @@ public struct OptimizeScope: Equatable, Sendable {
 
   public var count: Int { assetIDs.count }
 
-  /// An image Optimize can work on: a JPEG in the Library (not archived).
-  /// Every catalog backend is an S3-compatible bucket.
+  public init(backendSlug: String, assetIDs: [Int64]) {
+    self.backendSlug = backendSlug
+    self.assetIDs = assetIDs
+  }
+
+  /// An image Optimize can work on: a JPEG in the Library (not archived)
+  /// stored on an S3-compatible backend.
   public static func isEligible(_ item: CatalogAssetItem) -> Bool {
     item.asset.mime == "image/jpeg" && item.asset.state == AssetState.active.rawValue
+      && item.backend.kind == "s3"
+  }
+
+  /// One image, when Optimize can work on it.
+  public init?(item: CatalogAssetItem) {
+    guard Self.isEligible(item), let id = item.asset.id else { return nil }
+    self.init(backendSlug: item.backend.slug, assetIDs: [id])
   }
 
   /// The eligible JPEGs among `rows`. A run covers one backend, so a
@@ -218,6 +230,27 @@ extension GalleryModel {
       let scope = optimizeScope(ids: ids), scope.count > 0
     else { return [] }
     return [.optimize(target, count: scope.count)]
+  }
+
+  /// The one selected image, when the inspector offers to optimize it:
+  /// an active JPEG on an S3-compatible backend, and an Optimize model.
+  public var singleOptimizeScope: OptimizeScope? {
+    guard optimize != nil, selectedIDs.count <= 1, showsAssetSelection,
+      shownSelection != .externals, let details = selectedDetails,
+      details.item.asset.id == selectedID
+    else { return nil }
+    return OptimizeScope(item: details.item)
+  }
+
+  /// Optimize replaced an object: the cached copies of the old bytes go,
+  /// and when a loaded row or the inspector shows the image, the page
+  /// reloads so the new size is shown.
+  public func optimizeCommitted(sha256: String) async {
+    await forgetCachedImage(sha256: sha256)
+    let shown =
+      rows.contains { $0.item.asset.sha256 == sha256 }
+      || selectedDetails?.item.asset.sha256 == sha256
+    if shown { await reload() }
   }
 
   /// The popover's key for `scope` at the current quality.

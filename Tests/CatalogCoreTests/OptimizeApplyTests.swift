@@ -502,6 +502,15 @@ import Testing
       // expected
     }
     #expect(uploader.requests.isEmpty)
+
+    // The same check, as the app asks it: the run's own process is left out.
+    let run = try #require(
+      try CatalogOptimize.activeRun(in: fixture.database, processExists: { _ in true }))
+    #expect(run.kind == "external_migrate")
+    #expect(
+      try CatalogOptimize.activeRun(
+        in: fixture.database, excludingPID: run.pid, processExists: { _ in true }) == nil)
+    #expect(try CatalogOptimize.activeRun(in: fixture.database, processExists: { _ in false }) == nil)
   }
 
   // MARK: - Whole-repo guards & README safety rule
