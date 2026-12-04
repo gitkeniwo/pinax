@@ -110,12 +110,16 @@ import Testing
     #expect(blogFolder.children.map(\.systemImage) == ["doc.text.fill", "doc.text.fill"])
     #expect(blogFolder.children.allSatisfy { !$0.isExpandable })
 
-    // The Library tab's Projects shortcut keeps leaves.
+    // The Library tab's Projects shortcut opens like the tab's.
     let shortcut = SidebarModel.sections(
       navigator: .library, projects: model.projects, tags: [], months: [], folderChildren: [:],
       libraryShortcuts: [.projects], projectFolders: model.projectFolders
     ).first { $0.id == "projects" }
-    #expect(shortcut?.entries.allSatisfy { !$0.isExpandable } == true)
+    let tab = SidebarModel.sections(
+      navigator: .collections, projects: model.projects, tags: [], months: [], folderChildren: [:],
+      projectFolders: model.projectFolders
+    ).first { $0.id == "projects" }
+    #expect(shortcut?.entries.map(\.isExpandable) == tab?.entries.map(\.isExpandable))
   }
 
   @Test("Selecting a folder or file shows the images it uses; the jump bar walks Projects › project › folder › file")
