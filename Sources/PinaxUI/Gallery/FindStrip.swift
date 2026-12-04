@@ -1,57 +1,34 @@
+import AppKit
 import CatalogCore
 import SwiftUI
 
-/// The in-content find strip: Safari/Xcode's ⌘F bar idiom —
-/// a few shared-border control groups sitting inside the content area, not
-/// a row of loose controls. Extracted from `GalleryView` so its height
-/// invariance is assertable by hosting this view alone.
+/// The in-content find strip: Safari/Xcode's ⌘F bar idiom — a search field,
+/// labeled filter capsules (`In`, `Match`, `Source`), and a `Done` button.
+/// Extracted from `GalleryView` so its height invariance and responsive layout
+/// are assertable by hosting this view alone.
 ///
-/// Why the grouping is ours and nothing else is: AppKit's
-/// real find bar is `NSTextFinder` + a scroll view's `findBarPosition`,
-/// and it searches TEXT IN A TEXT VIEW. Pinax's filter is a SQL predicate
-/// over a catalog — `NSTextFinder` cannot express it, and bending the
-/// gallery into a text view to borrow its chrome would be far worse
-/// than building the arrangement. Every CONTROL here is
-/// standard (TextField, Toggle, Picker, Button); only the grouping is
-/// bespoke.
+/// There are deliberately no previous / next-result buttons. Pinax removes
+/// nonmatching assets instead of highlighting matches in place, so every
+/// visible asset is already a match and there is no distinct "next match" to
+/// navigate to.
 ///
-/// There are deliberately no previous /
-/// next-result buttons. Pinax removes nonmatching assets instead of
-/// highlighting matches in place, so every visible asset is already a match
-/// and there is no distinct "next match" to navigate to.
-///
-/// Which grouping API, measured in the running app on this OS (15.7.8):
-/// `ControlGroup` JOINS button-like content — two buttons share one
-/// continuous capsule, automatic and navigation styles alike — but a
-/// `TextField` or a menu-style `Picker` put inside it ESCAPES the group:
-/// the group renders as an `NSSegmentedControl` over the remaining items
-/// while the field/popup is hosted as a sibling outside the capsule. A
-/// strip built around a field and a mode popup is therefore mixed
-/// content and uses the per-group container — `.background(.quaternary,
-/// in: RoundedRectangle(cornerRadius: 6))` with `Divider()`s between
-/// segments — which measured as properly joined. The fallback is chosen
-/// by measurement, not by preference.
+/// In wide layouts the three filter capsules keep content-hugging widths and
+/// sit beside the expanding search field and `Done`. When the strip cannot fit
+/// the search field at its minimum width (`150 pt`) plus all three capsules
+/// and `Done`, it collapses the three capsules into a single `Filters` menu
+/// button so the search field shrinks cleanly without overflow.
 struct FindStrip: View {
   @ObservedObject var model: GalleryModel
   @FocusState private var fieldFocused: Bool
 
   var body: some View {
-    HStack(spacing: 8) {
-      fieldGroup
-      matchGroup
-      scopePicker
-      sourcePicker
-      if !appliesHere {
-        Text("Not used here")
-          .font(.caption2)
-          .foregroundStyle(.tertiary)
-      }
-      Spacer(minLength: 0)
+    GeometryReader { proxy in
+      stripRow(width: proxy.size.width)
     }
     .controlSize(.small)
-    .padding(.horizontal, ChromeMetrics.horizontalPadding)
     .frame(height: ChromeMetrics.stripHeight)
     .frame(maxWidth: .infinity)
+    .clipped()
     .background(.bar)
     .overlay(alignment: .bottom) { Divider() }
     // ⌘F presents the strip; the task fires on every change of that flag,
@@ -66,18 +43,48 @@ struct FindStrip: View {
     // local key monitor, scoped to the filter field's focus state.
     .background(
       EscapeMonitor(focus: $fieldFocused) {
-        model.searchText = ""
-        model.sourceFilter = nil
-        model.isSearchPresented = false
+        model.handleSearchEscape()
       }
     )
   }
 
-  // MARK: - Groups
+  func isCompact(forStripWidth width: CGFloat) -> Bool {
+    Self.shouldCollapseToCompact(
+      availableWidth: max(0, width - ChromeMetrics.horizontalPadding * 2),
+      wideFiltersWidth: wideFiltersWidth,
+      doneWidth: Self.doneButtonWidth,
+      noteWidth: appliesHere ? 0 : Self.notUsedHereWidth
+    )
+  }
 
-  /// Field group: magnifier + field + clear in one capsule.
+  func stripRow(width: CGFloat) -> some View {
+    let isCompact = isCompact(forStripWidth: width)
+
+    return HStack(spacing: DesignMetrics.filterBar.spacing) {
+      fieldGroup
+      if isCompact {
+        compactFiltersButton
+      } else {
+        wideFiltersGroup
+      }
+      if !appliesHere {
+        Text(Self.notUsedHereTitle)
+          .font(.caption2)
+          .foregroundStyle(.tertiary)
+          .lineLimit(1)
+          .fixedSize()
+      }
+      doneButton
+    }
+    .padding(.horizontal, ChromeMetrics.horizontalPadding)
+    .frame(width: width, height: ChromeMetrics.stripHeight)
+  }
+
+  // MARK: - Controls
+
+  /// Field group: magnifier + text field + clear button in one capsule.
   private var fieldGroup: some View {
-    HStack(spacing: 6) {
+    HStack(spacing: DesignMetrics.filterBar.searchInnerSpacing) {
       Image(systemName: "magnifyingglass")
         .foregroundStyle(.secondary)
       TextField(
@@ -86,7 +93,7 @@ struct FindStrip: View {
       )
       .textFieldStyle(.plain)
       .focused($fieldFocused)
-      .frame(minWidth: 180)
+      .frame(minWidth: 0, maxWidth: .infinity)
       if !model.searchText.isEmpty {
         Button {
           model.searchText = ""
@@ -98,72 +105,206 @@ struct FindStrip: View {
         .help("Clear the filter text")
       }
     }
-    .padding(.horizontal, 8)
-    .padding(.vertical, 3)
-    .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
-    .frame(maxWidth: 360, alignment: .leading)
+    .padding(.leading, DesignMetrics.filterBar.searchLeadingPadding)
+    .padding(.trailing, DesignMetrics.filterBar.searchTrailingPadding)
+    .frame(height: DesignMetrics.filterBar.controlHeight)
+    .background(
+      PinaxPalette.FilterBar.capsuleGround,
+      in: RoundedRectangle(cornerRadius: DesignMetrics.filterBar.cornerRadius, style: .continuous)
+    )
+    .clipped()
     .help(
       appliesHere
         ? "Filters the current view. Scopes select which columns match."
         : "The filter applies to asset views; this report does not use it.")
   }
 
-  /// Match group: case toggle + mode popup in one capsule. The controls
-  /// stay PRESENT on the report surfaces, disabled in place (chrome does
-  /// not reflow between selections; only the caveat text says the rest). Disabled controls never touch the field's
-  /// focus — that was the measured failure of disabling the field itself.
-  private var matchGroup: some View {
-    HStack(spacing: 0) {
-      Toggle("Aa", isOn: caseSensitiveBinding)
-        .toggleStyle(.button)
-        .fixedSize()
-        .accessibilityLabel("Match case")
-        .help("Distinguish upper and lower case while matching")
-      Divider()
-        .frame(height: 14)
-        .padding(.horizontal, 2)
-      Picker("Match mode", selection: matchModeBinding) {
-        Text("Contains").tag(SearchMatch.contains)
-        Text("Begins with").tag(SearchMatch.begins)
-        Text("Ends with").tag(SearchMatch.ends)
-        Text("Matches").tag(SearchMatch.matches)
-      }
-      .pickerStyle(.menu)
-      .fixedSize()
-      .labelsHidden()
-      .help("How the text must appear in the matching columns")
+  /// Three labeled capsules (`In`, `Match`, `Source`) at content-hugging width.
+  private var wideFiltersGroup: some View {
+    HStack(spacing: DesignMetrics.filterBar.spacing) {
+      scopeMenu
+      matchMenu
+      sourceMenu
     }
-    .padding(.horizontal, 4)
-    .padding(.vertical, 2)
-    .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
-    .disabled(!appliesHere)
-  }
-
-  private var scopePicker: some View {
-    Picker("Scope", selection: scopeBinding) {
-      Text("All").tag(GalleryModel.SearchScope.all)
-      Text("Filename").tag(GalleryModel.SearchScope.filename)
-      Text("Key").tag(GalleryModel.SearchScope.key)
-      Text("Note").tag(GalleryModel.SearchScope.note)
-    }
-    .pickerStyle(.menu)
-    .controlSize(.small)
     .fixedSize()
-    .labelsHidden()
-    .help("Which columns the filter matches")
     .disabled(!appliesHere)
   }
 
-  /// To the right of Scope. Each item carries its count, over all five
-  /// sources.
-  private var sourcePicker: some View {
-    sourceItems
-      .pickerStyle(.menu)
-      .controlSize(.small)
-      .fixedSize()
-      .help("Which source the images came from")
-      .disabled(!appliesHere)
+  private var scopeMenu: some View {
+    FilterMenuCapsule(isActive: model.isSearchScopeFiltered) {
+      scopeMenuItems(includeAllFieldsHint: true)
+    } label: {
+      scopeMenuLabel
+    }
+    .help("Which columns the filter matches")
+    .accessibilityLabel("In \(Self.scopeLabel(model.searchScope))")
   }
+
+  @ViewBuilder
+  var scopeMenuLabel: some View {
+    Text("In")
+      .pinaxFilterCapsuleLabel()
+    Text(Self.scopeLabel(model.searchScope))
+      .pinaxFilterCapsuleValue(isActive: model.isSearchScopeFiltered)
+  }
+
+  private var matchMenu: some View {
+    FilterMenuCapsule(isActive: model.isSearchMatchFiltered) {
+      matchModeMenuItems()
+      Divider()
+      matchCaseToggle()
+    } label: {
+      matchMenuLabel
+    }
+    .help("How the text must appear in the matching columns")
+    .accessibilityLabel(
+      "Match \(Self.matchLabel(model.searchMatch))\(model.searchCaseSensitive ? ", Match case" : "")"
+    )
+  }
+
+  @ViewBuilder
+  var matchMenuLabel: some View {
+    Text("Match")
+      .pinaxFilterCapsuleLabel()
+    Text(Self.matchLabel(model.searchMatch))
+      .pinaxFilterCapsuleValue(isActive: model.isSearchMatchFiltered)
+    if model.searchCaseSensitive {
+      Text("Aa")
+        .pinaxFilterCaseBadge()
+        .padding(.horizontal, DesignMetrics.filterBar.caseBadgeHorizontalPadding)
+        .padding(.vertical, DesignMetrics.filterBar.caseBadgeVerticalPadding)
+        .background(
+          PinaxPalette.FilterBar.caseBadgeGround,
+          in: RoundedRectangle(
+            cornerRadius: DesignMetrics.filterBar.caseBadgeRadius, style: .continuous))
+    }
+  }
+
+  private var sourceMenu: some View {
+    FilterMenuCapsule(isActive: model.isSourceFiltered) {
+      sourceItems.pickerStyle(.inline)
+    } label: {
+      sourceMenuLabel
+    }
+    .help("Which source the images came from")
+    .accessibilityLabel("Source \(Self.sourceLabel(model.sourceFilter))")
+  }
+
+  @ViewBuilder
+  var sourceMenuLabel: some View {
+    Text("Source")
+      .pinaxFilterCapsuleLabel()
+    Text(Self.sourceLabel(model.sourceFilter))
+      .pinaxFilterCapsuleValue(isActive: model.isSourceFiltered)
+  }
+
+  /// Single `Filters` menu used when the bar is too narrow for all three capsules.
+  private var compactFiltersButton: some View {
+    FilterMenuCapsule(isActive: model.hasActiveFilters) {
+      compactFiltersMenuContent
+    } label: {
+      compactFiltersLabel
+    }
+    .help("Filter options")
+    .accessibilityLabel(
+      model.hasActiveFilters
+        ? "Filters, \(model.activeFilterCount) active" : "Filters"
+    )
+    .disabled(!appliesHere)
+  }
+
+  @ViewBuilder
+  var compactFiltersMenuContent: some View {
+    Section("In") {
+      scopeMenuItems(includeAllFieldsHint: false)
+    }
+    Section("Match") {
+      matchModeMenuItems()
+      matchCaseToggle()
+    }
+    Section("Source") {
+      sourceItems.pickerStyle(.inline)
+    }
+    Divider()
+    resetFiltersButton
+  }
+
+  var resetFiltersButton: some View {
+    Button("Reset Filters") {
+      model.resetFilters()
+    }
+    .disabled(!model.hasActiveFilters)
+  }
+
+  @ViewBuilder
+  var compactFiltersLabel: some View {
+    Image(systemName: "line.3.horizontal.decrease")
+      .foregroundStyle(
+        model.hasActiveFilters
+          ? AnyShapeStyle(PinaxPalette.FilterBar.activeInk) : AnyShapeStyle(.secondary))
+    Text("Filters")
+      .pinaxFilterCapsuleValue(isActive: model.hasActiveFilters)
+    if model.activeFilterCount > 0 {
+      Text(model.activeFilterCount.formatted())
+        .pinaxFilterCountBadge()
+        .padding(.horizontal, DesignMetrics.filterBar.countBadgeHorizontalPadding)
+        .frame(minWidth: DesignMetrics.filterBar.countBadgeMinWidth)
+        .frame(height: DesignMetrics.filterBar.countBadgeHeight)
+        .background(PinaxPalette.FilterBar.countBadgeFill, in: Capsule())
+    }
+  }
+
+  var doneButton: some View {
+    Button("Done") {
+      model.dismissSearch()
+    }
+    .buttonStyle(.bordered)
+    .fixedSize()
+    .help("Close the filter bar")
+  }
+
+  // MARK: - Shared Menu Items
+
+  @ViewBuilder
+  func scopeMenuItems(includeAllFieldsHint: Bool) -> some View {
+    Picker("In", selection: scopeBinding) {
+      if includeAllFieldsHint {
+        Text(Self.scopeLabel(.all))
+          .badge("filename, key, note")
+          .tag(GalleryModel.SearchScope.all)
+      } else {
+        Text(Self.scopeLabel(.all))
+          .tag(GalleryModel.SearchScope.all)
+      }
+      Text(Self.scopeLabel(.filename)).tag(GalleryModel.SearchScope.filename)
+      Text(Self.scopeLabel(.key)).tag(GalleryModel.SearchScope.key)
+      Text(Self.scopeLabel(.note)).tag(GalleryModel.SearchScope.note)
+    }
+    .pickerStyle(.inline)
+    .labelsHidden()
+  }
+
+  @ViewBuilder
+  func matchModeMenuItems() -> some View {
+    Picker("Match", selection: matchModeBinding) {
+      Text(Self.matchLabel(.contains)).tag(SearchMatch.contains)
+      Text(Self.matchLabel(.begins)).tag(SearchMatch.begins)
+      Text(Self.matchLabel(.ends)).tag(SearchMatch.ends)
+      Text(Self.matchLabel(.matches))
+        .badge("regex")
+        .tag(SearchMatch.matches)
+    }
+    .pickerStyle(.inline)
+    .labelsHidden()
+  }
+
+  @ViewBuilder
+  func matchCaseToggle() -> some View {
+    Toggle("Match case", isOn: caseSensitiveBinding)
+      .badge("Aa")
+  }
+
+  // MARK: - Labels & Layout Threshold
 
   /// The popup's items, over the gallery's own `sourceFilter` — the binding
   /// the tests write through to prove this popup and the sort menu's
@@ -172,9 +313,96 @@ struct FindStrip: View {
     SourceFilterItems(source: $model.sourceFilter, counts: model.sourceCounts)
   }
 
-  static func sourceItemTitle(_ title: String, _ count: Int) -> String {
-    "\(title) (\(count.formatted()))"
+  static func scopeLabel(_ scope: GalleryModel.SearchScope) -> String {
+    switch scope {
+    case .all: return "All fields"
+    case .filename: return "Filename"
+    case .key: return "Key"
+    case .note: return "Note"
+    }
   }
+
+  static func matchLabel(_ match: SearchMatch) -> String {
+    switch match {
+    case .contains: return "Contains"
+    case .begins: return "Begins with"
+    case .ends: return "Ends with"
+    case .matches: return "Matches pattern"
+    }
+  }
+
+  static func sourceLabel(_ source: AssetSource?) -> String {
+    SourceFilterItems.selectedTitle(for: source)
+  }
+
+  /// Whether the strip must collapse the three wide capsules into the single
+  /// `Filters` button so the search field retains at least `searchMinWidth`.
+  static func shouldCollapseToCompact(
+    availableWidth: CGFloat,
+    wideFiltersWidth: CGFloat,
+    doneWidth: CGFloat,
+    noteWidth: CGFloat = 0,
+    spacing: CGFloat = DesignMetrics.filterBar.spacing,
+    searchMinWidth: CGFloat = DesignMetrics.filterBar.searchMinWidth
+  ) -> Bool {
+    let noteReserve = noteWidth > 0 ? noteWidth + spacing : 0
+    let requiredWidth = searchMinWidth + wideFiltersWidth + noteReserve + doneWidth + spacing * 2
+    return availableWidth < requiredWidth
+  }
+
+  private static let notUsedHereTitle = "Not used here"
+
+  private var wideFiltersWidth: CGFloat {
+    let inWidth = Self.capsuleWidth(prefix: "In", value: Self.scopeLabel(model.searchScope))
+    let matchWidth = Self.capsuleWidth(
+      prefix: "Match",
+      value: Self.matchLabel(model.searchMatch),
+      includesCaseBadge: model.searchCaseSensitive
+    )
+    let sourceWidth = Self.capsuleWidth(
+      prefix: "Source", value: Self.sourceLabel(model.sourceFilter))
+    return inWidth + matchWidth + sourceWidth + DesignMetrics.filterBar.spacing * 2
+  }
+
+  private static func capsuleWidth(
+    prefix: String, value: String, includesCaseBadge: Bool = false
+  ) -> CGFloat {
+    let baseSize = NSFont.preferredFont(forTextStyle: .subheadline).pointSize
+    let regularFont = NSFont.systemFont(ofSize: baseSize, weight: .regular)
+    let mediumFont = NSFont.systemFont(ofSize: baseSize, weight: .medium)
+    let prefixWidth = ceil((prefix as NSString).size(withAttributes: [.font: regularFont]).width)
+    let valueWidth = ceil((value as NSString).size(withAttributes: [.font: mediumFont]).width)
+    let badgeWidth: CGFloat
+    if includesCaseBadge {
+      let badgeFont = NSFont.systemFont(ofSize: 10, weight: .bold)
+      let textWidth = ceil(("Aa" as NSString).size(withAttributes: [.font: badgeFont]).width)
+      badgeWidth =
+        textWidth + DesignMetrics.filterBar.caseBadgeHorizontalPadding * 2
+        + DesignMetrics.filterBar.capsuleSpacing
+    } else {
+      badgeWidth = 0
+    }
+    return DesignMetrics.filterBar.capsuleLeadingPadding
+      + prefixWidth
+      + DesignMetrics.filterBar.capsuleSpacing
+      + valueWidth
+      + badgeWidth
+      + DesignMetrics.filterBar.capsuleSpacing
+      + DesignMetrics.filterBar.indicatorWidth
+      + DesignMetrics.filterBar.capsuleTrailingPadding
+  }
+
+  private static let doneButtonWidth: CGFloat = {
+    let font = NSFont.systemFont(
+      ofSize: NSFont.systemFontSize(for: .small), weight: .regular)
+    let textWidth = ceil(("Done" as NSString).size(withAttributes: [.font: font]).width)
+    return textWidth + 16
+  }()
+
+  private static let notUsedHereWidth: CGFloat = {
+    let font = NSFont.preferredFont(forTextStyle: .caption2)
+    return ceil((notUsedHereTitle as NSString).size(withAttributes: [.font: font]).width)
+  }()
 
   // MARK: - Inputs
 
@@ -217,5 +445,56 @@ struct FindStrip: View {
       get: { model.searchMatch },
       set: { model.searchMatch = $0 }
     )
+  }
+}
+
+// MARK: - Filter Capsule Chrome
+
+/// Shared capsule appearance for `In`, `Match`, `Source`, and narrow `Filters`.
+private struct FilterMenuCapsule<MenuContent: View, LabelContent: View>: View {
+  let isActive: Bool
+  @ViewBuilder let menuContent: () -> MenuContent
+  @ViewBuilder let label: () -> LabelContent
+
+  var body: some View {
+    let shape = RoundedRectangle(
+      cornerRadius: DesignMetrics.filterBar.cornerRadius, style: .continuous)
+    Menu {
+      menuContent()
+    } label: {
+      HStack(spacing: DesignMetrics.filterBar.capsuleSpacing) {
+        label()
+        Image(systemName: "chevron.up.chevron.down")
+          .pinaxFilterPopUpChevron()
+          .foregroundStyle(.secondary)
+          .frame(
+            width: DesignMetrics.filterBar.indicatorWidth,
+            height: DesignMetrics.filterBar.indicatorHeight
+          )
+          .background(
+            PinaxPalette.FilterBar.indicatorGround,
+            in: RoundedRectangle(
+              cornerRadius: DesignMetrics.filterBar.indicatorRadius, style: .continuous))
+      }
+      .padding(.leading, DesignMetrics.filterBar.capsuleLeadingPadding)
+      .padding(.trailing, DesignMetrics.filterBar.capsuleTrailingPadding)
+      .frame(height: DesignMetrics.filterBar.controlHeight)
+      .background(
+        isActive ? PinaxPalette.FilterBar.activeGround : PinaxPalette.FilterBar.capsuleGround,
+        in: shape
+      )
+      .overlay {
+        if isActive {
+          shape.strokeBorder(
+            PinaxPalette.FilterBar.activeStroke,
+            lineWidth: DesignMetrics.filterBar.activeStrokeWidth)
+        }
+      }
+      .contentShape(shape)
+    }
+    .menuStyle(.button)
+    .buttonStyle(.plain)
+    .menuIndicator(.hidden)
+    .fixedSize()
   }
 }

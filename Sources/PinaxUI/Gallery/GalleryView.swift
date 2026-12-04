@@ -198,13 +198,11 @@ public struct GalleryView: View {
     let sort: AssetSort?
   }
 
-  /// The strip pops out on ⌘F (Navigate ▸ Focus Search) and stays up while a
-  /// filter is active, so the filter state stays visible through the
-  /// strip itself instead of a second indicator.
+  /// The strip pops out on ⌘F (Navigate ▸ Focus Search) and collapses via
+  /// `Done`, `⌘F`, or `Esc` while preserving the three capsule selections.
   var showsFilterBar: Bool {
     model.isSearchPresented
-    || !model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    || model.sourceFilter != nil
+      || !model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
   /// The switch over the sidebar selection sits inside a `ZStack` — a
@@ -396,15 +394,11 @@ public struct GalleryView: View {
     model.shownSelection == .externals && model.zoomLadder != nil
   }
 
-  /// Same state ⌘F sets, through the same model call; a second click
-  /// dismisses the strip the way Escape does.
+  /// Same toggle as ⌘F: opens and focuses when closed, or collapses and
+  /// clears the search text while preserving filter selections when open.
   private var searchButton: some View {
     Button {
-      if model.isSearchPresented {
-        model.isSearchPresented = false
-      } else {
-        model.focusSearch()
-      }
+      model.toggleSearch()
     } label: {
       Label("Search", systemImage: "magnifyingglass")
     }

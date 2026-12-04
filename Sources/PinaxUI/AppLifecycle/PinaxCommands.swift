@@ -27,6 +27,11 @@ public struct PinaxCommands: Commands {
     isOpen ? "Hide Activity Panel" : "Show Activity Panel"
   }
 
+  /// Navigate ▸ Focus / Hide Search.
+  static func searchCommandTitle(isOpen: Bool) -> String {
+    isOpen ? "Hide Search" : "Focus Search"
+  }
+
   /// View ▸ Show's grid-metadata items, over the preference store — the
   /// binding `PreferencesStoreTests` writes through to prove this menu and
   /// the jump bar's display options read one state.
@@ -297,8 +302,8 @@ public struct PinaxCommands: Commands {
 
       Divider()
 
-      Button("Focus Search") {
-        gallery?.focusSearch()
+      Button(Self.searchCommandTitle(isOpen: gallery?.isSearchPresented == true)) {
+        gallery?.toggleSearch()
       }
       .keyboardShortcut("f")
       .disabled(gallery == nil)
