@@ -77,7 +77,15 @@ public enum CatalogOptimize {
       throw OptimizeError.missingSelection(fromRunID)
     }
 
+    let notSmallerIDs = Set(
+      dryRunEvents.compactMap { record -> Int64? in
+        if case let .objectMeasured(event) = record.event, event.outcome == .notSmaller {
+          return event.assetID
+        }
+        return nil
+      })
     let excludedIDs = try excludedAssetIDs(forDryRunID: fromRunID, in: database)
+      .union(notSmallerIDs)
     let remaining = selected.images
       .filter { !excludedIDs.contains($0.assetID) }
       .sorted { lhs, rhs in

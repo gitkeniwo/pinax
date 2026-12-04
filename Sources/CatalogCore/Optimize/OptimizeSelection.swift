@@ -30,7 +30,8 @@ public struct OptimizePrefixCompletion: Equatable, Sendable {
 }
 
 /// A backend's active assets under a key prefix and, optionally, with one of a
-/// set of file names and a key that matches one of a set of globs.
+/// set of file names, a key that matches one of a set of globs, and one of a
+/// set of asset IDs.
 public struct OptimizeSelection: Sendable {
   /// The JPEG rows, in asset-id order.
   public let images: [Asset]
@@ -102,14 +103,15 @@ public struct OptimizeSelection: Sendable {
 
   /// Keys are compared byte for byte, as the bucket does: case matters, and
   /// so does how a character is composed. A row has to pass the prefix, the
-  /// names and the globs: an empty `names` keeps every name, an empty
-  /// `matches` every key, and any one entry of a list is enough. A glob covers
-  /// the whole key, not what follows the prefix.
+  /// names, the globs and the asset IDs: an empty `names` keeps every name, an
+  /// empty `matches` every key, an empty `assetIDs` every ID, and any one entry
+  /// of a list is enough. A glob covers the whole key, not what follows the
+  /// prefix.
   ///
   /// - Throws: `KeyGlobError` for a bad pattern in `matches`.
   public static func read(
     backendID: Int64, prefix: String, names: [String], matches: [String] = [],
-    in database: CatalogDatabasePool
+    assetIDs: [Int64] = [], in database: CatalogDatabasePool
   ) throws -> OptimizeSelection {
     let globs = try matches.map(KeyGlob.init)
     let rows = try database.read { db in
@@ -119,10 +121,12 @@ public struct OptimizeSelection: Sendable {
         .fetchAll(db)
     }
     let wanted = Set(names.map { Data($0.utf8) })
+    let wantedIDs = Set(assetIDs)
     var images: [Asset] = []
     var png = OptimizeTotals()
     var other = OptimizeTotals()
     for asset in rows where asset.key.utf8.starts(with: prefix.utf8) {
+      if !wantedIDs.isEmpty, !(asset.id.map(wantedIDs.contains) ?? false) { continue }
       if !wanted.isEmpty, !wanted.contains(Data(name(of: asset.key).utf8)) { continue }
       if !globs.isEmpty, !globs.contains(where: { $0.matches(asset.key) }) { continue }
       switch asset.mime {
