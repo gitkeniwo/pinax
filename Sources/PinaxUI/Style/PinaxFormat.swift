@@ -63,6 +63,48 @@ public enum PinaxFormat {
     return formatter.localizedString(for: date, relativeTo: now)
   }
 
+  /// "today at 21:10", "yesterday at 9:05", or "23 Sep 2024 at 0:45".
+  public static func checkedTime(
+    _ date: Date,
+    now: Date = Date(),
+    locale: Locale = .current,
+    calendar: Calendar = .current
+  ) -> String {
+    var timeStyle = Date.FormatStyle.dateTime.locale(locale).hour().minute(.twoDigits)
+    timeStyle.calendar = calendar
+    timeStyle.timeZone = calendar.timeZone
+    let time = date.formatted(timeStyle)
+    if calendar.isDate(date, inSameDayAs: now) {
+      return "today at \(time)"
+    }
+    if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+      calendar.isDate(date, inSameDayAs: yesterday)
+    {
+      return "yesterday at \(time)"
+    }
+    var dayStyle = Date.FormatStyle.dateTime.locale(locale).day().month(.abbreviated).year()
+    dayStyle.calendar = calendar
+    dayStyle.timeZone = calendar.timeZone
+    let day = date.formatted(dayStyle)
+    return "\(day) at \(time)"
+  }
+
+  /// Parses an ISO 8601 timestamp (including fractional seconds) or HTTP RFC 1123 date.
+  public static func parseTimestamp(_ value: String?) -> Date? {
+    guard let value else { return nil }
+    return parse(value) ?? rfc1123.date(from: value)
+  }
+
+  private static let rfc1123: DateFormatter = {
+    let formatter = DateFormatter()
+    formatter.calendar = Calendar(identifier: .gregorian)
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = TimeZone(secondsFromGMT: 0)
+    formatter.dateFormat = "EEE',' dd MMM yyyy HH':'mm':'ss z"
+    formatter.isLenient = false
+    return formatter
+  }()
+
   private static func parse(_ iso: String) -> Date? {
     internetDate.date(from: iso) ?? internetDateWithFraction.date(from: iso)
   }

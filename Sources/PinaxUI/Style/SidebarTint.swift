@@ -18,6 +18,7 @@ extension SidebarIconTint {
     case .usage: return .orange
     case .orphans: return .purple
     case .externals: return .aqua
+    case .notInLibrary: return .yellow
     // No board: the inspector's project letter square is purple.
     case .project: return .purple
     // A project's folders and files are grey.

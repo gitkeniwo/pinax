@@ -30,6 +30,8 @@ public enum EmptyStateKind: Equatable, Sendable {
   case nothingToInspect
   /// The inspector on Externals with no reference picked.
   case noReferenceSelected
+  /// The inspector on Bucket ▸ Not in Library with no object selected.
+  case noBucketObjectSelected
 }
 
 public enum EmptyStates {
@@ -72,6 +74,8 @@ public enum EmptyStates {
       return ("Nothing to Inspect", "Overview summarizes the whole project.")
     case .noReferenceSelected:
       return ("No Selection", "Pick a reference to see its link and where it's used.")
+    case .noBucketObjectSelected:
+      return ("No Selection", "Select an object to inspect it or add it to the library.")
     }
   }
 
@@ -86,7 +90,7 @@ public enum EmptyStates {
     case .noBucket, .noBackends: return "externaldrive"
     case .noProjects, .noProjectsWithoutBackend: return "folder.badge.plus"
     case .libraryNotOpen: return "exclamationmark.triangle"
-    case .noSelection, .noReferenceSelected: return "photo"
+    case .noSelection, .noReferenceSelected, .noBucketObjectSelected: return "photo"
     case .nothingToInspect: return "chart.bar.xaxis"
     }
   }
@@ -96,6 +100,7 @@ public enum EmptyStates {
     switch surface {
     case .overview: return .nothingToInspect
     case .externals: return .noReferenceSelected
+    case .notInLibrary: return .noBucketObjectSelected
     default: return .noSelection
     }
   }

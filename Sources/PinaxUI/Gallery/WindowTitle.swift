@@ -51,6 +51,7 @@ struct WindowTitle: Equatable {
     case .archived: return "Archived"
     case .orphans: return "Unused Images"
     case .externals: return "Externals"
+    case .notInLibrary: return "Not in Library"
     case .overview: return "Overview"
     case .usage: return "Usage"
     case .project(let slug):
