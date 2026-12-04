@@ -21,6 +21,25 @@ public struct ReportHeaderContent: Equatable, Sendable {
   public let offersMaintenance: Bool
 }
 
+/// What the Unused Images `ⓘ` popover displays.
+public struct UnusedImagesInfo: Equatable, Sendable {
+  public let title: String
+  public let message: String
+
+  public init(title: String = "Unused Images", message: String) {
+    self.title = title
+    self.message = message
+  }
+}
+
+/// What the Unused Images one-line control strip and `ⓘ` popover display.
+public struct UnusedImagesHeader: Equatable, Sendable {
+  public let countLabel: String?
+  public let summary: String
+  public let info: UnusedImagesInfo
+  public let content: ReportHeaderModel.OrphanContent
+}
+
 /// The report headers' words, as pure functions of the report — so the
 /// summary and every sentence moved out of the old report bodies are
 /// testable without a view.
@@ -109,6 +128,69 @@ public enum ReportHeaderModel {
       }
     }
     return (scanned, notYetScanned)
+  }
+
+  /// The Unused Images one-line control strip and `ⓘ` popover content.
+  public static func composeUnusedImages(
+    orphanCandidates candidateCount: Int?,
+    health: [OrphanScanHealth],
+    projects: [ProjectSummary],
+    untracked: Int = 0,
+    notTrackedProjects: Int = 0
+  ) -> UnusedImagesHeader {
+    let legacy = compose(
+      orphanCandidates: candidateCount,
+      health: health,
+      projects: projects,
+      untracked: untracked,
+      notTrackedProjects: notTrackedProjects)
+    let countLabel: String?
+    let summary: String
+    switch legacy.content {
+    case .loading:
+      countLabel = nil
+      summary = ""
+    case .usageUnknown:
+      countLabel = nil
+      summary = legacy.header.summary
+    case .candidates:
+      let count = candidateCount ?? 0
+      countLabel = PinaxFormat.count(count, singular: "image")
+      summary =
+        count == 1
+        ? "No scanned project uses it. Nothing here is deleted."
+        : "No scanned project uses them. Nothing here is deleted."
+    }
+    return UnusedImagesHeader(
+      countLabel: countLabel,
+      summary: summary,
+      info: unusedImagesInfo(
+        health, untracked: untracked, notTrackedProjects: notTrackedProjects),
+      content: legacy.content)
+  }
+
+  static func unusedImagesInfo(
+    _ health: [OrphanScanHealth], untracked: Int = 0, notTrackedProjects: Int = 0
+  ) -> UnusedImagesInfo {
+    var parts = ["Based on each project's last scan."]
+    let neverScanned = health.filter { $0.status == .neverScanned }
+    let scanned = health.filter { $0.status != .neverScanned }
+    if scanned.count == 1 {
+      parts.append("Last scan: \(scanned[0].name), \(scanDate(scanned[0].lastScanAt)).")
+    } else if scanned.count > 1 {
+      let list = scanned.map { "\($0.name) (\(scanDate($0.lastScanAt)))" }.joined(separator: ", ")
+      parts.append("Last scans: \(list).")
+    }
+    if !neverScanned.isEmpty {
+      parts.append("Never scanned: \(neverScanned.map(\.name).joined(separator: ", ")).")
+    }
+    if untracked > 0 {
+      parts.append(untrackedNote(untracked))
+    }
+    if health.isEmpty && notTrackedProjects == 0 {
+      parts.append("No projects are configured.")
+    }
+    return UnusedImagesInfo(message: parts.joined(separator: " "))
   }
 
   /// The old caveat block and scan-health list, word for word, as
