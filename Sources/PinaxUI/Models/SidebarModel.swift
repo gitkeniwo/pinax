@@ -426,15 +426,15 @@ public enum SidebarModel {
       }
       // Below Storage, the shown shortcuts that have rows —
       // the Collections tab's project rows and the Time tab's years, with
-      // `library:` ids and no children. An empty one draws no header.
+      // `library:` ids and the tabs' children. An empty one draws no header.
       let shortcuts = LibraryShortcut.allCases.filter(libraryShortcuts.contains).compactMap {
         shortcut -> SidebarSection? in
         let entries: [SidebarEntry]
         switch shortcut {
         case .projects:
-          entries = projectEntries(projects, navigator: .library)
+          entries = projectEntries(projects, navigator: .library, folders: projectFolders)
         case .time:
-          entries = yearEntries(months, navigator: .library, withMonths: false)
+          entries = yearEntries(months, navigator: .library, withMonths: true)
         }
         guard !entries.isEmpty else { return nil }
         return SidebarSection(
@@ -537,7 +537,7 @@ public enum SidebarModel {
   /// In the Projects tab (`folders` given) a project with live
   /// references opens, Storage's way, onto its source directories and
   /// their files, loaded the first time it opens; the shortcut's rows
-  /// stay leaves.
+  /// open the same way.
   private static func projectEntries(
     _ projects: [ProjectSummary], navigator: SidebarNavigator,
     folders: ProjectUsageTree? = nil
@@ -552,20 +552,22 @@ public enum SidebarModel {
         iconTint: .project,
         count: project.assetCount,
         countHelp: "Assets in this project",
-        children: (loaded ?? []).map { folderEntry($0, project: project.slug) },
+        children: (loaded ?? []).map { folderEntry($0, project: project.slug, navigator: navigator) },
         expandsLazily: folders != nil && loaded == nil && project.liveUsageCount > 0)
     }
   }
 
-  private static func folderEntry(_ folder: ProjectUsageFolder, project: String) -> SidebarEntry {
+  private static func folderEntry(
+    _ folder: ProjectUsageFolder, project: String, navigator: SidebarNavigator
+  ) -> SidebarEntry {
     SidebarEntry(
-      navigator: .collections,
+      navigator: navigator,
       selection: .projectFolder(project, directory: folder.directory),
       label: folder.label, systemImage: "folder.fill", iconTint: .projectSource,
       count: folder.imageCount, countHelp: "Images used in this folder",
       children: folder.files.map { file in
         SidebarEntry(
-          navigator: .collections,
+          navigator: navigator,
           selection: .projectFile(project, path: file.path),
           label: file.name, systemImage: "doc.text.fill", iconTint: .projectSource,
           count: file.imageCount, countHelp: "Images used in this file",
@@ -606,7 +608,7 @@ public enum SidebarModel {
   /// Years newest first, each holding its months newest first — the order
   /// `availableMonths` already returns. A year's count is the sum of its
   /// months' counts, not a separate query.
-  /// The Library tab's Time shortcut takes the years alone.
+  /// The Library tab's Time shortcut takes the same tree.
   private static func yearEntries(
     _ months: [(month: String, count: Int)], navigator: SidebarNavigator, withMonths: Bool
   ) -> [SidebarEntry] {
@@ -627,7 +629,7 @@ public enum SidebarModel {
         countHelp: "Assets uploaded this year",
         children: !withMonths ? [] : yearMonths.map { entry in
           SidebarEntry(
-            navigator: .time, selection: .month(entry.month),
+            navigator: navigator, selection: .month(entry.month),
             label: PinaxFormat.monthTitle(entry.month).month,
             systemImage: "calendar", iconTint: .recent,
             count: entry.count,
