@@ -172,7 +172,7 @@ public struct UsageScanFailure: Equatable, Sendable {
 }
 
 /// Where the empty-scan confirmation shows: the Settings window (the
-/// Maintenance import and the Projects page) or the main window (a report's
+/// Projects page or Maintenance's doctor check) or the main window (a report's
 /// empty state).
 public enum UsageSyncPresenter: Equatable, Sendable {
   case settings
@@ -332,6 +332,11 @@ public final class UsageSyncModel: ObservableObject {
   /// True while any scan or import is running or waiting its turn.
   @Published public private(set) var isSyncing = false
   @Published public private(set) var errorMessage: String?
+  /// Per-project usage document import state so Settings ▸ Projects keeps
+  /// results and errors scoped to the selected project.
+  @Published public private(set) var documentResults: [String: UsageSyncResult] = [:]
+  @Published public private(set) var documentErrors: [String: String] = [:]
+  @Published public private(set) var syncingDocumentProject: String?
   @Published public private(set) var requiresEmptyScanConfirmation = false
   @Published public private(set) var emptyScanPresenter: UsageSyncPresenter = .settings
   /// The command a Scan Now or a Test Run stopped at. Only something the
@@ -382,6 +387,9 @@ public final class UsageSyncModel: ObservableObject {
     do {
       let projects = try await synchronizer.projects()
       self.projects = projects
+      let valid = Set(projects)
+      documentResults = documentResults.filter { valid.contains($0.key) }
+      documentErrors = documentErrors.filter { valid.contains($0.key) }
       if selectedProject == nil || !projects.contains(selectedProject ?? "") {
         selectedProject = projects.first
       }
@@ -392,10 +400,25 @@ public final class UsageSyncModel: ObservableObject {
     }
   }
 
+  public func documentResult(for project: String) -> UsageSyncResult? {
+    documentResults[project]
+  }
+
+  public func documentError(for project: String) -> String? {
+    documentErrors[project]
+  }
+
+  public func chooseAndSync(project: String) async {
+    selectedProject = project
+    await chooseAndSync()
+  }
+
   public func chooseAndSync() async {
     guard !isSyncing, let project = selectedProject, let source = chooseSource() else { return }
     await enqueue { model in
       model.emptyScanPresenter = .settings
+      model.syncingDocumentProject = project
+      defer { model.syncingDocumentProject = nil }
       await model.sync(source: source, project: project, allowEmpty: false)
     }.value
   }
@@ -530,6 +553,8 @@ public final class UsageSyncModel: ObservableObject {
     await enqueue { model in
       switch pendingEmptySync {
       case let .document(source, project):
+        model.syncingDocumentProject = project
+        defer { model.syncingDocumentProject = nil }
         await model.sync(source: source, project: project, allowEmpty: true)
       case let .scan(project):
         await model.scan(project, allowEmpty: true, presenter: presenter)
@@ -633,7 +658,7 @@ public final class UsageSyncModel: ObservableObject {
       })
   }
 
-  /// A scan the user asked for also fills in the Maintenance page's result.
+  /// A scan the user asked for also records the latest sync result.
   private func record(_ outcome: UsageScanOutcome) {
     result = outcome.sync
     errorMessage = nil
@@ -641,19 +666,28 @@ public final class UsageSyncModel: ObservableObject {
 
   private func sync(source: URL, project: String, allowEmpty: Bool) async {
     do {
-      result = try await synchronizer.sync(
+      let synced = try await synchronizer.sync(
         documentAt: source, project: project, allowEmpty: allowEmpty)
+      result = synced
+      documentResults[project] = synced
       errorMessage = nil
+      documentErrors[project] = nil
+      await onScanCompleted?()
     } catch let error as UsageCatalogError {
       if case .emptyScanRejected = error, !allowEmpty {
         pendingEmptySync = .document(source: source, project: project)
         requiresEmptyScanConfirmation = true
         errorMessage = nil
+        documentErrors[project] = nil
       } else {
-        errorMessage = error.description
+        let message = error.description
+        errorMessage = message
+        documentErrors[project] = message
       }
     } catch {
-      errorMessage = message(for: error)
+      let message = message(for: error)
+      errorMessage = message
+      documentErrors[project] = message
     }
   }
 

@@ -95,7 +95,7 @@ import Testing
     #expect(library([.projects, .time], projects: [], months: []).map(\.id) == ["library", "catalog"])
   }
 
-  @Test("Shortcut rows: the other tab's data, years only, no children, library: ids")
+  @Test("Shortcut rows: the other tab's data, same tree as the tabs, library: ids")
   func shortcutRows() throws {
     let sections = library([.projects, .time])
     let shortcutProjects = try #require(sections.first { $0.shortcut == .projects }).entries
@@ -107,13 +107,13 @@ import Testing
     #expect(shortcutProjects.map(\.label) == tabProjects.map(\.label))
     #expect(shortcutProjects.map(\.count) == tabProjects.map(\.count))
     #expect(shortcutProjects.map(\.systemImage) == tabProjects.map(\.systemImage))
-    #expect(shortcutProjects.allSatisfy { $0.children.isEmpty && !$0.isExpandable })
-    #expect(shortcutProjects.map(\.id) == ["library:project:blog", "library:project:notes"])
+        #expect(shortcutProjects.map(\.id) == ["library:project:blog", "library:project:notes"])
 
     let years = try #require(sections.first { $0.shortcut == .time }).entries
     #expect(years.map(\.selection) == [.year("2026"), .year("2025")])
     #expect(years.map(\.count) == [5, 1])
-    #expect(years.allSatisfy { $0.children.isEmpty && !$0.isExpandable })
+    #expect(years.allSatisfy { $0.children.count == 2 || $0.children.count == 1 })
+    #expect(years.flatMap(\.children).allSatisfy { $0.id.hasPrefix("library:") })
     #expect(years.map(\.id) == ["library:year:2026", "library:year:2025"])
     // The Time tab keeps its months.
     #expect(
