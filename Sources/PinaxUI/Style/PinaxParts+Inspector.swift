@@ -131,10 +131,10 @@ struct InspectorStatBadge: View {
   }
 
   let figure: String
-  let systemImage: String
+  let systemImage: String?
   let style: Style
 
-  init(_ figure: String, systemImage: String, style: Style) {
+  init(_ figure: String, systemImage: String?, style: Style) {
     self.figure = figure
     self.systemImage = systemImage
     self.style = style
@@ -143,9 +143,11 @@ struct InspectorStatBadge: View {
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: DesignMetrics.inspectorStats.radius, style: .continuous)
     HStack(spacing: DesignMetrics.inspectorStats.itemSpacing) {
-      Image(systemName: systemImage)
-        .pinaxGlyph(DesignMetrics.inspectorStats.icon, weight: .medium)
-        .foregroundStyle(iconStyle)
+      if let systemImage {
+        Image(systemName: systemImage)
+          .pinaxGlyph(DesignMetrics.inspectorStats.icon, weight: .medium)
+          .foregroundStyle(iconStyle)
+      }
       Text(figure)
         .font(.callout.weight(.semibold))
         .monospacedDigit()
