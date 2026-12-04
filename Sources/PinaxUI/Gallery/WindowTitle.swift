@@ -54,6 +54,7 @@ struct WindowTitle: Equatable {
     case .notInLibrary: return "Not in Library"
     case .missingObjects: return "Missing Objects"
     case .overview: return "Overview"
+    case .optimize: return "Optimize"
     case .usage: return "Usage"
     case .project(let slug):
       return projects.first(where: { $0.slug == slug })?.name ?? slug

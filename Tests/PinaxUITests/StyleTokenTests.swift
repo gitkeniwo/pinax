@@ -123,6 +123,7 @@ import Testing
     #expect(SidebarIconTint.archived.token == .gray)
     #expect(SidebarIconTint.catalog.token == .aqua)
     #expect(SidebarIconTint.overview.token == .green)
+    #expect(SidebarIconTint.optimize.token == .blue)
     #expect(SidebarIconTint.usage.token == .orange)
     #expect(SidebarIconTint.orphans.token == .purple)
     #expect(SidebarIconTint.externals.token == .aqua)

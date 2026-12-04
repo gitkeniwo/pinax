@@ -10,7 +10,15 @@ struct MaintenanceSettingsPane: View {
   var body: some View {
     if let model = app.maintenance {
       MaintenanceSettingsContent(
-        model: model, backup: app.backup, usageSync: app.usageSync, optimize: app.optimize)
+        model: model, backup: app.backup, usageSync: app.usageSync,
+        openProjectSettings: { slug in
+          if let slug {
+            app.showProjectSettings(slug: slug)
+          } else {
+            app.projectSettings?.requestedSlug = nil
+            app.settingsTab = .projects
+          }
+        })
         .catalogRestoreSheets(app, presenter: .settings)
     } else {
       Text("The library is not open yet.")
@@ -20,17 +28,13 @@ struct MaintenanceSettingsPane: View {
   }
 }
 
-/// The doctor's verdict on a card
-/// of its own, then Checks (one row per check), Backup, Usage sync.
-///
-/// No Re-add… beside the usage-membership warning: neither CatalogCore nor
-/// a model has a call that repairs memberships (only one asset's
-/// `AssetCatalog.addToProject`); the button belongs here once one exists.
+/// The doctor’s verdict on a card of its own, then Checks (one row per check)
+/// and Backup.
 struct MaintenanceSettingsContent: View {
   @ObservedObject var model: MaintenanceModel
   let backup: BackupModel?
   let usageSync: UsageSyncModel?
-  let optimize: OptimizeModel?
+  let openProjectSettings: ((String?) -> Void)?
   /// When the shown report was taken; the model keeps only the report.
   @State private var checkedAt: Date?
 
@@ -38,12 +42,12 @@ struct MaintenanceSettingsContent: View {
     model: MaintenanceModel,
     backup: BackupModel? = nil,
     usageSync: UsageSyncModel? = nil,
-    optimize: OptimizeModel? = nil
+    openProjectSettings: ((String?) -> Void)? = nil
   ) {
     self.model = model
     self.backup = backup
     self.usageSync = usageSync
-    self.optimize = optimize
+    self.openProjectSettings = openProjectSettings
   }
 
   var body: some View {
@@ -55,7 +59,8 @@ struct MaintenanceSettingsContent: View {
             SettingsGroup {
               ForEach(Array(report.checks.enumerated()), id: \.offset) { index, check in
                 if index > 0 { SettingsRowDivider() }
-                DoctorCheckRow(check: check, usageSync: usageSync)
+                DoctorCheckRow(
+                  check: check, usageSync: usageSync, openProjectSettings: openProjectSettings)
                   .accessibilityIdentifier("doctor-check-\(index)")
               }
             }
@@ -66,18 +71,6 @@ struct MaintenanceSettingsContent: View {
             SettingsSection("Backup") {
               SettingsGroup { SettingsRow("The library is not open yet.") }
             }
-          }
-          SettingsSection("Usage sync") {
-            SettingsGroup {
-              if let usageSync {
-                UsageSyncControls(model: usageSync)
-              } else {
-                SettingsRow("The library is not open yet.")
-              }
-            }
-          }
-          if let optimize {
-            OptimizeSettingsSection(model: optimize)
           }
         }
       } else if let loadError = model.loadError {
@@ -91,7 +84,6 @@ struct MaintenanceSettingsContent: View {
       }
     }
     .task { await check() }
-    .task { await usageSync?.loadProjects() }
   }
 
   private func check() async {
@@ -156,56 +148,6 @@ struct MaintenanceSettingsContent: View {
   }
 }
 
-private struct UsageSyncControls: View {
-  @ObservedObject var model: UsageSyncModel
-
-  var body: some View {
-    Group {
-      if let projects = model.projects, !projects.isEmpty {
-        SettingsRow("Project") {
-          SettingsMenuPicker("Project", selection: $model.selectedProject) {
-            ForEach(projects, id: \.self) { project in
-              Text(project).tag(Optional(project))
-            }
-          } label: {
-            Text(model.selectedProject ?? "")
-          }
-        }
-        SettingsRowDivider()
-        SettingsRow(
-          "Usage document",
-          subtitle: model.isSyncing
-            ? "Syncing may take a few minutes."
-            : "Import usage recorded outside Pinax for this project."
-        ) {
-          if model.isSyncing { ProgressView().controlSize(.small) }
-          Button("Choose…") { Task { await model.chooseAndSync() } }
-            .disabled(model.isSyncing)
-        }
-      } else if model.projects?.isEmpty == true {
-        SettingsRow("Add a project before syncing usage.")
-      }
-      if let result = model.result {
-        SettingsRowDivider()
-        SettingsRow("Scan ID: \(result.scanID)", subtitle: "Found references: \(result.foundCount)")
-          .monospacedDigit()
-          .textSelection(.enabled)
-      }
-      if let errorMessage = model.errorMessage {
-        SettingsRowDivider()
-        Text(errorMessage)
-          .pinaxBody()
-          .pinaxError()
-          .textSelection(.enabled)
-          .padding(.vertical, Metrics.rowVerticalPadding)
-          .padding(.horizontal, Metrics.rowHorizontalPadding)
-          .frame(maxWidth: .infinity, minHeight: Metrics.rowMinHeight, alignment: .leading)
-      }
-    }
-    .usageEmptyScanConfirmation(model, presenter: .settings)
-  }
-}
-
 /// A check's status as a symbol in its status colour, the glyph inside in
 /// the status glyph colour.
 struct DoctorStatusSymbol: View {
@@ -258,6 +200,7 @@ struct DoctorStatusSymbol: View {
 struct DoctorCheckRow: View {
   let check: DoctorCheck
   let usageSync: UsageSyncModel?
+  var openProjectSettings: ((String?) -> Void)? = nil
 
   /// The row's help tag: the check's id.
   var helpTag: String { check.name }
@@ -276,8 +219,7 @@ struct DoctorCheckRow: View {
                 .textSelection(.enabled)
               if let usageSync {
                 Button("Choose Usage Document…") {
-                  usageSync.selectedProject = slug
-                  Task { await usageSync.chooseAndSync() }
+                  Task { await usageSync.chooseAndSync(project: slug) }
                 }
                 .controlSize(.small)
                 .disabled(usageSync.isSyncing)
@@ -291,6 +233,12 @@ struct DoctorCheckRow: View {
             .truncationMode(.tail)
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
+          if Self.showsUsageMembershipAction(check), let openProjectSettings {
+            Button("Open Project Settings…") {
+              openProjectSettings(Self.usageMembershipTargetSlug(check))
+            }
+            .controlSize(.small)
+          }
         }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
@@ -321,11 +269,56 @@ struct DoctorCheckRow: View {
   static func neverScannedProjects(_ check: DoctorCheck) -> [String]? {
     guard check.name == "usage-scans", check.status == .warning else { return nil }
     let slugs = check.detail.components(separatedBy: ", ")
-    let slugCharacters = Set("abcdefghijklmnopqrstuvwxyz0123456789_-")
-    let isSlug = { (part: String) in
-      !part.isEmpty && part.first != "-" && part.allSatisfy(slugCharacters.contains)
-    }
     guard slugs.allSatisfy(isSlug) else { return nil }
     return slugs
+  }
+
+  static func showsUsageMembershipAction(_ check: DoctorCheck) -> Bool {
+    check.name == "usage-membership" && (check.status == .warning || check.status == .failure)
+  }
+
+  /// Project slugs parsed from a `usage-membership` warning's detail
+  /// (`"...: slug1: 2, slug2: 1. ..."`). Returns `[]` when unspecified.
+  static func usageMembershipProjects(_ check: DoctorCheck) -> [String] {
+    guard showsUsageMembershipAction(check) else { return [] }
+    let detail = check.detail
+    var candidates: [Substring] = [detail[...]]
+    var searchStart = detail.startIndex
+    while let range = detail.range(of: ": ", range: searchStart..<detail.endIndex) {
+      candidates.append(detail[range.upperBound...])
+      searchStart = range.upperBound
+    }
+    for candidate in candidates {
+      let trimmedList =
+        candidate.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false).first
+        ?? candidate
+      let items = trimmedList.components(separatedBy: ", ")
+      let parsed = items.compactMap(parseProjectCount)
+      if !parsed.isEmpty && parsed.count == items.count {
+        return parsed
+      }
+    }
+    return []
+  }
+
+  /// The project slug to select in Settings ▸ Projects from a
+  /// `usage-membership` warning; `nil` when multiple or unspecified.
+  static func usageMembershipTargetSlug(_ check: DoctorCheck) -> String? {
+    let slugs = usageMembershipProjects(check)
+    return slugs.count == 1 ? slugs[0] : nil
+  }
+
+  private static func parseProjectCount(_ item: String) -> String? {
+    let parts = item.components(separatedBy: ": ")
+    guard parts.count == 2 else { return nil }
+    let slug = parts[0].trimmingCharacters(in: .whitespaces)
+    let count = parts[1].trimmingCharacters(in: .whitespaces)
+    guard isSlug(slug), !count.isEmpty, count.allSatisfy(\.isNumber) else { return nil }
+    return slug
+  }
+
+  private static func isSlug(_ part: String) -> Bool {
+    let slugCharacters = Set("abcdefghijklmnopqrstuvwxyz0123456789_-")
+    return !part.isEmpty && part.first != "-" && part.allSatisfy(slugCharacters.contains)
   }
 }

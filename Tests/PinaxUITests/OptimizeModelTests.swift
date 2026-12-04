@@ -19,9 +19,14 @@ import Testing
         OptimizePrefixCompletion(prefix: "media/2025/", count: 40),
       ],
     ]
+    var summaryByScope: [String: OptimizeSelectionSummary] = [:]
     var measureResult: OptimizeDryRunResult?
+    var lastMeasurePrefix: String?
+    var lastMeasureAssetIDs: [Int64]?
+    var lastMeasureSample: Int?
     var lastMeasureOptions: CompressionOptions?
     var measureDetails = OptimizeMeasurementDetails(selected: [], measured: [])
+    var loadDetailsCalls = 0
     var planQueue: [OptimizeApplyPlan] = []
     var applyResult: OptimizeApplyResult?
     var committedEvents: [ObjectCommittedEvent] = []
@@ -36,14 +41,29 @@ import Testing
       completionsByPrefix[prefix] ?? []
     }
 
+    func selectionSummary(
+      backendSlug: String,
+      prefix: String,
+      assetIDs: [Int64]
+    ) async throws -> OptimizeSelectionSummary? {
+      if !assetIDs.isEmpty {
+        return summaryByScope["ids:\(assetIDs.count)"] ?? summaryByScope[backendSlug]
+      }
+      return summaryByScope["\(backendSlug):\(prefix)"] ?? summaryByScope[backendSlug]
+    }
+
     func measure(
       backendSlug: String,
       prefix: String,
+      assetIDs: [Int64],
       options: CompressionOptions,
       sample: Int?,
       isCancelled: @escaping @Sendable () -> Bool,
       progress: @escaping @Sendable (_ completed: Int, _ total: Int) -> Void
     ) async throws -> OptimizeDryRunResult {
+      lastMeasurePrefix = prefix
+      lastMeasureAssetIDs = assetIDs
+      lastMeasureSample = sample
       lastMeasureOptions = options
       progress(0, 5)
       progress(2, 5)
@@ -53,7 +73,8 @@ import Testing
     }
 
     func loadMeasurementDetails(runID: Int64) async throws -> OptimizeMeasurementDetails {
-      measureDetails
+      loadDetailsCalls += 1
+      return measureDetails
     }
 
     func planApply(fromRunID: Int64, limit: Int) async throws -> OptimizeApplyPlan {
@@ -97,12 +118,14 @@ import Testing
   private static func makeDryRunResult(
     backend: String = "pipeline",
     prefix: String = "media/",
+    assetIDs: [Int64] = [],
     options: CompressionOptions = .default,
     totalImages: Int = 137,
     totalBytes: Int64 = 137_000_000
   ) throws -> OptimizeDryRunResult {
     let params = OptimizeRunParams(
-      backend: backend, prefix: prefix, names: [], options: options, sample: 50, seed: 1)
+      backend: backend, prefix: prefix, names: [], assetIDs: assetIDs, options: options,
+      sample: 50, seed: 1)
     let json = """
       {
         "params": \(String(decoding: try JSONEncoder().encode(params), as: UTF8.self)),
@@ -189,7 +212,7 @@ import Testing
     // Measure
     await model.measure()
     #expect(model.measurement?.runID == 10)
-    #expect(model.optimizeButtonTitle == "Optimize 100…")
+    #expect(model.optimizeButtonTitle == "Optimize 100 Images…")
     let skipped = OptimizeModel.skippedSummaryItems(from: model.measurement!.report)
     #expect(skipped.map(\.label) == ["not smaller", "format would change"])
     #expect(skipped.map(\.count) == [7, 2])
@@ -214,7 +237,7 @@ import Testing
     await model.confirmOptimize()
     #expect(!lock.isBusy)
     #expect(model.lastApply?.result.runID == 11)
-    #expect(model.optimizeButtonTitle == "Optimize next 37…")
+    #expect(model.optimizeButtonTitle == "Optimize next 37 Images…")
     // Cache forget called for every committed old sha
     #expect(forgottenSHAs == ["old-sha-1", "old-sha-2"])
     // Activity warnings link is Show Log (optimize exception)
@@ -288,17 +311,20 @@ import Testing
     let model = OptimizeModel(operator: ops, defaults: Self.makeIsolatedDefaults())
     await model.loadBackends()
     await model.measure()
-    await model.openReport()
 
     let byName = model.reportGroups(byFolder: false)
     #expect(byName.totalGroups == 25)
     #expect(byName.rows.count == 21) // 20 + Other
     #expect(byName.rows.last?.mergedNames == 5)
+    let displayByName = model.reportDisplayRows(byFolder: false)
+    #expect(displayByName.rows.last?.label == "Other · 5 names")
 
     let byFolder = model.reportGroups(byFolder: true)
     #expect(byFolder.totalGroups == 25)
     #expect(byFolder.rows.count == 21)
     #expect(byFolder.rows.last?.mergedNames == 5)
+    let displayByFolder = model.reportDisplayRows(byFolder: true)
+    #expect(displayByFolder.rows.last?.label == "Other · 5 folders")
 
     // Unsampled group uses overall rate (grey estimate)
     let unsampledRow = try #require(byName.rows.first { $0.sampled == 0 && $0.mergedNames == nil })
@@ -376,11 +402,217 @@ import Testing
     // Report condition line displays quality directly as a percentage
     let report75 = try Self.makeDryRunResult(options: CompressionOptions(quality: 75)).report
     #expect(
-      OptimizeReportSheet.conditionLine(report75, measuredAt: nil)
+      OptimizeModel.conditionLine(report75, measuredAt: nil)
         == "pipeline · media/ · 2048 px, 75%, strip metadata")
     let report60 = try Self.makeDryRunResult(options: CompressionOptions(quality: 60)).report
     #expect(
-      OptimizeReportSheet.conditionLine(report60, measuredAt: nil)
+      OptimizeModel.conditionLine(report60, measuredAt: nil)
         == "pipeline · media/ · 2048 px, 60%, strip metadata")
+  }
+
+  @Test @MainActor func measureExcludesNotSmallerFromRemainingCountAndButtonTitle() async throws {
+    let ops = StubOptimizeOperator()
+    let params = OptimizeRunParams(
+      backend: "pipeline", prefix: "media/", names: [], options: .default, sample: 50, seed: 1)
+    let encodedParams = String(decoding: try JSONEncoder().encode(params), as: UTF8.self)
+
+    // 24 selected/measured with 21 not_smaller -> remainingCount 3, button "Optimize 3 Images…".
+    let partialJSON = """
+      {
+        "params": \(encodedParams),
+        "seed": 1,
+        "selection": {"images": 24, "bytes": 24000000},
+        "sampled": 24,
+        "savings": {"measured": 24, "bytes_before": 24000000, "bytes_after": 21700000},
+        "outcomes": {"smaller": 3, "not_smaller": 21},
+        "png": {"images": 0, "bytes": 0},
+        "other": {"images": 0, "bytes": 0},
+        "by_name": [],
+        "by_folder": []
+      }
+      """
+    ops.measureResult = OptimizeDryRunResult(
+      runID: 10, report: try JSONDecoder().decode(OptimizeReport.self, from: Data(partialJSON.utf8)))
+    let model = OptimizeModel(operator: ops, defaults: Self.makeIsolatedDefaults())
+    await model.loadBackends()
+    await model.measure()
+    #expect(model.remainingCount == 3)
+    #expect(model.optimizeButtonTitle == "Optimize 3 Images…")
+    #expect(model.statusBarText == "24 JPEGs · 3 will shrink · saves about \(PinaxFormat.fileSize(2_300_000))")
+
+    // All 24 not_smaller -> remainingCount 0, optimizeButtonTitle nil.
+    let noneSmallerJSON = """
+      {
+        "params": \(encodedParams),
+        "seed": 1,
+        "selection": {"images": 24, "bytes": 24000000},
+        "sampled": 24,
+        "savings": {"measured": 24, "bytes_before": 24000000, "bytes_after": 24000000},
+        "outcomes": {"not_smaller": 24},
+        "png": {"images": 0, "bytes": 0},
+        "other": {"images": 0, "bytes": 0},
+        "by_name": [],
+        "by_folder": []
+      }
+      """
+    ops.measureResult = OptimizeDryRunResult(
+      runID: 11,
+      report: try JSONDecoder().decode(OptimizeReport.self, from: Data(noneSmallerJSON.utf8)))
+    await model.measure()
+    #expect(model.remainingCount == 0)
+    #expect(model.optimizeButtonTitle == nil)
+    #expect(model.statusBarText == "24 JPEGs · none will shrink")
+  }
+
+  @Test @MainActor func assetIDScopeMeasureAndReset() async throws {
+    let ops = StubOptimizeOperator()
+    ops.summaryByScope["pipeline:media/"] = OptimizeSelectionSummary(
+      jpegCount: 31, jpegBytes: 18_400_000, pngCount: 8)
+    ops.summaryByScope["ids:2"] = OptimizeSelectionSummary(
+      jpegCount: 2, jpegBytes: 3_000_000, pngCount: 0)
+    ops.measureResult = try Self.makeDryRunResult(
+      backend: "pipeline", prefix: "", assetIDs: [10, 20], totalImages: 2, totalBytes: 3_000_000)
+
+    let model = OptimizeModel(operator: ops, defaults: Self.makeIsolatedDefaults())
+    await model.loadBackends()
+    model.openFromStorage(backendSlug: "pipeline", prefix: "media")
+    await model.refreshSelectionSummary()
+    #expect(model.prefix == "media/")
+    #expect(model.sourceHint == "Filled in from Storage · pipeline · media.")
+    #expect(model.idleMeasureButtonTitle == "Measure 31 JPEGs")
+    #expect(model.idleMeasurePrompt == "Measures every JPEG first. Nothing changes until you confirm.")
+
+    // Quality change resets measurement but preserves Storage source hint until prefix/backend changes
+    await model.measure()
+    #expect(model.measurement != nil)
+    model.quality = 75
+    #expect(model.measurement == nil)
+    #expect(model.sourceHint == "Filled in from Storage · pipeline · media.")
+
+    // Prefix edit clears source hint and measurement
+    model.prefix = "other/"
+    #expect(model.sourceHint == nil)
+
+    // Scoped to explicit asset IDs -> clears prefix from measure call and uses sample nil
+    ops.measureResult = try Self.makeDryRunResult(
+      backend: "pipeline", prefix: "", assetIDs: [10, 20],
+      options: CompressionOptions(quality: 75), totalImages: 2, totalBytes: 3_000_000)
+    model.openForSelection(backendSlug: "pipeline", assetIDs: [10, 20], sourceHint: "Selected in Gallery")
+    await model.refreshSelectionSummary()
+    #expect(model.assetIDs == [10, 20])
+    #expect(model.effectivePrefix == "")
+    #expect(model.idleMeasureButtonTitle == "Measure 2 JPEGs")
+
+    await model.measure()
+    #expect(ops.lastMeasurePrefix == "")
+    #expect(ops.lastMeasureAssetIDs == [10, 20])
+    #expect(ops.lastMeasureSample == nil)
+    #expect(
+      OptimizeModel.conditionLine(model.measurement!.report, measuredAt: nil)
+        == "pipeline · 2 selected · 2048 px, 75%, strip metadata")
+    #expect(
+      model.measuredConditionLine?.hasPrefix("pipeline · 2 selected · 2048 px, 75%, strip metadata · ")
+        == true)
+
+    // Clearing asset selection returns to Prefix scope and resets measurement
+    model.clearAssetSelection()
+    #expect(model.assetIDs.isEmpty)
+    #expect(model.measurement == nil)
+  }
+
+  @Test @MainActor func lazyEachImageFetchWhenDetailsAbsent() async throws {
+    let ops = StubOptimizeOperator()
+    ops.measureResult = try Self.makeDryRunResult(totalImages: 2, totalBytes: 2_000_000)
+    ops.measureDetails = OptimizeMeasurementDetails(
+      selected: [
+        OptimizeSelectedImage(assetID: 1, key: "a.jpg", sha256: "s1", bytes: 1_000_000),
+        OptimizeSelectedImage(assetID: 2, key: "b.jpg", sha256: "s2", bytes: 1_000_000),
+      ],
+      measured: [
+        ObjectMeasuredEvent(
+          assetID: 1, key: "a.jpg", outcome: .smaller, bytesBefore: 1_000_000, bytesAfter: 400_000),
+        ObjectMeasuredEvent(assetID: 2, key: "b.jpg", outcome: .notSmaller, bytesBefore: 1_000_000),
+      ])
+
+    let model = OptimizeModel(operator: ops, defaults: Self.makeIsolatedDefaults())
+    await model.loadBackends()
+    await model.measure()
+    #expect(ops.loadDetailsCalls == 1)
+    #expect(!model.isAllImagesExpanded)
+    #expect(model.allImagesRows.isEmpty)
+
+    // Opening Each Image lazily builds per-image rows without issuing an extra query if cached.
+    model.isAllImagesExpanded = true
+    #expect(model.allImagesRows.count == 2)
+    #expect(ops.loadDetailsCalls == 1)
+  }
+
+  @Test @MainActor func notSmallerRowsAreDimmedWithEmDashAndSortPinnedOtherLast() async throws {
+    let ops = StubOptimizeOperator()
+    let params = OptimizeRunParams(
+      backend: "pipeline", prefix: "202511/", names: [], options: .default, sample: 50, seed: 1)
+    let encodedParams = String(decoding: try JSONEncoder().encode(params), as: UTF8.self)
+    let reportJSON = """
+      {
+        "params": \(encodedParams),
+        "seed": 1,
+        "selection": {"images": 24, "bytes": 12800000},
+        "sampled": 24,
+        "savings": {"measured": 24, "bytes_before": 12800000, "bytes_after": 10500000},
+        "outcomes": {"smaller": 3, "not_smaller": 21},
+        "png": {"images": 7, "bytes": 5900000},
+        "other": {"images": 0, "bytes": 0},
+        "by_name": [],
+        "by_folder": []
+      }
+      """
+    ops.measureResult = OptimizeDryRunResult(
+      runID: 20, report: try JSONDecoder().decode(OptimizeReport.self, from: Data(reportJSON.utf8)))
+
+    var selected: [OptimizeSelectedImage] = []
+    var measured: [ObjectMeasuredEvent] = []
+    for i in 1...24 {
+      let key = String(format: "202511/img-%02d.jpg", i)
+      let before = Int64(2_000_000 - i * 40_000)
+      selected.append(OptimizeSelectedImage(assetID: Int64(i), key: key, sha256: "s\(i)", bytes: before))
+      if i <= 3 {
+        let saved = Int64((4 - i) * 300_000)
+        measured.append(
+          ObjectMeasuredEvent(
+            assetID: Int64(i), key: key, outcome: .smaller,
+            bytesBefore: before, bytesAfter: before - saved))
+      } else {
+        measured.append(
+          ObjectMeasuredEvent(
+            assetID: Int64(i), key: key, outcome: .notSmaller, bytesBefore: before))
+      }
+    }
+    ops.measureDetails = OptimizeMeasurementDetails(selected: selected, measured: measured)
+
+    let model = OptimizeModel(operator: ops, defaults: Self.makeIsolatedDefaults())
+    await model.loadBackends()
+    await model.measure()
+
+    let desc = model.reportDisplayRows(byFolder: false, sortOrder: .descending)
+    #expect(desc.totalGroups == 24)
+    #expect(desc.rows.count == 21) // 20 names + Other
+    #expect(desc.rows[0].label == "img-01.jpg")
+    #expect(!desc.rows[0].isNotSmaller && !desc.rows[0].isDimmed)
+    #expect(desc.rows[3].label == "img-04.jpg")
+    #expect(desc.rows[3].isNotSmaller && desc.rows[3].isDimmed)
+    #expect(desc.rows[3].measuredText == "not smaller")
+    #expect(desc.rows[3].estSavingsText == "—")
+    let otherRow = try #require(desc.rows.last)
+    #expect(otherRow.isOther)
+    #expect(otherRow.label == "Other · 4 names")
+    #expect(otherRow.measuredText == "not smaller")
+    #expect(otherRow.estSavingsText == "—")
+
+    // Ascending order keeps Other pinned last while reversing savings order
+    let asc = model.reportDisplayRows(byFolder: false, sortOrder: .ascending)
+    #expect(asc.rows.last?.label == "Other · 4 names")
+    #expect(asc.rows[0].isNotSmaller)
+    let firstShrunkIndex = try #require(asc.rows.firstIndex { !$0.isNotSmaller && !$0.isOther })
+    #expect(asc.rows[firstShrunkIndex].label == "img-03.jpg")
   }
 }

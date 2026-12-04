@@ -23,8 +23,9 @@ import Testing
       #expect(GalleryModel.showsAssetSelection(on: selection), "\(selection)")
     }
     #expect(!GalleryModel.showsAssetSelection(on: .externals))
-    // Overview draws no assets.
+    // Overview and Optimize draw no asset list.
     #expect(!GalleryModel.showsAssetSelection(on: .overview))
+    #expect(!GalleryModel.showsAssetSelection(on: .optimize))
     // Bucket rows own their own bucket selection.
     #expect(!GalleryModel.showsAssetSelection(on: .notInLibrary))
     #expect(!GalleryModel.showsAssetSelection(on: .missingObjects))
@@ -94,20 +95,22 @@ import Testing
     }
     expectShown("All Assets")
 
-    for surface: SidebarSelection in [.externals, .overview, .notInLibrary, .missingObjects] {
+    for surface: SidebarSelection in [.externals, .overview, .optimize, .notInLibrary, .missingObjects] {
       model.select(surface, in: SidebarModel.navigator(for: surface))
       await model.reload()
       #expect(model.sidebarSelection == surface)
       #expect(!jumpBarLabels(model).contains("photo-1.png"), "\(surface): jump bar")
       #expect(GalleryStatusBar(model: model).selectionSummary == nil, "\(surface): status bar")
-      let expectedKind: EmptyStateKind =
-        switch surface {
-        case .overview: .nothingToInspect
-        case .externals: .noReferenceSelected
-        case .notInLibrary: .noBucketObjectSelected
-        case .missingObjects: .noMissingObjectSelected
-        default: .noSelection
-        }
+      // Overview and Optimize have nothing to inspect; Externals and the Bucket
+      // rows keep their own words.
+      let expectedKind: EmptyStateKind = switch surface {
+      case .overview: .nothingToInspect
+      case .optimize: .nothingToInspectOptimize
+      case .externals: .noReferenceSelected
+      case .notInLibrary: .noBucketObjectSelected
+      case .missingObjects: .noMissingObjectSelected
+      default: .noSelection
+      }
       #expect(inspectorEmptyKind(model) == expectedKind, "\(surface): inspector")
       #expect(model.selectedIDs == [picked.id], "\(surface): the model keeps the selection")
     }

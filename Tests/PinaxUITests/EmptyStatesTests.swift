@@ -34,6 +34,8 @@ import Testing
     // The inspector's three, each with a hint line.
     (.noSelection, "photo", "No Selection", "Select an image to see its details."),
     (.nothingToInspect, "chart.bar.xaxis", "Nothing to Inspect", "Overview summarizes the whole project."),
+    (.nothingToInspectOptimize, "arrow.down.right.and.arrow.up.left", "Nothing to Inspect",
+     "Optimize measures and compresses JPEGs across a backend or prefix."),
     (.noReferenceSelected, "photo", "No Selection", "Pick a reference to see its link and where it's used."),
     (.noBucketObjectSelected, "photo", "No Selection",
      "Select an object to inspect it or add it to the library."),
@@ -82,9 +84,10 @@ import Testing
     #expect(size == proposal, "\(size)")
   }
 
-  @Test("The inspector's empty state by surface — Overview, Externals, the asset surfaces")
+  @Test("The inspector's empty state by surface — Overview, Optimize, Externals, the asset surfaces")
   func inspectorKindBySurface() {
     #expect(EmptyStates.inspectorKind(on: .overview) == .nothingToInspect)
+    #expect(EmptyStates.inspectorKind(on: .optimize) == .nothingToInspectOptimize)
     #expect(EmptyStates.inspectorKind(on: .externals) == .noReferenceSelected)
     #expect(EmptyStates.inspectorKind(on: .notInLibrary) == .noBucketObjectSelected)
     #expect(EmptyStates.inspectorKind(on: .missingObjects) == .noMissingObjectSelected)

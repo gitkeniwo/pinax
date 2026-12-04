@@ -223,6 +223,7 @@ private struct SidebarNode: View {
   /// One flag per level above and at this row: whether the tree line of
   /// that level runs on below this row (a later sibling hangs from it).
   let treeLines: [Bool]
+  @Environment(\.openSettings) private var openSettings
 
   var body: some View {
     if entry.isExpandable {
@@ -263,8 +264,73 @@ private struct SidebarNode: View {
       Button("Delete Tag…", role: .destructive) {
         Task { await model.requestTagDeletion(name) }
       }
+    case .keyPrefix, .backend:
+      storageMenu(for: entry.selection)
     default:
       EmptyView()
+    }
+  }
+
+  @ViewBuilder
+  private func storageMenu(for selection: SidebarSelection) -> some View {
+    let items = model.storageContextMenuItems(for: selection)
+    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+      if index > 0 && needsDivider(before: item, after: items[index - 1]) {
+        Divider()
+      }
+      storageMenuButton(item)
+    }
+  }
+
+  private func needsDivider(
+    before item: GalleryModel.StorageContextMenuItem,
+    after previous: GalleryModel.StorageContextMenuItem
+  ) -> Bool {
+    switch (previous, item) {
+    case (.optimizeImages, _),
+      (.checkPublicLink, _),
+      (_, .backendSettings):
+      return true
+    default:
+      return false
+    }
+  }
+
+  @ViewBuilder
+  private func storageMenuButton(_ item: GalleryModel.StorageContextMenuItem) -> some View {
+    switch item {
+    case let .optimizeImages(backend, prefix):
+      Button(item.title) {
+        model.optimizeFromStorage(backend: backend, prefix: prefix)
+      }
+      .disabled(model.optimize == nil)
+    case let .checkPublicLink(backend):
+      Button(item.title) {
+        Task { await model.checkPublicLink(backend: backend) }
+      }
+    case let .copyFolderURL(backend, prefix):
+      Button(item.title) {
+        model.copyFolderURL(prefix: prefix, backend: backend)
+      }
+      .disabled(model.folderURL(prefix: prefix, backend: backend) == nil)
+    case let .copyBaseURL(backend):
+      Button(item.title) {
+        model.copyBaseURL(backend: backend)
+      }
+      .disabled(model.baseURL(forBackend: backend) == nil)
+    case let .selectAllInFolder(backend, prefix):
+      Button(item.title) {
+        Task { await model.selectAllInFolder(prefix: prefix, backend: backend) }
+      }
+    case let .selectAllInBackend(backend):
+      Button(item.title) {
+        Task { await model.selectAllInBackend(backend) }
+      }
+    case let .backendSettings(backend):
+      Button(item.title) {
+        model.onOpenBackendSettings?(backend)
+        openSettings()
+      }
     }
   }
 

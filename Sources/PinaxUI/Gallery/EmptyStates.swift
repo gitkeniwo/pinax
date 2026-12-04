@@ -28,6 +28,8 @@ public enum EmptyStateKind: Equatable, Sendable {
   case noSelection
   /// The inspector on Overview, which has nothing to select.
   case nothingToInspect
+  /// The inspector on Optimize, which has no asset list selection.
+  case nothingToInspectOptimize
   /// The inspector on Externals with no reference picked.
   case noReferenceSelected
   /// The inspector on Bucket ▸ Not in Library with no object selected.
@@ -74,6 +76,8 @@ public enum EmptyStates {
       return ("No Selection", "Select an image to see its details.")
     case .nothingToInspect:
       return ("Nothing to Inspect", "Overview summarizes the whole project.")
+    case .nothingToInspectOptimize:
+      return ("Nothing to Inspect", "Optimize measures and compresses JPEGs across a backend or prefix.")
     case .noReferenceSelected:
       return ("No Selection", "Pick a reference to see its link and where it's used.")
     case .noBucketObjectSelected:
@@ -97,6 +101,7 @@ public enum EmptyStates {
     case .noSelection, .noReferenceSelected, .noBucketObjectSelected, .noMissingObjectSelected:
       return "photo"
     case .nothingToInspect: return "chart.bar.xaxis"
+    case .nothingToInspectOptimize: return "arrow.down.right.and.arrow.up.left"
     }
   }
 
@@ -104,6 +109,7 @@ public enum EmptyStates {
   public static func inspectorKind(on surface: SidebarSelection) -> EmptyStateKind {
     switch surface {
     case .overview: return .nothingToInspect
+    case .optimize: return .nothingToInspectOptimize
     case .externals: return .noReferenceSelected
     case .notInLibrary: return .noBucketObjectSelected
     case .missingObjects: return .noMissingObjectSelected

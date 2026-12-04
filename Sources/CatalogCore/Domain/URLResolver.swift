@@ -6,6 +6,19 @@ public enum URLResolver {
     url(forKey: asset.key, backend: backend)
   }
 
+  /// The backend's base URL without a trailing slash.
+  public static func baseURL(urlPrefix: String) -> String {
+    urlPrefix.trimmingTrailingSlashes()
+  }
+
+  /// A folder prefix's URL under `urlPrefix`, ending with `/`.
+  public static func folderURL(prefix: String, urlPrefix: String) -> String {
+    let base = baseURL(urlPrefix: urlPrefix)
+    let trimmed = prefix.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    guard !trimmed.isEmpty else { return base.isEmpty ? "" : "\(base)/" }
+    return "\(base)/\(percentEncodedPath(trimmed[...]))/"
+  }
+
   /// A key's URL under the backend's current prefix.
   public static func url(forKey key: String, backend: Backend) -> String {
     let prefix = backend.urlPrefix.trimmingCharacters(in: CharacterSet(charactersIn: "/"))

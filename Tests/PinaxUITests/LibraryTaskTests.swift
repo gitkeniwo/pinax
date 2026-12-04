@@ -53,8 +53,8 @@ extension HeldWork: OptimizeOperating {
     -> [OptimizePrefixCompletion]
   { [] }
   func measure(
-    backendSlug: String, prefix: String, options: CompressionOptions, sample: Int?,
-    isCancelled: @escaping @Sendable () -> Bool,
+    backendSlug: String, prefix: String, assetIDs: [Int64], options: CompressionOptions,
+    sample: Int?, isCancelled: @escaping @Sendable () -> Bool,
     progress: @escaping @Sendable (_ completed: Int, _ total: Int) -> Void
   ) async throws -> OptimizeDryRunResult { try await run() }
   func loadMeasurementDetails(runID: Int64) async throws -> OptimizeMeasurementDetails {

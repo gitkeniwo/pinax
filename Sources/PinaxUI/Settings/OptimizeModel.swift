@@ -17,6 +17,44 @@ public struct OptimizeBackendOption: Identifiable, Equatable, Sendable {
   }
 }
 
+/// Local catalog counts before running a remote measurement.
+public struct OptimizeSelectionSummary: Equatable, Sendable {
+  public let jpegCount: Int
+  public let jpegBytes: Int64
+  public let pngCount: Int
+  public let otherCount: Int
+
+  public init(jpegCount: Int, jpegBytes: Int64, pngCount: Int = 0, otherCount: Int = 0) {
+    self.jpegCount = jpegCount
+    self.jpegBytes = jpegBytes
+    self.pngCount = pngCount
+    self.otherCount = otherCount
+  }
+
+  public var totalAssetCount: Int { jpegCount + pngCount + otherCount }
+}
+
+/// Sort direction for the grouped Optimize report table.
+public enum OptimizeGroupSortOrder: Equatable, Sendable {
+  case descending
+  case ascending
+}
+
+/// Formatted grouped row shown in the Reports ▸ Optimize table.
+public struct OptimizeGroupedRowDisplay: Identifiable, Equatable, Sendable {
+  public let id: String
+  public let label: String
+  public let isOther: Bool
+  public let isNotSmaller: Bool
+  public let isDimmed: Bool
+  public let isEstimatedGrey: Bool
+  public let selectedText: String
+  public let sampledText: String
+  public let measuredText: String
+  public let estSavingsText: String
+  public let estSavingsBytes: Int64
+}
+
 /// Raw dry-run events loaded lazily for the Measurement Report sheet.
 public struct OptimizeMeasurementDetails: Equatable, Sendable {
   public let selected: [OptimizeSelectedImage]
@@ -116,9 +154,15 @@ public struct OptimizeReportImageRow: Identifiable, Equatable, Sendable {
 public protocol OptimizeOperating: Sendable {
   func availableBackends() async throws -> [OptimizeBackendOption]
   func prefixCompletions(backendID: Int64, prefix: String) async throws -> [OptimizePrefixCompletion]
+  func selectionSummary(
+    backendSlug: String,
+    prefix: String,
+    assetIDs: [Int64]
+  ) async throws -> OptimizeSelectionSummary?
   func measure(
     backendSlug: String,
     prefix: String,
+    assetIDs: [Int64],
     options: CompressionOptions,
     sample: Int?,
     isCancelled: @escaping @Sendable () -> Bool,
@@ -135,6 +179,16 @@ public protocol OptimizeOperating: Sendable {
     onCommitted: @escaping @Sendable (_ event: ObjectCommittedEvent) -> Void
   ) async throws -> OptimizeApplyResult
   func resumePending() async throws -> OptimizeRecoveryReport
+}
+
+extension OptimizeOperating {
+  public func selectionSummary(
+    backendSlug: String,
+    prefix: String,
+    assetIDs: [Int64]
+  ) async throws -> OptimizeSelectionSummary? {
+    nil
+  }
 }
 
 /// Live `CatalogCore` implementation for `OptimizeModel`.
@@ -175,9 +229,32 @@ public final class CatalogOptimizeOperator: OptimizeOperating, @unchecked Sendab
     }.value
   }
 
+  public func selectionSummary(
+    backendSlug: String,
+    prefix: String,
+    assetIDs: [Int64]
+  ) async throws -> OptimizeSelectionSummary? {
+    try await Task.detached { [database] in
+      let backend = try CatalogConfiguration.backend(slug: backendSlug, in: database)
+      guard let backendID = backend.id else { return nil }
+      let selection = try OptimizeSelection.read(
+        backendID: backendID,
+        prefix: assetIDs.isEmpty ? prefix : "",
+        names: [],
+        assetIDs: assetIDs,
+        in: database)
+      return OptimizeSelectionSummary(
+        jpegCount: selection.images.count,
+        jpegBytes: selection.totals.bytes,
+        pngCount: selection.png.images,
+        otherCount: selection.other.images)
+    }.value
+  }
+
   public func measure(
     backendSlug: String,
     prefix: String,
+    assetIDs: [Int64],
     options: CompressionOptions,
     sample: Int?,
     isCancelled: @escaping @Sendable () -> Bool,
@@ -192,6 +269,7 @@ public final class CatalogOptimizeOperator: OptimizeOperating, @unchecked Sendab
     return try await OptimizeDryRun.run(
       backend: backend,
       prefix: prefix,
+      assetIDs: assetIDs,
       options: options,
       sample: sample,
       reader: reader,
@@ -322,8 +400,7 @@ public struct OptimizeOriginalsBookmarkStore: Sendable {
   }
 }
 
-/// View model for Settings ▸ Maintenance ▸ Optimize Images, the Measurement
-/// Report sheet, and the Optimize confirmation sheet.
+/// View model for Reports ▸ Optimize and the Optimize confirmation sheet.
 @MainActor
 public final class OptimizeModel: ObservableObject {
   public nonisolated static let defaultSampleSize = 50
@@ -335,11 +412,16 @@ public final class OptimizeModel: ObservableObject {
   @Published public var selectedBackendSlug: String? {
     didSet {
       guard oldValue != selectedBackendSlug else { return }
+      if !isProgrammaticScopeUpdate {
+        assetIDs = []
+        sourceHint = nil
+      }
       isRestoringPrefix = true
       prefix = savedPrefix(for: selectedBackendSlug)
       isRestoringPrefix = false
       clearMeasurement()
       completions = []
+      scheduleSelectionSummaryRefresh()
     }
   }
   @Published public var prefix: String = "" {
@@ -348,7 +430,22 @@ public final class OptimizeModel: ObservableObject {
       if !isRestoringPrefix, let slug = selectedBackendSlug {
         library.set(prefix, forKey: Self.prefixKey(for: slug))
       }
+      if !isProgrammaticScopeUpdate {
+        sourceHint = nil
+      }
       clearMeasurement()
+      scheduleSelectionSummaryRefresh()
+    }
+  }
+  /// Explicit asset IDs when optimizing selected gallery images instead of a key prefix.
+  @Published public var assetIDs: [Int64] = [] {
+    didSet {
+      guard oldValue != assetIDs else { return }
+      if !isProgrammaticScopeUpdate {
+        sourceHint = nil
+      }
+      clearMeasurement()
+      scheduleSelectionSummaryRefresh()
     }
   }
   @Published public var quality: CompressionQuality {
@@ -358,6 +455,9 @@ public final class OptimizeModel: ObservableObject {
       clearMeasurement()
     }
   }
+  @Published public private(set) var selectionSummary: OptimizeSelectionSummary?
+  @Published public private(set) var sourceHint: String?
+  @Published public private(set) var focusPrefixToken: Int = 0
   @Published public private(set) var completions: [OptimizePrefixCompletion] = []
   @Published public private(set) var isMeasuring = false
   @Published public private(set) var measureProgress: (completed: Int, total: Int)?
@@ -367,14 +467,12 @@ public final class OptimizeModel: ObservableObject {
   @Published public private(set) var lastApply: (result: OptimizeApplyResult, finishedAt: Date)?
   @Published public private(set) var errorMessage: String?
 
-  // Measurement Report sheet
-  @Published public var isReportPresented = false
+  // Grouped details & lazy Each Image expansion
   @Published public private(set) var reportDetails: OptimizeMeasurementDetails?
   @Published public var isAllImagesExpanded = false {
     didSet {
-      if isAllImagesExpanded, allImagesRows.isEmpty, let details = reportDetails {
-        allImagesRows = OptimizeReportImageRow.makeRows(
-          selected: details.selected, measured: details.measured, limit: Self.allImagesRowLimit)
+      if isAllImagesExpanded {
+        populateAllImagesRowsIfReady()
       }
     }
   }
@@ -402,8 +500,10 @@ public final class OptimizeModel: ObservableObject {
   private let onActivityRefresh: (() async -> Void)?
 
   private var isRestoringPrefix = false
+  private var isProgrammaticScopeUpdate = false
   private var activeCancellation: OptimizeCancellationFlag?
   private var lockCancellable: AnyCancellable?
+  private var summaryTask: Task<Void, Never>?
 
   public init(
     operator ops: any OptimizeOperating,
@@ -452,6 +552,14 @@ public final class OptimizeModel: ObservableObject {
     backends.first { $0.slug == selectedBackendSlug }
   }
 
+  public var effectivePrefix: String {
+    assetIDs.isEmpty ? prefix : ""
+  }
+
+  public var effectiveSampleSize: Int? {
+    assetIDs.isEmpty ? Self.defaultSampleSize : nil
+  }
+
   public var measuringText: String {
     if let p = measureProgress, p.total > 0 {
       return "Measuring \(p.completed) of \(p.total)…"
@@ -463,7 +571,119 @@ public final class OptimizeModel: ObservableObject {
   public var optimizeButtonTitle: String? {
     guard measurement != nil, remainingCount > 0 else { return nil }
     let batch = min(remainingCount, CatalogOptimize.maxPerConfirmation)
-    return lastApply == nil ? "Optimize \(batch)…" : "Optimize next \(batch)…"
+    let noun = batch == 1 ? "Image" : "Images"
+    return lastApply == nil ? "Optimize \(batch) \(noun)…" : "Optimize next \(batch) \(noun)…"
+  }
+
+  public var idleMeasureButtonTitle: String {
+    guard let summary = selectionSummary else { return "Measure…" }
+    guard summary.jpegCount > 0 else { return "Measure 0 JPEGs" }
+    if !assetIDs.isEmpty || summary.jpegCount <= Self.defaultSampleSize {
+      return "Measure \(PinaxFormat.count(summary.jpegCount, singular: "JPEG"))"
+    }
+    return "Measure \(Self.defaultSampleSize) of \(summary.jpegCount.formatted()) JPEGs"
+  }
+
+  public var idleMeasurePrompt: String {
+    if let summary = selectionSummary, assetIDs.isEmpty, summary.jpegCount > Self.defaultSampleSize {
+      return "Measures a \(Self.defaultSampleSize)-JPEG sample first. Nothing changes until you confirm."
+    }
+    return "Measures every JPEG first. Nothing changes until you confirm."
+  }
+
+  public var canMeasure: Bool {
+    guard selectedBackendSlug != nil, !isMeasuring, !isApplying else { return false }
+    if let summary = selectionSummary, summary.jpegCount == 0 { return false }
+    return true
+  }
+
+  public var preMeasureHeaderSummary: String? {
+    guard let slug = selectedBackendSlug else { return nil }
+    var parts: [String] = [slug]
+    if !assetIDs.isEmpty {
+      parts.append("\(assetIDs.count.formatted()) selected")
+    } else if !prefix.isEmpty {
+      parts.append(prefix)
+    }
+    if let summary = selectionSummary {
+      if summary.totalAssetCount > summary.jpegCount {
+        parts.append(
+          "\(PinaxFormat.count(summary.totalAssetCount, singular: "image")), \(PinaxFormat.count(summary.jpegCount, singular: "JPEG")) · \(PinaxFormat.fileSize(summary.jpegBytes))"
+        )
+      } else if summary.jpegCount > 0 {
+        parts.append(
+          "\(PinaxFormat.count(summary.jpegCount, singular: "JPEG")) · \(PinaxFormat.fileSize(summary.jpegBytes))"
+        )
+      } else {
+        parts.append("0 JPEGs")
+      }
+    }
+    return parts.joined(separator: " · ")
+  }
+
+  public var measuredConditionLine: String? {
+    guard let report = measurement?.report else { return nil }
+    return Self.conditionLine(report, measuredAt: measuredAt)
+  }
+
+  public var statusBarText: String? {
+    if let report = measurement?.report {
+      let totalText = PinaxFormat.count(report.selection.images, singular: "JPEG")
+      guard remainingCount > 0 else {
+        if let lastApply {
+          return "\(totalText) · \(PinaxFormat.count(lastApply.result.report.optimized, singular: "image")) optimized"
+        }
+        return "\(totalText) · none will shrink"
+      }
+      var parts = [totalText, "\(remainingCount.formatted()) will shrink"]
+      if lastApply == nil, let saved = report.estimatedSavedBytes, saved > 0 {
+        parts.append("saves about \(PinaxFormat.fileSize(saved))")
+      }
+      return parts.joined(separator: " · ")
+    }
+    guard let summary = selectionSummary else { return nil }
+    guard summary.jpegCount > 0 else {
+      return PinaxFormat.count(0, singular: "JPEG")
+    }
+    return "\(PinaxFormat.count(summary.jpegCount, singular: "JPEG")) · \(PinaxFormat.fileSize(summary.jpegBytes))"
+  }
+
+  public var compressionSummaryText: String {
+    let options = CompressionOptions(quality: quality)
+    var parts: [String] = []
+    if let edge = options.longestEdge {
+      parts.append("\(edge) px")
+    }
+    parts.append(options.removesMetadata ? "strip metadata" : "keep metadata")
+    return parts.joined(separator: " · ")
+  }
+
+  public static func conditionLine(_ report: OptimizeReport, measuredAt: Date?) -> String {
+    var parts: [String] = [report.params.backend]
+    if !report.params.assetIDs.isEmpty {
+      parts.append("\(report.params.assetIDs.count.formatted()) selected")
+    } else if !report.params.prefix.isEmpty {
+      parts.append(report.params.prefix)
+    }
+    var compressionParts: [String] = []
+    if let edge = report.params.longestEdge {
+      compressionParts.append("\(edge) px")
+    }
+    compressionParts.append(report.params.quality.description)
+    compressionParts.append(report.params.keepMetadata ? "keep metadata" : "strip metadata")
+    parts.append(compressionParts.joined(separator: ", "))
+    if let measuredAt {
+      parts.append(lastRunTimeText(measuredAt))
+    }
+    return parts.joined(separator: " · ")
+  }
+
+  public static func lastRunTimeText(_ date: Date) -> String {
+    let formatter = DateFormatter()
+    formatter.dateStyle = .short
+    formatter.timeStyle = .short
+    formatter.doesRelativeDateFormatting = true
+    return formatter.string(from: date)
   }
 
   public var canConfirmOptimize: Bool {
@@ -511,8 +731,8 @@ public final class OptimizeModel: ObservableObject {
     }
   }
 
-  /// Grouped rows for the Measurement Report sheet, sorted by estimated saved
-  /// bytes descending, capped at 20 rows + Other.
+  /// Grouped rows for Reports ▸ Optimize, sorted by estimated saved bytes descending,
+  /// capped at 20 rows + Other.
   public func reportGroups(byFolder: Bool) -> (rows: [OptimizeNameRow], totalGroups: Int) {
     let overallRatio = measurement?.report.savings.savedRatio
     if let details = reportDetails {
@@ -531,6 +751,92 @@ public final class OptimizeModel: ObservableObject {
     return (fallback, total)
   }
 
+  /// Formatted display rows for the grouped table, capping at 20 individual rows + `Other`,
+  /// dimming non-shrinking (`not smaller`) rows with `"—"`, and keeping `Other` pinned last.
+  public func reportDisplayRows(
+    byFolder: Bool,
+    sortOrder: OptimizeGroupSortOrder = .descending
+  ) -> (rows: [OptimizeGroupedRowDisplay], totalGroups: Int) {
+    guard let report = measurement?.report else { return ([], 0) }
+    let grouped = reportGroups(byFolder: byFolder)
+    let overallRatio = report.savings.savedRatio
+
+    var regular: [(selectionBytes: Int64, row: OptimizeGroupedRowDisplay)] = []
+    var other: [OptimizeGroupedRowDisplay] = []
+
+    for (index, row) in grouped.rows.enumerated() {
+      let isOther = row.mergedNames != nil
+      let label: String = {
+        if let merged = row.mergedNames {
+          let unit = byFolder
+            ? (merged == 1 ? "folder" : "folders")
+            : (merged == 1 ? "name" : "names")
+          return "Other · \(merged.formatted()) \(unit)"
+        }
+        return row.name
+      }()
+      let est = OptimizeReport.estimatedSavings(for: row, overallSavedRatio: overallRatio)
+      let isNotSmaller =
+        row.savings.measured > 0 && row.savings.bytesAfter >= row.savings.bytesBefore
+      let hadUnreadSample = row.sampled > 0 && row.savings.measured == 0
+      let isEstimatedGrey = row.sampled == 0 && est.usesOverallRate
+
+      let measuredText: String
+      let estSavingsText: String
+      let estSavingsBytes: Int64
+      if isNotSmaller {
+        measuredText = "not smaller"
+        estSavingsText = "—"
+        estSavingsBytes = 0
+      } else if hadUnreadSample {
+        measuredText = "skipped"
+        estSavingsText = "—"
+        estSavingsBytes = 0
+      } else if row.savings.measured > 0 {
+        measuredText =
+          "\(PinaxFormat.fileSize(row.savings.bytesBefore)) → \(PinaxFormat.fileSize(row.savings.bytesAfter))"
+        estSavingsText = PinaxFormat.fileSize(est.bytes)
+        estSavingsBytes = est.bytes
+      } else {
+        measuredText = "not sampled"
+        estSavingsText = est.bytes > 0 ? PinaxFormat.fileSize(est.bytes) : "—"
+        estSavingsBytes = est.bytes
+      }
+
+      let display = OptimizeGroupedRowDisplay(
+        id: isOther ? "other:\(index)" : "group:\(row.name):\(index)",
+        label: label,
+        isOther: isOther,
+        isNotSmaller: isNotSmaller,
+        isDimmed: (isNotSmaller || hadUnreadSample) && !isOther,
+        isEstimatedGrey: isEstimatedGrey,
+        selectedText: "\(row.selection.images.formatted()) · \(PinaxFormat.fileSize(row.selection.bytes))",
+        sampledText: "\(row.sampled.formatted())",
+        measuredText: measuredText,
+        estSavingsText: estSavingsText,
+        estSavingsBytes: estSavingsBytes)
+      if isOther {
+        other.append(display)
+      } else {
+        regular.append((row.selection.bytes, display))
+      }
+    }
+
+    if sortOrder == .ascending {
+      regular.sort { lhs, rhs in
+        if lhs.row.estSavingsBytes != rhs.row.estSavingsBytes {
+          return lhs.row.estSavingsBytes < rhs.row.estSavingsBytes
+        }
+        if lhs.selectionBytes != rhs.selectionBytes {
+          return lhs.selectionBytes < rhs.selectionBytes
+        }
+        return lhs.row.label < rhs.row.label
+      }
+    }
+
+    return (regular.map(\.row) + other, grouped.totalGroups)
+  }
+
   // MARK: - Actions
 
   public func loadBackends() async {
@@ -538,9 +844,17 @@ public final class OptimizeModel: ObservableObject {
       let loaded = try await ops.availableBackends()
       backends = loaded
       if let current = selectedBackendSlug, loaded.contains(where: { $0.slug == current }) {
+        await refreshSelectionSummary()
         return
       }
+      isProgrammaticScopeUpdate = true
+      let hadExplicitIDs = !assetIDs.isEmpty
       selectedBackendSlug = loaded.first?.slug
+      if !hadExplicitIDs {
+        assetIDs = []
+      }
+      isProgrammaticScopeUpdate = false
+      await refreshSelectionSummary()
     } catch {
       errorMessage = UserFacingErrorMessage.resolve(error)
     }
@@ -562,7 +876,74 @@ public final class OptimizeModel: ObservableObject {
     prefix = completion.prefix
   }
 
-  public func measure(sample: Int? = defaultSampleSize) async {
+  /// Opens Reports ▸ Optimize from Storage with a backend and optional folder prefix pre-filled.
+  public func openFromStorage(backendSlug: String, prefix rawPrefix: String) {
+    let normalized =
+      rawPrefix.isEmpty ? "" : (rawPrefix.hasSuffix("/") ? rawPrefix : rawPrefix + "/")
+    let hintPrefix = normalized.hasSuffix("/") ? String(normalized.dropLast()) : normalized
+    isProgrammaticScopeUpdate = true
+    defer { isProgrammaticScopeUpdate = false }
+    if selectedBackendSlug != backendSlug {
+      selectedBackendSlug = backendSlug
+    }
+    assetIDs = []
+    prefix = normalized
+    library.set(normalized, forKey: Self.prefixKey(for: backendSlug))
+    sourceHint =
+      hintPrefix.isEmpty
+      ? "Filled in from Storage · \(backendSlug)."
+      : "Filled in from Storage · \(backendSlug) · \(hintPrefix)."
+    clearMeasurement()
+    completions = []
+    focusPrefixToken += 1
+    scheduleSelectionSummaryRefresh()
+  }
+
+  /// Configures Optimize to target an explicit set of asset IDs instead of a prefix.
+  public func openForSelection(
+    backendSlug: String,
+    assetIDs: [Int64],
+    sourceHint: String? = nil
+  ) {
+    isProgrammaticScopeUpdate = true
+    defer { isProgrammaticScopeUpdate = false }
+    if selectedBackendSlug != backendSlug {
+      selectedBackendSlug = backendSlug
+    }
+    self.assetIDs = assetIDs
+    self.sourceHint = sourceHint
+    clearMeasurement()
+    completions = []
+    scheduleSelectionSummaryRefresh()
+  }
+
+  public func clearAssetSelection() {
+    assetIDs = []
+  }
+
+  public func refreshSelectionSummary() async {
+    guard let slug = selectedBackendSlug else {
+      selectionSummary = nil
+      return
+    }
+    let currentPrefix = effectivePrefix
+    let currentIDs = assetIDs
+    let summary = try? await ops.selectionSummary(
+      backendSlug: slug,
+      prefix: currentPrefix,
+      assetIDs: currentIDs)
+    guard selectedBackendSlug == slug,
+      effectivePrefix == currentPrefix,
+      assetIDs == currentIDs
+    else { return }
+    selectionSummary = summary
+  }
+
+  public func measure() async {
+    await measure(sample: effectiveSampleSize)
+  }
+
+  public func measure(sample: Int?) async {
     guard let slug = selectedBackendSlug, !isMeasuring, !isApplying else { return }
     isMeasuring = true
     errorMessage = nil
@@ -578,7 +959,8 @@ public final class OptimizeModel: ObservableObject {
     do {
       let result = try await ops.measure(
         backendSlug: slug,
-        prefix: prefix,
+        prefix: effectivePrefix,
+        assetIDs: assetIDs,
         options: CompressionOptions(quality: quality),
         sample: sample,
         isCancelled: { flag.isCancelled },
@@ -595,11 +977,11 @@ public final class OptimizeModel: ObservableObject {
       )
       measurement = result
       measuredAt = now()
-      remainingCount = result.report.selection.images
+      remainingCount = max(0, result.report.selection.images - result.report.count(.notSmaller))
       lastApply = nil
-      reportDetails = nil
       allImagesRows = []
       isAllImagesExpanded = false
+      reportDetails = try? await ops.loadMeasurementDetails(runID: result.runID)
 
       let summaryText: String
       if let saved = result.report.estimatedSavedBytes, saved > 0 {
@@ -629,25 +1011,8 @@ public final class OptimizeModel: ObservableObject {
     isMeasuring = false
   }
 
-  public func openReport() async {
-    guard let measurement else { return }
-    isAllImagesExpanded = false
-    allImagesRows = []
-    isReportPresented = true
-    do {
-      reportDetails = try await ops.loadMeasurementDetails(runID: measurement.runID)
-    } catch {
-      reportDetails = nil
-    }
-  }
-
-  public func closeReport() {
-    isReportPresented = false
-  }
-
   public func openConfirmSheet() async {
     guard let measurement else { return }
-    isReportPresented = false
     errorMessage = nil
     originalsFolderURL = Self.restoreOriginalsFolder(defaults: library, store: bookmarkStore)
     do {
@@ -794,6 +1159,34 @@ public final class OptimizeModel: ObservableObject {
   }
 
   // MARK: - Helpers
+
+  private func scheduleSelectionSummaryRefresh() {
+    summaryTask?.cancel()
+    summaryTask = Task { @MainActor [weak self] in
+      await self?.refreshSelectionSummary()
+    }
+  }
+
+  private func populateAllImagesRowsIfReady() {
+    guard allImagesRows.isEmpty else { return }
+    if let details = reportDetails {
+      allImagesRows = OptimizeReportImageRow.makeRows(
+        selected: details.selected, measured: details.measured, limit: Self.allImagesRowLimit)
+      return
+    }
+    guard let runID = measurement?.runID else { return }
+    Task { @MainActor [weak self] in
+      guard let self, let details = try? await self.ops.loadMeasurementDetails(runID: runID) else {
+        return
+      }
+      guard self.measurement?.runID == runID else { return }
+      self.reportDetails = details
+      if self.isAllImagesExpanded, self.allImagesRows.isEmpty {
+        self.allImagesRows = OptimizeReportImageRow.makeRows(
+          selected: details.selected, measured: details.measured, limit: Self.allImagesRowLimit)
+      }
+    }
+  }
 
   private func clearMeasurement() {
     measurement = nil
