@@ -474,3 +474,232 @@ private struct BucketFolderListColumn<Item: BucketObjectItem & Equatable>: View 
     .help(folder.id.isEmpty ? "/" : folder.id)
   }
 }
+
+// MARK: - Shared Bucket Chrome & Inspector Parts
+
+/// Top-left red `"Gone"` pill badge on Missing Objects tiles and previews.
+struct BucketGoneBadge: View {
+  var body: some View {
+    Text("Gone")
+      .font(.system(size: DesignMetrics.bucket.goneBadgeFontSize, weight: .semibold))
+      .foregroundStyle(.white)
+      .padding(.horizontal, DesignMetrics.bucket.usedInChipHorizontalPadding)
+      .padding(.vertical, DesignMetrics.bucket.usedInChipVerticalPadding)
+      .background(
+        PinaxPalette.goneBadgeFill,
+        in: RoundedRectangle(
+          cornerRadius: DesignMetrics.bucket.usedInChipRadius, style: .continuous))
+      .padding(DesignMetrics.bucket.usedInChipInset)
+  }
+}
+
+/// Non-blocking inline warning/error strip under the Bucket info bar.
+struct BucketNoticeBanner: View {
+  let message: String
+
+  var body: some View {
+    HStack(spacing: DesignMetrics.spacing.s) {
+      Image(systemName: "exclamationmark.triangle.fill")
+        .foregroundStyle(PinaxPalette.orange)
+      Text(message)
+        .pinaxBody()
+        .lineLimit(2)
+      Spacer(minLength: 0)
+    }
+    .padding(.horizontal, DesignMetrics.bucket.infoBarHorizontalPadding)
+    .padding(.vertical, DesignMetrics.spacing.s)
+    .background(PinaxPalette.band)
+    .overlay(alignment: .bottom) { Divider() }
+  }
+}
+
+/// Shared Bucket grid tile container with square media slot, optional corner overlay,
+/// selection border, and selectable filename caption plate.
+struct BucketGridTileFrame<Media: View>: View {
+  let filename: String
+  let helpKey: String
+  let isSelected: Bool
+  let placeholderColor: Color
+  @ViewBuilder let media: () -> Media
+
+  static var selectionRingColor: Color { PinaxPalette.accentFill }
+
+  var body: some View {
+    let thumbRadius = DesignMetrics.radius.thumbnail
+    VStack(alignment: .leading, spacing: DesignMetrics.grid.captionSpacing) {
+      Color.clear
+        .aspectRatio(1, contentMode: .fit)
+        .background(
+          RoundedRectangle(cornerRadius: thumbRadius, style: .continuous)
+            .fill(placeholderColor)
+        )
+        .overlay {
+          media()
+        }
+        .clipShape(RoundedRectangle(cornerRadius: thumbRadius, style: .continuous))
+        .overlay {
+          RoundedRectangle(cornerRadius: thumbRadius, style: .continuous)
+            .strokeBorder(
+              isSelected ? Self.selectionRingColor : PinaxPalette.inspectorCardRing,
+              lineWidth: isSelected ? DesignMetrics.bucket.tileSelectionRingWidth : 0.5)
+        }
+
+      Text(filename)
+        .pinaxCaption()
+        .foregroundStyle(isSelected ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
+        .lineLimit(1)
+        .truncationMode(.middle)
+        .padding(.horizontal, isSelected ? 5 : 0)
+        .background(
+          RoundedRectangle(cornerRadius: 4, style: .continuous)
+            .fill(isSelected ? PinaxPalette.accentFill : .clear)
+        )
+        .help(helpKey)
+    }
+  }
+}
+
+/// Shared trackpad pinch-to-zoom modifier wired to `GalleryModel.zoomIn()` / `zoomOut()`.
+struct BucketPinchZoomModifier: ViewModifier {
+  @ObservedObject var gallery: GalleryModel
+  @State private var accumulator = PinchZoomAccumulator()
+  @State private var previousScale: CGFloat?
+
+  func body(content: Content) -> some View {
+    content.simultaneousGesture(
+      MagnifyGesture()
+        .onChanged { value in
+          defer { previousScale = value.magnification }
+          guard let previous = previousScale else { return }
+          var rungs = accumulator.advance(by: value.magnification - previous)
+          while rungs != 0 {
+            if rungs > 0 { gallery.zoomIn() } else { gallery.zoomOut() }
+            rungs += rungs > 0 ? -1 : 1
+          }
+        }
+        .onEnded { _ in
+          previousScale = nil
+          accumulator.reset()
+        }
+    )
+  }
+}
+
+/// Shared `Used In` rows for a single Bucket item in the right-hand inspector.
+struct BucketSingleUsedInCard: View {
+  let usages: [BucketUsageEntry]
+  let storageKey: String
+  var emptyText: String? = nil
+
+  var body: some View {
+    InspectorCardSection(
+      "Used In",
+      storageKey: storageKey,
+      count: usages.isEmpty ? nil : usages.count.formatted()
+    ) {
+      VStack(alignment: .leading, spacing: 0) {
+        if usages.isEmpty, let emptyText {
+          Text(emptyText)
+            .pinaxFieldValue()
+            .foregroundStyle(.tertiary)
+            .inspectorCardRow()
+        } else {
+          ForEach(Array(usages.enumerated()), id: \.offset) { index, usage in
+            if index > 0 { InspectorCardDivider() }
+            Button {
+              if let url = usage.fileURL { NSWorkspace.shared.open(url) }
+            } label: {
+              HStack(spacing: DesignMetrics.inspectorUsedIn.spacing) {
+                Image(systemName: "doc")
+                  .pinaxGlyph(DesignMetrics.inspectorUsedIn.glyph)
+                  .foregroundStyle(.secondary)
+                Text(usage.row.fileName)
+                  .pinaxLinkName()
+                  .lineLimit(1)
+                  .truncationMode(.middle)
+                Spacer(minLength: 0)
+                if let line = usage.row.line {
+                  LineCapsule(line)
+                }
+              }
+              .inspectorCardRow()
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(usage.fileURL == nil)
+            .help(usage.row.text)
+          }
+        }
+      }
+    }
+  }
+}
+
+/// Shared grouped `Used In` card for multi-selection on Bucket pages.
+struct BucketMultiUsedInCard: View {
+  let entries: [BucketGroupedUsageRow]
+  let storageKey: String
+
+  var body: some View {
+    InspectorCardSection(
+      "Used In",
+      storageKey: storageKey,
+      count: entries.count.formatted()
+    ) {
+      VStack(alignment: .leading, spacing: 0) {
+        ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+          if index > 0 { InspectorCardDivider() }
+          Button {
+            if let url = entry.fileURL { NSWorkspace.shared.open(url) }
+          } label: {
+            HStack(spacing: DesignMetrics.externalsInspector.usedInSpacing) {
+              Image(systemName: "doc")
+                .pinaxGlyph(DesignMetrics.externalsInspector.usedInGlyph)
+                .foregroundStyle(.secondary)
+              Text(entry.row.fileName)
+                .pinaxLinkName()
+                .lineLimit(1)
+                .truncationMode(.middle)
+              Spacer(minLength: 0)
+              Text(entry.count.formatted())
+                .pinaxSecondary()
+                .monospacedDigit()
+            }
+            .padding(.horizontal, DesignMetrics.inspectorCard.rowHorizontalPadding)
+            .padding(.vertical, DesignMetrics.externalsInspector.compactUsedInVerticalPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .disabled(entry.fileURL == nil)
+          .help(entry.row.title)
+        }
+      }
+    }
+  }
+}
+
+/// Shared key-value row inside Bucket inspector cards.
+struct BucketKVRow: View {
+  let key: String
+  let value: String
+
+  var body: some View {
+    HStack(spacing: DesignMetrics.spacing.s) {
+      Text(key)
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+      Spacer(minLength: DesignMetrics.spacing.s)
+      Text(value)
+        .font(.callout.weight(.medium))
+        .foregroundStyle(.primary)
+        .monospacedDigit()
+        .lineLimit(1)
+        .truncationMode(.middle)
+    }
+    .padding(.horizontal, DesignMetrics.inspectorCard.rowHorizontalPadding)
+    .padding(.vertical, DesignMetrics.externalsInspector.kvRowVerticalPadding)
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+}

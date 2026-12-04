@@ -32,6 +32,8 @@ public enum EmptyStateKind: Equatable, Sendable {
   case noReferenceSelected
   /// The inspector on Bucket ▸ Not in Library with no object selected.
   case noBucketObjectSelected
+  /// The inspector on Bucket ▸ Missing Objects with no record selected.
+  case noMissingObjectSelected
 }
 
 public enum EmptyStates {
@@ -76,6 +78,8 @@ public enum EmptyStates {
       return ("No Selection", "Pick a reference to see its link and where it's used.")
     case .noBucketObjectSelected:
       return ("No Selection", "Select an object to inspect it or add it to the library.")
+    case .noMissingObjectSelected:
+      return ("No Selection", "Select a missing record to inspect or archive it.")
     }
   }
 
@@ -90,7 +94,8 @@ public enum EmptyStates {
     case .noBucket, .noBackends: return "externaldrive"
     case .noProjects, .noProjectsWithoutBackend: return "folder.badge.plus"
     case .libraryNotOpen: return "exclamationmark.triangle"
-    case .noSelection, .noReferenceSelected, .noBucketObjectSelected: return "photo"
+    case .noSelection, .noReferenceSelected, .noBucketObjectSelected, .noMissingObjectSelected:
+      return "photo"
     case .nothingToInspect: return "chart.bar.xaxis"
     }
   }
@@ -101,6 +106,7 @@ public enum EmptyStates {
     case .overview: return .nothingToInspect
     case .externals: return .noReferenceSelected
     case .notInLibrary: return .noBucketObjectSelected
+    case .missingObjects: return .noMissingObjectSelected
     default: return .noSelection
     }
   }

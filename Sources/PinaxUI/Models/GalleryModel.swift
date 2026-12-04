@@ -281,6 +281,7 @@ public final class GalleryModel: ObservableObject {
   public let linkHealth: PublicLinkHealthStore?
   public let externals: ExternalsModel
   public let notInLibrary: NotInLibraryModel
+  public let missingObjects: BucketMissingObjectsModel
   /// Externals' migration and the domain move
   /// share it.
   public let migrationLock: MigrationLock
@@ -1148,6 +1149,7 @@ public final class GalleryModel: ObservableObject {
     externalsClaimer: ExternalsClaiming? = nil,
     externalsMigrator: ExternalsMigrating? = nil,
     bucketImporter: (any BucketImporting)? = nil,
+    missingObjectsChecker: (any MissingObjectsChecking)? = nil,
     domainMigrator: DomainMigrating? = nil,
     manifestExport: ManifestExportModel? = nil,
     projectSettings: ProjectSettingsModel? = nil,
@@ -1176,6 +1178,8 @@ public final class GalleryModel: ObservableObject {
       migrator: externalsMigrator, sort: externalsSort, groupsByFile: externalsGroupsByFile,
       isTipDismissed: externalsTipDismissed, migrationLock: lock)
     self.notInLibrary = NotInLibraryModel(importer: bucketImporter, thumbnails: thumbnails)
+    self.missingObjects = BucketMissingObjectsModel(
+      checker: missingObjectsChecker, editor: editor, thumbnails: thumbnails)
     self.domainMigration = domainMigrator.map { DomainMigrationModel(migrator: $0, lock: lock) }
     self.activityPanel = ActivityPanelModel(reader: catalog)
     // A migration preview's Show Changes… in the panel.
@@ -1213,6 +1217,9 @@ public final class GalleryModel: ObservableObject {
     externals.onShowInLibrary = { [weak self] key in await self?.showInLibrary(key: key) }
     externals.onImportFinished = { [weak self] in await self?.reloadAfterExternalsImport() }
     notInLibrary.onImportFinished = { [weak self] in await self?.reloadAfterBucketImport() }
+    missingObjects.onArchiveFinished = { [weak self] in
+      await self?.reloadAfterBucketMissingArchive()
+    }
     // The panel reads the run as it grows; an apply added assets.
     externals.onMigrationProgress = { [weak self] in
       guard let panel = self?.activityPanel else { return }
@@ -1384,6 +1391,7 @@ public final class GalleryModel: ObservableObject {
     guard let backends = try? await catalog.domainBackends() else { return }
     if backends != domainBackends { domainBackends = backends }
     notInLibrary.setBackends(backends)
+    missingObjects.setBackends(backends)
     let slugs = Set(backends.map(\.slug))
     for level in folderChildren.keys where !slugs.contains(level.backend) { folderChildren[level] = nil }
     for backend in backends {
@@ -1876,6 +1884,9 @@ public final class GalleryModel: ObservableObject {
   public var selectedURL: String? {
     if shownSelection == .notInLibrary {
       return notInLibrary.selectedSingleURL
+    }
+    if shownSelection == .missingObjects {
+      return missingObjects.selectedSingleURL
     }
     return selectedDetails?.item.url
   }
@@ -3190,7 +3201,7 @@ public final class GalleryModel: ObservableObject {
       query.favoritesOnly = true
     case .label(let label):
       query.label = label
-    case .overview, .orphans, .externals, .usage, .notInLibrary, .all, .archived:
+    case .overview, .orphans, .externals, .usage, .notInLibrary, .missingObjects, .all, .archived:
       break
     }
     // Archived assets leave every default view — its grid, its
@@ -3301,7 +3312,7 @@ public final class GalleryModel: ObservableObject {
     await refreshProjects()
     await refreshSourcedProjects()
     switch sidebarSelection {
-    case .overview, .orphans, .externals, .usage, .notInLibrary: await reload()
+    case .overview, .orphans, .externals, .usage, .notInLibrary, .missingObjects: await reload()
     default: break
     }
   }
@@ -3350,6 +3361,8 @@ public final class GalleryModel: ObservableObject {
       await reloadExternals()
     case .notInLibrary:
       await reloadNotInLibrary()
+    case .missingObjects:
+      await reloadMissingObjects()
     case .usage:
       await reloadUsage()
     case .projectFolder, .projectFile:
@@ -3765,7 +3778,28 @@ public final class GalleryModel: ObservableObject {
     }
   }
 
+  public func openMissingObjects(backendSlug: String) {
+    let wasSelected = sidebarSelection == .missingObjects && navigator == .reports
+    missingObjects.selectedBackendSlug = backendSlug
+    select(.missingObjects, in: .reports)
+    if wasSelected {
+      Task { await missingObjects.selectBackend(backendSlug) }
+    }
+  }
+
   private func reloadNotInLibrary() async {
+    await reloadBucketReport { [self] in
+      await notInLibrary.loadIfNeeded(backends: domainBackends)
+    }
+  }
+
+  private func reloadMissingObjects() async {
+    await reloadBucketReport { [self] in
+      await missingObjects.loadIfNeeded(backends: domainBackends)
+    }
+  }
+
+  private func reloadBucketReport(_ load: @MainActor () async -> Void) async {
     generation += 1
     let currentGeneration = generation
     showReportPlace()
@@ -3784,7 +3818,20 @@ public final class GalleryModel: ObservableObject {
       domainBackends = backends
     }
     guard generation == currentGeneration else { return }
-    await notInLibrary.loadIfNeeded(backends: domainBackends)
+    await load()
+  }
+
+  func reloadAfterBucketMissingArchive() async {
+    async let tagsTask = catalog.tagSummaries()
+    async let projectsTask = catalog.projectSummaries()
+    async let labelsTask = catalog.labelSummaries()
+    tags = (try? await tagsTask) ?? tags
+    projects = (try? await projectsTask) ?? projects
+    labels = (try? await labelsTask) ?? labels
+    await refreshMonths()
+    await refreshDomainBackends()
+    await refreshFolderChildrenIfCatalogChanged()
+    await activityPanel.refresh()
   }
 
   func reloadAfterBucketImport() async {
@@ -4091,7 +4138,7 @@ public final class GalleryModel: ObservableObject {
   public static func showsAssetSelection(on surface: SidebarSelection) -> Bool {
     switch surface {
     // Overview draws no assets: a selection made elsewhere is not its own.
-    case .externals, .overview, .notInLibrary: return false
+    case .externals, .overview, .notInLibrary, .missingObjects: return false
     default: return true
     }
   }

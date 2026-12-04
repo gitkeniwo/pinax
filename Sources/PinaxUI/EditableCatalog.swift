@@ -58,6 +58,12 @@ public struct EditableCatalog: Sendable {
     try await CatalogAssets.setState(state, for: identifiers, in: database)
   }
 
+  /// Archive (`.archived`) or Put Back (`.active`) by primary-key asset IDs:
+  /// a state change in the catalog; the remote object stays where it is.
+  public func setState(_ state: AssetState, forAssetIDs assetIDs: [Int64]) async throws {
+    try await CatalogAssets.setState(state, forAssetIDs: assetIDs, in: database)
+  }
+
   public func setFavorite(_ favorite: Bool, for identifiers: [String]) async throws {
     try await CatalogAssets.setFavorite(favorite, for: identifiers, in: database)
   }

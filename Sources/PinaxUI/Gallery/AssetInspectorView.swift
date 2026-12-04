@@ -95,6 +95,8 @@ struct AssetInspectorView: View {
           ExternalInspector(model: model.externals)
         } else if model.shownSelection == .notInLibrary {
           NotInLibraryInspector(model: model.notInLibrary)
+        } else if model.shownSelection == .missingObjects {
+          MissingObjectsInspector(model: model.missingObjects)
         } else if showsNoSelection {
           InspectorEmptyState(kind: EmptyStates.inspectorKind(on: model.shownSelection))
             .containerRelativeFrame(.vertical)
