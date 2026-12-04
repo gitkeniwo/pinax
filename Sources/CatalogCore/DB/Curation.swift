@@ -60,11 +60,42 @@ extension CatalogAssets {
   ) async throws -> [CurationChange] {
     let date = timestamp(now)
     return try await curate(identifiers, in: database, dryRun: dryRun) { db, assets in
-      for asset in assets {
-        try db.execute(
-          sql: "UPDATE asset SET state = ?, updated_at = ? WHERE id = ?",
-          arguments: [state.rawValue, date, asset.id])
-      }
+      try applyState(state, date: date, to: assets, db: db)
+    }
+  }
+
+  /// Archive (`.archived`) or Put Back (`.active`) by primary key `asset.id`.
+  /// Resolves directly by row ID so identical keys across backends stay unambiguous.
+  @discardableResult
+  public static func setState(
+    _ state: AssetState, forAssetIDs assetIDs: [Int64], in database: DatabasePool,
+    dryRun: Bool = false, now: Date = Date()
+  ) async throws -> [CurationChange] {
+    var seen = Set<Int64>()
+    let uniqueIDs = assetIDs.filter { seen.insert($0).inserted }
+    guard !uniqueIDs.isEmpty else { return [] }
+    let date = timestamp(now)
+    return try await database.writeWithoutTransaction { db in
+      try curate(
+        dryRun: dryRun,
+        db: db,
+        resolve: { db in
+          try Asset.filter(uniqueIDs.contains(Column("id"))).order(Column("id")).fetchAll(db)
+        },
+        apply: { db, assets in
+          try applyState(state, date: date, to: assets, db: db)
+        }
+      )
+    }
+  }
+
+  private static func applyState(
+    _ state: AssetState, date: String, to assets: [Asset], db: GRDB.Database
+  ) throws {
+    for asset in assets {
+      try db.execute(
+        sql: "UPDATE asset SET state = ?, updated_at = ? WHERE id = ?",
+        arguments: [state.rawValue, date, asset.id])
     }
   }
 
@@ -230,9 +261,23 @@ extension CatalogAssets {
     _ identifiers: [String], db: GRDB.Database, dryRun: Bool,
     _ apply: (GRDB.Database, [Asset]) throws -> Void
   ) throws -> [CurationChange] {
+    try curate(
+      dryRun: dryRun,
+      db: db,
+      resolve: { try resolveAll(identifiers, db: $0) },
+      apply: apply
+    )
+  }
+
+  private static func curate(
+    dryRun: Bool,
+    db: GRDB.Database,
+    resolve: (GRDB.Database) throws -> [Asset],
+    apply: (GRDB.Database, [Asset]) throws -> Void
+  ) throws -> [CurationChange] {
     var changes: [CurationChange] = []
     try db.inTransaction {
-      let assets = try resolveAll(identifiers, db: db)
+      let assets = try resolve(db)
       let before = try curationStates(of: assets, db: db)
       try apply(db, assets)
       let after = try curationStates(of: assets, db: db)

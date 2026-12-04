@@ -446,6 +446,102 @@ import Testing
     #expect(unverifiedByKey["blog/badauth.png"] == "HTTP 400 (InvalidAccessKeyId)")
     #expect(MissingStubURLProtocol.deleteCount == 0)
   }
+
+  // MARK: - Active Listing, Last-Seen Tracking & ID Curation
+
+  @Test("checkActive filters active assets, resolves references and lastSeenAt across runs")
+  func checkActiveListingAndLastSeen() async throws {
+    let f = try MissingFixture()
+    defer { f.remove() }
+
+    let projectID = try f.addProject(slug: "blog", name: "Blog")
+    let scanID = try f.addScan(projectID: projectID, setAsLastScan: true)
+
+    let activeMissingID = try await f.db.write { db -> Int64 in
+      try Asset(
+        sha256: f.sha("am1"),
+        backendID: f.backend.id!,
+        key: "202601/missing.jpg",
+        byteSize: 20_000,
+        width: 640,
+        height: 480,
+        mime: "image/jpeg",
+        originalFilename: "missing.jpg",
+        state: AssetState.active.rawValue,
+        meta: "{}",
+        uploadedAt: "2026-01-12T10:00:00Z",
+        createdAt: "2026-01-12T10:00:00Z",
+        updatedAt: "2026-01-12T10:00:00Z"
+      ).insertAndFetch(db).id!
+    }
+    try f.seedAsset("202601/present.jpg", sha: f.sha("ap1"), state: .active, byteSize: 15_000)
+    try f.seedAsset("202601/archived.jpg", sha: f.sha("aa1"), state: .archived, byteSize: 18_000)
+    try f.seedPendingDeletion("202601/pending.jpg", sha: f.sha("pd1"), byteSize: 12_000, keepRemote: false)
+    try f.addUsage(
+      projectID: projectID,
+      assetID: activeMissingID,
+      key: "202601/missing.jpg",
+      sourceRef: "posts/weekly.md#L8",
+      scanID: scanID
+    )
+
+    let feb2 = ISO8601DateFormatter().date(from: "2026-02-02T21:10:00Z")!
+    let feb10 = ISO8601DateFormatter().date(from: "2026-02-10T21:10:00Z")!
+    let feb12 = ISO8601DateFormatter().date(from: "2026-02-12T21:10:00Z")!
+
+    // Run 1 (Feb 2): missing.jpg is still present in bucket -> establishes lastSeen = Feb 2.
+    let presentChecker = StubHeadChecker { _ in .present(sha256: nil) }
+    let firstListing = try await CatalogMissingObjects.checkActive(
+      backend: f.backend, checker: presentChecker, in: f.db, now: feb2)
+    #expect(firstListing.checkedCount == 2)
+    #expect(firstListing.records.isEmpty)
+
+    // Run 2 (Feb 10): missing.jpg is now gone (404).
+    let missingChecker = StubHeadChecker { key in
+      key == "202601/missing.jpg" ? .absent : .present(sha256: nil)
+    }
+    let secondListing = try await CatalogMissingObjects.checkActive(
+      backend: f.backend, checker: missingChecker, in: f.db, now: feb10)
+    #expect(secondListing.checkedCount == 2)
+    #expect(secondListing.records.count == 1)
+    let rec = try #require(secondListing.records.first)
+    #expect(rec.assetID == activeMissingID)
+    #expect(rec.width == 640 && rec.height == 480)
+    #expect(rec.mime == "image/jpeg")
+    #expect(rec.originalFilename == "missing.jpg")
+    #expect(rec.uploadedAt == "2026-01-12T10:00:00Z")
+    #expect(rec.lastSeenAt == "2026-02-02T21:10:00.000Z")
+    #expect(rec.url == "https://cdn.missing.invalid/202601/missing.jpg")
+    #expect(rec.references.map(\.line) == [8])
+
+    // Run 3 (Feb 12): still gone -> lastSeenAt stays Feb 2 (not Feb 10).
+    let thirdListing = try await CatalogMissingObjects.checkActive(
+      backend: f.backend, checker: missingChecker, in: f.db, now: feb12)
+    #expect(thirdListing.records.first?.lastSeenAt == "2026-02-02T21:10:00.000Z")
+  }
+
+  @Test("CatalogAssets.setState forAssetIDs archives only the targeted backend record")
+  func setStateByAssetIDsIsUnambiguousAcrossBackends() async throws {
+    let f = try MissingFixture()
+    defer { f.remove() }
+    let b2 = try f.addBackend(slug: "b2", bucket: "other-bucket")
+
+    let id1 = try f.seedAsset("shared/photo.png", sha: f.sha("b1"), state: .active, byteSize: 100)
+    let id2 = try f.seedAsset(
+      "shared/photo.png", sha: f.sha("b2"), state: .active, byteSize: 100, backendID: b2.id!)
+
+    let changes = try await CatalogAssets.setState(.archived, forAssetIDs: [id1], in: f.db)
+    #expect(changes.count == 1)
+    #expect(changes[0].after.state == AssetState.archived.rawValue)
+
+    let states = try await f.db.read { db in
+      [
+        try String.fetchOne(db, sql: "SELECT state FROM asset WHERE id = ?", arguments: [id1]),
+        try String.fetchOne(db, sql: "SELECT state FROM asset WHERE id = ?", arguments: [id2]),
+      ]
+    }
+    #expect(states == ["archived", "active"])
+  }
 }
 
 // MARK: - Test Helpers

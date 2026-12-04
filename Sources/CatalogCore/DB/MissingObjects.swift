@@ -258,6 +258,88 @@ public struct MissingObjectsProgress: Equatable, Sendable {
   }
 }
 
+/// Active catalog asset confirmed absent (HEAD 404) in the bucket, enriched
+/// with metadata, last-seen date, and live document references for Bucket ▸ Missing Objects.
+public struct MissingAssetRecord: Equatable, Sendable, Identifiable {
+  public var id: Int64 { assetID }
+  public let assetID: Int64
+  public let key: String
+  public let sha256: String
+  public let byteSize: Int64
+  public let width: Int?
+  public let height: Int?
+  public let mime: String
+  public let originalFilename: String?
+  public let uploadedAt: String
+  public let createdAt: String
+  public let lastSeenAt: String?
+  public let url: String
+  public let references: [MissingDocumentReference]
+
+  public init(
+    assetID: Int64,
+    key: String,
+    sha256: String,
+    byteSize: Int64,
+    width: Int?,
+    height: Int?,
+    mime: String,
+    originalFilename: String?,
+    uploadedAt: String,
+    createdAt: String,
+    lastSeenAt: String?,
+    url: String,
+    references: [MissingDocumentReference]
+  ) {
+    self.assetID = assetID
+    self.key = key
+    self.sha256 = sha256
+    self.byteSize = byteSize
+    self.width = width
+    self.height = height
+    self.mime = mime
+    self.originalFilename = originalFilename
+    self.uploadedAt = uploadedAt
+    self.createdAt = createdAt
+    self.lastSeenAt = lastSeenAt
+    self.url = url
+    self.references = references
+  }
+}
+
+/// Active catalog records confirmed missing from a backend, with project source
+/// roots for resolving clickable `Used In` document links.
+public struct MissingObjectsListing: Equatable, Sendable {
+  public let backendSlug: String
+  public let bucket: String
+  public let urlPrefix: String
+  public let checkedCount: Int
+  public let records: [MissingAssetRecord]
+  public let unverified: [MissingUnverifiedRecord]
+  public let projectSources: [String: [ProjectSource]]
+  public let cancelled: Bool
+
+  public init(
+    backendSlug: String,
+    bucket: String,
+    urlPrefix: String,
+    checkedCount: Int,
+    records: [MissingAssetRecord],
+    unverified: [MissingUnverifiedRecord] = [],
+    projectSources: [String: [ProjectSource]] = [:],
+    cancelled: Bool = false
+  ) {
+    self.backendSlug = backendSlug
+    self.bucket = bucket
+    self.urlPrefix = urlPrefix
+    self.checkedCount = checkedCount
+    self.records = records
+    self.unverified = unverified
+    self.projectSources = projectSources
+    self.cancelled = cancelled
+  }
+}
+
 /// Summary of a local-only removal transaction performed by `CatalogMissingObjects.remove`.
 public struct MissingRemovalResult: Equatable, Sendable, Codable {
   public let removedCatalogCount: Int
@@ -296,11 +378,31 @@ public enum CatalogMissingObjects {
     let byteSize: Int64
   }
 
-  private enum CheckOutcome: Sendable {
+  private struct ActiveCheckTarget: Sendable {
+    let assetID: Int64
+    let key: String
+    let sha256: String
+    let byteSize: Int64
+    let width: Int?
+    let height: Int?
+    let mime: String
+    let originalFilename: String?
+    let uploadedAt: String
+    let createdAt: String
+  }
+
+  private enum IndexedCheckOutcome: Sendable {
     case present
-    case absent(CheckTarget)
-    case unverified(CheckTarget, String)
+    case absent(Int)
+    case unverified(Int, String)
     case cancelled
+  }
+
+  private struct ProbeBatchResult: Sendable {
+    let completed: Int
+    let absentIndices: [Int]
+    let unverified: [(index: Int, summary: String)]
+    let cancelled: Bool
   }
 
   /// Checks every `asset` row and every `pending_deletion` row (`keep_remote = 0`)
@@ -327,13 +429,7 @@ public enum CatalogMissingObjects {
     }
 
     let (resolvedBackendID, targets) = try await database.read { db -> (Int64?, [CheckTarget]) in
-      let backendID: Int64?
-      if let id = backend.id {
-        backendID = id
-      } else {
-        backendID = try Int64.fetchOne(
-          db, sql: "SELECT id FROM backend WHERE slug = ?", arguments: [backend.slug])
-      }
+      let backendID = try resolveBackendID(for: backend, in: db)
       guard let backendID else { return (nil, []) }
 
       let assetRows = try Row.fetchAll(
@@ -384,46 +480,11 @@ public enum CatalogMissingObjects {
       return (backendID, items)
     }
 
-    let runID: Int64?
-    if recordRun {
-      let id = try RunLog.start(
-        kind: .missing,
-        backendID: resolvedBackendID,
-        dryRun: false,
-        params: ActivityRunParams(subject: backend.slug, subtitle: backend.bucket, backend: backend.slug),
-        in: database,
-        now: now
-      )
-      try RunLog.append(
-        .activityStarted(ActivityStartedEvent(subject: backend.slug, detail: backend.bucket)),
-        to: id,
-        in: database,
-        now: now
-      )
-      runID = id
-    } else {
-      runID = nil
-    }
+    let runID = try startCheckRunIfNeeded(
+      recordRun: recordRun, backend: backend, backendID: resolvedBackendID, in: database, now: now)
 
     if targets.isEmpty {
-      if let runID {
-        let cancelled = Task.isCancelled
-        let finishNow = Date()
-        _ = try? RunLog.append(
-          .activityFinished(
-            ActivityFinishedEvent(detail: cancelled ? "cancelled" : "0 checked", hasIssues: cancelled)),
-          to: runID,
-          in: database,
-          now: finishNow
-        )
-        try? RunLog.finish(
-          runID,
-          state: cancelled ? .cancelled : .finished,
-          summary: MissingRunSummary(),
-          in: database,
-          now: finishNow
-        )
-      }
+      finishEmptyCheckRun(runID: runID, in: database, now: now)
       return MissingObjectsReport(
         backendSlug: backend.slug,
         bucket: backend.bucket,
@@ -435,103 +496,25 @@ public enum CatalogMissingObjects {
       )
     }
 
-    let total = targets.count
-    let concurrency = max(1, min(maxConcurrency, total))
-    var confirmedMissing: [CheckTarget] = []
-    var unverified: [MissingUnverifiedRecord] = []
-    var completed = 0
-    var wasCancelled = false
-
-    await withTaskGroup(of: CheckOutcome.self) { group in
-      var nextIndex = 0
-
-      func dispatchNext() -> Bool {
-        if Task.isCancelled {
-          wasCancelled = true
-          return false
-        }
-        guard nextIndex < total else { return false }
-        let target = targets[nextIndex]
-        nextIndex += 1
-        group.addTask {
-          if Task.isCancelled {
-            return .cancelled
-          }
-          do {
-            switch try await checker.head(key: target.key) {
-            case .present:
-              return .present
-            case .absent:
-              return .absent(target)
-            }
-          } catch {
-            if Task.isCancelled && isCancellationError(error) {
-              return .cancelled
-            }
-            return .unverified(target, errorSummary(for: error))
-          }
-        }
-        return true
-      }
-
-      for _ in 0..<concurrency {
-        if !dispatchNext() { break }
-      }
-
-      while let outcome = await group.next() {
-        switch outcome {
-        case .present:
-          completed += 1
-          progress?(MissingObjectsProgress(completed: completed, total: total))
-        case let .absent(target):
-          completed += 1
-          confirmedMissing.append(target)
-          progress?(MissingObjectsProgress(completed: completed, total: total))
-        case let .unverified(target, summary):
-          completed += 1
-          unverified.append(
-            MissingUnverifiedRecord(kind: target.kind, key: target.key, errorSummary: summary))
-          progress?(MissingObjectsProgress(completed: completed, total: total))
-        case .cancelled:
-          wasCancelled = true
-        }
-
-        if !wasCancelled {
-          _ = dispatchNext()
-        }
-      }
+    let probe = await probeKeys(
+      targets.map(\.key),
+      checker: checker,
+      maxConcurrency: maxConcurrency,
+      progress: progress
+    )
+    var unverified = probe.unverified.map { item in
+      let target = targets[item.index]
+      return MissingUnverifiedRecord(kind: target.kind, key: target.key, errorSummary: item.summary)
     }
+    unverified.sort { ($0.key, $0.id) < ($1.key, $1.id) }
 
-    if wasCancelled || Task.isCancelled {
-      unverified.sort { ($0.key, $0.id) < ($1.key, $1.id) }
-      if let runID {
-        let finishNow = Date()
-        for item in unverified {
-          _ = try? RunLog.append(
-            .missingUnverified(MissingUnverifiedEvent(key: item.key, error: item.errorSummary)),
-            to: runID,
-            in: database,
-            now: finishNow
-          )
-        }
-        _ = try? RunLog.append(
-          .activityFinished(ActivityFinishedEvent(detail: "cancelled", hasIssues: true)),
-          to: runID,
-          in: database,
-          now: finishNow
-        )
-        try? RunLog.finish(
-          runID,
-          state: .cancelled,
-          summary: MissingRunSummary(checked: completed, unverified: unverified.count),
-          in: database,
-          now: finishNow
-        )
-      }
+    if probe.cancelled {
+      finishCancelledCheckRun(
+        runID: runID, completed: probe.completed, unverified: unverified, in: database, now: now)
       return MissingObjectsReport(
         backendSlug: backend.slug,
         bucket: backend.bucket,
-        checkedCount: completed,
+        checkedCount: probe.completed,
         removable: [],
         skippedUsed: [],
         unverified: unverified,
@@ -539,6 +522,7 @@ public enum CatalogMissingObjects {
       )
     }
 
+    let confirmedMissing = probe.absentIndices.map { targets[$0] }
     let missingAssetIDs: [Int64] = confirmedMissing.compactMap { target in
       if case let .asset(id, _) = target.kind { return id }
       return nil
@@ -553,17 +537,7 @@ public enum CatalogMissingObjects {
           try fetchLiveReferences(for: missingAssetIDs, in: db)
         }
       } catch {
-        if let runID {
-          let finishNow = Date()
-          _ = try? RunLog.append(
-            .activityFinished(
-              ActivityFinishedEvent(detail: errorSummary(for: error), failed: true)),
-            to: runID,
-            in: database,
-            now: finishNow
-          )
-          RunLog.fail(runID, in: database, now: finishNow)
-        }
+        failCheckRun(runID: runID, error: error, in: database, now: now)
         throw error
       }
     }
@@ -605,100 +579,594 @@ public enum CatalogMissingObjects {
 
     removable.sort { ($0.key, $0.id) < ($1.key, $1.id) }
     skippedUsed.sort { ($0.key, $0.assetID) < ($1.key, $1.assetID) }
-    unverified.sort { ($0.key, $0.id) < ($1.key, $1.id) }
 
     let report = MissingObjectsReport(
       backendSlug: backend.slug,
       bucket: backend.bucket,
-      checkedCount: completed,
+      checkedCount: probe.completed,
       removable: removable,
       skippedUsed: skippedUsed,
       unverified: unverified,
-      cancelled: wasCancelled
+      cancelled: false
     )
 
     if let runID {
-      let finishNow = Date()
-      for record in removable {
-        let statusDetail: String
-        switch record.kind {
-        case .asset(_, .archived):
-          statusDetail = "Archived (404)"
-        case .asset(_, .active):
-          statusDetail = "Active (404)"
-        case .pendingDeletion:
-          statusDetail = "Unfinished deletion (404)"
+      let events: [(key: String, statusDetail: String, inUse: Bool)] =
+        removable.map { record in
+          let statusDetail: String =
+            switch record.kind {
+            case .asset(_, .archived): "Archived (404)"
+            case .asset(_, .active): "Active (404)"
+            case .pendingDeletion: "Unfinished deletion (404)"
+            }
+          return (record.key, statusDetail, false)
         }
-        try RunLog.append(
-          .missingFound(MissingFoundEvent(key: record.key, statusDetail: statusDetail, inUse: false)),
-          to: runID,
-          in: database,
-          now: finishNow
-        )
-      }
-      for record in skippedUsed {
-        let docCount = record.fileCount
-        let docNoun = docCount == 1 ? "doc" : "docs"
-        try RunLog.append(
-          .missingFound(
-            MissingFoundEvent(
-              key: record.key,
-              statusDetail: "In use in \(docCount) \(docNoun) (404)",
-              inUse: true
-            )),
-          to: runID,
-          in: database,
-          now: finishNow
-        )
-      }
-      for item in unverified {
-        try RunLog.append(
-          .missingUnverified(MissingUnverifiedEvent(key: item.key, error: item.errorSummary)),
-          to: runID,
-          in: database,
-          now: finishNow
-        )
-      }
-
-      let finishDetail: String
-      if !report.hasFindings {
-        finishDetail = "All \(completed) present"
-      } else {
-        var parts: [String] = []
-        if report.missingCount > 0 {
-          parts.append("\(report.missingCount) missing")
+        + skippedUsed.map { record in
+          let docCount = record.fileCount
+          let docNoun = docCount == 1 ? "doc" : "docs"
+          return (record.key, "In use in \(docCount) \(docNoun) (404)", true)
         }
-        if !skippedUsed.isEmpty {
-          parts.append("\(skippedUsed.count) in use")
-        }
-        if !unverified.isEmpty {
-          parts.append("\(unverified.count) unverified")
-        }
-        finishDetail = parts.joined(separator: ", ")
-      }
-      try RunLog.append(
-        .activityFinished(
-          ActivityFinishedEvent(detail: finishDetail, hasIssues: report.hasFindings)),
-        to: runID,
+      try finishCheckRun(
+        runID: runID,
+        completed: probe.completed,
+        missingCount: report.missingCount,
+        inUseCount: skippedUsed.count,
+        events: events,
+        unverified: unverified,
         in: database,
-        now: finishNow
-      )
-      try RunLog.finish(
-        runID,
-        state: .finished,
-        summary: MissingRunSummary(
-          checked: completed,
-          missing: report.missingCount,
-          inUse: skippedUsed.count,
-          unverified: unverified.count,
-          removed: 0
-        ),
-        in: database,
-        now: finishNow
+        now: now
       )
     }
 
     return report
+  }
+
+  /// Checks active `asset` rows belonging to `backend` via `HEAD`, returning full
+  /// asset metadata, last-seen timestamps, and live document references.
+  public static func checkActive(
+    backend: Backend,
+    checker: any ObjectHeadChecking,
+    in database: CatalogDatabasePool,
+    maxConcurrency: Int = 8,
+    now: Date = Date(),
+    recordRun: Bool = true,
+    progress: (@Sendable (MissingObjectsProgress) -> Void)? = nil
+  ) async throws -> MissingObjectsListing {
+    if Task.isCancelled {
+      return MissingObjectsListing(
+        backendSlug: backend.slug,
+        bucket: backend.bucket,
+        urlPrefix: backend.urlPrefix,
+        checkedCount: 0,
+        records: [],
+        unverified: [],
+        projectSources: [:],
+        cancelled: true
+      )
+    }
+
+    let (resolvedBackend, targets, priorCheckHistory) = try await database.read {
+      db -> (Backend, [ActiveCheckTarget], MissingCheckHistory) in
+      let storedBackend = try Backend.filter(Column("slug") == backend.slug).fetchOne(db) ?? backend
+      let backendID = storedBackend.id ?? backend.id
+      guard let backendID else {
+        return (storedBackend, [], MissingCheckHistory(runs: [], nonPresentKeysByRunID: [:]))
+      }
+
+      let rows = try Row.fetchAll(
+        db,
+        sql: """
+          SELECT id, key, sha256, byte_size, width, height, mime, orig_filename, uploaded_at, created_at
+          FROM asset
+          WHERE backend_id = ? AND state = 'active'
+          ORDER BY key, id
+          """,
+        arguments: [backendID]
+      )
+      let items = rows.map { row in
+        ActiveCheckTarget(
+          assetID: row["id"],
+          key: row["key"],
+          sha256: row["sha256"],
+          byteSize: row["byte_size"],
+          width: row["width"],
+          height: row["height"],
+          mime: row["mime"],
+          originalFilename: row["orig_filename"],
+          uploadedAt: row["uploaded_at"],
+          createdAt: row["created_at"]
+        )
+      }
+      let history = try fetchMissingCheckHistory(backendID: backendID, in: db)
+      return (storedBackend, items, history)
+    }
+
+    let runID = try startCheckRunIfNeeded(
+      recordRun: recordRun, backend: resolvedBackend, backendID: resolvedBackend.id, in: database,
+      now: now)
+
+    if targets.isEmpty {
+      finishEmptyCheckRun(runID: runID, in: database, now: now)
+      return MissingObjectsListing(
+        backendSlug: resolvedBackend.slug,
+        bucket: resolvedBackend.bucket,
+        urlPrefix: resolvedBackend.urlPrefix,
+        checkedCount: 0,
+        records: [],
+        unverified: [],
+        projectSources: [:],
+        cancelled: Task.isCancelled
+      )
+    }
+
+    let probe = await probeKeys(
+      targets.map(\.key),
+      checker: checker,
+      maxConcurrency: maxConcurrency,
+      progress: progress
+    )
+    var unverified = probe.unverified.map { item in
+      let target = targets[item.index]
+      return MissingUnverifiedRecord(
+        kind: .asset(id: target.assetID, state: .active),
+        key: target.key,
+        errorSummary: item.summary
+      )
+    }
+    unverified.sort { ($0.key, $0.id) < ($1.key, $1.id) }
+
+    if probe.cancelled {
+      finishCancelledCheckRun(
+        runID: runID, completed: probe.completed, unverified: unverified, in: database, now: now)
+      return MissingObjectsListing(
+        backendSlug: resolvedBackend.slug,
+        bucket: resolvedBackend.bucket,
+        urlPrefix: resolvedBackend.urlPrefix,
+        checkedCount: probe.completed,
+        records: [],
+        unverified: unverified,
+        projectSources: [:],
+        cancelled: true
+      )
+    }
+
+    let absentTargets = probe.absentIndices.map { targets[$0] }
+    let absentIDs = absentTargets.map(\.assetID)
+
+    let (referencesByAssetID, projectSources): ([Int64: [MissingDocumentReference]], [String: [ProjectSource]])
+    if absentIDs.isEmpty {
+      referencesByAssetID = [:]
+      projectSources = [:]
+    } else {
+      do {
+        (referencesByAssetID, projectSources) = try await database.read { db in
+          let refs = try fetchLiveReferences(for: absentIDs, in: db)
+          let projects = try Project.order(Column("slug")).fetchAll(db)
+          let sources = Dictionary(
+            uniqueKeysWithValues: projects.map { ($0.slug, ProjectSettings(meta: $0.meta).sources) })
+          return (refs, sources)
+        }
+      } catch {
+        failCheckRun(runID: runID, error: error, in: database, now: now)
+        throw error
+      }
+    }
+
+    var records = absentTargets.map { target in
+      let refs = referencesByAssetID[target.assetID] ?? []
+      let lastSeen = resolveLastSeen(
+        key: target.key, createdAt: target.createdAt, history: priorCheckHistory)
+      return MissingAssetRecord(
+        assetID: target.assetID,
+        key: target.key,
+        sha256: target.sha256,
+        byteSize: target.byteSize,
+        width: target.width,
+        height: target.height,
+        mime: target.mime,
+        originalFilename: target.originalFilename,
+        uploadedAt: target.uploadedAt,
+        createdAt: target.createdAt,
+        lastSeenAt: lastSeen,
+        url: URLResolver.url(forKey: target.key, backend: resolvedBackend),
+        references: refs
+      )
+    }
+    records.sort { ($0.key, $0.assetID) < ($1.key, $1.assetID) }
+
+    if let runID {
+      let inUseCount = records.count { !$0.references.isEmpty }
+      let events: [(key: String, statusDetail: String, inUse: Bool)] = records.map { record in
+        if record.references.isEmpty {
+          return (record.key, "Active (404)", false)
+        }
+        let docCount = Set(record.references.map(\.copyPath)).count
+        let docNoun = docCount == 1 ? "doc" : "docs"
+        return (record.key, "In use in \(docCount) \(docNoun) (404)", true)
+      }
+      try finishCheckRun(
+        runID: runID,
+        completed: probe.completed,
+        missingCount: records.count,
+        inUseCount: inUseCount,
+        events: events,
+        unverified: unverified,
+        in: database,
+        now: now
+      )
+    }
+
+    return MissingObjectsListing(
+      backendSlug: resolvedBackend.slug,
+      bucket: resolvedBackend.bucket,
+      urlPrefix: resolvedBackend.urlPrefix,
+      checkedCount: probe.completed,
+      records: records,
+      unverified: unverified,
+      projectSources: projectSources,
+      cancelled: false
+    )
+  }
+
+  private static func resolveBackendID(for backend: Backend, in db: GRDB.Database) throws -> Int64? {
+    if let id = backend.id {
+      return id
+    }
+    return try Int64.fetchOne(
+      db, sql: "SELECT id FROM backend WHERE slug = ?", arguments: [backend.slug])
+  }
+
+  private static func probeKeys(
+    _ keys: [String],
+    checker: any ObjectHeadChecking,
+    maxConcurrency: Int,
+    progress: (@Sendable (MissingObjectsProgress) -> Void)?
+  ) async -> ProbeBatchResult {
+    let total = keys.count
+    let concurrency = max(1, min(maxConcurrency, total))
+    var absentIndices: [Int] = []
+    var unverified: [(index: Int, summary: String)] = []
+    var completed = 0
+    var wasCancelled = false
+
+    await withTaskGroup(of: IndexedCheckOutcome.self) { group in
+      var nextIndex = 0
+
+      func dispatchNext() -> Bool {
+        if Task.isCancelled {
+          wasCancelled = true
+          return false
+        }
+        guard nextIndex < total else { return false }
+        let index = nextIndex
+        let key = keys[index]
+        nextIndex += 1
+        group.addTask {
+          if Task.isCancelled {
+            return .cancelled
+          }
+          do {
+            switch try await checker.head(key: key) {
+            case .present:
+              return .present
+            case .absent:
+              return .absent(index)
+            }
+          } catch {
+            if Task.isCancelled && isCancellationError(error) {
+              return .cancelled
+            }
+            return .unverified(index, errorSummary(for: error))
+          }
+        }
+        return true
+      }
+
+      for _ in 0..<concurrency {
+        if !dispatchNext() { break }
+      }
+
+      while let outcome = await group.next() {
+        switch outcome {
+        case .present:
+          completed += 1
+          progress?(MissingObjectsProgress(completed: completed, total: total))
+        case let .absent(index):
+          completed += 1
+          absentIndices.append(index)
+          progress?(MissingObjectsProgress(completed: completed, total: total))
+        case let .unverified(index, summary):
+          completed += 1
+          unverified.append((index, summary))
+          progress?(MissingObjectsProgress(completed: completed, total: total))
+        case .cancelled:
+          wasCancelled = true
+        }
+
+        if !wasCancelled {
+          _ = dispatchNext()
+        }
+      }
+    }
+
+    return ProbeBatchResult(
+      completed: completed,
+      absentIndices: absentIndices,
+      unverified: unverified,
+      cancelled: wasCancelled || Task.isCancelled
+    )
+  }
+
+  private static func startCheckRunIfNeeded(
+    recordRun: Bool,
+    backend: Backend,
+    backendID: Int64?,
+    in database: CatalogDatabasePool,
+    now: Date
+  ) throws -> Int64? {
+    guard recordRun else { return nil }
+    let id = try RunLog.start(
+      kind: .missing,
+      backendID: backendID,
+      dryRun: false,
+      params: ActivityRunParams(subject: backend.slug, subtitle: backend.bucket, backend: backend.slug),
+      in: database,
+      now: now
+    )
+    try RunLog.append(
+      .activityStarted(ActivityStartedEvent(subject: backend.slug, detail: backend.bucket)),
+      to: id,
+      in: database,
+      now: now
+    )
+    return id
+  }
+
+  private static func finishEmptyCheckRun(
+    runID: Int64?, in database: CatalogDatabasePool, now: Date
+  ) {
+    guard let runID else { return }
+    let cancelled = Task.isCancelled
+    _ = try? RunLog.append(
+      .activityFinished(
+        ActivityFinishedEvent(detail: cancelled ? "cancelled" : "0 checked", hasIssues: cancelled)),
+      to: runID,
+      in: database,
+      now: now
+    )
+    try? RunLog.finish(
+      runID,
+      state: cancelled ? .cancelled : .finished,
+      summary: MissingRunSummary(),
+      in: database,
+      now: now
+    )
+  }
+
+  private static func finishCancelledCheckRun(
+    runID: Int64?,
+    completed: Int,
+    unverified: [MissingUnverifiedRecord],
+    in database: CatalogDatabasePool,
+    now: Date
+  ) {
+    guard let runID else { return }
+    for item in unverified {
+      _ = try? RunLog.append(
+        .missingUnverified(MissingUnverifiedEvent(key: item.key, error: item.errorSummary)),
+        to: runID,
+        in: database,
+        now: now
+      )
+    }
+    _ = try? RunLog.append(
+      .activityFinished(ActivityFinishedEvent(detail: "cancelled", hasIssues: true)),
+      to: runID,
+      in: database,
+      now: now
+    )
+    try? RunLog.finish(
+      runID,
+      state: .cancelled,
+      summary: MissingRunSummary(checked: completed, unverified: unverified.count),
+      in: database,
+      now: now
+    )
+  }
+
+  private static func failCheckRun(
+    runID: Int64?, error: Error, in database: CatalogDatabasePool, now: Date
+  ) {
+    guard let runID else { return }
+    _ = try? RunLog.append(
+      .activityFinished(
+        ActivityFinishedEvent(detail: errorSummary(for: error), failed: true)),
+      to: runID,
+      in: database,
+      now: now
+    )
+    RunLog.fail(runID, in: database, now: now)
+  }
+
+  private static func finishCheckRun(
+    runID: Int64,
+    completed: Int,
+    missingCount: Int,
+    inUseCount: Int,
+    events: [(key: String, statusDetail: String, inUse: Bool)],
+    unverified: [MissingUnverifiedRecord],
+    in database: CatalogDatabasePool,
+    now: Date
+  ) throws {
+    for item in events {
+      try RunLog.append(
+        .missingFound(
+          MissingFoundEvent(key: item.key, statusDetail: item.statusDetail, inUse: item.inUse)),
+        to: runID,
+        in: database,
+        now: now
+      )
+    }
+    for item in unverified {
+      try RunLog.append(
+        .missingUnverified(MissingUnverifiedEvent(key: item.key, error: item.errorSummary)),
+        to: runID,
+        in: database,
+        now: now
+      )
+    }
+
+    let hasIssues = missingCount > 0 || !unverified.isEmpty
+    let finishDetail: String
+    if !hasIssues {
+      finishDetail = "All \(completed) present"
+    } else {
+      var parts: [String] = []
+      if missingCount > 0 {
+        parts.append("\(missingCount) missing")
+      }
+      if inUseCount > 0 {
+        parts.append("\(inUseCount) in use")
+      }
+      if !unverified.isEmpty {
+        parts.append("\(unverified.count) unverified")
+      }
+      finishDetail = parts.joined(separator: ", ")
+    }
+    try RunLog.append(
+      .activityFinished(
+        ActivityFinishedEvent(detail: finishDetail, hasIssues: hasIssues)),
+      to: runID,
+      in: database,
+      now: now
+    )
+    try RunLog.finish(
+      runID,
+      state: .finished,
+      summary: MissingRunSummary(
+        checked: completed,
+        missing: missingCount,
+        inUse: inUseCount,
+        unverified: unverified.count,
+        removed: 0
+      ),
+      in: database,
+      now: now
+    )
+  }
+
+  private struct MissingCheckRunEntry: Sendable {
+    let id: Int64
+    let startedAt: String
+    let finishedAt: String?
+  }
+
+  private struct MissingCheckHistory: Sendable {
+    let runs: [MissingCheckRunEntry]
+    let nonPresentKeysByRunID: [Int64: Set<String>]
+  }
+
+  private static func fetchMissingCheckHistory(
+    backendID: Int64,
+    in db: GRDB.Database
+  ) throws -> MissingCheckHistory {
+    let runRows = try Row.fetchAll(
+      db,
+      sql: """
+        SELECT id, started_at, finished_at, summary
+        FROM run
+        WHERE kind = 'missing'
+          AND backend_id = ?
+          AND state = 'finished'
+          AND dry_run = 0
+        ORDER BY COALESCE(finished_at, started_at) DESC, id DESC
+        """,
+      arguments: [backendID]
+    )
+    let decoder = JSONDecoder()
+    var checkRuns: [MissingCheckRunEntry] = []
+    for row in runRows {
+      guard let summaryRaw: String = row["summary"],
+        let summary = try? decoder.decode(MissingRunSummary.self, from: Data(summaryRaw.utf8)),
+        summary.checked > 0
+      else { continue }
+      checkRuns.append(
+        MissingCheckRunEntry(
+          id: row["id"],
+          startedAt: row["started_at"],
+          finishedAt: row["finished_at"]
+        ))
+    }
+    guard !checkRuns.isEmpty else {
+      return MissingCheckHistory(runs: [], nonPresentKeysByRunID: [:])
+    }
+
+    var nonPresentByRun: [Int64: Set<String>] = [:]
+    let runIDs = checkRuns.map(\.id)
+    let placeholders = Array(repeating: "?", count: runIDs.count).joined(separator: ", ")
+    let eventRows = try Row.fetchAll(
+      db,
+      sql: """
+        SELECT run_id, type, data
+        FROM run_event
+        WHERE run_id IN (\(placeholders))
+          AND type IN ('missing_found', 'missing_unverified')
+        """,
+      arguments: StatementArguments(runIDs)
+    )
+    for row in eventRows {
+      let runID: Int64 = row["run_id"]
+      let type: String = row["type"]
+      let dataRaw: String = row["data"]
+      let data = Data(dataRaw.utf8)
+      if type == "missing_found",
+        let event = try? decoder.decode(MissingFoundEvent.self, from: data)
+      {
+        nonPresentByRun[runID, default: []].insert(event.key)
+      } else if type == "missing_unverified",
+        let event = try? decoder.decode(MissingUnverifiedEvent.self, from: data)
+      {
+        nonPresentByRun[runID, default: []].insert(event.key)
+      }
+    }
+    return MissingCheckHistory(runs: checkRuns, nonPresentKeysByRunID: nonPresentByRun)
+  }
+
+  private static func resolveLastSeen(
+    key: String,
+    createdAt: String,
+    history: MissingCheckHistory
+  ) -> String? {
+    let createdDate = parseISOTimestamp(createdAt)
+    for run in history.runs {
+      let startedDate = parseISOTimestamp(run.startedAt)
+      if let createdDate, let startedDate {
+        if startedDate < createdDate { continue }
+      } else if run.startedAt < createdAt {
+        continue
+      }
+      if history.nonPresentKeysByRunID[run.id]?.contains(key) == true {
+        continue
+      }
+      return run.finishedAt ?? run.startedAt
+    }
+    return createdAt.isEmpty ? nil : createdAt
+  }
+
+  private static let iso8601Basic: ISO8601DateFormatter = {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime]
+    return formatter
+  }()
+
+  private static let iso8601Fraction: ISO8601DateFormatter = {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return formatter
+  }()
+
+  private static func parseISOTimestamp(_ value: String) -> Date? {
+    iso8601Basic.date(from: value) ?? iso8601Fraction.date(from: value)
   }
 
   /// Removes confirmed-missing records from the local database in a single
