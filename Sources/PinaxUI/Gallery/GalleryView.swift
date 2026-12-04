@@ -167,7 +167,7 @@ public struct GalleryView: View {
   var reloadToken: ReloadToken {
     let isReportSurface: Bool
     switch model.sidebarSelection {
-    case .overview, .orphans, .externals, .usage: isReportSurface = true
+    case .overview, .orphans, .externals, .usage, .notInLibrary: isReportSurface = true
     default: isReportSurface = false
     }
     return ReloadToken(
@@ -345,8 +345,10 @@ public struct GalleryView: View {
       }
       ToolbarItemGroup(placement: .automatic) {
         GridToolbarControls(model: model)
-          // Both Usage pages' grids follow the zoom rung.
-          .disabled(!showsAssetToolbar && !showsUsageImages && !zoomsExternals)
+          // Usage and Not in Library grids/tables follow the zoom rung.
+          .disabled(
+            !showsAssetToolbar && !showsUsageImages && !zoomsExternals
+              && model.shownSelection != .notInLibrary)
       }
       // View mode is the toolbar's centred item, Photos' Years /
       // Months / All Photos.
@@ -354,7 +356,7 @@ public struct GalleryView: View {
         ViewModePicker(model: model, externals: model.externals)
           .disabled(
             !showsAssetToolbar && !(showsUsageImages && model.usagePage == .images)
-              && model.shownSelection != .externals)
+              && model.shownSelection != .externals && model.shownSelection != .notInLibrary)
       }
       ToolbarItemGroup(placement: .primaryAction) {
         ShareToolbarButton(model: model)
@@ -378,7 +380,7 @@ public struct GalleryView: View {
   /// usage views are report surfaces with their own controls.
   private var showsAssetToolbar: Bool {
     switch model.shownSelection {
-    case .overview, .orphans, .externals, .usage: return false
+    case .overview, .orphans, .externals, .usage, .notInLibrary: return false
     default: return true
     }
   }
@@ -539,6 +541,8 @@ struct GallerySurface: View {
       ExternalsView(
         model: model.externals, columns: model.gridColumns,
         zoom: { $0 > 0 ? model.zoomIn() : model.zoomOut() })
+    case .notInLibrary:
+      NotInLibraryView(gallery: model, model: model.notInLibrary)
     case .usage:
       UsageView(model: model)
     default:

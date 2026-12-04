@@ -280,6 +280,7 @@ public final class GalleryModel: ObservableObject {
   public let quickLook: QuickLookController
   public let linkHealth: PublicLinkHealthStore?
   public let externals: ExternalsModel
+  public let notInLibrary: NotInLibraryModel
   /// Externals' migration and the domain move
   /// share it.
   public let migrationLock: MigrationLock
@@ -1146,6 +1147,7 @@ public final class GalleryModel: ObservableObject {
     externalReader: ExternalUsageReading? = nil,
     externalsClaimer: ExternalsClaiming? = nil,
     externalsMigrator: ExternalsMigrating? = nil,
+    bucketImporter: (any BucketImporting)? = nil,
     domainMigrator: DomainMigrating? = nil,
     manifestExport: ManifestExportModel? = nil,
     projectSettings: ProjectSettingsModel? = nil,
@@ -1173,6 +1175,7 @@ public final class GalleryModel: ObservableObject {
       reader: externalReader ?? catalog, thumbnails: thumbnails, claimer: externalsClaimer,
       migrator: externalsMigrator, sort: externalsSort, groupsByFile: externalsGroupsByFile,
       isTipDismissed: externalsTipDismissed, migrationLock: lock)
+    self.notInLibrary = NotInLibraryModel(importer: bucketImporter, thumbnails: thumbnails)
     self.domainMigration = domainMigrator.map { DomainMigrationModel(migrator: $0, lock: lock) }
     self.activityPanel = ActivityPanelModel(reader: catalog)
     // A migration preview's Show Changes… in the panel.
@@ -1209,6 +1212,7 @@ public final class GalleryModel: ObservableObject {
     externals.onShowInUsage = { [weak self] in self?.showImportedInUsage() }
     externals.onShowInLibrary = { [weak self] key in await self?.showInLibrary(key: key) }
     externals.onImportFinished = { [weak self] in await self?.reloadAfterExternalsImport() }
+    notInLibrary.onImportFinished = { [weak self] in await self?.reloadAfterBucketImport() }
     // The panel reads the run as it grows; an apply added assets.
     externals.onMigrationProgress = { [weak self] in
       guard let panel = self?.activityPanel else { return }
@@ -1379,6 +1383,7 @@ public final class GalleryModel: ObservableObject {
   public func refreshDomainBackends() async {
     guard let backends = try? await catalog.domainBackends() else { return }
     if backends != domainBackends { domainBackends = backends }
+    notInLibrary.setBackends(backends)
     let slugs = Set(backends.map(\.slug))
     for level in folderChildren.keys where !slugs.contains(level.backend) { folderChildren[level] = nil }
     for backend in backends {
@@ -1869,7 +1874,10 @@ public final class GalleryModel: ObservableObject {
 
   /// The selection's public URL, or nil with no selection.
   public var selectedURL: String? {
-    selectedDetails?.item.url
+    if shownSelection == .notInLibrary {
+      return notInLibrary.selectedSingleURL
+    }
+    return selectedDetails?.item.url
   }
 
   /// The selection's `![alt](url)` line, with the same alt-text rule the CLI
@@ -3182,7 +3190,7 @@ public final class GalleryModel: ObservableObject {
       query.favoritesOnly = true
     case .label(let label):
       query.label = label
-    case .overview, .orphans, .externals, .usage, .all, .archived:
+    case .overview, .orphans, .externals, .usage, .notInLibrary, .all, .archived:
       break
     }
     // Archived assets leave every default view — its grid, its
@@ -3293,7 +3301,7 @@ public final class GalleryModel: ObservableObject {
     await refreshProjects()
     await refreshSourcedProjects()
     switch sidebarSelection {
-    case .overview, .orphans, .externals, .usage: await reload()
+    case .overview, .orphans, .externals, .usage, .notInLibrary: await reload()
     default: break
     }
   }
@@ -3340,6 +3348,8 @@ public final class GalleryModel: ObservableObject {
       await reloadOrphans()
     case .externals:
       await reloadExternals()
+    case .notInLibrary:
+      await reloadNotInLibrary()
     case .usage:
       await reloadUsage()
     case .projectFolder, .projectFile:
@@ -3746,6 +3756,48 @@ public final class GalleryModel: ObservableObject {
     projects = (try? await projectsTask) ?? projects
   }
 
+  public func openNotInLibrary(backendSlug: String) {
+    let wasSelected = sidebarSelection == .notInLibrary && navigator == .reports
+    notInLibrary.selectedBackendSlug = backendSlug
+    select(.notInLibrary, in: .reports)
+    if wasSelected {
+      Task { await notInLibrary.selectBackend(backendSlug) }
+    }
+  }
+
+  private func reloadNotInLibrary() async {
+    generation += 1
+    let currentGeneration = generation
+    showReportPlace()
+    isLoadingPage = true
+    errorMessage = nil
+    rows = []
+    nextCursor = nil
+    canLoadMore = false
+    orphanReport = nil
+    orphanHealth = []
+    usageBrowser = nil
+    totalCount = nil
+    unfilteredTotalCount = nil
+    defer { if generation == currentGeneration { isLoadingPage = false } }
+    if let backends = try? await catalog.domainBackends(), backends != domainBackends {
+      domainBackends = backends
+    }
+    guard generation == currentGeneration else { return }
+    await notInLibrary.loadIfNeeded(backends: domainBackends)
+  }
+
+  func reloadAfterBucketImport() async {
+    await refreshProjects()
+    await refreshMonths()
+    await refreshDomainBackends()
+    await activityPanel.refresh()
+    switch sidebarSelection {
+    case .overview, .orphans, .usage, .externals: await reload()
+    default: break
+    }
+  }
+
   /// Called when a cell becomes visible near the end of the list. Positions in
   /// `rows` decide nearness — database ids are neither contiguous nor ordered by
   /// position (`uploaded_at DESC, id DESC` puts the largest id first, and
@@ -4039,7 +4091,7 @@ public final class GalleryModel: ObservableObject {
   public static func showsAssetSelection(on surface: SidebarSelection) -> Bool {
     switch surface {
     // Overview draws no assets: a selection made elsewhere is not its own.
-    case .externals, .overview: return false
+    case .externals, .overview, .notInLibrary: return false
     default: return true
     }
   }
