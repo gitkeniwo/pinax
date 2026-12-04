@@ -345,6 +345,10 @@ import Testing
     #expect(smaller.bytesAfter == Int64(expected.byteSize))
     #expect(smaller.widthBefore == 900 && smaller.heightAfter == 600)
     #expect(smaller.sha256After == Hashing.sha256(of: expected.data))
+    // A copy that saves too little keeps its size; the original stays.
+    let small = try #require(measured["small/full.jpg"])
+    #expect(small.bytesAfter != nil)
+    #expect(small.sha256After == nil)
 
     // The three reads that failed are in neither total.
     let rows = try catalog.select().images
