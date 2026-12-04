@@ -292,15 +292,12 @@ struct ExternalScopeBar: View {
 
   private func bar(short: Bool, capsule style: ScopeCapsule.Style) -> some View {
     HStack(spacing: DesignMetrics.externalsTable.scopeSpacing) {
-      HStack(spacing: DesignMetrics.spacing.none) {
-        segment(.yours, short: short)
-        segment(.other, short: short)
-      }
-      .padding(DesignMetrics.externalsTable.segmentPadding)
-      .background(
-        PinaxPalette.grp,
-        in: RoundedRectangle(
-          cornerRadius: DesignMetrics.externalsTable.segmentGroupRadius, style: .continuous))
+      ScopeSegments(
+        items: [ExternalDomain.yours, .other].map {
+          .init(value: $0, title: Self.title($0, short: short), count: model.count($0))
+        },
+        selection: model.domain
+      ) { model.domain = $0 }
 
       Spacer(minLength: DesignMetrics.externalsTable.scopeSpacing)
 
@@ -314,58 +311,6 @@ struct ExternalScopeBar: View {
         ExternalPreviewCapsuleView(model: model, capsule: capsule, style: style)
       }
     }
-  }
-
-  private func segment(_ domain: ExternalDomain, short: Bool) -> some View {
-    let isSelected = model.domain == domain
-    return Button {
-      guard !isSelected else { return }
-      var transaction = Transaction()
-      transaction.disablesAnimations = true
-      withTransaction(transaction) { model.domain = domain }
-    } label: {
-      HStack(spacing: DesignMetrics.externalsTable.segmentSpacing) {
-        Text(Self.title(domain, short: short))
-          .pinaxScopeSegment()
-          .fontWeight(isSelected ? .medium : .regular)
-          .lineLimit(1)
-          .fixedSize()
-        // The count as a plain tabular number, a step quieter than the
-        // name (no capsule nested in the segment's own plate).
-        Text(model.count(domain).formatted())
-          .pinaxCount()
-          .monospacedDigit()
-          .foregroundStyle(isSelected ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
-          .lineLimit(1)
-          .fixedSize()
-      }
-      .foregroundStyle(
-        isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-      .padding(.horizontal, DesignMetrics.externalsTable.segmentHorizontalPadding)
-      .padding(.vertical, DesignMetrics.externalsTable.segmentVerticalPadding)
-      .background {
-        if isSelected {
-          RoundedRectangle(
-            cornerRadius: DesignMetrics.externalsTable.segmentRadius, style: .continuous
-          )
-          .fill(PinaxPalette.segment)
-          .shadow(
-            color: .black.opacity(DesignMetrics.externalsTable.segmentShadowOpacity),
-            radius: DesignMetrics.externalsTable.segmentShadowRadius, y: 1)
-          .overlay {
-            RoundedRectangle(
-              cornerRadius: DesignMetrics.externalsTable.segmentRadius, style: .continuous
-            )
-            .strokeBorder(
-              .black.opacity(DesignMetrics.externalsTable.segmentShadowOpacity),
-              lineWidth: DesignMetrics.externalsTable.segmentHairline)
-          }
-        }
-      }
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .accessibilityAddTraits(isSelected ? .isSelected : [])
   }
 }
 

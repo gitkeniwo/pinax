@@ -74,3 +74,17 @@ struct ScopeCapsule: View {
     .fixedSize()
   }
 }
+
+extension View {
+  /// A menu's label as a soft capsule, in the scope bar's capsule ground and
+  /// secondary ink; no pill.
+  func pinaxScopeMenuCapsule() -> some View {
+    self
+      .pinaxCapsuleLabel()
+      .foregroundStyle(.secondary)
+      .padding(.horizontal, DesignMetrics.soft.capsuleHorizontalPadding)
+      .frame(height: DesignMetrics.soft.capsuleHeight)
+      .background(PinaxPalette.soft, in: Capsule())
+      .contentShape(Capsule())
+  }
+}
