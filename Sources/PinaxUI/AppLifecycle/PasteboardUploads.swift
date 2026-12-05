@@ -28,7 +28,7 @@ enum PasteboardUploads {
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.dateFormat = "'pasted-'yyyyMMdd-HHmmss"
         let directory = FileManager.default.temporaryDirectory
-          .appendingPathComponent("pinax-clipboard-\(UUID().uuidString)", isDirectory: true)
+          .appendingPathComponent("\(pastedDirectoryPrefix)\(UUID().uuidString)", isDirectory: true)
         let fileURL = directory.appendingPathComponent(
           "\(formatter.string(from: now)).\(fileExtension)")
         do {
@@ -41,6 +41,21 @@ enum PasteboardUploads {
       }
       return []
     }.value
+  }
+
+  /// The folder name each pasted image's temporary file sits in.
+  static let pastedDirectoryPrefix = "pinax-clipboard-"
+
+  /// Whether `url` is a file `collectImageFiles` wrote: inside a
+  /// `pinax-clipboard-…` folder directly under the temporary directory.
+  static func isPastedImageFile(
+    _ url: URL, temporaryDirectory: URL = FileManager.default.temporaryDirectory
+  ) -> Bool {
+    guard url.isFileURL else { return false }
+    let folder = url.deletingLastPathComponent()
+    guard folder.lastPathComponent.hasPrefix(pastedDirectoryPrefix) else { return false }
+    let parent = folder.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+    return parent.path == temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL.path
   }
 }
 

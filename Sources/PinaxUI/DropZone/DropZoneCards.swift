@@ -867,8 +867,9 @@ struct DropZoneProjectToken: View {
   }
 }
 
-/// The card's context menu — copy, look, then Projects ▸, and Retry on
-/// a failed card. Shared by List and Shelf.
+/// The card's context menu — copy, look, Copy All Links; Show in Library
+/// and Show Original in Finder; then Projects ▸, and Retry on a failed
+/// card. Shared by List and Shelf.
 struct DropZoneCardContextMenu: View {
   let card: DropZoneModel.UploadCard
   @ObservedObject var model: DropZoneModel
@@ -876,11 +877,22 @@ struct DropZoneCardContextMenu: View {
   let retry: DropZoneCardAction
   let canMove: Bool
 
+  static let copyAllLinksTitle = "Copy All Links"
+  static let showInLibraryTitle = "Show in Library"
+  static let showOriginalTitle = "Show Original in Finder"
+
   var body: some View {
     ForEach(actions) { action in
       Button(action.help, action: action.perform)
         .disabled(!canMove)
     }
+    Button(Self.copyAllLinksTitle) { model.copyAllLinks() }
+      .disabled(!model.canCopyAllLinks)
+    Divider()
+    Button(Self.showInLibraryTitle) { model.showInLibrary(card.id) }
+      .disabled(model.libraryTarget(for: card) == nil)
+    Button(Self.showOriginalTitle) { model.showOriginalInFinder(card.id) }
+      .disabled(!model.canShowOriginalInFinder(card))
     Divider()
     Menu("Projects") {
       DropZoneProjectMenuItems(card: card, model: model)

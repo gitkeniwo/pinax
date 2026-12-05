@@ -249,6 +249,15 @@ public final class DropZoneModel: ObservableObject {
   /// The copier seam: production gets the real clipboard; tests get a spy so
   /// no test ever writes the user's pasteboard.
   public var urlCopier: ((String) -> Void)?
+  /// Settings ▸ General's default copy format, for Copy All Links; nil
+  /// copies bare URLs.
+  public var copyFormat: CopyFormat?
+  /// Show in Library: the shell brings the main window forward and selects
+  /// the asset there.
+  public var onShowInLibrary: ((LibraryTarget) -> Void)?
+  /// Show Original in Finder's seam: production reveals in Finder; tests
+  /// hand in a spy.
+  public var fileRevealer: ([URL]) -> Void = { NSWorkspace.shared.activateFileViewerSelecting($0) }
 
   /// The countdown's clock seam: schedules `action` after the delay and
   /// returns its cancel. Production sleeps a task; tests hand in a fake
@@ -899,12 +908,18 @@ public final class DropZoneModel: ObservableObject {
   /// none copies nothing, neither emptiness nor earlier batches' URLs.
   private func copySettledURLs() {
     guard copiesURLsAutomatically, let urlCopier else { return }
-    let urls = cards.compactMap { card -> String? in
-      guard case .done(let outcome) = card.phase else { return nil }
-      return outcome.url
-    }
+    let urls = landedCards.map(\.outcome.url)
     guard !urls.isEmpty else { return }
     urlCopier(urls.joined(separator: "\n"))
+  }
+
+  /// Every done card with its outcome, in card order: what the batch's
+  /// automatic copy and Copy All Links both carry.
+  private var landedCards: [(card: UploadCard, outcome: UploadOutcome)] {
+    cards.compactMap { card in
+      guard case .done(let outcome) = card.phase else { return nil }
+      return (card, outcome)
+    }
   }
 
   /// (Re)starts the countdown from the top when it may run, and cancels it
@@ -993,6 +1008,63 @@ public final class DropZoneModel: ObservableObject {
     guard !isPreview else { return }
     guard let card = cards.first(where: { $0.id == id }), case .done = card.phase else { return }
     copy(markdown(for: card))
+  }
+
+  /// Copy All Links: every done card, in card order, one line each in the
+  /// default copy format; nil when no card has landed.
+  public var allLinksText: String? {
+    let fields = landedCards.map { card, outcome in
+      CopyFields(upload: outcome, projects: card.projectSlug.map { [$0] } ?? [])
+    }
+    guard !fields.isEmpty else { return nil }
+    return (copyFormat ?? .url).render(lines: fields)
+  }
+
+  public var canCopyAllLinks: Bool { allLinksText != nil }
+
+  public func copyAllLinks() {
+    guard !isPreview, let text = allLinksText else { return }
+    copy(text)
+  }
+
+  // MARK: - Library and Finder
+
+  /// Where Show in Library finds a card's asset: the catalog row's id for a
+  /// card brought up from the catalog, else the uploaded key.
+  public enum LibraryTarget: Equatable, Sendable {
+    case asset(Int64)
+    case key(String)
+  }
+
+  /// nil until the card's asset is in the catalog: waiting, preparing,
+  /// in review, uploading, failed and dry runs have none.
+  public func libraryTarget(for card: UploadCard) -> LibraryTarget? {
+    guard case .done(let outcome) = card.phase, !outcome.dryRun else { return nil }
+    if let id = card.catalogItem?.asset.id { return .asset(id) }
+    return .key(outcome.key)
+  }
+
+  public func showInLibrary(_ id: UUID) {
+    guard !isPreview, let card = cards.first(where: { $0.id == id }),
+      let target = libraryTarget(for: card)
+    else { return }
+    onShowInLibrary?(target)
+  }
+
+  /// Show Original in Finder: a local file that still exists. A card from
+  /// the catalog has no local original, and a pasted image's file is the
+  /// app's own temporary copy, never revealed.
+  public func canShowOriginalInFinder(_ card: UploadCard) -> Bool {
+    let url = card.fileURL
+    return card.catalogItem == nil && url.isFileURL && !PasteboardUploads.isPastedImageFile(url)
+      && FileManager.default.fileExists(atPath: url.path)
+  }
+
+  public func showOriginalInFinder(_ id: UUID) {
+    guard !isPreview, let card = cards.first(where: { $0.id == id }),
+      canShowOriginalInFinder(card)
+    else { return }
+    fileRevealer([card.fileURL])
   }
 
   private func copy(_ string: String) {
