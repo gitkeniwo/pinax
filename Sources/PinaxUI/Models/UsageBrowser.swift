@@ -94,8 +94,12 @@ public struct UsageFile: Identifiable, Equatable, Sendable {
   public let occurrences: [UsageOccurrence]
   public let referenceCount: Int
 
-  public var id: String { "\(projectSlug)\u{0}\(path)" }
+  public var id: String { Self.makeID(projectSlug: projectSlug, path: path) }
   public var name: String { (path as NSString).lastPathComponent }
+
+  public static func makeID(projectSlug: String, path: String) -> String {
+    "\(projectSlug)\u{0}\(path)"
+  }
   public var directory: String { (path as NSString).deletingLastPathComponent }
 
   public static func == (lhs: Self, rhs: Self) -> Bool {
@@ -268,15 +272,48 @@ public enum UsageRowInfo: Equatable, Sendable {
 /// of the project's configured folder sources, and the file is there. An
 /// external scanner's references, and a command source's, never pass.
 public enum UsageSourceFile {
+  /// Where a reference's file lives on this machine. A command source or an
+  /// external scanner's reference has no local file at all; a folder
+  /// source's file is known by its path even when it has since been deleted.
+  public enum Location: Equatable, Sendable {
+    case none
+    case file(URL, exists: Bool)
+
+    /// The absolute path, known for a folder source whether or not the file
+    /// is still there.
+    public var absolutePath: String? {
+      if case let .file(url, _) = self { return url.path }
+      return nil
+    }
+
+    /// The file, only when it is there to open.
+    public var existingURL: URL? {
+      if case let .file(url, exists) = self, exists { return url }
+      return nil
+    }
+
+    public var isMissing: Bool {
+      if case let .file(_, exists) = self { return !exists }
+      return false
+    }
+  }
+
+  public static func location(
+    project: String, path: String, sources: [String: [ProjectSource]],
+    fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+  ) -> Location {
+    guard let (source, rest) = split(project: project, path: path, sources: sources),
+      source.kind == .folder
+    else { return .none }
+    let url = URL(fileURLWithPath: source.path, isDirectory: true).appendingPathComponent(rest)
+    return .file(url, exists: fileExists(url.path))
+  }
+
   public static func url(
     project: String, path: String, sources: [String: [ProjectSource]],
     fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
   ) -> URL? {
-    guard let (source, rest) = split(project: project, path: path, sources: sources),
-      source.kind == .folder
-    else { return nil }
-    let url = URL(fileURLWithPath: source.path, isDirectory: true).appendingPathComponent(rest)
-    return fileExists(url.path) ? url : nil
+    location(project: project, path: path, sources: sources, fileExists: fileExists).existingURL
   }
 
   /// Used In's path: the source label taken off when it is one.
@@ -307,12 +344,62 @@ public struct UsedInRow: Equatable, Sendable {
   /// The source label taken off, as the page shows it.
   public let path: String
   public let line: Int?
+  /// The file on this machine, when the reference's source has one.
+  public let localFile: UsageSourceFile.Location
+  /// The Usage ▸ Files entry for the file; nil when the row has none.
+  public let fileID: UsageFile.ID?
 
-  public init(project: String, path: String, line: Int?) {
+  public init(
+    project: String, path: String, line: Int?,
+    localFile: UsageSourceFile.Location = .none, fileID: UsageFile.ID? = nil
+  ) {
     self.project = project
     self.path = path
     self.line = line
+    self.localFile = localFile
+    self.fileID = fileID
   }
+
+  /// The row for a reference's file, its location read from `sources`.
+  public init(
+    project: String, file: String, line: Int?, sources: [String: [ProjectSource]],
+    fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+  ) {
+    self.init(
+      project: project,
+      path: UsageSourceFile.displayPath(project: project, path: file, sources: sources),
+      line: line,
+      localFile: UsageSourceFile.location(
+        project: project, path: file, sources: sources, fileExists: fileExists),
+      fileID: UsageFile.makeID(projectSlug: project, path: file))
+  }
+
+  /// Open File and Reveal in Finder need the file to be there.
+  public var canOpen: Bool { localFile.existingURL != nil }
+
+  /// Copy and Show Full Path need only the path, which a deleted file keeps.
+  public var hasPath: Bool { localFile.absolutePath != nil }
+
+  public var absolutePath: String? { localFile.absolutePath }
+
+  /// The path inside the project, as the card shows it.
+  public var relativePath: String? { hasPath ? path : nil }
+
+  /// "/Users/me/blog/posts/foo.md:12", the absolute path with the line.
+  public var absolutePathWithLine: String? {
+    absolutePath.map { $0 + (line.map { ":\($0)" } ?? "") }
+  }
+
+  /// The row's tooltip: what a click does, then where the file is. A row
+  /// with no local file falls back to "project · path:line".
+  public func tooltip(action: String?) -> String {
+    let place = absolutePathWithLine ?? text
+    guard let action else { return place }
+    return action + "\n" + place
+  }
+
+  /// The letters on the file's square; nil for a plain document glyph.
+  public var badge: String? { UsageSourceBadge.letters(forPath: path) }
 
   /// "astro · posts/foo.md": the library inspector's row, whose line is in
   /// a capsule of its own.
@@ -331,6 +418,22 @@ public struct UsedInRow: Equatable, Sendable {
     let directory = (path as NSString).deletingLastPathComponent
     return directory.isEmpty ? project : "\(project) › \(directory)"
   }
+}
+
+/// The letters a source file's square wears, by extension: `MD`, `MDX` or
+/// `HTML`. Any other type, and a command source's reference, keeps the plain
+/// document glyph.
+public enum UsageSourceBadge {
+  public static func letters(forPath path: String) -> String? {
+    switch (path as NSString).pathExtension.lowercased() {
+    case "md", "markdown": return "MD"
+    case "mdx": return "MDX"
+    case "html", "htm": return "HTML"
+    default: return nil
+    }
+  }
+
+  public static let symbol = "doc.text"
 }
 
 /// The inspector's Used In group, for one asset across every
@@ -359,10 +462,7 @@ public enum UsedInState: Equatable, Sendable {
       rows: rows.prefix(Self.limit).map { row in
         let slug = row.reference.projectSlug
         return UsedInRow(
-          project: slug,
-          path: UsageSourceFile.displayPath(
-            project: slug, path: row.file, sources: usage.projectSources),
-          line: row.line)
+          project: slug, file: row.file, line: row.line, sources: usage.projectSources)
       },
       total: rows.count, projects: Set(rows.map(\.reference.projectSlug)))
   }

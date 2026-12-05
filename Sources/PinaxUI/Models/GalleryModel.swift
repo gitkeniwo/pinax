@@ -4181,6 +4181,22 @@ public final class GalleryModel: ObservableObject {
     }
   }
 
+  /// A Used In row's Show Images in Document: Reports ▸ Usage ▸ Files with
+  /// that file selected. The filters that could hide it are cleared first.
+  public func showImagesInDocument(_ row: UsedInRow) async {
+    guard let fileID = row.fileID else { return }
+    if let slug = currentProjectSlug, slug != row.project {
+      currentProjectSlug = nil
+    }
+    usageOldDomainsOnly = false
+    usageDomain = nil
+    usageFolderScope = nil
+    usagePage = .files
+    usageSelectedFileID = fileID
+    select(.usage, in: .reports)
+    await reload()
+  }
+
   // MARK: - Selection
 
   /// `.replace` and `.toggle` move the anchor to `row`; `.extend` keeps it

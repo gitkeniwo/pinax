@@ -198,7 +198,7 @@ struct UsageFilesView: View {
   /// 14 Dec 2025 · N images · N refs", and Open / Reveal.
   private func fileHeader(_ file: UsageFile) -> some View {
     HStack(spacing: DesignMetrics.usageFiles.headerSpacing) {
-      ColorSquare(size: .header, color: PinaxPalette.gray, content: .symbol("doc.text"))
+      SourceFileSquare(path: file.path, size: .header)
       VStack(alignment: .leading, spacing: DesignMetrics.spacing.none) {
         Text(file.name)
           .pinaxUsageHeaderName()

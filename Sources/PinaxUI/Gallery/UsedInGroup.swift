@@ -13,6 +13,9 @@ struct UsedInGroup: View {
   /// The Usage page only: a row is the file's name over
   /// "project › directory", with the reference's line in a capsule.
   var showsReferenceDetail = false
+  /// A click on a Used In row in the band: show that file's images in Usage ▸
+  /// Files. Without it the rows stay plain text.
+  var showImagesInDocument: ((UsedInRow) -> Void)?
   let showAll: () -> Void
 
   /// The rows as they read, for the tests.
@@ -47,7 +50,7 @@ struct UsedInGroup: View {
             if index > 0 {
               InspectorCardDivider()
             }
-            referenceRow(row)
+            bandRow(row)
               .inspectorCardRow()
           }
         } else {
@@ -94,6 +97,15 @@ struct UsedInGroup: View {
         }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+
+  @ViewBuilder
+  private func bandRow(_ row: UsedInRow) -> some View {
+    if let showImagesInDocument {
+      UsedInReferenceRowView(row: row, showImagesInDocument: showImagesInDocument)
+    } else {
+      referenceRow(row)
     }
   }
 
