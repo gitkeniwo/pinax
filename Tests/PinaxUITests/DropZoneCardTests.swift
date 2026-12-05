@@ -671,6 +671,152 @@ import Testing
     #expect(model.cards.first { $0.id == done }?.projectSlug == "notes")
   }
 
+  // MARK: - Card menu: library, Finder, all links
+
+  @Test("Card menu: Show in Library only once landed; Show Original in Finder only for a local file that still exists; Copy All Links only with a landed card")
+  func cardMenuEnablement() async throws {
+    let (model, service, _) = try makeModel()
+    let cards = try await cardsInEveryState(model, service)
+    defer { service.releaseAll() }
+    let titled: (String) -> (Any) -> Bool = { title in { "\($0)".contains("\"\(title)\"") } }
+    func menu(_ id: UUID) throws -> DropZoneCardContextMenu {
+      let card = try #require(model.cards.first { $0.id == id })
+      let view = ResultCardView(card: card, model: model, state: DropZoneViewState())
+      return DropZoneCardContextMenu(
+        card: card, model: model, actions: view.actions, retry: view.retryAction,
+        canMove: view.isDone)
+    }
+    for (name, id) in cards {
+      let body = try menu(id).body
+      let landed = name == "done" || name == "dedupe"
+      #expect(
+        buttonIsEnabled(in: body, label: titled(DropZoneCardContextMenu.showInLibraryTitle)) == landed,
+        "\(name)")
+      // The fixture's files are not on disk.
+      #expect(
+        buttonIsEnabled(in: body, label: titled(DropZoneCardContextMenu.showOriginalTitle)) == false,
+        "\(name)")
+      #expect(
+        buttonIsEnabled(in: body, label: titled(DropZoneCardContextMenu.copyAllLinksTitle)) == true,
+        "\(name)")
+    }
+    let done = try #require(cards["done"])
+    #expect(model.libraryTarget(for: try #require(model.cards.first { $0.id == done })) == .key("blog/done.png"))
+
+    // Show in Library hands the target to the shell.
+    var shown: [DropZoneModel.LibraryTarget] = []
+    model.onShowInLibrary = { shown.append($0) }
+    let doneMenu = try menu(done).body
+    let show = try #require(
+      buttonAction(in: doneMenu, label: titled(DropZoneCardContextMenu.showInLibraryTitle)))
+    show()
+    model.showInLibrary(try #require(cards["failed"]))
+    #expect(shown == [.key("blog/done.png")])
+
+    // A model with no landed card: Copy All Links is off.
+    let (empty, emptyService, _) = try makeModel()
+    empty.drop(fileURLs: [URL(fileURLWithPath: "/pinax-dz/fail-only.png")])
+    await waitUntil { empty.cards.allSatisfy { !$0.phase.isPending } }
+    defer { emptyService.releaseAll() }
+    #expect(!empty.canCopyAllLinks)
+    let failed = try #require(empty.cards.first)
+    let failedView = ResultCardView(card: failed, model: empty, state: DropZoneViewState())
+    let failedMenu = DropZoneCardContextMenu(
+      card: failed, model: empty, actions: failedView.actions, retry: failedView.retryAction,
+      canMove: failedView.isDone)
+    #expect(
+      buttonIsEnabled(in: failedMenu.body, label: titled(DropZoneCardContextMenu.copyAllLinksTitle)) == false)
+  }
+
+  @Test("Show Original in Finder reveals a local file that exists; a missing file, a pasted image's temporary file and a catalog card stay off")
+  func showOriginalInFinder() async throws {
+    let (model, _, _) = try makeModel()
+    var revealed: [[URL]] = []
+    model.fileRevealer = { revealed.append($0) }
+    let folder = FileManager.default.temporaryDirectory
+      .appendingPathComponent("pinaxui-reveal-\(UUID().uuidString)", isDirectory: true)
+    let pastedFolder = FileManager.default.temporaryDirectory
+      .appendingPathComponent("\(PasteboardUploads.pastedDirectoryPrefix)\(UUID().uuidString)", isDirectory: true)
+    for dir in [folder, pastedFolder] {
+      try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+    defer {
+      try? FileManager.default.removeItem(at: folder)
+      try? FileManager.default.removeItem(at: pastedFolder)
+    }
+    let real = folder.appendingPathComponent("real.png")
+    let pasted = pastedFolder.appendingPathComponent("pasted-20261205-120000.png")
+    try writePNG(width: 4, height: 4, to: real)
+    try writePNG(width: 4, height: 4, to: pasted)
+    let gone = folder.appendingPathComponent("gone.png")
+    #expect(PasteboardUploads.isPastedImageFile(pasted))
+    #expect(!PasteboardUploads.isPastedImageFile(real))
+
+    model.drop(fileURLs: [real, pasted, gone])
+    await waitUntil { model.cards.allSatisfy { !$0.phase.isPending } }
+    func card(_ url: URL) throws -> DropZoneModel.UploadCard {
+      try #require(model.cards.first { $0.fileURL == url })
+    }
+    #expect(model.canShowOriginalInFinder(try card(real)))
+    #expect(!model.canShowOriginalInFinder(try card(pasted)))
+    #expect(!model.canShowOriginalInFinder(try card(gone)))
+    for url in [real, pasted, gone] { model.showOriginalInFinder(try card(url).id) }
+    #expect(revealed == [[real]])
+
+    // A card the catalog brought up has no local original; its library
+    // target is the row's id.
+    let backend = Backend(
+      id: 1, slug: "r2", kind: "s3", endpoint: "https://storage.example.com", bucket: "images",
+      urlPrefix: "https://img.example.com", keychainRef: "backend.r2",
+      createdAt: "2026-08-01T00:00:00Z", updatedAt: "2026-08-01T00:00:00Z")
+    let asset = Asset(
+      id: 7, sha256: String(format: "%064x", 7), backendID: 1, key: "blog/recent.png",
+      byteSize: 1_000, mime: "image/png", state: "active", uploadedAt: "2026-08-20T12:00:00Z",
+      createdAt: "2026-08-20T12:00:00Z", updatedAt: "2026-08-20T12:00:00Z")
+    model.presentRecent([CatalogAssetItem(asset: asset, backend: backend)], memberships: [:])
+    let recent = try #require(model.cards.first)
+    #expect(!model.canShowOriginalInFinder(recent))
+    #expect(model.libraryTarget(for: recent) == .asset(7))
+  }
+
+  @Test("Copy All Links copies every landed card in panel order, one line each in the default format, skipping cards that have not landed")
+  func copyAllLinks() async throws {
+    let (model, service, _) = try makeModel()
+    let copied = Copied()
+    model.urlCopier = { copied.values.append($0) }
+    let cards = try await cardsInEveryState(model, service)
+    defer { service.releaseAll() }
+    let landedOrder = model.cards.compactMap { card -> String? in
+      guard case .done = card.phase else { return nil }
+      return card.filename
+    }
+    #expect(landedOrder == ["done.png", "dedupe-d.png"])
+
+    let menu = try #require(model.cards.first { $0.id == cards["waiting"] })
+    let view = ResultCardView(card: menu, model: model, state: DropZoneViewState())
+    let body = DropZoneCardContextMenu(
+      card: menu, model: model, actions: view.actions, retry: view.retryAction, canMove: view.isDone
+    ).body
+    let copyAll = try #require(
+      buttonAction(in: body, label: { "\($0)".contains("\"Copy All Links\"") }))
+    copyAll()
+    #expect(
+      copied.values == [
+        "https://img.example.com/blog/done.png\nhttps://img.example.com/blog/dedupe-d.png"
+      ])
+
+    // The default format applies to every line.
+    model.copyFormat = .markdown
+    model.copyAllLinks()
+    #expect(
+      copied.values.last
+        == "![done](https://img.example.com/blog/done.png)\n![dedupe-d](https://img.example.com/blog/dedupe-d.png)")
+    // A custom template too.
+    model.copyFormat = CopyFormat(name: "Key", template: "{key}")
+    model.copyAllLinks()
+    #expect(copied.values.last == "blog/done.png\nblog/dedupe-d.png")
+  }
+
   // MARK: - Shelf cells and the List row
 
   @Test("Shelf: wide, tall, already-in-library and failed cells keep image, copy and words inside their own column and row")

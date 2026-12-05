@@ -403,10 +403,6 @@ public final class PinaxAppModel: ObservableObject {
     }
     galleryModel.copyFormats = preferences.copyFormats
     galleryModel.defaultCopyFormat = preferences.defaultCopyFormat
-    preferences.onCopyFormatsChange = { [weak galleryModel] formats, defaultFormat in
-      galleryModel?.copyFormats = formats
-      galleryModel?.defaultCopyFormat = defaultFormat
-    }
     galleryModel.downloadFolder = preferences.downloadFolder
     preferences.onDownloadFolderChange = { [weak galleryModel] folder in
       galleryModel?.downloadFolder = folder
@@ -430,6 +426,23 @@ public final class PinaxAppModel: ObservableObject {
       }
     }
     zoneModel.urlCopier = { Clipboard.copy($0) }
+    zoneModel.copyFormat = preferences.defaultCopyFormat
+    preferences.onCopyFormatsChange = { [weak galleryModel, weak zoneModel] formats, defaultFormat in
+      galleryModel?.copyFormats = formats
+      galleryModel?.defaultCopyFormat = defaultFormat
+      zoneModel?.copyFormat = defaultFormat
+    }
+    zoneModel.onShowInLibrary = { [weak self, weak galleryModel] target in
+      AppActivation.makeRegularNow()
+      self?.openGalleryWindow?()
+      guard let galleryModel else { return }
+      Task {
+        switch target {
+        case let .asset(id): await galleryModel.showInLibrary(assetID: id)
+        case let .key(key): await galleryModel.showInLibrary(key: key)
+        }
+      }
+    }
     zoneModel.onUploadCountsChange = { [weak self] counts in
       self?.menuBarActivity.setUploads(counts)
     }
