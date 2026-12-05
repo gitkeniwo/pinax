@@ -3,7 +3,7 @@
 // so values copied from the board's Tweaks drop straight into pinax.json.
 // Regenerate the icon with:
 //     node Design/AppIcon/generate-svg.js && Scripts/make-app-icon.sh
-module.exports = function render(p) {
+function render(p) {
 const v = (k, d) => (p[k] ?? d);
 const on = (k) => v(k, true) !== false;
 const f = (n) => Math.round(n * 10) / 10;
@@ -150,6 +150,65 @@ const hole = !on('hole') ? '' : '<circle cx="258" cy="262" r="14" fill="#5A2412"
 const fac = facets.map(([pts, c, o]) => '<polygon points="' + pts.map((q) => q.join(',')).join(' ') + '" fill="' + c + '" opacity="' + Math.min(1, o * facet) + '"/>').join('');
 const crk = cracks.map((d) => '<path d="' + d + '" fill="none" stroke="#6E2A12" stroke-width="3" opacity="' + Math.min(1, 0.55 * facet) + '"/><path d="' + d + '" transform="translate(2,2)" fill="none" stroke="' + hi + '" stroke-width="1.5" opacity="' + Math.min(1, 0.35 * facet) + '"/>').join('');
 const art = (on('showFrame') ? frameBg : '') + (on('showText') ? wrap('fT', sText, letters) : '') + (on('showAten') ? wrap('fA', sAten, aten) + dhl : '') + (on('showChev') ? wrap('fC', sChev, chev) : '') + (on('showFrame') ? wrap('fF', sFrame, frame) : '');
+// ---- tablet styles beyond the classic one, and patterns other than the classic composition ----
+// tablet: 经典 (the faceted tablet above) | 几何 (flat planes lit by one light; outline from `shape`) | 无陶板 (the pattern itself raised in clay)
+// pattern: 经典 (letters, Aten, chevrons, frame above) | 无 | 日轮光束 | 日轮四光 | 双^
+const tabStyle = v('tablet', '经典'), pattern = v('pattern', '经典');
+const SHAPES = {
+'J1': {tab: tab, planes: [[[[724,248],[786,252],[830,308],[844,452],[760,470],[704,330]],[716,350],[838,340]], [[[186,404],[206,222],[318,198],[300,330]],[306,300],[196,300]], [[[204,566],[184,748],[194,1100],[290,1100],[300,700]],[296,820],[190,820]], [[[844,452],[828,586],[846,742],[840,1100],[740,1100],[770,640],[760,470]],[764,760],[842,760]]], cracks: []},
+'J2': {tab: [[200,230],[330,206],[470,214],[600,200],[700,214],[846,380],[836,560],[850,760],[842,1100],[190,1100],[180,760],[198,560],[182,400]], planes: [[[[700,214],[846,380],[790,428],[662,262]],[726,345],[773,297]], [[[198,560],[180,760],[190,1100],[268,1100],[262,760],[256,600]],[260,800],[186,800]], [[[846,380],[836,560],[850,760],[842,1100],[772,1100],[782,760],[776,560],[790,428]],[778,700],[846,700]]], cracks: []},
+'J3': {tab: [[196,250],[260,214],[380,228],[470,206],[560,224],[640,204],[730,232],[812,226],[838,300],[828,470],[846,640],[838,1100],[192,1100],[186,820],[200,620],[184,440],[200,330]], planes: [[[[200,330],[196,250],[260,214],[296,252],[254,336]],[270,300],[212,262]], [[[812,226],[838,300],[828,470],[846,640],[838,1100],[776,1100],[786,640],[768,470],[782,300],[788,246]],[780,640],[842,640]]], cracks: ['M560,224 L548,300 L572,372']},
+'J4': {tab: [[300,200],[470,212],[610,198],[720,214],[800,232],[836,300],[830,470],[846,700],[840,1100],[194,1100],[186,760],[200,560],[188,420],[214,300]], planes: [[[[188,420],[214,300],[300,200],[352,240],[330,330],[262,440]],[318,330],[225,300]], [[[836,300],[830,470],[846,700],[840,1100],[786,1100],[792,700],[778,470],[790,300],[800,232]],[786,650],[842,650]]], cracks: []},
+'整块': {tab: [[268,236],[400,228],[560,232],[700,226],[742,236],[772,272],[780,420],[774,600],[780,800],[640,812],[480,806],[300,814],[258,800],[252,600],[260,420],[254,300]], planes: [[[[700,226],[742,236],[772,272],[740,300],[700,262]],[716,268],[752,240]]], cracks: []}
+};
+const hex = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+const mix = (a, b, t) => { const A = hex(a), B = hex(b); t = Math.max(0, Math.min(1, t)); return '#' + A.map((x, i) => Math.round(x + (B[i] - x) * t).toString(16).padStart(2, '0')).join(''); };
+const az = v('lightAz', 225) * Math.PI / 180, el = v('lightEl', 45) * Math.PI / 180;
+const LV = [Math.cos(az) * Math.cos(el), Math.sin(az) * Math.cos(el), Math.sin(el)], lh = Math.hypot(LV[0], LV[1]) || 1, lx = LV[0] / lh, ly = LV[1] / lh;
+const tone = (base, N) => { const s = (0.25 + 0.75 * Math.max(0, N[0] * LV[0] + N[1] * LV[1] + N[2] * LV[2])) / (0.25 + 0.75 * LV[2]); return s >= 1 ? mix(base, '#FBE3CC', (s - 1) * 1.6) : mix(base, '#2A0E05', (1 - s) * 0.95); };
+const pd = (pts) => 'M' + pts.map((q) => q.map(f).join(',')).join(' L') + 'Z';
+// pattern shapes, all filled (no strokes) so they can also serve as clip paths
+const beams = (cx, cy, r, ends, w0, w1, hand) => { let s = '<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '"/>'; for (const [ex, ey] of ends) { const b = Math.atan2(ey - cy, ex - cx), r0 = r + 22, nx = -Math.sin(b), ny = Math.cos(b), sx = cx + Math.cos(b) * r0, sy = cy + Math.sin(b) * r0; s += '<path d="M' + f(sx + nx * w0 / 2) + ',' + f(sy + ny * w0 / 2) + ' L' + f(ex + nx * w1 / 2) + ',' + f(ey + ny * w1 / 2) + ' L' + f(ex - nx * w1 / 2) + ',' + f(ey - ny * w1 / 2) + ' L' + f(sx - nx * w0 / 2) + ',' + f(sy - ny * w0 / 2) + 'Z"/>' + (hand ? '<ellipse cx="' + ex + '" cy="' + ey + '" rx="' + f(hand * 0.75) + '" ry="' + hand + '" transform="rotate(' + f(b * 180 / Math.PI - 90) + ' ' + ex + ' ' + ey + ')"/>' : '<circle cx="' + ex + '" cy="' + ey + '" r="' + f(w1 / 2) + '"/>'); } return s; };
+const chevPoly = (y, W, H, t) => { const len = Math.hypot(W, H), ox = H / len * t / 2, oy = W / len * t / 2, m = t / 2 * len / W; return '<path d="' + pd([[512 - W - ox, y + H - oy], [512, y - m], [512 + W + ox, y + H - oy], [512 + W - ox, y + H + oy], [512, y + m], [512 - W + ox, y + H + oy]]) + '"/><circle cx="' + (512 - W) + '" cy="' + (y + H) + '" r="' + t / 2 + '"/><circle cx="' + (512 + W) + '" cy="' + (y + H) + '" r="' + t / 2 + '"/>'; };
+const GLYPH = {
+'日轮光束': () => beams(512, 500, 92, [[322, 760], [408, 826], [512, 850], [616, 826], [702, 760]], 22, 52),
+'日轮四光': () => beams(512, 500, 96, [[316, 770], [430, 830], [594, 830], [708, 770]], 36, 36, 30),
+'双^': () => chevPoly(420, 220, 170, 64) + chevPoly(600, 220, 170, 64)
+};
+const patKey = GLYPH[pattern] ? pattern : (tabStyle === '无陶板' ? '日轮光束' : '');
+const gtf = 'translate(512 ' + (600 + v('glyphY', 0)) + ') scale(' + v('glyphScale', 1) + ') translate(-512 -600)';
+const patBody = patKey ? GLYPH[patKey]() : '';
+// carved: lit lower wall, shadowed upper wall, ink-filled floor, all inside the pattern's own outline
+const carved = () => { if (!patBody) return ''; const w = v('carve', 7), floor = mix(clayLo, ink, 0.7), wl = mix(clayHi, '#FBE3CC', 0.35), wd = mix(ink, '#000000', 0.3);
+ const g = (c, k) => '<g transform="translate(' + f(lx * w * k) + ' ' + f(ly * w * k) + ')"><g transform="' + gtf + '" fill="' + c + '">' + patBody + '</g></g>';
+ return '<defs><clipPath id="gcp" transform="' + gtf + '">' + patBody + '</clipPath></defs><g clip-path="url(#gcp)">' + g(wl, 0) + g(wd, 1) + g(floor, 0.35) + '</g>'; };
+const inner = pattern === '经典' ? (wear ? '<g filter="url(#wear)">' + art + '</g>' : '<g>' + art + '</g>') + hole : carved() + hole;
+const bw = v('bevel', 10), bt = v('bevelTilt', 50) * Math.PI / 180, ft = v('facetTilt', 26) * Math.PI / 180, dep = v('depth', 16);
+const ext = [-lx * dep * 0.75, -ly * dep], shx = -lx, shy = -ly;
+const tabT = 'translate(' + v('tabX', 0) + ' ' + v('tabY', 0) + ') translate(512 512) scale(' + v('tabScale', 1) + ') translate(-512 -512)';
+const shadowDefs = '<filter id="gsh" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="20"/></filter><filter id="gsc" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="4"/></filter>';
+const geoTablet = () => {
+ const sh = SHAPES[v('shape', 'J1')] || SHAPES.J1, P = sh.tab, n = P.length, T = pd(P), clayM = mix(clayHi, clayLo, 0.5);
+ let area = 0; for (let i = 0; i < n; i++) { const a = P[i], b = P[(i + 1) % n]; area += a[0] * b[1] - b[0] * a[1]; }
+ const sg = area > 0 ? 1 : -1, nrm = (a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy); return [sg * dy / l, -sg * dx / l]; };
+ const Q = P.map((b, i) => { const a = P[(i - 1 + n) % n], c = P[(i + 1) % n], n1 = nrm(a, b), n2 = nrm(b, c); let mx = n1[0] + n2[0], my = n1[1] + n2[1]; const ml = Math.hypot(mx, my) || 1; mx /= ml; my /= ml; const k = Math.min(3, 1 / Math.max(0.35, mx * n1[0] + my * n1[1])); return [b[0] - mx * bw * k, b[1] - my * bw * k]; });
+ const sideC = mix(clayLo, '#5A2410', 0.45);
+ let side = '', bev = '';
+ for (let i = 0; i < n; i++) { const a = P[i], b = P[(i + 1) % n], N2 = nrm(a, b);
+  if (N2[0] * ext[0] + N2[1] * ext[1] > 0) { const c = tone(sideC, [N2[0], N2[1], 0.15]); side += '<path d="' + pd([a, b, [b[0] + ext[0], b[1] + ext[1]], [a[0] + ext[0], a[1] + ext[1]]]) + '" fill="' + c + '" stroke="' + c + '" stroke-width="1"/>'; }
+  if (bw > 0) { const c = tone(clayM, [N2[0] * Math.sin(bt), N2[1] * Math.sin(bt), Math.cos(bt)]); bev += '<path d="' + pd([a, b, Q[(i + 1) % n], Q[i]]) + '" fill="' + c + '" stroke="' + c + '" stroke-width="0.8"/>'; } }
+ const planes = sh.planes.map(([pts, a, b]) => { const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy), c = tone(clayM, [dx / l * Math.sin(ft), dy / l * Math.sin(ft), Math.cos(ft)]); return '<path d="' + pd(pts) + '" fill="' + c + '" stroke="' + c + '" stroke-width="0.8" stroke-linejoin="round"/>'; }).join('');
+ const dk = mix(clayLo, '#2A0E05', 0.55), lt = mix(clayHi, '#FBE3CC', 0.5);
+ const cr = sh.cracks.map((d) => '<path d="' + d + '" fill="none" stroke="' + dk + '" stroke-width="3" stroke-linecap="round"/><path d="' + d + '" transform="translate(2.5 2.5)" fill="none" stroke="' + lt + '" stroke-width="1.6" stroke-linecap="round" opacity=".8"/>').join('');
+ return '<defs>' + shadowDefs + '<clipPath id="gtc"><path d="' + T + '"/></clipPath></defs><g transform="' + tabT + '">' +
+  '<path d="' + T + '" transform="translate(' + f(shx * 30) + ' ' + f(shy * 40) + ')" fill="#2b1608" opacity=".38" filter="url(#gsh)"/>' +
+  '<path d="' + T + '" transform="translate(' + f(ext[0] + shx * 4) + ' ' + f(ext[1] + shy * 5) + ')" fill="#1e0e05" opacity=".45" filter="url(#gsc)"/>' +
+  side + '<path d="' + T + '" fill="url(#clay)"/>' + planes + cr + '<g clip-path="url(#gtc)">' + inner + '</g>' + bev + '</g>'; };
+// no tablet: the pattern stands up from the cloth as a clay relief
+const relief = () => { const steps = []; for (let i = 1; i <= 6; i++) steps.push('<g transform="translate(' + f(ext[0] * i / 6) + ' ' + f(ext[1] * i / 6) + ')"><g transform="' + gtf + '" fill="' + mix(clayLo, '#5A2410', 0.5) + '">' + patBody + '</g></g>');
+ return '<defs>' + shadowDefs + '<linearGradient id="rlf" gradientUnits="userSpaceOnUse" x1="380" y1="380" x2="640" y2="880"><stop offset="0" stop-color="' + clayHi + '"/><stop offset="1" stop-color="' + clayLo + '"/></linearGradient></defs><g transform="' + tabT + '">' +
+  '<g transform="translate(' + f(shx * 24) + ' ' + f(shy * 32) + ')" opacity=".38" filter="url(#gsh)"><g transform="' + gtf + '" fill="#2b1608">' + patBody + '</g></g>' + steps.join('') +
+  '<g transform="' + gtf + '" fill="url(#rlf)">' + patBody + '</g></g>'; };
 // museum spotlight: darkens the cloth away from a pool of light on the tablet, optional warm wash and a visible beam from above
 const spot = v('spot', '关'), spX = v('spotX', 512), spY = v('spotY', 440), spR = v('spotR', 440), spD = v('spotDark', 0.6), spW = v('spotWarm', 0.25);
 let spDefs = '', spBody = '';
@@ -170,10 +229,11 @@ wdef + fdefs + spDefs +
 '<clipPath id="sq"><path d="' + SQ + '"/></clipPath><clipPath id="tc"><path d="' + TAB + '"/></clipPath></defs>' +
 '<path d="' + SQ + '" fill="url(#spot)"/>' +
 '<g clip-path="url(#sq)">' + wbody +
-'<g transform="translate(' + v('tabX', 0) + ' ' + v('tabY', 0) + ') translate(512 512) scale(' + v('tabScale', 1) + ') translate(-512 -512)"><g filter="url(#drop)"><path d="' + TAB + '" transform="translate(12,14)" fill="#7E3519" stroke="#7E3519" stroke-width="4" stroke-linejoin="round"/><path d="' + TAB + '" fill="url(#clay)" stroke="url(#clay)" stroke-width="4" stroke-linejoin="round"/></g>' +
+(tabStyle === '几何' ? geoTablet() : tabStyle === '无陶板' ? relief() : '<g transform="translate(' + v('tabX', 0) + ' ' + v('tabY', 0) + ') translate(512 512) scale(' + v('tabScale', 1) + ') translate(-512 -512)"><g filter="url(#drop)"><path d="' + TAB + '" transform="translate(12,14)" fill="#7E3519" stroke="#7E3519" stroke-width="4" stroke-linejoin="round"/><path d="' + TAB + '" fill="url(#clay)" stroke="url(#clay)" stroke-width="4" stroke-linejoin="round"/></g>' +
 '<g clip-path="url(#tc)"><rect x="150" y="150" width="760" height="900" fill="#fff" filter="url(#grain)"/>' + fac + crk +
-(wear ? '<g filter="url(#wear)">' + art + '</g>' : '<g>' + art + '</g>') + hole +
-'<path d="' + TAB + '" fill="none" stroke="' + hi + '" stroke-width="3" opacity="0.5" transform="translate(-2,-2)" stroke-linejoin="round"/></g></g>' + spBody + '</g>' +
+inner +
+'<path d="' + TAB + '" fill="none" stroke="' + hi + '" stroke-width="3" opacity="0.5" transform="translate(-2,-2)" stroke-linejoin="round"/></g></g>') + spBody + '</g>' +
 '<path d="' + SQ + '" fill="none" stroke="#fff" stroke-opacity="0.10" stroke-width="3"/></svg>';
 return svg;
-};
+}
+if (typeof module !== 'undefined') module.exports = render; else globalThis.renderPinaxIcon = render;
