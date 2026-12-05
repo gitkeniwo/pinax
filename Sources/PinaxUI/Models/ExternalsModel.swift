@@ -467,6 +467,16 @@ public final class ExternalsModel: ObservableObject {
       total: rows.count, projects: Set(rows.map(\.projectSlug)))
   }
 
+  /// The referencing file as a Used In row, for the file menu: its
+  /// location read from the project's sources. A file group's row has no
+  /// single line.
+  public func fileRow(_ reference: ExternalReference, withLine: Bool = true) -> UsedInRow {
+    let split = UsageReferenceRow.split(reference.sourceReference)
+    return UsedInRow(
+      project: reference.projectSlug, file: split.file, line: withLine ? split.line : nil,
+      sources: referenceSet?.projectSources ?? [:])
+  }
+
   // MARK: - Selection, context menu, ⌘C, double-click
 
   /// The shown half's rows among `ids`, in the page's order.

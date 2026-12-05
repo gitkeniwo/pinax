@@ -1489,7 +1489,12 @@ import Testing
       .filter { $0.pathExtension == "swift" }
     #expect(!files.isEmpty, "no Swift files under \(gallery.path)")
     // The Externals page's group headers hover (no asset cells there).
-    let groupHeaderFiles: Set = ["ExternalsView.swift", "ExternalsMigrationViews.swift"]
+    // So do the inspector's Used In rows and the Optimize page's completion list
+    // (one row each, no asset cells).
+    let groupHeaderFiles: Set = [
+      "ExternalsView.swift", "ExternalsMigrationViews.swift", "UsedInFileActions.swift",
+      "OptimizePageView.swift",
+    ]
     var trackers: [String] = []
     var codeOf: [String: [Substring]] = [:]
     for file in files {

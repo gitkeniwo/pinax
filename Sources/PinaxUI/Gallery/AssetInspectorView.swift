@@ -255,7 +255,10 @@ struct AssetInspectorView: View {
     band(.usedIn, count: usedInCount) {
       UsedInGroup(
         state: model.usedIn, isMultiple: multiCount != nil, inBand: true,
-        showsReferenceDetail: true
+        showsReferenceDetail: true,
+        showImagesInDocument: { [model] row in
+          Task { await model.showImagesInDocument(row) }
+        }
       ) { [model] in
         guard let id = model.selectedID else { return }
         Task { await model.showAllUsage(of: id) }

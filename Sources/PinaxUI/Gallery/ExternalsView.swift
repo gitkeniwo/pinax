@@ -604,9 +604,7 @@ struct ExternalDomainSquare: View {
 
   var body: some View {
     if isFile {
-      ColorSquare(
-        size: .sidebar, color: PinaxPalette.color(.gray),
-        content: .symbol(ExternalsView.fileSymbol))
+      SourceFileSquare(path: host)
     } else if isCompact {
       let shape = RoundedRectangle(
         cornerRadius: DesignMetrics.externalsInspector.compactHostSquareRadius, style: .continuous)
@@ -715,6 +713,8 @@ struct ExternalsList: View {
           migrate: { Task { await model.migrate(group.rows) } }
         ) {
           toggle(group, expanded: expanded)
+        } fileRow: {
+          group.rows.first.map { model.fileRow($0, withLine: false) }
         }
         .selectionDisabled()
         .listRowInsets(Self.rowInsets)
@@ -805,8 +805,12 @@ struct ExternalHostRow: View {
   var isMigrationBusy = false
   var migrate: () -> Void = {}
   var toggle: () -> Void = {}
+  /// Group by File: the file as a row, read when its menu or path popover
+  /// opens.
+  var fileRow: () -> UsedInRow? = { nil }
   @Environment(\.colorScheme) private var colorScheme
   @State private var isHovering = false
+  @State private var showsPath = false
 
   var body: some View {
     HStack(spacing: DesignMetrics.externalsTable.hostSpacing) {
@@ -832,6 +836,14 @@ struct ExternalHostRow: View {
     }
     .contentShape(Rectangle())
     .onHover { isHovering = $0 }
+    .contextMenu {
+      if group.isFile, let row = fileRow() {
+        UsedInFileMenu(rows: [row], showFullPath: { showsPath = true })
+      }
+    }
+    .popover(isPresented: $showsPath, arrowEdge: .bottom) {
+      if let row = fileRow() { UsedInPathPopover(row: row) }
+    }
     .padding(.horizontal, DesignMetrics.externalsTable.rowTrailing)
     .frame(height: DesignMetrics.externalsTable.hostRowHeight)
     .background(alignment: .topLeading) {
@@ -1412,6 +1424,7 @@ struct ExternalInspector: View {
       .disabled(file == nil)
       .help("Open File")
     }
+    .usedInFileContext(model.fileRow(reference))
   }
 
   /// Details: Settings-style left/right key-value rows (`Remote`, optional
@@ -1698,6 +1711,7 @@ struct ExternalSelectionInspector: View {
     .buttonStyle(.plain)
     .disabled(file == nil)
     .help(file == nil ? "" : "Open File")
+    .usedInFileContext(model.fileRow(row))
   }
 }
 
