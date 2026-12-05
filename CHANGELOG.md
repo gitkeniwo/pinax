@@ -4,7 +4,7 @@ All notable changes to Pinax. Versions are published on the [Releases page](http
 
 Entries marked **Upgrade note** need action before or after upgrading.
 
-## Unreleased
+## 0.4.1 — 2026-12-05
 
 **Upgrade note:** only `pinax init` and `pinax restore` create a catalog now. Scripts that relied on another command creating one must run `pinax init` first.
 
