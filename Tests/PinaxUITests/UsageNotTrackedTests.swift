@@ -206,14 +206,13 @@ struct UsageNotTrackedTests {
     await waitUntil { gallery.orphanReport != nil }
   }
 
-  /// The Details lines the Orphans header draws, read off `OrphanView`.
+  /// The sentences the Unused Images ⓘ popover shows, read off `OrphanView`'s strip.
   private func orphanDetailLines(_ gallery: GalleryModel) -> [String] {
-    collectViews(
-      OrphanView(model: gallery), as: ReportHeader<EmptyView, OpenMaintenanceButton?>.self
-    ).flatMap { $0.details.flatMap(\.lines) }
+    collectViews(OrphanView(model: gallery), as: UnusedImagesControlStrip.self)
+      .map(\.header.info.message)
   }
 
-  @Test("Orphans hides the untracked asset, says so in Details, and Not yet scanned holds only the never-scanned tracked project's")
+  @Test("Orphans hides the untracked asset, says so in the ⓘ popover, and Not yet scanned holds only the never-scanned tracked project's")
   func orphanSurface() async throws {
     try await Self.withFixture { database in
       let app = try await start(database)
@@ -227,9 +226,10 @@ struct UsageNotTrackedTests {
       #expect(Self.keys(split.notYetScanned) == ["notes/asset-3.png", "notes/asset-6.png"])
       #expect(gallery.orphanHealth.map(\.slug) == ["blog", "notes"])
       let lines = orphanDetailLines(gallery)
-      #expect(lines.contains("1 asset in not-tracked projects is not listed."))
-      #expect(!lines.contains("Social: no usage scan has ever completed, so all of its assets may appear here."))
-      #expect(lines.contains("Notes: no usage scan has ever completed, so all of its assets may appear here."))
+      let info = lines.joined(separator: " ")
+      #expect(info.contains("1 asset in not-tracked projects is not listed."), "\(lines)")
+      #expect(info.contains("Never scanned: Notes."), "\(lines)")
+      #expect(!info.contains("Social"), "\(lines)")
     }
   }
 
@@ -289,7 +289,9 @@ struct UsageNotTrackedTests {
         report.untracked.count, report.untrackedProjects.count, report.notTrackedProjects.count,
       ]
       #expect(counts == [3, 4, 5])
-      #expect(orphanDetailLines(gallery).contains("3 assets in not-tracked projects are not listed."))
+      #expect(
+        orphanDetailLines(gallery).joined(separator: " ")
+          .contains("3 assets in not-tracked projects are not listed."))
     }
   }
 

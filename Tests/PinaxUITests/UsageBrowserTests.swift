@@ -349,9 +349,15 @@ import Testing
       #expect(model.usedIn == .notUsed)
       #expect(usedInGroup(model)?.rowTexts == ["Not used"])
       #expect(usedInGroup(model)?.showAllTitle == nil)
+      // With two selected, the multi-select inspector draws no Used In group;
+      // the group itself reads a multiple selection as one dash.
       model.select(try #require(rows.first { $0.id == ids.a0 }), mode: .toggle)
-      #expect(usedInGroup(model)?.rowTexts == ["—"])
-      #expect(usedInGroup(model)?.showAllTitle == nil)
+      #expect(usedInGroup(model) == nil)
+      let multiple = UsedInGroup(
+        state: model.usedIn, isMultiple: true, inBand: true, showsReferenceDetail: true,
+        showImagesInDocument: { _ in }, showAll: {})
+      #expect(multiple.rowTexts == ["—"])
+      #expect(multiple.showAllTitle == nil)
     }
     let (database, directory) = try makeUITestDatabase()
     defer { try? FileManager.default.removeItem(at: directory) }

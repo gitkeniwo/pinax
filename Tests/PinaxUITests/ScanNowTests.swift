@@ -148,7 +148,9 @@ import Testing
     try seedLiveUsage(database, projectSlug: "blog", sha256: String(format: "%064x", 1), count: 1)
     await load(gallery, .usage) { gallery.usageBrowser?.usage.references.count == 1 }
     let header = scanNowActions(in: UsageView(model: gallery))
-    #expect(header.count == 1)
+    // The scope bar builds its wide and narrow variants under a `ViewThatFits`;
+    // the view walk meets the one button in each.
+    #expect(header.count == 2)
     header.first?()
     await waitUntil { recorder.scans.count == 5 && !usageSync.isSyncing }
     #expect(usageSync.emptyScanPresenter == .gallery)
