@@ -196,6 +196,12 @@ import Testing
     return result
   }
 
+  /// What the Unused Images strip says, read off `OrphanView`'s own strip (its
+  /// SwiftUI text is not an AppKit field).
+  private func strip(_ gallery: GalleryModel) -> UnusedImagesHeader? {
+    collectViews(OrphanView(model: gallery), as: UnusedImagesControlStrip.self).first?.header
+  }
+
   /// The gallery, hosted with the orphans selected, and what it measured.
   private func hostOrphans(_ gallery: GalleryModel) async -> (NSWindow, Measured) {
     await host(gallery, showing: .orphans) {
@@ -279,14 +285,16 @@ import Testing
     ])
   }
 
-  @Test("Orphans keeps the one header bar, sectionHeader.height; Externals' scope bar and Usage's range bar replace theirs")
+  @Test("Unused Images draws a control strip, not a report header bar; Externals' scope bar and Usage's range bar draw none either")
   func headersAreOneHeight() async throws {
     let (_, gallery, directory) = try await makeApp(.blogOnly)
     defer { try? FileManager.default.removeItem(at: directory) }
     let (window, measured) = await hostOrphans(gallery)
     defer { window.orderOut(nil) }
     var heights = measured.bars
-    #expect(heights.keys.sorted() == ["Orphans"])
+    #expect(heights.isEmpty, "the strip is not a ReportHeader bar: \(heights)")
+    #expect(strip(gallery)?.countLabel == "4 images")
+    #expect(strip(gallery)?.summary == "No scanned project uses them. Nothing here is deleted.")
 
     await show(gallery, .externals, measured) {
       if case .results = gallery.externals.presentation { return true }
@@ -303,9 +311,7 @@ import Testing
     // ReportHeader bar to measure there.
     await show(gallery, .usage, measured) { gallery.usageBrowser != nil }
     heights.merge(measured.bars) { $1 }
-    #expect(heights.keys.sorted() == ["Orphans"])
-    #expect(
-      Set(heights.values) == [DesignMetrics.sectionHeader.height], "\(heights)")
+    #expect(heights.isEmpty, "\(heights)")
     #expect(
       gallery.usageBrowser?.rangeSummary(projects: gallery.reportScopeProjects).text
         .hasPrefix("0 refs · 0 files")
@@ -362,13 +368,14 @@ import Testing
     #expect(measured.cellWidths.isEmpty, "no grid")
     let now = drawn(window)
     #expect(notYetScannedTitle(gallery) == nil, "no group either")
-    #expect(now.fieldValues.contains("2 projects never scanned"), "\(now.fieldValues)")
+    #expect(strip(gallery)?.summary == "2 projects never scanned")
+    #expect(strip(gallery)?.countLabel == nil)
     #expect(!now.fieldValues.contains { $0.contains("candidate") })
     #expect(now.pushButtons == 1, "Open Maintenance…, in the empty state")
-    #expect(measured.barHeight == DesignMetrics.sectionHeader.height)
+    #expect(measured.bars.isEmpty)
   }
 
-  @Test("Some projects never scanned: the grid, the summary names them, Open Maintenance…")
+  @Test("Some projects never scanned: the grid, the strip counts images, the popover names them")
   func someNeverScanned() async throws {
     let (_, gallery, directory) = try await makeApp(.blogOnly)
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -376,15 +383,16 @@ import Testing
     defer { window.orderOut(nil) }
 
     let now = drawn(window)
-    #expect(now.fieldValues.contains("4 candidates · Notes never scanned"), "\(now.fieldValues)")
-    #expect(now.pushButtons == 1, "Open Maintenance… beside the Details")
+    #expect(strip(gallery)?.countLabel == "4 images")
+    #expect(now.pushButtons == 0, "the strip's one button is the borderless ⓘ")
+    let info = try #require(strip(gallery)).info.message
+    #expect(info.contains("Never scanned: Notes."), "the ⓘ popover names them: \(info)")
     // Notes' two wait in the collapsed "Not yet scanned (2)".
     #expect(Set(measured.cellWidths.keys) == [1, 2])
     #expect(notYetScannedTitle(gallery) == "Not yet scanned (2)")
-    #expect(measured.barHeight == DesignMetrics.sectionHeader.height)
   }
 
-  @Test("Every project scanned: the grid in the main grid's cells, no never-scanned line")
+  @Test("Every project scanned: the grid in the main grid's cells, no never-scanned note")
   func allScanned() async throws {
     let (_, gallery, directory) = try await makeApp(.both)
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -392,9 +400,9 @@ import Testing
     defer { window.orderOut(nil) }
 
     let now = drawn(window)
-    #expect(now.fieldValues.contains("4 candidates"), "\(now.fieldValues)")
+    #expect(strip(gallery)?.countLabel == "4 images")
     #expect(now.pushButtons == 0, "no Open Maintenance…")
-    #expect(measured.barHeight == DesignMetrics.sectionHeader.height)
+    #expect(!ReportHeaderModel.unusedImagesInfo(gallery.orphanHealth).message.contains("Never scanned"))
 
     // The main grid's formula at the grid's own column count (3, not the
     // default 4), for every cell.
@@ -506,7 +514,7 @@ import Testing
     #expect(Set(measured.cellWidths.keys) == [5, 3, 1, 6])
     let collapsed = drawn(window)
     #expect(notYetScannedTitle(gallery) == "Not yet scanned (2)")
-    #expect(collapsed.fieldValues.contains("6 candidates · Notes never scanned"), "\(collapsed.fieldValues)")
+    #expect(strip(gallery)?.countLabel == "6 images")
     // ⌘A and ranges cover what is drawn, in display order.
     gallery.selectAllLoaded()
     #expect(gallery.selectedIDs == [5, 3, 1, 6])

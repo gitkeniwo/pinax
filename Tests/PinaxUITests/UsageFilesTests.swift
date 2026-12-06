@@ -201,7 +201,9 @@ import Testing
       let path = JumpBar.components(
         selection: .usage, navigator: .reports, projects: model.projects, tags: [], months: [],
         folderChildren: [:], usageFileName: "alpha.md", selectedName: "asset-0.png")
-      #expect(path.first?.target == .selection(.overview))
+      // Usage sits under the Project section, whose first place is Usage itself.
+      #expect(path.first?.label == "Project")
+      #expect(path.first?.target == .selection(.usage))
       #expect(path.map(\.label).suffix(2) == ["alpha.md", "asset-0.png"])
       #expect(path.first { $0.id == "usageFile" }?.target == .usageFile)
       // Off Usage, no file segment.
