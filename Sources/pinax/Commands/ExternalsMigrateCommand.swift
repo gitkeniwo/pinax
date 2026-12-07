@@ -389,8 +389,10 @@ private final class EventTail: @unchecked Sendable {
         runID = (try? RunLog.runs(limit: 5, in: database))?
           .first { $0.fromRunID == baseID && !$0.dryRun && $0.kind == .externalMigrate }?.id
       }
-      guard let runID, let records = try? RunLog.events(of: runID, in: database) else { return }
-      for record in records where record.seq > lastSeq {
+      guard let runID, let records = try? RunLog.events(of: runID, after: lastSeq, in: database) else {
+        return
+      }
+      for record in records {
         lastSeq = record.seq
         switch record.event {
         case .assetReused, .uploadFinished, .uploadFailed, .verifyFailed, .keyChanged, .migrationStopped:

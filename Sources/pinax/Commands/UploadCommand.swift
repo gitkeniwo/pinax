@@ -138,21 +138,10 @@ struct UploadCommand: AsyncParsableCommand {
       inputs.urls, with: pipeline, compression: compressionOptions(for: selectedProject))
     if !dryRun {
       if let batchRunID {
-        var uploaded = 0
-        var reused = 0
-        var failed = 0
-        for attempt in attempts {
-          UploadRunLog.recordBatchItem(
-            runID: batchRunID, fileURL: attempt.url, result: attempt.result, in: database)
-          switch attempt.result {
-          case let .success(outcome):
-            if outcome.deduplicated { reused += 1 } else { uploaded += 1 }
-          case .failure:
-            failed += 1
-          }
-        }
         UploadRunLog.finishBatch(
-          runID: batchRunID, uploaded: uploaded, reused: reused, failed: failed, in: database)
+          runID: batchRunID,
+          items: attempts.map { ($0.url, $0.result) },
+          in: database)
       } else if inputs.urls.count == 1, let attempt = attempts.first {
         UploadRunLog.recordSingle(
           backend: selectedBackend, fileURL: attempt.url, result: attempt.result, in: database)

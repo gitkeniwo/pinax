@@ -287,6 +287,7 @@ public enum CatalogDeletion {
     let stamp = CatalogAssets.timestamp(now)
     return try database.write { db in
       let checked = try check(identifiers, db: db, includeUsed: includeUsed, keepRemote: keepRemote)
+      var affectedTagIDs = Set<Int64>()
       for (asset, _) in checked {
         guard let assetID = asset.id else { continue }
         let snapshot = try snapshot(of: assetID, db: db)
@@ -308,16 +309,11 @@ public enum CatalogDeletion {
           ])
         let tagIDs = try Int64.fetchAll(
           db, sql: "SELECT tag_id FROM asset_tag WHERE asset_id = ?", arguments: [assetID])
+        affectedTagIDs.formUnion(tagIDs)
         try db.execute(sql: "DELETE FROM asset WHERE id = ?", arguments: [assetID])
-        // As `tag rm`: a tag no asset carries any more goes too.
-        for tagID in tagIDs {
-          try db.execute(
-            sql: """
-              DELETE FROM tag WHERE id = ?
-                AND NOT EXISTS (SELECT 1 FROM asset_tag WHERE tag_id = tag.id)
-              """, arguments: [tagID])
-        }
       }
+      // As `tag rm`: tags no asset carries any more go too, in one bulk pass.
+      try CatalogAssets.deleteOrphanedTags(from: affectedTagIDs, in: db)
       return checked.map(\.1)
     }
   }
@@ -632,32 +628,37 @@ public enum DeletionRunLog {
     in database: CatalogDatabasePool,
     now: Date = Date()
   ) {
+    if let event = remoteOutcomeEvent(for: item) {
+      _ = try? RunLog.append(event, to: runID, in: database, now: now)
+    }
+  }
+
+  public static func recordRemoteOutcomes(
+    runID: Int64,
+    items: [ItemOutcome],
+    in database: CatalogDatabasePool,
+    now: Date = Date()
+  ) {
+    let events = items.compactMap(remoteOutcomeEvent(for:))
+    guard !events.isEmpty else { return }
+    _ = try? RunLog.append(events, to: runID, in: database, now: now)
+  }
+
+  private static func remoteOutcomeEvent(for item: ItemOutcome) -> RunEvent? {
     switch item.outcome {
     case .deleted:
-      _ = try? RunLog.append(
-        .objectDeleted(ObjectDeletedEvent(key: item.key, bytes: item.byteSize)),
-        to: runID,
-        in: database,
-        now: now)
+      return .objectDeleted(ObjectDeletedEvent(key: item.key, bytes: item.byteSize))
     case .alreadyGone, .superseded:
-      break
+      return nil
     case let .refusedMismatch(found):
       let reason =
         found == nil
         ? "kept in bucket (missing sha256 metadata)"
         : "kept in bucket (sha256 mismatch)"
-      _ = try? RunLog.append(
-        .objectDeleteFailed(ObjectDeleteFailedEvent(key: item.key, reason: reason)),
-        to: runID,
-        in: database,
-        now: now)
+      return .objectDeleteFailed(ObjectDeleteFailedEvent(key: item.key, reason: reason))
     case let .failed(message):
-      _ = try? RunLog.append(
-        .objectDeleteFailed(
-          ObjectDeleteFailedEvent(key: item.key, reason: failureReason(from: message))),
-        to: runID,
-        in: database,
-        now: now)
+      return .objectDeleteFailed(
+        ObjectDeleteFailedEvent(key: item.key, reason: failureReason(from: message)))
     }
   }
 
@@ -689,13 +690,7 @@ public enum DeletionRunLog {
       removed += 1
       removedKeys.append(key)
     }
-    for key in removedKeys {
-      _ = try? RunLog.append(
-        .recordRemoved(RecordRemovedEvent(key: key)),
-        to: runID,
-        in: database,
-        now: now)
-    }
+    var events = removedKeys.map { RunEvent.recordRemoved(RecordRemovedEvent(key: $0)) }
     var parts: [String] = []
     if deleted > 0 { parts.append("\(deleted) deleted") }
     if !keptKeys.isEmpty || (removed > deleted && deleted == 0) {
@@ -704,12 +699,10 @@ public enum DeletionRunLog {
     if failed > 0 { parts.append("\(failed) failed") }
     let detail = parts.isEmpty ? "0 deleted" : parts.joined(separator: ", ")
     let allFailed = deleted == 0 && removed == 0 && failed > 0
-    _ = try? RunLog.append(
+    events.append(
       .activityFinished(
-        ActivityFinishedEvent(detail: detail, hasIssues: failed > 0, failed: allFailed)),
-      to: runID,
-      in: database,
-      now: now)
+        ActivityFinishedEvent(detail: detail, hasIssues: failed > 0, failed: allFailed)))
+    _ = try? RunLog.append(events, to: runID, in: database, now: now)
     try? RunLog.finish(
       runID,
       state: allFailed ? .failed : .finished,

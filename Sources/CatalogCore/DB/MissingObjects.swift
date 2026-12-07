@@ -951,20 +951,11 @@ public enum CatalogMissingObjects {
     now: Date
   ) {
     guard let runID else { return }
-    for item in unverified {
-      _ = try? RunLog.append(
-        .missingUnverified(MissingUnverifiedEvent(key: item.key, error: item.errorSummary)),
-        to: runID,
-        in: database,
-        now: now
-      )
+    var runEvents = unverified.map { item in
+      RunEvent.missingUnverified(MissingUnverifiedEvent(key: item.key, error: item.errorSummary))
     }
-    _ = try? RunLog.append(
-      .activityFinished(ActivityFinishedEvent(detail: "cancelled", hasIssues: true)),
-      to: runID,
-      in: database,
-      now: now
-    )
+    runEvents.append(.activityFinished(ActivityFinishedEvent(detail: "cancelled", hasIssues: true)))
+    _ = try? RunLog.append(runEvents, to: runID, in: database, now: now)
     try? RunLog.finish(
       runID,
       state: .cancelled,
@@ -998,22 +989,16 @@ public enum CatalogMissingObjects {
     in database: CatalogDatabasePool,
     now: Date
   ) throws {
+    var runEvents: [RunEvent] = []
+    runEvents.reserveCapacity(events.count + unverified.count + 1)
     for item in events {
-      try RunLog.append(
+      runEvents.append(
         .missingFound(
-          MissingFoundEvent(key: item.key, statusDetail: item.statusDetail, inUse: item.inUse)),
-        to: runID,
-        in: database,
-        now: now
-      )
+          MissingFoundEvent(key: item.key, statusDetail: item.statusDetail, inUse: item.inUse)))
     }
     for item in unverified {
-      try RunLog.append(
-        .missingUnverified(MissingUnverifiedEvent(key: item.key, error: item.errorSummary)),
-        to: runID,
-        in: database,
-        now: now
-      )
+      runEvents.append(
+        .missingUnverified(MissingUnverifiedEvent(key: item.key, error: item.errorSummary)))
     }
 
     let hasIssues = missingCount > 0 || !unverified.isEmpty
@@ -1033,13 +1018,10 @@ public enum CatalogMissingObjects {
       }
       finishDetail = parts.joined(separator: ", ")
     }
-    try RunLog.append(
+    runEvents.append(
       .activityFinished(
-        ActivityFinishedEvent(detail: finishDetail, hasIssues: hasIssues)),
-      to: runID,
-      in: database,
-      now: now
-    )
+        ActivityFinishedEvent(detail: finishDetail, hasIssues: hasIssues)))
+    try RunLog.append(runEvents, to: runID, in: database, now: now)
     try RunLog.finish(
       runID,
       state: .finished,
@@ -1200,6 +1182,7 @@ public enum CatalogMissingObjects {
       var removedRecordIDs = Set<String>()
       var removedItems: [(key: String, detail: String)] = []
       var resolvedBackend: (id: Int64, slug: String, bucket: String)?
+      var affectedTagIDs = Set<Int64>()
 
       for record in uniqueRecords {
         switch record.kind {
@@ -1237,16 +1220,8 @@ public enum CatalogMissingObjects {
             sql: "SELECT tag_id FROM asset_tag WHERE asset_id = ?",
             arguments: [id]
           )
+          affectedTagIDs.formUnion(tagIDs)
           try db.execute(sql: "DELETE FROM asset WHERE id = ?", arguments: [id])
-          for tagID in tagIDs {
-            try db.execute(
-              sql: """
-                DELETE FROM tag WHERE id = ?
-                  AND NOT EXISTS (SELECT 1 FROM asset_tag WHERE tag_id = tag.id)
-                """,
-              arguments: [tagID]
-            )
-          }
           removedCatalogCount += 1
           removedSha256s.insert(sha256)
           removedRecordIDs.insert(record.id)
@@ -1284,6 +1259,8 @@ public enum CatalogMissingObjects {
         }
       }
 
+      try CatalogAssets.deleteOrphanedTags(from: affectedTagIDs, in: db)
+
       return (
         MissingRemovalResult(
           removedCatalogCount: removedCatalogCount,
@@ -1310,32 +1287,23 @@ public enum CatalogMissingObjects {
         in: database,
         now: now
       )
-      try RunLog.append(
+      var runEvents: [RunEvent] = [
         .activityStarted(
-          ActivityStartedEvent(subject: backendInfo?.slug, detail: backendInfo?.bucket)),
-        to: runID,
-        in: database,
-        now: now
-      )
+          ActivityStartedEvent(subject: backendInfo?.slug, detail: backendInfo?.bucket))
+      ]
+      runEvents.reserveCapacity(removedEvents.count + 2)
       for item in removedEvents {
-        try RunLog.append(
-          .missingRecordRemoved(MissingRecordRemovedEvent(key: item.key, detail: item.detail)),
-          to: runID,
-          in: database,
-          now: now
-        )
+        runEvents.append(
+          .missingRecordRemoved(MissingRecordRemovedEvent(key: item.key, detail: item.detail)))
       }
       let noun = result.totalRemoved == 1 ? "record" : "records"
-      try RunLog.append(
+      runEvents.append(
         .activityFinished(
           ActivityFinishedEvent(
             detail: "Removed \(result.totalRemoved) \(noun)",
             hasIssues: result.skippedNewlyUsedCount > 0
-          )),
-        to: runID,
-        in: database,
-        now: now
-      )
+          )))
+      try RunLog.append(runEvents, to: runID, in: database, now: now)
       try RunLog.finish(
         runID,
         state: .finished,

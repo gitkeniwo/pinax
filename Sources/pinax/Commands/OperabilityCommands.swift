@@ -45,7 +45,7 @@ struct DoctorCommand: ParsableCommand {
     return try CatalogDoctor.run(
       database: database,
       databaseURL: databaseURL,
-      credentialExists: { try keychain.load(for: $0) != nil }
+      credentialExists: { try keychain.contains($0) }
     )
   }
 }
@@ -83,16 +83,19 @@ struct RestoreCommand: ParsableCommand {
   mutating func run() throws {
     let keychain = CredentialStore()
     let fileURL = URL(fileURLWithPath: file)
+    var predecoded: CatalogBackup?
     if try CatalogFile.state(at: DBLocation.locate()) != .catalog {
       // A backup that cannot be used must not leave an empty catalog behind.
-      try CatalogBackups.validateForNewCatalog(
-        try CatalogBackups.decode(try Data(contentsOf: fileURL)))
+      let decoded = try CatalogBackups.decode(try Data(contentsOf: fileURL))
+      try CatalogBackups.validateForNewCatalog(decoded)
+      predecoded = decoded
     }
     let output = try RestoreCommandOperations.restore(
       file: fileURL,
+      backup: predecoded,
       into: openCatalogDatabase(createIfNeeded: true),
       format: format,
-      credentialExists: { try keychain.load(for: $0) != nil })
+      credentialExists: { try keychain.contains($0) })
     print(output, terminator: "")
   }
 }
@@ -102,6 +105,7 @@ struct RestoreCommand: ParsableCommand {
 enum RestoreCommandOperations {
   static func restore(
     file: URL,
+    backup predecoded: CatalogBackup? = nil,
     into database: CatalogDatabasePool,
     format: OutputFormat = .table,
     credentialExists: (String) throws -> Bool,
@@ -109,7 +113,7 @@ enum RestoreCommandOperations {
   ) throws -> String {
     let counts: CatalogTableCounts
     do {
-      let backup = try CatalogBackups.decode(try Data(contentsOf: file))
+      let backup = try predecoded ?? CatalogBackups.decode(try Data(contentsOf: file))
       counts = try CatalogBackups.restore(
         backup, into: database, sourceName: file.lastPathComponent, recordRun: true)
     } catch {
