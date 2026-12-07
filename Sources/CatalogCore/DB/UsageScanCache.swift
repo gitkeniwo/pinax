@@ -38,11 +38,16 @@ struct UsageScanCache: Sendable {
     self.entries = entries
   }
 
+  @TaskLocal static var testingCacheDirectory: URL?
+
   /// Resolves the cache directory, or returns `nil` when disabled via
   /// `PINAX_SCAN_CACHE_DIR=off` / `0`.
   static func cacheDirectory(
     environment: [String: String] = ProcessInfo.processInfo.environment
   ) -> URL? {
+    if let override = testingCacheDirectory {
+      return override
+    }
     if let configured = environment["PINAX_SCAN_CACHE_DIR"] {
       let trimmed = configured.trimmingCharacters(in: .whitespacesAndNewlines)
       if trimmed == "off" || trimmed == "0" {

@@ -321,4 +321,58 @@ import Testing
     #expect(
       CompressionOptions.normalizedFingerprint("e2048-qhigh-m1") == CompressionOptions.default.fingerprint)
   }
+
+  // MARK: - Fast paths
+
+  @Test("Opaque PNG single-decode and 8-bit fast-path match standard compression semantics across pixel layouts")
+  func opaquePNGAndPixelLayoutFastPaths() throws {
+    // 1. Unscaled opaque 8-bit RGBA PNG (hits single-decode reuse + 8-bit RGB fast path).
+    let opaqueImage = try F.photo(width: 801, height: 601, noise: 12, alphaInfo: .premultipliedLast)
+    let opaquePNG = try F.png(opaqueImage)
+    let unscaled = try compressed(opaquePNG, CompressionOptions(longestEdge: nil, quality: 75))
+    #expect(unscaled.width == 801)
+    #expect(unscaled.height == 601)
+    #expect(unscaled.sourceMime == "image/png")
+
+    // 2. Odd-width PNG with a single non-opaque trailing pixel at (width - 1, height - 1).
+    let tailTransparent = try F.photo(width: 401, height: 301, noise: 10, alphaInfo: .premultipliedLast) {
+      x, y in (x == 400 && y == 300) ? 254 : 255
+    }
+    #expect(
+      ImageCompressor.compress(try F.png(tailTransparent), options: .default)
+        == .skipped(.transparent))
+
+    // 3. Direct BGRA (premultipliedFirst + byteOrder32Little) CGImage alpha inspection.
+    let width = 33
+    let height = 17
+    let bgraInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+    let ctxOpaque = try #require(
+      CGContext(
+        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+        space: F.sRGB, bitmapInfo: bgraInfo))
+    ctxOpaque.setFillColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1.0)
+    ctxOpaque.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    let bgraOpaque = try #require(ctxOpaque.makeImage())
+    #expect(!ImageCompressor.hasTransparentPixels(bgraOpaque))
+
+    let ctxTailAlpha = try #require(
+      CGContext(
+        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+        space: F.sRGB, bitmapInfo: bgraInfo))
+    ctxTailAlpha.setFillColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1.0)
+    ctxTailAlpha.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    if let raw = ctxTailAlpha.data?.assumingMemoryBound(to: UInt8.self) {
+      // BGRA little-endian puts alpha at byte offset 3.
+      raw[(height - 1) * ctxTailAlpha.bytesPerRow + (width - 1) * 4 + 3] = 200
+    }
+    let bgraTransparent = try #require(ctxTailAlpha.makeImage())
+    #expect(ImageCompressor.hasTransparentPixels(bgraTransparent))
+
+    // 4. Display P3 unscaled opaque PNG preserves Display P3 profile via 8-bit fast path.
+    let p3Photo = try F.photo(width: 800, height: 600, noise: 10, space: F.displayP3, alphaInfo: .premultipliedLast)
+    let p3PNG = try F.png(p3Photo)
+    let p3Copy = try compressed(p3PNG, CompressionOptions(longestEdge: nil, quality: 75))
+    let decodedP3 = try #require(F.decoded(p3Copy.data))
+    #expect(decodedP3.colorSpace?.name == CGColorSpace.displayP3)
+  }
 }
