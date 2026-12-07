@@ -614,30 +614,40 @@ public enum CatalogOptimize {
   private static func excludedAssetIDs(
     forDryRunID dryRunID: Int64, in database: CatalogDatabasePool
   ) throws -> Set<Int64> {
-    let applyRunIDs: [Int64] = try database.read { db in
-      try Int64.fetchAll(
+    try database.read { db in
+      let applyRunIDs = try Int64.fetchAll(
         db,
         sql: "SELECT id FROM run WHERE kind = 'optimize' AND dry_run = 0 AND from_run_id = ?",
         arguments: [dryRunID]
       )
-    }
-    var excluded: Set<Int64> = []
-    for applyRunID in applyRunIDs {
-      let events = try RunLog.events(of: applyRunID, in: database)
-      for record in events {
-        switch record.event {
-        case let .objectCommitted(e):
-          excluded.insert(e.assetID)
-        case let .recoveredCommitted(e):
-          excluded.insert(e.assetID)
-        case let .objectSkipped(e) where e.reason.isPermanent:
-          excluded.insert(e.assetID)
-        default:
-          break
+      guard !applyRunIDs.isEmpty else { return [] }
+      var excluded: Set<Int64> = []
+      try CatalogAssets.forEachIDChunk(applyRunIDs) { chunk, placeholders in
+        let rows = try Row.fetchAll(
+          db,
+          sql: """
+            SELECT type, data FROM run_event
+            WHERE run_id IN (\(placeholders))
+              AND type IN ('object_committed', 'recovered_committed', 'object_skipped')
+            """,
+          arguments: StatementArguments(chunk)
+        )
+        for row in rows {
+          let event = try RunEvent(type: row["type"], data: row["data"])
+          switch event {
+          case let .objectCommitted(e):
+            excluded.insert(e.assetID)
+          case let .recoveredCommitted(e):
+            excluded.insert(e.assetID)
+          case let .objectSkipped(e) where e.reason.isPermanent:
+            excluded.insert(e.assetID)
+          default:
+            break
+          }
         }
       }
+      return excluded
     }
-    return excluded
   }
 
   private static func checkNoActiveRemoteRun(

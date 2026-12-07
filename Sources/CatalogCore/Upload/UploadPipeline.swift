@@ -178,6 +178,8 @@ public final class UploadPipeline: Sendable {
     self.dataReader = dataReader
   }
 
+  private static let singleReadPreflightLimit = 64 * 1024 * 1024
+
   /// Prepares and uploads one file in one go, sending the compressed copy
   /// whenever compression made one. Concurrent calls for the same content,
   /// options and flags share one upload.
@@ -190,13 +192,13 @@ public final class UploadPipeline: Sendable {
     compression: CompressionOptions? = nil
   ) async throws -> UploadOutcome {
     let backendID = try checkedBackendID()
-    let sha256 = try Hashing.sha256(ofFileAt: fileURL)
+    let preflight = try readPreflight(for: fileURL)
     let fingerprint = compression?.fingerprint ?? "original"
-    let workKey = "\(backendID):\(sha256):\(fingerprint):\(force):\(dryRun)"
+    let workKey = "\(backendID):\(preflight.sha256):\(fingerprint):\(force):\(dryRun)"
     let task = await coordinator.task(for: workKey) { [self] in
       let prepared = try prepare(
-        fileURL: fileURL, preflightSHA256: sha256, backendID: backendID,
-        compression: compression, force: force)
+        fileURL: fileURL, preflightSHA256: preflight.sha256, prefetchedData: preflight.data,
+        backendID: backendID, compression: compression, force: force)
       return try await upload(
         prepared, useOriginal: false, dryRun: dryRun, date: date, sourceURL: sourceURL)
     }
@@ -214,14 +216,26 @@ public final class UploadPipeline: Sendable {
     force: Bool = false
   ) async throws -> PreparedUpload {
     let backendID = try checkedBackendID()
+    let preflight = try readPreflight(for: fileURL)
     return try prepare(
-      fileURL: fileURL, preflightSHA256: try Hashing.sha256(ofFileAt: fileURL),
+      fileURL: fileURL, preflightSHA256: preflight.sha256, prefetchedData: preflight.data,
       backendID: backendID, compression: compression, force: force)
+  }
+
+  private func readPreflight(for fileURL: URL) throws -> (sha256: String, data: Data?) {
+    if let fileSize = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize),
+      fileSize <= Self.singleReadPreflightLimit
+    {
+      let data = try dataReader(fileURL)
+      return (Hashing.sha256(of: data), data)
+    }
+    return (try Hashing.sha256(ofFileAt: fileURL), nil)
   }
 
   private func prepare(
     fileURL: URL,
     preflightSHA256: String,
+    prefetchedData: Data?,
     backendID: Int64,
     compression options: CompressionOptions?,
     force: Bool
@@ -243,6 +257,9 @@ public final class UploadPipeline: Sendable {
     var match = try catalogMatch(backendID: backendID, sourceSHA256: sha256, options: options)
     if match != nil, !force {
       return prepared(sha256, match, nil)
+    }
+    if let data = prefetchedData {
+      return prepared(sha256, match, data)
     }
     let data = try dataReader(fileURL)
     let payloadSHA256 = Hashing.sha256(of: data)
@@ -554,7 +571,7 @@ public final class UploadPipeline: Sendable {
   }
 
   private func timestamp(_ date: Date) -> String {
-    ISO8601DateFormatter().string(from: date)
+    ThreadLocalFormatters.internetISO8601String(from: date)
   }
 }
 
