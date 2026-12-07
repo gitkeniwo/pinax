@@ -16,10 +16,20 @@ public enum Database {
     onLocationWarning: (DatabaseLocationWarning) -> Void = { _ in }
   ) throws -> DatabasePool {
     let url = (databaseURL ?? DBLocation.locate()).standardizedFileURL
-    let state = try CatalogFile.state(at: url)
+    guard let inspection = try CatalogFile.inspect(at: url) else {
+      throw CatalogFileError.unreadable(path: url.path, reason: "it is being changed")
+    }
+    let state: CatalogFile.State
+    switch inspection {
+    case .missing: state = .missing
+    case .empty: state = .empty
+    case .catalog: state = .catalog
+    }
     let warning = try DatabasePathSafety.prepareToOpen(
       at: url, creating: createIfNeeded && state != .catalog)
-    if state == .catalog { try CatalogLibrary.refuseUnusable(at: url) }
+    if case let .catalog(appliedMigrations) = inspection {
+      try CatalogLibrary.refuseUnusable(at: url, appliedMigrations: appliedMigrations)
+    }
     if !createIfNeeded {
       switch state {
       case .missing: throw CatalogFileError.missing(path: url.path)
@@ -38,6 +48,12 @@ public enum Database {
     configuration.foreignKeysEnabled = true
     configuration.journalMode = .wal
     configuration.prepareDatabase { db in
+      if !db.configuration.readonly {
+        try db.execute(sql: "PRAGMA synchronous = NORMAL")
+      }
+      try db.execute(sql: "PRAGMA cache_size = -64000")
+      try db.execute(sql: "PRAGMA temp_store = MEMORY")
+      try db.execute(sql: "PRAGMA mmap_size = 268435456")
       db.add(function: AssetSource.sqlFunction)
       db.add(function: DomainLinks.sqlFunction)
     }
@@ -50,18 +66,36 @@ public enum Database {
   /// written to it: this version does not know what its writes would leave
   /// out. Every caller migrates before it reads or writes.
   public static func migrate(_ database: DatabasePool) throws {
-    let applied = try database.read { try migrator.appliedIdentifiers($0) }
-    let unknown = applied.subtracting(migrator.migrations)
-    guard unknown.isEmpty else {
-      throw NewerCatalogError(unknownMigrations: unknown.sorted())
+    let known = migrator.migrations
+    let knownSet = Set(known)
+    let (applied, hasNullProjectBackend) = try database.read { db -> (Set<String>, Bool) in
+      let applied = try migrator.appliedIdentifiers(db)
+      let unknown = applied.subtracting(knownSet)
+      guard unknown.isEmpty else {
+        throw NewerCatalogError(unknownMigrations: unknown.sorted())
+      }
+      guard applied == knownSet else {
+        return (applied, false)
+      }
+      let hasNull =
+        try Int.fetchOne(db, sql: "SELECT 1 FROM project WHERE backend_id IS NULL LIMIT 1") != nil
+      return (applied, hasNull)
     }
-    let beforeVersion = schemaVersion(for: applied, in: migrator.migrations)
+
+    if applied == knownSet {
+      if hasNullProjectBackend {
+        try CatalogConfiguration.fillMissingProjectBackends(in: database)
+      }
+      return
+    }
+
+    let beforeVersion = schemaVersion(for: applied, in: known)
     try migrator.migrate(database)
     try CatalogConfiguration.fillMissingProjectBackends(in: database)
     let (afterApplied, hasRunTable) = try database.read { db in
       (try migrator.appliedIdentifiers(db), try db.tableExists("run"))
     }
-    let afterVersion = schemaVersion(for: afterApplied, in: migrator.migrations)
+    let afterVersion = schemaVersion(for: afterApplied, in: known)
     if beforeVersion > 0 && afterVersion > beforeVersion && hasRunTable {
       let appliedNow = migrator.migrations.filter { !applied.contains($0) && afterApplied.contains($0) }
       let subject = "v\(beforeVersion) → v\(afterVersion)"
@@ -73,26 +107,15 @@ public enum Database {
         in: database,
         now: now
       )
-      try RunLog.append(
-        .activityStarted(ActivityStartedEvent(subject: "schema", detail: subject)),
-        to: runID,
-        in: database,
-        now: now
-      )
+      var events: [RunEvent] = [
+        .activityStarted(ActivityStartedEvent(subject: "schema", detail: subject))
+      ]
       for identifier in appliedNow {
-        try RunLog.append(
-          .maintenanceItem(MaintenanceItemEvent(verb: "Applied", object: identifier, level: .info)),
-          to: runID,
-          in: database,
-          now: now
-        )
+        events.append(
+          .maintenanceItem(MaintenanceItemEvent(verb: "Applied", object: identifier, level: .info)))
       }
-      try RunLog.append(
-        .activityFinished(ActivityFinishedEvent(detail: subject)),
-        to: runID,
-        in: database,
-        now: now
-      )
+      events.append(.activityFinished(ActivityFinishedEvent(detail: subject)))
+      try RunLog.append(events, to: runID, in: database, now: now)
       try RunLog.finish(
         runID,
         state: .finished,
