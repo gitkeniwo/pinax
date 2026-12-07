@@ -816,13 +816,11 @@ enum ImportRunLog {
     guard let runID else { return }
     let message = String(describing: error)
     _ = try? RunLog.append(
-      .maintenanceItem(
-        MaintenanceItemEvent(verb: "Failed", object: subject, detail: message, level: .error)),
-      to: runID,
-      in: database,
-      now: now)
-    _ = try? RunLog.append(
-      .activityFinished(ActivityFinishedEvent(detail: message, failed: true)),
+      [
+        .maintenanceItem(
+          MaintenanceItemEvent(verb: "Failed", object: subject, detail: message, level: .error)),
+        .activityFinished(ActivityFinishedEvent(detail: message, failed: true)),
+      ],
       to: runID,
       in: database,
       now: now)
@@ -850,56 +848,46 @@ enum ImportRunLog {
   ) {
     guard let runID else { return }
     let importedVerb = dryRun ? "Would import" : "Imported"
+    var events: [RunEvent] = []
+    events.reserveCapacity(claimed.count + skipped.count + 4)
     for item in claimed {
-      _ = try? RunLog.append(
+      events.append(
         .maintenanceItem(
           MaintenanceItemEvent(
             verb: importedVerb,
             object: item.key,
             detail: byteText(item.byteSize),
-            level: .info)),
-        to: runID,
-        in: database,
-        now: now)
+            level: .info)))
     }
     if alreadyInCatalog > 0 {
       let noun = alreadyInCatalog == 1 ? "asset" : "assets"
-      _ = try? RunLog.append(
+      events.append(
         .maintenanceItem(
           MaintenanceItemEvent(
             verb: "Already in library",
             object: subject,
             detail: "\(alreadyInCatalog) \(noun)",
-            level: .info)),
-        to: runID,
-        in: database,
-        now: now)
+            level: .info)))
     }
     var warnings = 0
     var errors = 0
     if refused {
       for check in cdnCheck where check.status == .rewritesBytes {
         errors += 1
-        _ = try? RunLog.append(
+        events.append(
           .maintenanceItem(
             MaintenanceItemEvent(
               verb: "Refused",
               object: check.backend,
               detail: "CDN changed \(check.mismatched.count) of \(check.sampled) samples",
-              level: .error)),
-          to: runID,
-          in: database,
-          now: now)
+              level: .error)))
       }
       if errors == 0 {
         errors = 1
-        _ = try? RunLog.append(
+        events.append(
           .maintenanceItem(
             MaintenanceItemEvent(
-              verb: "Refused", object: subject, detail: "CDN rewrites bytes", level: .error)),
-          to: runID,
-          in: database,
-          now: now)
+              verb: "Refused", object: subject, detail: "CDN rewrites bytes", level: .error)))
       }
     }
     for skip in skipped {
@@ -915,16 +903,13 @@ enum ImportRunLog {
         warnings += 1
       }
       let verb = skip.reason == ExternalsClaimSkipReason.sameContent ? "Reused" : "Skipped"
-      _ = try? RunLog.append(
+      events.append(
         .maintenanceItem(
           MaintenanceItemEvent(
             verb: verb,
             object: skip.key ?? skip.url,
             detail: skip.detail ?? skip.reason,
-            level: level)),
-        to: runID,
-        in: database,
-        now: now)
+            level: level)))
     }
 
     var parts: [String] = []
@@ -944,15 +929,13 @@ enum ImportRunLog {
     } else {
       state = .finished
     }
-    _ = try? RunLog.append(
+    events.append(
       .activityFinished(
         ActivityFinishedEvent(
           detail: detail,
           hasIssues: warnings > 0 || errors > 0 || cancelled,
-          failed: refused)),
-      to: runID,
-      in: database,
-      now: now)
+          failed: refused)))
+    _ = try? RunLog.append(events, to: runID, in: database, now: now)
     try? RunLog.finish(
       runID,
       state: state,

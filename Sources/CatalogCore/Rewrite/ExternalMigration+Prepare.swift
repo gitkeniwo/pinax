@@ -133,6 +133,7 @@ extension ExternalMigration {
       var newURLs: [String: String] = [:]
       var keyBySHA: [String: (key: String, url: String)] = [:]
       var reusedURLs = Set<String>()
+      var plannedEventsBatch: [RunEvent] = []
       for url in urls {
         guard let download = downloaded[url] else { continue }
         let existing = try await database.read { db in
@@ -161,17 +162,19 @@ extension ExternalMigration {
             filename: download.filename)
         }
         newURLs[url] = event.newURL
-        try log.write(.migrationPlanned(event))
+        plannedEventsBatch.append(.migrationPlanned(event))
       }
 
       // Step 4: the rewrite's preview events for the exact rules.
       let plans = try self.plans(targets, newURLs: newURLs, database: database, git: git)
       for plan in plans {
         for source in plan.sources {
-          try log.write(.sourceStatus(SourceStatusEvent(project: plan.project, source: source.label, git: source.git)))
+          plannedEventsBatch.append(
+            .sourceStatus(SourceStatusEvent(project: plan.project, source: source.label, git: source.git)))
         }
-        for event in RewriteRuns.plannedEvents(plan) { try log.write(event) }
+        plannedEventsBatch.append(contentsOf: RewriteRuns.plannedEvents(plan))
       }
+      try log.write(plannedEventsBatch)
 
       // Steps 5–6.
       summary = RewriteRuns.planSummary(plans)

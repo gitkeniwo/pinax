@@ -376,14 +376,12 @@ public enum CatalogDoctor {
         {
           let message = String(describing: error)
           _ = try? RunLog.append(
-            .activityStarted(ActivityStartedEvent(subject: "catalog")),
-            to: runID, in: database, now: now)
-          _ = try? RunLog.append(
-            .maintenanceItem(
-              MaintenanceItemEvent(verb: "Failed", object: "doctor", detail: message, level: .error)),
-            to: runID, in: database, now: now)
-          _ = try? RunLog.append(
-            .activityFinished(ActivityFinishedEvent(detail: message, failed: true)),
+            [
+              .activityStarted(ActivityStartedEvent(subject: "catalog")),
+              .maintenanceItem(
+                MaintenanceItemEvent(verb: "Failed", object: "doctor", detail: message, level: .error)),
+              .activityFinished(ActivityFinishedEvent(detail: message, failed: true)),
+            ],
             to: runID, in: database, now: now)
           try? RunLog.finish(
             runID, state: .failed,
@@ -398,9 +396,7 @@ public enum CatalogDoctor {
     if recordRun, (try? database.read { try $0.tableExists("run") }) == true {
       let runID = try RunLog.start(
         kind: .doctor, dryRun: false, params: ActivityRunParams(), in: database, now: now)
-      try RunLog.append(
-        .activityStarted(ActivityStartedEvent(subject: "catalog")),
-        to: runID, in: database, now: now)
+      var events: [RunEvent] = [.activityStarted(ActivityStartedEvent(subject: "catalog"))]
       var okCount = 0
       var warningCount = 0
       var errorCount = 0
@@ -425,10 +421,9 @@ public enum CatalogDoctor {
           level = .error
           errorCount += 1
         }
-        try RunLog.append(
+        events.append(
           .maintenanceItem(
-            MaintenanceItemEvent(verb: verb, object: check.name, detail: check.detail, level: level)),
-          to: runID, in: database, now: now)
+            MaintenanceItemEvent(verb: verb, object: check.name, detail: check.detail, level: level)))
       }
       var summaryParts: [String] = []
       if okCount > 0 { summaryParts.append("\(okCount) passed") }
@@ -439,11 +434,11 @@ public enum CatalogDoctor {
         summaryParts.append("\(errorCount) \(errorCount == 1 ? "failure" : "failures")")
       }
       let detail = summaryParts.isEmpty ? "0 checks" : summaryParts.joined(separator: ", ")
-      try RunLog.append(
+      events.append(
         .activityFinished(
           ActivityFinishedEvent(
-            detail: detail, hasIssues: warningCount > 0, failed: errorCount > 0)),
-        to: runID, in: database, now: now)
+            detail: detail, hasIssues: warningCount > 0, failed: errorCount > 0)))
+      try RunLog.append(events, to: runID, in: database, now: now)
       try RunLog.finish(
         runID,
         state: errorCount > 0 ? .failed : .finished,
@@ -640,14 +635,12 @@ public enum CatalogBackups {
         {
           let message = String(describing: error)
           _ = try? RunLog.append(
-            .activityStarted(ActivityStartedEvent(subject: "catalog")),
-            to: runID, in: database, now: now)
-          _ = try? RunLog.append(
-            .maintenanceItem(
-              MaintenanceItemEvent(verb: "Failed", object: "backup", detail: message, level: .error)),
-            to: runID, in: database, now: now)
-          _ = try? RunLog.append(
-            .activityFinished(ActivityFinishedEvent(detail: message, failed: true)),
+            [
+              .activityStarted(ActivityStartedEvent(subject: "catalog")),
+              .maintenanceItem(
+                MaintenanceItemEvent(verb: "Failed", object: "backup", detail: message, level: .error)),
+              .activityFinished(ActivityFinishedEvent(detail: message, failed: true)),
+            ],
             to: runID, in: database, now: now)
           try? RunLog.finish(
             runID, state: .failed,
@@ -664,14 +657,12 @@ public enum CatalogBackups {
       let runID = try RunLog.start(
         kind: .backup, dryRun: false, params: ActivityRunParams(subtitle: detail), in: database, now: now)
       try RunLog.append(
-        .activityStarted(ActivityStartedEvent(subject: "catalog")),
-        to: runID, in: database, now: now)
-      try RunLog.append(
-        .maintenanceItem(
-          MaintenanceItemEvent(verb: "Exported", object: "backup", detail: detail, level: .info)),
-        to: runID, in: database, now: now)
-      try RunLog.append(
-        .activityFinished(ActivityFinishedEvent(detail: detail)),
+        [
+          .activityStarted(ActivityStartedEvent(subject: "catalog")),
+          .maintenanceItem(
+            MaintenanceItemEvent(verb: "Exported", object: "backup", detail: detail, level: .info)),
+          .activityFinished(ActivityFinishedEvent(detail: detail)),
+        ],
         to: runID, in: database, now: now)
       try RunLog.finish(
         runID, state: .finished,
@@ -746,15 +737,13 @@ public enum CatalogBackups {
       now: now
     )
     try RunLog.append(
-      .activityStarted(ActivityStartedEvent(subject: sourceName ?? "catalog")),
-      to: runID, in: database, now: now)
-    try RunLog.append(
-      .maintenanceItem(
-        MaintenanceItemEvent(
-          verb: "Restored", object: sourceName ?? "catalog", detail: detail, level: .info)),
-      to: runID, in: database, now: now)
-    try RunLog.append(
-      .activityFinished(ActivityFinishedEvent(detail: detail)),
+      [
+        .activityStarted(ActivityStartedEvent(subject: sourceName ?? "catalog")),
+        .maintenanceItem(
+          MaintenanceItemEvent(
+            verb: "Restored", object: sourceName ?? "catalog", detail: detail, level: .info)),
+        .activityFinished(ActivityFinishedEvent(detail: detail)),
+      ],
       to: runID, in: database, now: now)
     try RunLog.finish(
       runID,
@@ -781,15 +770,13 @@ public enum CatalogBackups {
     ) else { return }
     let message = String(describing: error)
     _ = try? RunLog.append(
-      .activityStarted(ActivityStartedEvent(subject: sourceName ?? "catalog")),
-      to: runID, in: database, now: now)
-    _ = try? RunLog.append(
-      .maintenanceItem(
-        MaintenanceItemEvent(
-          verb: "Failed", object: sourceName ?? "restore", detail: message, level: .error)),
-      to: runID, in: database, now: now)
-    _ = try? RunLog.append(
-      .activityFinished(ActivityFinishedEvent(detail: message, failed: true)),
+      [
+        .activityStarted(ActivityStartedEvent(subject: sourceName ?? "catalog")),
+        .maintenanceItem(
+          MaintenanceItemEvent(
+            verb: "Failed", object: sourceName ?? "restore", detail: message, level: .error)),
+        .activityFinished(ActivityFinishedEvent(detail: message, failed: true)),
+      ],
       to: runID, in: database, now: now)
     try? RunLog.finish(
       runID,

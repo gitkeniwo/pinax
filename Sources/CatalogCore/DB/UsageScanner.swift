@@ -237,19 +237,17 @@ public enum UsageScanner {
       in: database,
       now: now
     )
-    try RunLog.append(.activityStarted(ActivityStartedEvent(subject: slug)), to: runID, in: database, now: now)
+    var events: [RunEvent] = [.activityStarted(ActivityStartedEvent(subject: slug))]
+    events.reserveCapacity(sourceStats.count + 2)
     for stat in sourceStats {
-      try RunLog.append(
+      events.append(
         .scanSourceFinished(
-          ScanSourceFinishedEvent(source: "\(slug)/\(stat.label)", files: stat.files, refs: stat.refs)),
-        to: runID,
-        in: database,
-        now: now
-      )
+          ScanSourceFinishedEvent(source: "\(slug)/\(stat.label)", files: stat.files, refs: stat.refs)))
     }
     let detail =
       "\(scanCountLabel(scanResult.files, "file")), \(scanCountLabel(syncResult.foundCount, "ref"))"
-    try RunLog.append(.activityFinished(ActivityFinishedEvent(detail: detail)), to: runID, in: database, now: now)
+    events.append(.activityFinished(ActivityFinishedEvent(detail: detail)))
+    try RunLog.append(events, to: runID, in: database, now: now)
     try RunLog.finish(
       runID,
       state: .finished,
@@ -292,14 +290,11 @@ public enum UsageScanner {
       let refs = result.document.refs.count
       if let runID {
         try RunLog.append(
-          .scanSourceFinished(
-            ScanSourceFinishedEvent(source: sourceName, files: result.files, refs: refs)),
-          to: runID,
-          in: database,
-          now: now
-        )
-        try RunLog.append(
-          .activityFinished(ActivityFinishedEvent(detail: scanCountLabel(refs, "ref"))),
+          [
+            .scanSourceFinished(
+              ScanSourceFinishedEvent(source: sourceName, files: result.files, refs: refs)),
+            .activityFinished(ActivityFinishedEvent(detail: scanCountLabel(refs, "ref"))),
+          ],
           to: runID,
           in: database,
           now: now
@@ -317,13 +312,10 @@ public enum UsageScanner {
       if let runID {
         let message = String(describing: error)
         _ = try? RunLog.append(
-          .scanFailed(ScanFailedEvent(source: sourceName, error: message)),
-          to: runID,
-          in: database,
-          now: now
-        )
-        _ = try? RunLog.append(
-          .activityFinished(ActivityFinishedEvent(detail: message, failed: true)),
+          [
+            .scanFailed(ScanFailedEvent(source: sourceName, error: message)),
+            .activityFinished(ActivityFinishedEvent(detail: message, failed: true)),
+          ],
           to: runID,
           in: database,
           now: now
@@ -351,29 +343,16 @@ public enum UsageScanner {
   ) throws -> Int64 {
     let runID = try RunLog.start(
       kind: .scan, dryRun: false, params: ActivityRunParams(subject: slug), in: database, now: now)
-    try RunLog.append(
-      .activityStarted(ActivityStartedEvent(subject: slug)), to: runID, in: database, now: now)
+    var events: [RunEvent] = [.activityStarted(ActivityStartedEvent(subject: slug))]
+    events.reserveCapacity(stats.count + 3)
     for stat in stats {
-      try RunLog.append(
+      events.append(
         .scanSourceFinished(
-          ScanSourceFinishedEvent(source: "\(slug)/\(stat.label)", files: stat.files, refs: stat.refs)),
-        to: runID,
-        in: database,
-        now: now
-      )
+          ScanSourceFinishedEvent(source: "\(slug)/\(stat.label)", files: stat.files, refs: stat.refs)))
     }
-    try RunLog.append(
-      .scanWarning(ScanWarningEvent(source: source, message: message)),
-      to: runID,
-      in: database,
-      now: now
-    )
-    try RunLog.append(
-      .activityFinished(ActivityFinishedEvent(detail: message, hasIssues: true)),
-      to: runID,
-      in: database,
-      now: now
-    )
+    events.append(.scanWarning(ScanWarningEvent(source: source, message: message)))
+    events.append(.activityFinished(ActivityFinishedEvent(detail: message, hasIssues: true)))
+    try RunLog.append(events, to: runID, in: database, now: now)
     try RunLog.finish(
       runID,
       state: .finished,
@@ -395,29 +374,16 @@ public enum UsageScanner {
   ) throws -> Int64 {
     let runID = try RunLog.start(
       kind: .scan, dryRun: false, params: ActivityRunParams(subject: slug), in: database, now: now)
-    try RunLog.append(
-      .activityStarted(ActivityStartedEvent(subject: slug)), to: runID, in: database, now: now)
+    var events: [RunEvent] = [.activityStarted(ActivityStartedEvent(subject: slug))]
+    events.reserveCapacity(stats.count + 3)
     for stat in stats {
-      try RunLog.append(
+      events.append(
         .scanSourceFinished(
-          ScanSourceFinishedEvent(source: "\(slug)/\(stat.label)", files: stat.files, refs: stat.refs)),
-        to: runID,
-        in: database,
-        now: now
-      )
+          ScanSourceFinishedEvent(source: "\(slug)/\(stat.label)", files: stat.files, refs: stat.refs)))
     }
-    try RunLog.append(
-      .scanFailed(ScanFailedEvent(source: failingSource, error: error)),
-      to: runID,
-      in: database,
-      now: now
-    )
-    try RunLog.append(
-      .activityFinished(ActivityFinishedEvent(detail: error, failed: true)),
-      to: runID,
-      in: database,
-      now: now
-    )
+    events.append(.scanFailed(ScanFailedEvent(source: failingSource, error: error)))
+    events.append(.activityFinished(ActivityFinishedEvent(detail: error, failed: true)))
+    try RunLog.append(events, to: runID, in: database, now: now)
     try RunLog.finish(
       runID,
       state: .failed,

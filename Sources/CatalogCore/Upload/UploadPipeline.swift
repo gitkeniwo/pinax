@@ -701,11 +701,50 @@ public enum UploadRunLog {
 
   public static func finishBatch(
     runID: Int64,
+    items: [(fileURL: URL, result: Result<UploadOutcome, Error>)],
+    in database: CatalogDatabasePool,
+    now: Date = Date()
+  ) {
+    var uploaded = 0
+    var reused = 0
+    var failed = 0
+    var events: [RunEvent] = []
+    events.reserveCapacity(items.count + 1)
+    for item in items {
+      events.append(event(for: item.fileURL, result: item.result))
+      switch item.result {
+      case let .success(outcome):
+        if outcome.deduplicated { reused += 1 } else { uploaded += 1 }
+      case .failure:
+        failed += 1
+      }
+    }
+    finishBatch(
+      runID: runID, itemEvents: events, uploaded: uploaded, reused: reused, failed: failed,
+      in: database, now: now)
+  }
+
+  public static func finishBatch(
+    runID: Int64,
     uploaded: Int,
     reused: Int,
     failed: Int,
     in database: CatalogDatabasePool,
     now: Date = Date()
+  ) {
+    finishBatch(
+      runID: runID, itemEvents: [], uploaded: uploaded, reused: reused, failed: failed,
+      in: database, now: now)
+  }
+
+  private static func finishBatch(
+    runID: Int64,
+    itemEvents: [RunEvent],
+    uploaded: Int,
+    reused: Int,
+    failed: Int,
+    in database: CatalogDatabasePool,
+    now: Date
   ) {
     var parts: [String] = []
     if uploaded > 0 { parts.append("\(uploaded) uploaded") }
@@ -713,11 +752,10 @@ public enum UploadRunLog {
     if failed > 0 { parts.append("\(failed) failed") }
     let detail = parts.isEmpty ? "0 files" : parts.joined(separator: ", ")
     let allFailed = uploaded == 0 && reused == 0 && failed > 0
-    _ = try? RunLog.append(
-      .activityFinished(ActivityFinishedEvent(detail: detail, hasIssues: failed > 0, failed: allFailed)),
-      to: runID,
-      in: database,
-      now: now)
+    var events = itemEvents
+    events.append(
+      .activityFinished(ActivityFinishedEvent(detail: detail, hasIssues: failed > 0, failed: allFailed)))
+    _ = try? RunLog.append(events, to: runID, in: database, now: now)
     try? RunLog.finish(
       runID,
       state: allFailed ? .failed : .finished,

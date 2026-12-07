@@ -184,46 +184,40 @@ public enum CatalogReindex {
 
       if let runID {
         let finishNow = Date()
+        var events: [RunEvent] = []
         if counts.reconstructed > 0 {
           let verb = dryRun ? "Would reconstruct" : "Reconstructed"
           let noun = counts.reconstructed == 1 ? "asset" : "assets"
-          try RunLog.append(
+          events.append(
             .maintenanceItem(
               MaintenanceItemEvent(
                 verb: verb, object: backend.slug,
-                detail: "\(counts.reconstructed) \(noun)", level: .info)),
-            to: runID, in: database, now: finishNow
-          )
+                detail: "\(counts.reconstructed) \(noun)", level: .info)))
         }
         if skipped > 0 {
           let noun = skipped == 1 ? "pending deletion" : "pending deletions"
-          try RunLog.append(
+          events.append(
             .maintenanceItem(
               MaintenanceItemEvent(
                 verb: "Skipped", object: backend.slug,
-                detail: "\(skipped) \(noun)", level: .info)),
-            to: runID, in: database, now: finishNow
-          )
+                detail: "\(skipped) \(noun)", level: .info)))
         }
         for item in missingMetadata {
-          try RunLog.append(
+          events.append(
             .maintenanceItem(
               MaintenanceItemEvent(
                 verb: "Missing metadata", object: item.key,
-                detail: item.missing.joined(separator: ", "), level: .warning)),
-            to: runID, in: database, now: finishNow
-          )
+                detail: item.missing.joined(separator: ", "), level: .warning)))
         }
         var detail =
           "\(summaries.count) scanned, \(counts.reconstructed) reconstructed, \(counts.existing) existing"
         if !missingMetadata.isEmpty {
           detail += ", \(missingMetadata.count) missing metadata"
         }
-        try RunLog.append(
+        events.append(
           .activityFinished(
-            ActivityFinishedEvent(detail: detail, hasIssues: !missingMetadata.isEmpty)),
-          to: runID, in: database, now: finishNow
-        )
+            ActivityFinishedEvent(detail: detail, hasIssues: !missingMetadata.isEmpty)))
+        try RunLog.append(events, to: runID, in: database, now: finishNow)
         try RunLog.finish(
           runID,
           state: .finished,
@@ -251,13 +245,12 @@ public enum CatalogReindex {
         let finishNow = Date()
         let message = String(describing: error)
         _ = try? RunLog.append(
-          .maintenanceItem(
-            MaintenanceItemEvent(
-              verb: "Failed", object: backend.slug, detail: message, level: .error)),
-          to: runID, in: database, now: finishNow
-        )
-        _ = try? RunLog.append(
-          .activityFinished(ActivityFinishedEvent(detail: message, failed: true)),
+          [
+            .maintenanceItem(
+              MaintenanceItemEvent(
+                verb: "Failed", object: backend.slug, detail: message, level: .error)),
+            .activityFinished(ActivityFinishedEvent(detail: message, failed: true)),
+          ],
           to: runID, in: database, now: finishNow
         )
         try? RunLog.finish(
