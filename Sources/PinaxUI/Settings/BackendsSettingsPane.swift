@@ -109,10 +109,10 @@ struct BackendsSettingsContent: View {
       credentialNote = ""
     } else if summary.credentialsMayBeShared {
       credentialNote =
-        " Its Keychain entry (\(summary.keychainReference)) is kept: another library may use it."
+        " Its stored credentials (\(summary.keychainReference)) are kept: another library may use them."
     } else {
       credentialNote =
-        " Its stored Keychain entry (\(summary.keychainReference)) will also be removed."
+        " Its stored credentials (\(summary.keychainReference)) will also be removed."
     }
     return "Remote bucket ‘\(summary.bucket)’ and any objects in it stay untouched. Removing this backend deletes its library configuration and \(domains).\(credentialNote)"
   }
@@ -173,6 +173,9 @@ struct BackendsSettingsContent: View {
         if let operationMessage = model.operationMessage {
           Text(operationMessage)
             .pinaxSettingsRowSubtitle()
+        }
+        if model.canMoveCredentials {
+          BackendCredentialStorageSection(model: model)
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -266,7 +269,7 @@ private struct BackendCredentialsControls: View {
         HStack(spacing: Metrics.rowSpacing) {
           VStack(alignment: .leading, spacing: Metrics.rowSubtitleSpacing) {
             Text("Access key")
-            Text(BackendCredentialsControls.keychainLine(details))
+            Text(BackendCredentialsControls.storageLine(details, location: model.credentialLocation))
               .pinaxSettingsRowSubtitle()
               .fixedSize(horizontal: false, vertical: true)
               .textSelection(.enabled)
@@ -326,11 +329,14 @@ private struct BackendCredentialsControls: View {
     }
   }
 
-  /// "Keychain: backend.r2"; the Terminal command is the chip under it.
-  static func keychainLine(_ details: BackendDetails) -> String {
-    details.keychainReference.isEmpty
-      ? "No Keychain entry"
-      : "Keychain: \(details.keychainReference)"
+  /// "Stored in Keychain: backend.r2"; the Terminal command is the chip
+  /// under it.
+  static func storageLine(
+    _ details: BackendDetails, location: CredentialLocation = .keychain
+  ) -> String {
+    guard details.credentialsConfigured else { return "No stored credentials" }
+    let store = location == .file ? "file" : "Keychain"
+    return "Stored in \(store): \(details.keychainReference)"
   }
 
   static func command(_ slug: String) -> String {
@@ -347,6 +353,46 @@ private struct BackendCredentialsControls: View {
     Binding(
       get: { model.credentialSecretAccessKey },
       set: { model.updateCredentialSecretAccessKey($0) })
+  }
+}
+
+/// All Backends: where the keys of every backend are kept, so it stands
+/// apart from the selected backend's sections.
+struct BackendCredentialStorageSection: View {
+  @ObservedObject var model: BackendsModel
+
+  static let title = "All Backends"
+  static let fileTitle = "Keep all keys in a file"
+  static let fileSubtitle =
+    "No Keychain prompt after updates, but other apps running as you can read it."
+
+  var body: some View {
+    SettingsSection(Self.title) {
+      SettingsGroup {
+        SettingsRow(Self.fileTitle, subtitle: Self.fileSubtitle) {
+          if model.isMovingCredentials {
+            ProgressView()
+              .controlSize(.small)
+          }
+          SettingsRowSwitch(Self.fileTitle, isOn: inFile)
+            .disabled(model.isMovingCredentials || model.isSavingCredentials)
+        }
+        if let error = model.credentialMoveError {
+          Text(error)
+            .pinaxBody()
+            .pinaxError()
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .settingsRowInsets()
+        }
+      }
+    }
+  }
+
+  private var inFile: Binding<Bool> {
+    Binding(
+      get: { model.credentialLocation == .file },
+      set: { inFile in Task { await model.setCredentialsInFile(inFile) } })
   }
 }
 

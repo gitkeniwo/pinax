@@ -148,7 +148,7 @@ public struct CatalogBackendsReader: BackendsReading, BackendsWriting, BackendCr
   private let mayBeShared: @Sendable (String) -> Bool
 
   public init(
-    database: DatabasePool, keychain: any CredentialStorage = Keychain(),
+    database: DatabasePool, keychain: any CredentialStorage = CredentialStore(),
     mayBeShared: @escaping @Sendable (String) -> Bool = {
       CatalogConfiguration.isLegacyKeychainReference($0)
     }
@@ -321,6 +321,9 @@ public final class BackendsModel: ObservableObject {
   @Published public private(set) var credentialSecretAccessKey = ""
   @Published public private(set) var isSavingCredentials = false
   @Published public private(set) var credentialsSaveError: String?
+  @Published public private(set) var credentialLocation: CredentialLocation = .keychain
+  @Published public private(set) var isMovingCredentials = false
+  @Published public private(set) var credentialMoveError: String?
   /// Old Domains' last + or − failure; cleared by the next success.
   @Published public private(set) var oldDomainError: String?
   /// The selected backend's links per domain.
@@ -370,6 +373,7 @@ public final class BackendsModel: ObservableObject {
   private let oldDomainsWriter: BackendOldDomainsWriting?
   private let domainLinksReader: BackendDomainLinksReading?
   private let choosePicGoSource: @MainActor (URL) -> URL?
+  private let credentialSwitcher: (any CredentialLocationSwitching)?
   private var generation = 0
 
   public init(
@@ -382,6 +386,7 @@ public final class BackendsModel: ObservableObject {
     bucketImporter: BucketImporting? = nil,
     missingObjectsChecker: (any MissingObjectsChecking)? = nil,
     linkHealth: PublicLinkHealthStore? = nil,
+    credentialSwitcher: (any CredentialLocationSwitching)? = nil,
     picGoSourceURL: URL = PicGoGalleryOpenPanel.defaultSource,
     choosePicGoSource: @escaping @MainActor (URL) -> URL? = PicGoGalleryOpenPanel.choose
   ) {
@@ -394,6 +399,8 @@ public final class BackendsModel: ObservableObject {
     self.oldDomainsWriter = oldDomainsWriter ?? reader as? BackendOldDomainsWriting
     self.domainLinksReader = reader as? BackendDomainLinksReading
     self.linkHealth = linkHealth
+    self.credentialSwitcher = credentialSwitcher
+    self.credentialLocation = credentialSwitcher?.location ?? .keychain
     self.picGoSourceURL = picGoSourceURL
     self.choosePicGoSource = choosePicGoSource
     unreferenced = UnreferencedObjectsModel(importer: bucketImporter)
@@ -778,6 +785,38 @@ public final class BackendsModel: ObservableObject {
     }
   }
 
+  /// Whether there is a switch to offer for where credentials are kept.
+  public var canMoveCredentials: Bool { credentialSwitcher != nil }
+
+  /// Moves every backend's credentials, of every library, between the
+  /// Keychain and the file.
+  public func setCredentialsInFile(_ inFile: Bool) async {
+    let destination: CredentialLocation = inFile ? .file : .keychain
+    guard let credentialSwitcher, !isMovingCredentials, destination != credentialLocation
+    else { return }
+    isMovingCredentials = true
+    defer { isMovingCredentials = false }
+    credentialMoveError = nil
+    do {
+      // Off the main actor: the Keychain may stop to ask the user.
+      let move = try await Task.detached { try credentialSwitcher.move(to: destination) }.value
+      if !move.leftInKeychain.isEmpty {
+        credentialMoveError =
+          "Moved, but these Keychain items could not be removed: "
+          + move.leftInKeychain.joined(separator: ", ")
+      }
+    } catch {
+      // These errors name references and files, never a secret.
+      credentialMoveError = "Credentials were not moved. \(error)"
+    }
+    credentialLocation = credentialSwitcher.location
+    if let slug = selectedSlug, let refreshed = try? await reader.backend(slug: slug),
+      selectedSlug == slug
+    {
+      details = refreshed
+    }
+  }
+
   public func beginCredentialsEntry() {
     guard credentialsWriter != nil, details?.keychainReference.isEmpty == false else { return }
     clearCredentialFields()
@@ -817,7 +856,7 @@ public final class BackendsModel: ObservableObject {
       operationMessage =
         refreshedDetails.keychainReference == details.keychainReference
         ? "Credentials saved."
-        : "Credentials saved in a new Keychain entry. The old one was kept for other libraries."
+        : "Credentials saved under a new name. The old ones were kept for other libraries."
     } catch {
       // Credential-path errors are deliberately opaque: even a localized or
       // printable error may carry the submitted secret as an associated value.
@@ -910,6 +949,7 @@ public final class BackendsModel: ObservableObject {
       guard generation == currentGeneration else { return }
       self.rows = rows
       loadError = nil
+      credentialLocation = credentialSwitcher?.location ?? .keychain
       let slug = selectedSlug.flatMap { selected in
         rows.contains(where: { $0.slug == selected }) ? selected : nil
       } ?? rows.first?.slug

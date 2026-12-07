@@ -133,7 +133,7 @@ public struct CatalogBucketImporter: BucketImporting {
   public init(
     database: DatabasePool,
     loadCredentials: @escaping CredentialsLoader = { backend in
-      backend.keychainRef.isEmpty ? nil : try Keychain().load(for: backend.keychainRef)
+      backend.keychainRef.isEmpty ? nil : try CredentialStore().load(for: backend.keychainRef)
     },
     inventoryFactory: @escaping InventoryFactory = { backend, credentials in
       S3ObjectInventory(backend: backend, credentials: credentials)

@@ -177,7 +177,7 @@ public struct UploadCatalog: DropZoneService {
   public init(
     database: DatabasePool,
     credentialsLoader: @escaping @Sendable (Backend) throws -> BackendCredentials? = {
-      try Keychain().load(for: $0.keychainRef)
+      try CredentialStore().load(for: $0.keychainRef)
     },
     uploaderFactory: @escaping @Sendable (Backend, BackendCredentials) -> any Uploader = {
       S3Uploader(backend: $0, credentials: $1)

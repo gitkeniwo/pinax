@@ -27,6 +27,8 @@ Pinax is not notarized, because it has no Apple Developer ID. macOS blocks the f
 
 Releases and nightly builds are signed with the same self-signed certificate, so after you click "Always Allow" once when Pinax first reads a backend credential, Keychain keeps that answer across updates.
 
+If macOS still asks for your keychain password after each update, turn on Settings › Backends › All Backends › Keep all keys in a file. The keys of all backends move to `~/Library/Application Support/tech.gitkeniwo.pinax/credentials.json`, which only your account can read, but so can any app running as you. The `pinax` CLI uses the file whenever it is there. Turning the switch off moves the keys back to Keychain.
+
 ### Nightly builds
 
 Every commit to `main` that passes CI updates the [`nightly` prerelease](https://github.com/gitkeniwo/pinax/releases/tag/nightly) with fresh `Pinax-nightly.zip` and `pinax-cli-nightly.zip`. Nightly builds are not tested beyond CI.
@@ -64,7 +66,7 @@ Changes to Pinax must keep these rules:
 4. Never edit a committed migration; add a new migration instead.
 5. Never place the database on iCloud Drive, Dropbox, or another network filesystem. `pinax doctor` must detect and warn about these locations.
 6. `CatalogCore` must not import `ArgumentParser`.
-7. Credentials must only be stored in Keychain. They must never be stored in the database or another file.
+7. Credentials are stored in Keychain, or, only after the user switches it on, in `credentials.json` (mode `0600`) in Pinax's Application Support folder. They must never be stored in the database or any other file.
 
 ## Dependencies
 
@@ -92,7 +94,7 @@ pinax delete 431ced --confirm   # delete the catalog row and the object
 
 ## Configure a backend
 
-In the app, click Connect a Bucket… in the empty main window, or + in Settings › Backends. Pinax checks the connection before saving and keeps the keys in the Keychain.
+In the app, click Connect a Bucket… in the empty main window, or + in Settings › Backends. Pinax checks the connection before saving and keeps the keys in the Keychain (or in the credentials file, if you switched to it).
 
 From the command line:
 

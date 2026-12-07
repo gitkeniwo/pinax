@@ -12,7 +12,7 @@ public struct CatalogMaintenanceReader: MaintenanceReading {
   private let keychain: any CredentialStorage
 
   public init(
-    database: DatabasePool, databaseURL: URL, keychain: any CredentialStorage = Keychain()
+    database: DatabasePool, databaseURL: URL, keychain: any CredentialStorage = CredentialStore()
   ) {
     self.database = database
     self.databaseURL = databaseURL

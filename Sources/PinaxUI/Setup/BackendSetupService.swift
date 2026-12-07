@@ -22,7 +22,7 @@ public struct CatalogBackendSetupService: BackendSetupServing {
   private let connectionCheck: BackendConnectionCheck
 
   public init(
-    database: DatabasePool, keychain: any CredentialStorage = Keychain(),
+    database: DatabasePool, keychain: any CredentialStorage = CredentialStore(),
     connectionCheck: BackendConnectionCheck = BackendConnectionCheck()
   ) {
     self.database = database
