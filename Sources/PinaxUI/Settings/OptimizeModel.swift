@@ -204,7 +204,7 @@ public final class CatalogOptimizeOperator: OptimizeOperating, @unchecked Sendab
     database: CatalogDatabasePool,
     loadCredentials: @escaping @Sendable (_ keychainRef: String) throws -> BackendCredentials? = { ref in
       guard !ref.isEmpty else { return nil }
-      return try Keychain().load(for: ref)
+      return try CredentialStore().load(for: ref)
     }
   ) {
     self.database = database

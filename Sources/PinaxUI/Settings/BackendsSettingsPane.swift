@@ -88,7 +88,7 @@ struct BackendsSettingsContent: View {
       }
       Button("Cancel", role: .cancel) { model.cancelDeletion() }
     } message: { summary in
-      Text(Self.deletionMessage(summary))
+      Text(Self.deletionMessage(summary, location: model.credentialLocation))
     }
     .alert(
       "Cannot Remove Backend",
@@ -102,17 +102,20 @@ struct BackendsSettingsContent: View {
     }
   }
 
-  static func deletionMessage(_ summary: BackendDeletionSummary) -> String {
+  static func deletionMessage(
+    _ summary: BackendDeletionSummary, location: CredentialLocation = .keychain
+  ) -> String {
+    let entry = location == .file ? "entry" : "Keychain entry"
     let domains = PinaxFormat.count(summary.domainCount, singular: "domain")
     let credentialNote: String
     if summary.keychainReference.isEmpty {
       credentialNote = ""
     } else if summary.credentialsMayBeShared {
       credentialNote =
-        " Its Keychain entry (\(summary.keychainReference)) is kept: another library may use it."
+        " Its \(entry) (\(summary.keychainReference)) is kept: another library may use it."
     } else {
       credentialNote =
-        " Its stored Keychain entry (\(summary.keychainReference)) will also be removed."
+        " Its stored \(entry) (\(summary.keychainReference)) will also be removed."
     }
     return "Remote bucket ‘\(summary.bucket)’ and any objects in it stay untouched. Removing this backend deletes its library configuration and \(domains).\(credentialNote)"
   }
@@ -266,7 +269,7 @@ private struct BackendCredentialsControls: View {
         HStack(spacing: Metrics.rowSpacing) {
           VStack(alignment: .leading, spacing: Metrics.rowSubtitleSpacing) {
             Text("Access key")
-            Text(BackendCredentialsControls.keychainLine(details))
+            Text(BackendCredentialsControls.keychainLine(details, location: model.credentialLocation))
               .pinaxSettingsRowSubtitle()
               .fixedSize(horizontal: false, vertical: true)
               .textSelection(.enabled)
@@ -322,19 +325,52 @@ private struct BackendCredentialsControls: View {
           }
           .settingsRowInsets()
         }
+
+        if model.canMoveCredentials {
+          SettingsRowDivider()
+          SettingsRow(Self.fileTitle, subtitle: Self.fileSubtitle) {
+            if model.isMovingCredentials {
+              ProgressView()
+                .controlSize(.small)
+            }
+            SettingsRowSwitch(Self.fileTitle, isOn: inFile)
+              .disabled(model.isMovingCredentials || model.isSavingCredentials)
+          }
+          if let error = model.credentialMoveError {
+            Text(error)
+              .pinaxBody()
+              .pinaxError()
+              .textSelection(.enabled)
+              .fixedSize(horizontal: false, vertical: true)
+              .settingsRowInsets()
+          }
+        }
       }
     }
   }
 
+  static let fileTitle = "Keep all keys in a file"
+  static let fileSubtitle =
+    "No Keychain prompt after updates, but other apps running as you can read it."
+
   /// "Keychain: backend.r2"; the Terminal command is the chip under it.
-  static func keychainLine(_ details: BackendDetails) -> String {
-    details.keychainReference.isEmpty
-      ? "No Keychain entry"
-      : "Keychain: \(details.keychainReference)"
+  static func keychainLine(
+    _ details: BackendDetails, location: CredentialLocation = .keychain
+  ) -> String {
+    let store = location == .file ? "File" : "Keychain"
+    return details.keychainReference.isEmpty
+      ? "No \(store) entry"
+      : "\(store): \(details.keychainReference)"
   }
 
   static func command(_ slug: String) -> String {
     "pinax backend set-credentials --slug \(slug)"
+  }
+
+  private var inFile: Binding<Bool> {
+    Binding(
+      get: { model.credentialLocation == .file },
+      set: { inFile in Task { await model.setCredentialsInFile(inFile) } })
   }
 
   private var accessKeyID: Binding<String> {

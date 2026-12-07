@@ -91,6 +91,21 @@ public struct Keychain: Sendable {
     return credentials
   }
 
+  /// The accounts of every item of this service, without reading a secret.
+  func references() throws -> [String] {
+    let query: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: service,
+      kSecReturnAttributes as String: true,
+      kSecMatchLimit as String: kSecMatchLimitAll,
+    ]
+    var result: CFTypeRef?
+    let status = SecItemCopyMatching(query as CFDictionary, &result)
+    if status == errSecItemNotFound { return [] }
+    guard status == errSecSuccess else { throw KeychainError.unexpectedStatus(status) }
+    return (result as? [[String: Any]] ?? []).compactMap { $0[kSecAttrAccount as String] as? String }
+  }
+
   public func delete(for reference: String) throws {
     let status = SecItemDelete(baseQuery(for: reference) as CFDictionary)
     guard status == errSecSuccess || status == errSecItemNotFound else {

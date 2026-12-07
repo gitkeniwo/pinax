@@ -188,7 +188,7 @@ struct ExternalsMigrateCommand: AsyncParsableCommand {
   }
 
   static func liveUploader(_ backend: Backend) throws -> any Uploader {
-    guard let credentials = try Keychain().load(for: backend.keychainRef) else {
+    guard let credentials = try CredentialStore().load(for: backend.keychainRef) else {
       throw ExternalsMigrateError.noCredentials(credentialMissingMessage(for: backend))
     }
     return S3Uploader(backend: backend, credentials: credentials)

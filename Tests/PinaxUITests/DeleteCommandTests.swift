@@ -266,7 +266,7 @@ import Testing
       Issue.record("expected missing credentials")
     } catch {
       #expect(CLIExit.code(for: error) == 78)
-      #expect("\(error)" == "No credentials for backend 'r2' in Keychain.")
+      #expect("\(error)" == "No stored credentials for backend 'r2'.")
     }
     #expect(try await f.state() == before)
     #expect(DeleteBucket.trace.isEmpty)

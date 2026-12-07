@@ -112,7 +112,7 @@ struct UploadCommand: AsyncParsableCommand {
     if dryRun {
       uploader = nil
     } else {
-      guard let credentials = try Keychain().load(for: selectedBackend.keychainRef) else {
+      guard let credentials = try CredentialStore().load(for: selectedBackend.keychainRef) else {
         throw CLIError.credentials(credentialMissingMessage(for: selectedBackend))
       }
       uploader = S3Uploader(backend: selectedBackend, credentials: credentials)

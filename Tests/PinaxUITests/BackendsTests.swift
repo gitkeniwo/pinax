@@ -40,6 +40,36 @@ import Testing
     #expect(text.contains(sentinel) == false)
   }
 
+  @Test("The file switch moves the keys both ways, and the pane says where they are")
+  func credentialFileSwitch() async throws {
+    let (database, directory) = try makeUITestDatabase()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let keychain = Keychain(service: "tech.gitkeniwo.pinax.tests.\(UUID().uuidString)")
+    defer { try? keychain.delete(for: "backend.r2") }
+    let store = CredentialStore(keychain: keychain, directory: directory)
+    let credentials = BackendCredentials(accessKeyID: "id", secretAccessKey: "secret")
+    try store.store(credentials, for: "backend.r2")
+    let model = BackendsModel(
+      reader: CatalogBackendsReader(database: database, keychain: store), credentialSwitcher: store)
+    await model.load()
+    #expect(model.canMoveCredentials)
+
+    await model.setCredentialsInFile(true)
+    #expect(model.credentialLocation == .file)
+    #expect(model.credentialMoveError == nil)
+    #expect(model.details?.credentialsConfigured == true)
+    #expect(try !keychain.contains("backend.r2"))
+    let host = NSHostingView(
+      rootView: BackendsSettingsContent(model: model).environment(\.settingsDefaults, islandTestDefaults()))
+    host.frame = NSRect(x: 0, y: 0, width: 480, height: 600)
+    host.layoutSubtreeIfNeeded()
+    #expect(renderedText(in: host).contains("File: backend.r2"))
+
+    await model.setCredentialsInFile(false)
+    #expect(model.credentialLocation == .keychain)
+    #expect(try keychain.load(for: "backend.r2") == credentials)
+  }
+
   @Test("Entering credentials does not write before explicit submission")
   func credentialsDoNotWriteBeforeSubmission() async throws {
     let (database, directory) = try makeUITestDatabase()

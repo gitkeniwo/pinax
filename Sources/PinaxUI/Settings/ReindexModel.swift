@@ -27,7 +27,7 @@ public struct CatalogReindexRunner: ReindexRunning {
 
   public init(
     database: DatabasePool,
-    keychain: any CredentialStorage = Keychain(),
+    keychain: any CredentialStorage = CredentialStore(),
     inventoryFactory: @escaping InventoryFactory = { backend, credentials in
       S3ObjectInventory(backend: backend, credentials: credentials)
     }

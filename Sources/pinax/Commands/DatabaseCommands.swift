@@ -27,7 +27,7 @@ struct Initialize: AsyncParsableCommand {
     guard interactive else { return }
     let conversation = InitConversation(
       terminal: ConsoleTerminal(),
-      keychain: Keychain(),
+      keychain: CredentialStore(),
       check: { connection, credentials in
         try await BackendConnectionCheck().run(connection, credentials: credentials)
       },

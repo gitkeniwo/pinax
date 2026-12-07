@@ -63,7 +63,7 @@ public struct CatalogMissingObjectsChecker: MissingObjectsChecking {
   public init(
     database: DatabasePool,
     loadCredentials: @escaping CredentialsLoader = { backend in
-      backend.keychainRef.isEmpty ? nil : try Keychain().load(for: backend.keychainRef)
+      backend.keychainRef.isEmpty ? nil : try CredentialStore().load(for: backend.keychainRef)
     },
     headCheckerFactory: @escaping HeadCheckerFactory = { backend, credentials in
       S3ObjectDeleter(backend: backend, credentials: credentials)

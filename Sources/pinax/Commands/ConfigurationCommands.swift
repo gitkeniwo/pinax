@@ -156,7 +156,7 @@ struct BackendRemove: ParsableCommand {
   @Argument var slug: String
   @Flag(name: .long, help: "Print what would be removed without writing.") var dryRun = false
   @Flag(name: .long, help: "Delete the backend from the catalog.") var confirm = false
-  @Flag(name: .long, help: "Keep stored Keychain credentials after removing the backend.")
+  @Flag(name: .long, help: "Keep the stored credentials after removing the backend.")
   var keepCredentials = false
   @Option(name: .long) var format: OutputFormat = .table
 
@@ -171,7 +171,7 @@ struct BackendRemove: ParsableCommand {
 
   func perform(
     in database: CatalogDatabasePool,
-    deleteKeychain: (String) throws -> Void = { try Keychain().delete(for: $0) }
+    deleteKeychain: (String) throws -> Void = { try CredentialStore().delete(for: $0) }
   ) throws -> ManagementReport {
     let mode: DeleteMode = dryRun ? .dryRun : confirm ? .confirmed : .unconfirmed
     let summary = try CatalogConfiguration.deleteBackend(
@@ -180,15 +180,15 @@ struct BackendRemove: ParsableCommand {
     var notes: [String] = []
     if !keepCredentials, summary.credentialsMayBeShared {
       notes.append(
-        "Keychain credentials '\(summary.keychainReference)' are kept: another Pinax library may "
-          + "use them. If none does, delete the item in Keychain Access.")
+        "Stored credentials '\(summary.keychainReference)' are kept: another Pinax library may "
+          + "use them. If none does, delete them in Keychain Access or credentials.json.")
     } else if mode == .confirmed, !keepCredentials, !summary.keychainReference.isEmpty {
       do {
         try deleteKeychain(summary.keychainReference)
         credentialsRemoved = true
       } catch {
         notes.append(
-          "warning: Could not remove Keychain credentials '\(summary.keychainReference)': \(error)"
+          "warning: Could not remove stored credentials '\(summary.keychainReference)': \(error)"
         )
       }
     }
@@ -267,7 +267,7 @@ struct BackendSetCredentials: ParsableCommand {
 
   func perform(
     in database: CatalogDatabasePool,
-    keychain: any CredentialStorage = Keychain(),
+    keychain: any CredentialStorage = CredentialStore(),
     readCredentials: () throws -> BackendCredentials = readCredentials,
     note: (String) -> Void = { FileHandle.standardError.write(Data(($0 + "\n").utf8)) }
   ) throws -> String {
@@ -277,7 +277,7 @@ struct BackendSetCredentials: ParsableCommand {
     ).keychainRef
     if !before.isEmpty, before != after {
       note(
-        "Stored in a new Keychain item. The old one, '\(before)', was kept: "
+        "Stored under a new name. The old one, '\(before)', was kept: "
           + "another Pinax library may use it.")
     }
     if format == .json {
@@ -820,7 +820,7 @@ func addBackend(
   meta: String = "{}",
   noCredentials: Bool = false,
   to database: CatalogDatabasePool,
-  keychain: any CredentialStorage = Keychain(),
+  keychain: any CredentialStorage = CredentialStore(),
   readCredentials: () throws -> BackendCredentials = readCredentials
 ) throws -> Backend {
   if try CatalogConfiguration.backends(in: database).contains(where: { $0.slug == slug }) {
