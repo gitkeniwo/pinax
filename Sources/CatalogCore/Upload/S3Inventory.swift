@@ -211,6 +211,11 @@ public struct S3ObjectInventory: ObjectInventory, ObjectReading {
     )
   }
 
+  /// The headers `getObject` reports in `S3StoredObject.otherHeaders`.
+  static let preservedHeaders = [
+    "Content-Encoding", "Content-Disposition", "Content-Language", "Expires",
+  ]
+
   public func getObject(key: String) async throws -> S3StoredObject {
     var request = URLRequest(url: try objectURL(key: key))
     request.httpMethod = "GET"
@@ -246,7 +251,7 @@ public struct S3ObjectInventory: ObjectInventory, ObjectReading {
       throw ObjectReadError.missingETag(key)
     }
     var otherHeaders: [String: String] = [:]
-    for name in ["Content-Encoding", "Content-Disposition", "Content-Language", "Expires"] {
+    for name in Self.preservedHeaders {
       otherHeaders[name] = http.value(forHTTPHeaderField: name)
     }
     return S3StoredObject(

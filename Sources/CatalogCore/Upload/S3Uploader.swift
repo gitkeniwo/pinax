@@ -87,7 +87,7 @@ public struct S3Uploader: Uploader {
     if request.createOnly, request.ifMatch != nil {
       throw UploaderError.conflictingPreconditions(key: request.key)
     }
-    var urlRequest = URLRequest(url: try objectURL(key: request.key))
+    var urlRequest = URLRequest(url: try Self.objectURL(backend: backend, key: request.key))
     urlRequest.httpMethod = "PUT"
     urlRequest.httpBody = request.data
     urlRequest.timeoutInterval = requestTimeout
@@ -154,7 +154,7 @@ public struct S3Uploader: Uploader {
   }
 
   public func head(key: String) async throws -> ObjectPresence {
-    var request = URLRequest(url: try objectURL(key: key))
+    var request = URLRequest(url: try Self.objectURL(backend: backend, key: key))
     request.httpMethod = "HEAD"
     request.timeoutInterval = requestTimeout
     request.setValue(Self.emptyPayloadHash, forHTTPHeaderField: "x-amz-content-sha256")
@@ -173,7 +173,7 @@ public struct S3Uploader: Uploader {
     return .present(sha256: http.value(forHTTPHeaderField: "x-amz-meta-sha256"))
   }
 
-  private func objectURL(key: String) throws -> URL {
+  static func objectURL(backend: Backend, key: String) throws -> URL {
     guard var components = URLComponents(string: backend.endpoint),
       components.scheme != nil,
       components.host != nil,
@@ -204,7 +204,7 @@ public struct S3Uploader: Uploader {
     return response
   }
 
-  private static func setASCIIHeader(
+  static func setASCIIHeader(
     _ value: String,
     name: String,
     on request: inout URLRequest
