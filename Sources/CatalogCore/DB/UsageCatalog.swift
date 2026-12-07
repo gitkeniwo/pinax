@@ -344,15 +344,40 @@ public enum CatalogUsage {
       scan = try scan.insertAndFetch(db)
       guard let scanID = scan.id else { throw UsageCatalogError.projectNotFound(expectedProject) }
 
+      let assetIDByURL = try resolveAssetIDs(
+        for: document.refs.lazy.map(\.rawURL), domains: domains, in: db)
+
+      var existingIdentities = Set<UsageReference.Identity>()
+      let identityCursor = try Row.fetchCursor(
+        db,
+        sql: "SELECT source_ref, raw_url, kind FROM usage WHERE project_id = ?",
+        arguments: [projectID])
+      while let row = try identityCursor.next() {
+        existingIdentities.insert(
+          UsageReference.Identity(
+            sourceReference: row["source_ref"],
+            rawURL: row["raw_url"],
+            kind: row["kind"]))
+      }
+
+      let upsertStmt = try db.cachedStatement(sql: """
+        INSERT INTO usage
+          (project_id, asset_id, raw_url, source_ref, kind, first_seen, last_seen, last_scan_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(project_id, source_ref, raw_url, kind) DO UPDATE SET
+          asset_id = excluded.asset_id,
+          last_seen = excluded.last_seen,
+          last_scan_id = excluded.last_scan_id
+        """)
+
       for reference in document.refs {
-        let assetID = try usageAssetID(for: reference.rawURL, domains: domains, db: db)
+        let assetID = assetIDByURL[reference.rawURL]
+        let identity = UsageReference.Identity(
+          sourceReference: reference.sourceReference,
+          rawURL: reference.rawURL,
+          kind: reference.kind)
         if let assetID,
-          try Usage
-            .filter(Column("project_id") == projectID)
-            .filter(Column("source_ref") == reference.sourceReference)
-            .filter(Column("raw_url") == reference.rawURL)
-            .filter(Column("kind") == reference.kind)
-            .fetchCount(db) == 0,
+          !existingIdentities.contains(identity),
           var existing =
             try Usage
             .filter(Column("project_id") == projectID)
@@ -364,27 +389,24 @@ public enum CatalogUsage {
             .fetchOne(db),
           existing.rawURL != reference.rawURL
         {
+          existingIdentities.remove(
+            UsageReference.Identity(
+              sourceReference: existing.sourceReference,
+              rawURL: existing.rawURL,
+              kind: existing.kind))
+          existingIdentities.insert(identity)
           existing.rawURL = reference.rawURL
           existing.lastSeen = timestamp
           existing.lastScanID = scanID
           try existing.update(db)
           continue
         }
-        try db.execute(
-          sql: """
-            INSERT INTO usage
-              (project_id, asset_id, raw_url, source_ref, kind, first_seen, last_seen, last_scan_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(project_id, source_ref, raw_url, kind) DO UPDATE SET
-              asset_id = excluded.asset_id,
-              last_seen = excluded.last_seen,
-              last_scan_id = excluded.last_scan_id
-            """,
+        existingIdentities.insert(identity)
+        try upsertStmt.execute(
           arguments: [
             projectID, assetID, reference.rawURL, reference.sourceReference, reference.kind,
             timestamp, timestamp, scanID,
-          ]
-        )
+          ])
       }
 
       scan.finishedAt = timestamp
@@ -395,6 +417,54 @@ public enum CatalogUsage {
       try project.update(db)
       return UsageSyncResult(scanID: scanID, foundCount: document.refs.count)
     }
+  }
+
+  private struct BackendKey: Hashable {
+    let backendID: Int64
+    let key: String
+  }
+
+  private static func resolveAssetIDs<S: Sequence<String>>(
+    for rawURLs: S, domains: [CatalogDomain], in db: GRDB.Database
+  ) throws -> [String: Int64] {
+    let distinctURLs = Set(rawURLs)
+    guard !distinctURLs.isEmpty, !domains.isEmpty else { return [:] }
+    let compiled = URLResolver.CompiledDomains(domains: domains)
+    var matchesByURL: [String: [(backendID: Int64, key: String)]] = [:]
+    var keysByBackend: [Int64: Set<String>] = [:]
+    for rawURL in distinctURLs {
+      let candidates = compiled.matches(rawURL)
+      if !candidates.isEmpty {
+        matchesByURL[rawURL] = candidates
+        for target in candidates {
+          keysByBackend[target.backendID, default: []].insert(target.key)
+        }
+      }
+    }
+    guard !keysByBackend.isEmpty else { return [:] }
+    var assetIDByBackendKey: [BackendKey: Int64] = [:]
+    for (backendID, keys) in keysByBackend {
+      try CatalogAssets.forEachChunk(keys) { chunk, placeholders in
+        let rows = try Row.fetchAll(
+          db,
+          sql: "SELECT key, id FROM asset WHERE backend_id = ? AND key IN (\(placeholders))",
+          arguments: StatementArguments([backendID] + chunk))
+        for row in rows {
+          assetIDByBackendKey[BackendKey(backendID: backendID, key: row["key"])] = row["id"]
+        }
+      }
+    }
+    var resolved: [String: Int64] = [:]
+    resolved.reserveCapacity(matchesByURL.count)
+    for (rawURL, candidates) in matchesByURL {
+      for target in candidates {
+        if let id = assetIDByBackendKey[BackendKey(backendID: target.backendID, key: target.key)] {
+          resolved[rawURL] = id
+          break
+        }
+      }
+    }
+    return resolved
   }
 
   /// The one rule that ties a usage URL to an asset: the key on whichever
@@ -444,6 +514,7 @@ public enum CatalogUsage {
     var linked = 0
     var linkedAssets = Set<Int64>()
     let domains = try CatalogDomains.resolving(in: db)
+    var unmatchedRows: [(id: Int64, rawURL: String)] = []
     for project in try request.fetchAll(db) {
       guard let projectID = project.id, let scanID = project.lastScanID else { continue }
       let rows = try Row.fetchAll(
@@ -455,19 +526,25 @@ public enum CatalogUsage {
           """,
         arguments: [projectID, scanID])
       for row in rows {
-        guard let assetID = try usageAssetID(for: row["raw_url"], domains: domains, db: db)
-        else { continue }
-        try db.execute(
-          sql: "UPDATE usage SET asset_id = ? WHERE id = ?",
-          arguments: [assetID, row["id"] as Int64])
+        unmatchedRows.append((row["id"], row["raw_url"]))
+      }
+    }
+    guard !unmatchedRows.isEmpty else { return 0 }
+    let resolved = try resolveAssetIDs(
+      for: unmatchedRows.lazy.map(\.rawURL), domains: domains, in: db)
+    if !resolved.isEmpty {
+      let updateStmt = try db.cachedStatement(sql: "UPDATE usage SET asset_id = ? WHERE id = ?")
+      for item in unmatchedRows {
+        guard let assetID = resolved[item.rawURL] else { continue }
+        try updateStmt.execute(arguments: [assetID, item.id])
         linked += 1
         linkedAssets.insert(assetID)
       }
-    }
-    for assetID in linkedAssets.sorted() {
-      try db.execute(
-        sql: "UPDATE asset SET updated_at = ? WHERE id = ? AND updated_at < ?",
-        arguments: [stamp, assetID, stamp])
+      try CatalogAssets.forEachIDChunk(linkedAssets.sorted()) { chunk, placeholders in
+        try db.execute(
+          sql: "UPDATE asset SET updated_at = ? WHERE id IN (\(placeholders)) AND updated_at < ?",
+          arguments: StatementArguments([stamp] + chunk + [stamp]))
+      }
     }
     return linked
   }
@@ -571,8 +648,12 @@ public enum CatalogUsage {
           JOIN asset_project ap ON ap.asset_id = a.id
           WHERE a.state = 'active' AND a.pinned = 0 AND a.favorite = 0 AND ap.project_id = ?
             AND NOT EXISTS (
-              SELECT 1 FROM asset_live_usage l
-              WHERE l.asset_id = a.id AND l.project_id = ?
+              SELECT 1 FROM usage u
+              JOIN project p ON p.id = u.project_id
+              WHERE u.asset_id = a.id
+                AND u.project_id = ?
+                AND u.last_scan_id IS NOT NULL
+                AND u.last_scan_id = p.last_scan_id
             )
           ORDER BY a.uploaded_at, a.id
           """,
@@ -586,18 +667,26 @@ public enum CatalogUsage {
           FROM asset a
           WHERE a.state = 'active' AND a.pinned = 0 AND a.favorite = 0
             AND NOT EXISTS (
-              SELECT 1 FROM asset_live_usage l
-              WHERE l.asset_id = a.id
+              SELECT 1 FROM usage u
+              JOIN project p ON p.id = u.project_id
+              WHERE u.asset_id = a.id
+                AND u.last_scan_id IS NOT NULL
+                AND u.last_scan_id = p.last_scan_id
             )
           ORDER BY a.uploaded_at, a.id
           """
       )
     }
-    let backendIDs = Set(assets.map(\.backendID))
-    let backends = try Backend.filter(backendIDs.contains(Column("id"))).fetchAll(db)
-    let backendByID = Dictionary(
-      uniqueKeysWithValues: backends.compactMap { backend in backend.id.map { ($0, backend) } }
-    )
+    let backendByID: [Int64: Backend]
+    if assets.isEmpty {
+      backendByID = [:]
+    } else {
+      let backendIDs = Set(assets.map(\.backendID))
+      let backends = try Backend.filter(backendIDs.contains(Column("id"))).fetchAll(db)
+      backendByID = Dictionary(
+        uniqueKeysWithValues: backends.compactMap { backend in backend.id.map { ($0, backend) } }
+      )
+    }
     let notTracked = Set(
       try Project.fetchAll(db)
         .filter { ProjectSettings(meta: $0.meta).usageTracking == .notTracked }
@@ -625,20 +714,25 @@ public enum CatalogUsage {
         arguments: [minimumScans]
       )
     }
-    let candidateIDs = Set(assets.compactMap(\.id))
+    let candidateIDs = assets.compactMap(\.id)
     var projectSlugs: [Int64: [String]] = [:]
-    for row in try Row.fetchAll(
-      db,
-      sql: """
-        SELECT ap.asset_id, p.slug
-        FROM asset_project ap
-        JOIN project p ON p.id = ap.project_id
-        ORDER BY p.slug
-        """
-    ) {
-      let assetID: Int64 = row["asset_id"]
-      if candidateIDs.contains(assetID) {
-        projectSlugs[assetID, default: []].append(row["slug"])
+    if !candidateIDs.isEmpty {
+      try CatalogAssets.forEachIDChunk(candidateIDs) { chunk, placeholders in
+        let rows = try Row.fetchAll(
+          db,
+          sql: """
+            SELECT ap.asset_id, p.slug
+            FROM asset_project ap
+            JOIN project p ON p.id = ap.project_id
+            WHERE ap.asset_id IN (\(placeholders))
+            ORDER BY p.slug
+            """,
+          arguments: StatementArguments(chunk)
+        )
+        for row in rows {
+          let assetID: Int64 = row["asset_id"]
+          projectSlugs[assetID, default: []].append(row["slug"])
+        }
       }
     }
     unscanned.removeAll(where: notTracked.contains)
@@ -706,6 +800,6 @@ public enum CatalogUsage {
   }
 
   private static func timestamp(_ date: Date) -> String {
-    ISO8601DateFormatter().string(from: date)
+    ThreadLocalFormatters.internetISO8601String(from: date)
   }
 }

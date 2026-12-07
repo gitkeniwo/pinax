@@ -166,8 +166,12 @@ extension CatalogAssets {
         count += try Int.fetchOne(
           db,
           sql: """
-            SELECT COUNT(DISTINCT asset_id) FROM asset_live_usage
-            WHERE asset_id IN (\(placeholders))
+            SELECT COUNT(DISTINCT u.asset_id)
+            FROM usage u
+            JOIN project p ON p.id = u.project_id
+            WHERE u.asset_id IN (\(placeholders))
+              AND u.last_scan_id IS NOT NULL
+              AND u.last_scan_id = p.last_scan_id
             """,
           arguments: StatementArguments(chunk)
         ) ?? 0

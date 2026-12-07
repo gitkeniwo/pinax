@@ -359,7 +359,15 @@ public enum CatalogDeletion {
       }
       let live =
         try Int.fetchOne(
-          db, sql: "SELECT IFNULL(SUM(n), 0) FROM asset_live_usage WHERE asset_id = ?",
+          db,
+          sql: """
+            SELECT COUNT(*)
+            FROM usage u
+            JOIN project p ON p.id = u.project_id
+            WHERE u.asset_id = ?
+              AND u.last_scan_id IS NOT NULL
+              AND u.last_scan_id = p.last_scan_id
+            """,
           arguments: [assetID]) ?? 0
       if live > 0 { used[asset.key] = live }
       let projects = try String.fetchAll(
