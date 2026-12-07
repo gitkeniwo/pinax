@@ -102,6 +102,8 @@ A command naming one asset exits 64 for a malformed or ambiguous identifier (66 
 
 `--template` placeholders: `{url} {filename} {name} {width} {height} {key} {project}`. Values are substituted verbatim without escaping (use `--format markdown|html` for escaped output). It cannot be combined with `--format`.
 
+`upload` processes at most four files at once and prints results in argument order. It dedupes by content: a file already in the catalog keeps the object key of its first upload, even from another project, so a project's key prefix picks where a new upload goes, not which assets the project owns. `--force` uploads it again under that key. `--dry-run` makes no network or database writes; without `--format` it prints the planned key and dedupe status. `--clipboard` without paths reads PNG, TIFF or image file URLs from the pasteboard.
+
 ### `ls`
 
 | Flag | Values |
@@ -194,6 +196,8 @@ On a catalog that already exists, `init` prints its path, counts backends and pr
 | `externals migrate` | Copy other-domain images to your bucket; preview, then `--apply --from-run ID` | `--project` `--host` `--url` `--backend` `--allow-source` `--compress/--no-compress` `--format` |
 | `stats` | Totals and uploads by day (local time; `TZ`) | `--project` `--format` |
 
+`orphans` is the app's Unused Images. It always prints a lower-bound warning first, and lists the projects that have fewer than `--min-scans` completed scans: with `--project`, usage from other projects is ignored. A scan import is one transaction, so a failed import leaves the current scan as it was; an empty scan after a nonempty one is refused unless `--allow-empty`.
+
 ## Rewrites
 
 | Command | Does | Flags |
@@ -209,7 +213,7 @@ On a catalog that already exists, `init` prints its path, counts backends and pr
 | `object head --backend B KEY` | Object headers | `--format` |
 | `object get --backend B KEY -o FILE` | Save object bytes; never overwrites | `--format` |
 | `optimize` | Measure (`--dry-run`) or apply (`--apply`) in-place JPEG recompression | dry-run: `--backend B` `--prefix` `--name` `--match GLOB` `--asset ID` `--sample` `--longest-edge` `--quality` `--keep-metadata` `--seed` `--format`; apply: `--from-run ID` `--originals-dir DIR` `--limit` `--confirm` (else 77) `--format` |
-| `missing` | Check catalog records against the bucket; `--apply` removes confirmed-missing unused records | `--backend` `--apply` `--format` |
+| `missing` | Check catalog records against the bucket (the app's Bucket › Missing Objects); `--apply` removes confirmed-missing unused records | `--backend` `--apply` `--format` |
 | `init` | Create the database, print its path; on a terminal, offer to connect a bucket (see below) | `--format` `--no-input` |
 | `migrate` | Migrate the database | `--format` |
 | `doctor` | Integrity and location checks; without a catalog, one failed `catalog` check (exit 1) | `--format` |
@@ -217,4 +221,4 @@ On a catalog that already exists, `init` prints its path, counts backends and pr
 | `restore FILE` | Into an empty catalog, created if missing | `--format` |
 | `reindex --backend B` | Rebuild asset rows from object metadata. A missing backend is rebuilt from `PINAX_S3_*` with a new Keychain item that has no credentials yet; while it has no assets, credentials come from the env vars, else from an old-format item. Afterwards run `backend set-credentials` | `--dry-run` |
 | `import picgo-gallery --backend B` | Import PicGo's gallery | `--path` `--dry-run` `--backfill-object-metadata` `--yes` `--allow-acl-reset` |
-| `import bucket --backend B` | Claim unknown, unused bucket objects | `--dry-run` `--format` |
+| `import bucket --backend B` | Claim unknown, unused bucket objects (the app's Bucket › Not in Library) | `--dry-run` `--format` |
