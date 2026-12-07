@@ -856,7 +856,7 @@ public final class BackendsModel: ObservableObject {
       operationMessage =
         refreshedDetails.keychainReference == details.keychainReference
         ? "Credentials saved."
-        : "Credentials saved in a new \(credentialLocation == .file ? "" : "Keychain ")entry. The old one was kept for other libraries."
+        : "Credentials saved under a new name. The old ones were kept for other libraries."
     } catch {
       // Credential-path errors are deliberately opaque: even a localized or
       // printable error may carry the submitted secret as an associated value.

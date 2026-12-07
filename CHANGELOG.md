@@ -7,7 +7,7 @@ Entries marked **Upgrade note** need action before or after upgrading.
 ## Unreleased
 
 ### Added
-- Settings › Backends › Credentials › Keep all keys in a file stores backend credentials in `credentials.json` (mode `0600`) instead of Keychain, which avoids the keychain password prompt after updates. Other apps running as you can read the file. Switching moves every key, both ways, and the CLI follows. Keychain stays the default.
+- Settings › Backends › All Backends › Keep all keys in a file stores backend credentials in `credentials.json` (mode `0600`) instead of Keychain, which avoids the keychain password prompt after updates. Other apps running as you can read the file. Switching moves every key, both ways, and the CLI follows. Keychain stays the default.
 
 ## 0.4.1 — 2026-12-05
 

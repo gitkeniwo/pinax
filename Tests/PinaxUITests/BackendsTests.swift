@@ -33,7 +33,7 @@ import Testing
     host.frame = NSRect(x: 0, y: 0, width: 480, height: 470)
     host.layoutSubtreeIfNeeded()
     let text = renderedText(in: host)
-    #expect(text.contains("Keychain: backend.r2"))
+    #expect(text.contains("Stored in Keychain: backend.r2"))
     #expect(BackendsSettingsContent.credentialsStatus(details) == ("Credentials OK", .pass))
     let chips = collectViews(BackendsSettingsContent(model: model).body, as: SettingsCodeChip.self)
     #expect(Set(chips.map(\.code)) == ["pinax backend set-credentials --slug r2"])
@@ -53,6 +53,10 @@ import Testing
       reader: CatalogBackendsReader(database: database, keychain: store), credentialSwitcher: store)
     await model.load()
     #expect(model.canMoveCredentials)
+    #expect(
+      !collectViews(
+        BackendsSettingsContent(model: model).body, as: BackendCredentialStorageSection.self
+      ).isEmpty)
 
     await model.setCredentialsInFile(true)
     #expect(model.credentialLocation == .file)
@@ -63,7 +67,7 @@ import Testing
       rootView: BackendsSettingsContent(model: model).environment(\.settingsDefaults, islandTestDefaults()))
     host.frame = NSRect(x: 0, y: 0, width: 480, height: 600)
     host.layoutSubtreeIfNeeded()
-    #expect(renderedText(in: host).contains("File: backend.r2"))
+    #expect(renderedText(in: host).contains("Stored in file: backend.r2"))
 
     await model.setCredentialsInFile(false)
     #expect(model.credentialLocation == .keychain)
@@ -109,7 +113,7 @@ import Testing
     let saved = try #require(model.details?.keychainReference)
     #expect(saved.hasPrefix("backend.r2."))
     #expect(try !keychain.contains("backend.r2"))
-    #expect(model.operationMessage?.contains("new Keychain entry") == true)
+    #expect(model.operationMessage?.contains("under a new name") == true)
     let loadedCredentials = try keychain.load(for: saved)
     let stored = try #require(loadedCredentials)
     #expect(stored.accessKeyID == "submitted-access-key")
@@ -280,7 +284,7 @@ import Testing
     #expect(backendsChangedCount == 1)
     // Another library may use an old-format entry.
     #expect(summary.credentialsMayBeShared)
-    #expect(BackendsSettingsContent.deletionMessage(summary).contains("is kept"))
+    #expect(BackendsSettingsContent.deletionMessage(summary).contains("are kept"))
     #expect(try keychain.load(for: "backend.spare") != nil)
 
     let own = try CatalogConfiguration.addBackend(
