@@ -29,11 +29,14 @@ Local SQLite catalog of objects in the user's own bucket. Flags: `pinax <cmd> --
 | Run history | `runs ls` · `runs show ID --format table\|json\|jsonl` |
 | Raw object | `object head --backend B KEY` · `object get --backend B KEY -o FILE` |
 | PicGo | `backend import-picgo` · `import picgo-gallery --backend B --dry-run` |
-| Optimize JPEGs | `optimize --backend B --dry-run` · `--apply --from-run ID --originals-dir DIR [--confirm]` |
+| Optimize JPEGs | `optimize --backend B --dry-run` · `--apply --from-run ID --originals-dir DIR` (preview, 77) → add `--confirm` |
+| Bucket vs catalog | `import bucket --backend B --dry-run` (objects not in the catalog) · `missing [--backend B]` (records whose object is gone; `--apply` removes the unused ones) |
 | Maintenance | `doctor` · `backup -o FILE` · `restore FILE` (empty catalog only) · `migrate` · `reindex --backend B` |
 | Delete for good | `delete` (below) |
 
 Colors: `red orange yellow green blue purple gray`.
+
+App names: Unused Images = `orphans`; Bucket › Not in Library = `import bucket`; Bucket › Missing Objects = `missing`; Reports › Optimize = `optimize`.
 
 ## Recipe: empty library → imported, measured bucket
 
@@ -43,16 +46,16 @@ Colors: `red orange yellow green blue purple gray`.
 4. `externals import --all --dry-run --format json` → show user → `externals import --all` (attaches assets to projects).
 5. If Pinax uploaded these objects before: `reindex --backend NEW --dry-run` → `reindex --backend NEW`.
 6. `import bucket --backend NEW --dry-run --format json` → show `claimed_count`, `skipped_counts`, `referenced`, `cdn_check` → `import bucket --backend NEW --format json`.
-7. `optimize --backend NEW --dry-run --format json [--prefix P] [--name N]... [--match GLOB]... [--sample N|all] [--quality 40..100|high|medium|small] [--longest-edge PX|none] [--keep-metadata] [--seed N]`. Read `run_id`, `selection`, `sample.saved_ratio`, `estimate`, `by_name`, `skipped.not_smaller`, `hash_mismatch`, `read_failures`. Apply only after explicit user confirmation: `optimize --apply --from-run ID --originals-dir DIR [--limit N] --confirm`.
+7. `optimize --backend NEW --dry-run --format json [--prefix P] [--name N]... [--match GLOB]... [--asset N]... [--sample N|all] [--quality 40..100|high|medium|small] [--longest-edge PX|none] [--keep-metadata] [--seed N]`. Read `run_id`, `selection`, `sample.saved_ratio`, `estimate`, `by_name`, `skipped.not_smaller`, `hash_mismatch`, `read_failures`. `--asset` takes the numeric catalog ID (`asset.id` from `show ID --format json`), not a SHA-256 or key. Apply only after explicit user confirmation: `optimize --apply --from-run ID --originals-dir DIR [--limit N] --confirm`.
 8. `doctor --format json`; `backup -o FILE` (imported rows can't be rebuilt by `reindex`).
 
 ## Rules
 
 1. JSON: add `--format json`, except `reindex`, `backup`, `export`, `rewrite-map`, `usage scan --dry-run`: these print JSON with no flag, and `--format` exits 64. stdout = the document; progress, `WARN` and errors go to stderr.
 2. Preview with `--dry-run` (or the preview run) and show the user before any write. Preview→apply commands: `rewrite`, `backend migrate-domain`, `externals migrate`, `optimize` (apply also needs `--originals-dir DIR` and `--confirm`) print a run ID; apply with `--apply --from-run ID`.
-3. Never pass secrets as arguments. Credentials come from Keychain (`backend.<slug>.<random>`; older backends `backend.<slug>`). `import bucket`, `optimize`, `reindex`, `object`, `backend check` fall back to the two env vars; `upload`, `delete --confirm|--resume`, `externals migrate --apply`, `import picgo-gallery --backfill-object-metadata` need Keychain.
+3. Never pass secrets as arguments. Credentials come from Keychain (`backend.<slug>.<random>`; older backends `backend.<slug>`), or from `~/Library/Application Support/tech.gitkeniwo.pinax/credentials.json` when the user switched to it in the app; never read or edit that file. `import bucket`, `optimize`, `reindex`, `missing`, `object`, `backend check` fall back to the two env vars; `upload`, `delete --confirm|--resume`, `externals migrate --apply`, `import picgo-gallery --backfill-object-metadata` need Keychain.
 4. Ask before `--run-commands` (command sources run shell, with `PINAX_DB` set to the open library). Without it, a scan with command sources exits 77.
-5. Never `delete --confirm` unless the user named those assets and said to delete them for good, in this conversation. Never `optimize --apply --confirm` without previewing `--dry-run` and getting explicit user confirmation in this conversation (it overwrites remote bucket objects in place).
+5. Never `delete --confirm` unless the user named those assets and said to delete them for good, in this conversation. Never `optimize --apply --confirm` without previewing `--dry-run` and getting explicit user confirmation in this conversation (it overwrites remote bucket objects in place). `missing --apply` has no `--confirm`: run `missing` first, show the records, and add `--apply` only after the user says yes.
 6. Decide on exit code, not message text.
 
 ## Safety

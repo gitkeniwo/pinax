@@ -547,17 +547,17 @@ import Testing
     #expect(ifMatchHeaderLiterals.first?.hasPrefix("CatalogCore/Upload/S3Uploader.swift:") == true)
   }
 
-  @Test("README Safety rules include the overwrite rule")
-  func readmeContainsOverwriteSafetyRule() throws {
+  @Test("CONTRIBUTING Safety rules include the overwrite rule")
+  func contributingContainsOverwriteSafetyRule() throws {
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
       .deletingLastPathComponent().deletingLastPathComponent()
-    let readme = try String(contentsOf: root.appendingPathComponent("README.md"), encoding: .utf8)
-    #expect(readme.contains("Pinax overwrites an existing object only in `CatalogOptimize`"))
-    #expect(readme.contains("pinax optimize --apply --confirm"))
-    #expect(readme.contains("at most 100 per confirmation"))
-    #expect(readme.contains("`If-Match`"))
-    #expect(readme.contains("A 412 is skipped and reported."))
-    #expect(readme.contains("Never overwrite on a timer"))
+    let rules = try String(contentsOf: root.appendingPathComponent("CONTRIBUTING.md"), encoding: .utf8)
+    #expect(rules.contains("Pinax overwrites an existing object only in `CatalogOptimize`"))
+    #expect(rules.contains("pinax optimize --apply --confirm"))
+    #expect(rules.contains("at most 100 per confirmation"))
+    #expect(rules.contains("`If-Match`"))
+    #expect(rules.contains("A 412 is skipped and reported."))
+    #expect(rules.contains("Never overwrite on a timer"))
   }
 
   @Test("Cooperative cancellation stops after the current transaction and reports progress + committed callbacks")
