@@ -283,10 +283,16 @@ public enum CatalogFile {
     return pageType == 0x0D ? pageSize : nil
   }
 
-  /// Scans `-wal` frame headers with strided `pread` without copying the file.
-  /// Returns `true` if any valid frame in the current WAL generation touched
-  /// page 1 (`sqlite_master` / schema cookie) or `grdbMigrationsRootPage`, or if
-  /// the WAL header cannot be validated.
+  private enum WALFrameDecision {
+    case endOfGeneration
+    case touchesTarget
+    case safe
+  }
+
+  /// Scans `-wal` frame headers via a read-only `mmap` (falling back to
+  /// strided `pread` if `mmap` fails). Returns `true` if any valid frame in the
+  /// current WAL generation touched page 1 (`sqlite_master` / schema cookie) or
+  /// `grdbMigrationsRootPage`, or if the WAL header cannot be validated.
   static func walTouchesSchemaOrMigrations(
     at walURL: URL, expectedPageSize: Int, grdbMigrationsRootPage: Int
   ) -> Bool {
@@ -297,37 +303,108 @@ public enum CatalogFile {
     var info = stat()
     guard Darwin.fstat(fd, &info) == 0 else { return true }
     let walSize = Int64(info.st_size)
-    guard walSize >= 32 else { return true }
+    guard walSize > 0, walSize >= 32 else { return true }
 
+    let targetRootPage = UInt32(grdbMigrationsRootPage)
+    if let mappedLength = Int(exactly: walSize) {
+      let rawPtr = Darwin.mmap(nil, mappedLength, PROT_READ, MAP_PRIVATE, fd, 0)
+      if rawPtr != MAP_FAILED, let ptr = rawPtr {
+        defer { Darwin.munmap(ptr, mappedLength) }
+        let bytes = UnsafeRawBufferPointer(start: ptr, count: mappedLength)
+        return walBufferTouchesSchemaOrMigrations(
+          bytes, expectedPageSize: expectedPageSize, targetRootPage: targetRootPage)
+      }
+    }
+
+    return walPreadTouchesSchemaOrMigrations(
+      fd: fd, walSize: walSize, expectedPageSize: expectedPageSize, targetRootPage: targetRootPage)
+  }
+
+  private static func walBufferTouchesSchemaOrMigrations(
+    _ bytes: UnsafeRawBufferPointer, expectedPageSize: Int, targetRootPage: UInt32
+  ) -> Bool {
+    guard let header = validateWALHeader(bytes, expectedPageSize: expectedPageSize) else {
+      return true
+    }
+    let frameStride = 24 + header.walPageSize
+    var offset = 32
+    while offset + frameStride <= bytes.count {
+      switch inspectWALFrameHeader(
+        bytes,
+        at: offset,
+        headerSalt1: header.salt1,
+        headerSalt2: header.salt2,
+        targetRootPage: targetRootPage
+      ) {
+      case .endOfGeneration: return false
+      case .touchesTarget: return true
+      case .safe: offset += frameStride
+      }
+    }
+    return false
+  }
+
+  private static func walPreadTouchesSchemaOrMigrations(
+    fd: Int32, walSize: Int64, expectedPageSize: Int, targetRootPage: UInt32
+  ) -> Bool {
     var walHeader = [UInt8](repeating: 0, count: 32)
     guard preadAll(fd: fd, buffer: &walHeader, count: 32, offset: 0) else { return true }
+    guard
+      let header = walHeader.withUnsafeBytes({
+        validateWALHeader($0, expectedPageSize: expectedPageSize)
+      })
+    else {
+      return true
+    }
 
-    let magic = readUInt32BE(walHeader, at: 0)
-    guard magic == 0x377f_0682 || magic == 0x377f_0683 else { return true }
-    let walPageSize = Int(readUInt32BE(walHeader, at: 8))
-    guard walPageSize == expectedPageSize else { return true }
-
-    let headerSalt1 = readUInt32BE(walHeader, at: 16)
-    let headerSalt2 = readUInt32BE(walHeader, at: 20)
-
-    let frameStride = Int64(24 + walPageSize)
-    let targetRootPage = UInt32(grdbMigrationsRootPage)
+    let frameStride = Int64(24 + header.walPageSize)
     var offset: Int64 = 32
     var frameHeader = [UInt8](repeating: 0, count: 24)
     while offset + frameStride <= walSize {
       guard preadAll(fd: fd, buffer: &frameHeader, count: 24, offset: offset) else { return true }
-      let salt1 = readUInt32BE(frameHeader, at: 8)
-      let salt2 = readUInt32BE(frameHeader, at: 12)
-      if salt1 != headerSalt1 || salt2 != headerSalt2 {
-        break
+      let decision = frameHeader.withUnsafeBytes {
+        inspectWALFrameHeader(
+          $0,
+          at: 0,
+          headerSalt1: header.salt1,
+          headerSalt2: header.salt2,
+          targetRootPage: targetRootPage
+        )
       }
-      let pgno = readUInt32BE(frameHeader, at: 0)
-      if pgno == 1 || pgno == targetRootPage {
-        return true
+      switch decision {
+      case .endOfGeneration: return false
+      case .touchesTarget: return true
+      case .safe: offset += frameStride
       }
-      offset += frameStride
     }
     return false
+  }
+
+  private static func validateWALHeader(
+    _ bytes: UnsafeRawBufferPointer, expectedPageSize: Int
+  ) -> (walPageSize: Int, salt1: UInt32, salt2: UInt32)? {
+    guard bytes.count >= 32 else { return nil }
+    let magic = readUInt32BE(bytes, at: 0)
+    guard magic == 0x377f_0682 || magic == 0x377f_0683 else { return nil }
+    let walPageSize = Int(readUInt32BE(bytes, at: 8))
+    guard walPageSize == expectedPageSize else { return nil }
+    return (walPageSize, readUInt32BE(bytes, at: 16), readUInt32BE(bytes, at: 20))
+  }
+
+  private static func inspectWALFrameHeader(
+    _ bytes: UnsafeRawBufferPointer,
+    at offset: Int,
+    headerSalt1: UInt32,
+    headerSalt2: UInt32,
+    targetRootPage: UInt32
+  ) -> WALFrameDecision {
+    let salt1 = readUInt32BE(bytes, at: offset + 8)
+    let salt2 = readUInt32BE(bytes, at: offset + 12)
+    guard salt1 == headerSalt1 && salt2 == headerSalt2 else {
+      return .endOfGeneration
+    }
+    let pgno = readUInt32BE(bytes, at: offset)
+    return (pgno == 1 || pgno == targetRootPage) ? .touchesTarget : .safe
   }
 
   private static func preadAll(
@@ -348,7 +425,7 @@ public enum CatalogFile {
     return true
   }
 
-  private static func readUInt32BE(_ bytes: [UInt8], at offset: Int) -> UInt32 {
+  private static func readUInt32BE(_ bytes: UnsafeRawBufferPointer, at offset: Int) -> UInt32 {
     (UInt32(bytes[offset]) << 24)
       | (UInt32(bytes[offset + 1]) << 16)
       | (UInt32(bytes[offset + 2]) << 8)
@@ -467,6 +544,12 @@ public enum CatalogFile {
     try reader.check(sqlite3_open_v2(name, &connection, flags, nil))
     let openReader = SQLiteReader(connection: connection, path: path)
     if !immutable {
+      var persist: Int32 = 1
+      let fcntlResult = sqlite3_file_control(
+        connection, "main", SQLITE_FCNTL_PERSIST_WAL, &persist)
+      if fcntlResult != SQLITE_OK && fcntlResult != SQLITE_NOTFOUND {
+        try openReader.check(fcntlResult)
+      }
       try openReader.check(
         sqlite3_exec(connection, "PRAGMA synchronous = OFF; PRAGMA wal_autocheckpoint = 0;", nil, nil, nil))
     }

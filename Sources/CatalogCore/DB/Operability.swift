@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import GRDB
 
@@ -57,7 +58,9 @@ public struct LocationProbe: Sendable {
       (try? $0.resourceValues(forKeys: [.isUbiquitousItemKey]))?.isUbiquitousItem == true
     },
     isOnNetworkVolume: {
-      (try? $0.resourceValues(forKeys: [.volumeIsLocalKey]))?.volumeIsLocal == false
+      var st = statfs()
+      guard statfs($0.path, &st) == 0 else { return false }
+      return (st.f_flags & UInt32(MNT_LOCAL)) == 0
     })
 }
 
@@ -67,11 +70,14 @@ public enum DatabasePathSafety {
     homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
     probe: LocationProbe = .system
   ) -> String? {
-    let path = databaseURL.standardizedFileURL.resolvingSymlinksInPath().path
-    switch hazard(at: databaseURL, homeDirectory: homeDirectory, probe: probe) {
-    case .synced: return "The database path is inside a synced storage directory: \(path)"
-    case .networkVolume: return "The database path is on a network filesystem: \(path)"
-    case nil: return nil
+    let assessment = assessHazard(at: databaseURL, homeDirectory: homeDirectory, probe: probe)
+    switch assessment.hazard {
+    case .synced:
+      return "The database path is inside a synced storage directory: \(assessment.path)"
+    case .networkVolume:
+      return "The database path is on a network filesystem: \(assessment.path)"
+    case nil:
+      return nil
     }
   }
 
@@ -80,6 +86,14 @@ public enum DatabasePathSafety {
     homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
     probe: LocationProbe = .system
   ) -> LibraryLocationHazard? {
+    assessHazard(at: databaseURL, homeDirectory: homeDirectory, probe: probe).hazard
+  }
+
+  private static func assessHazard(
+    at databaseURL: URL,
+    homeDirectory: URL,
+    probe: LocationProbe
+  ) -> (hazard: LibraryLocationHazard?, path: String) {
     let path = DBLocation.realPath(of: databaseURL.path)
     let home = DBLocation.realPath(of: homeDirectory.path)
     // Most Macs' volumes ignore case.
@@ -89,23 +103,24 @@ public enum DatabasePathSafety {
     let cloudStorage = "\(home)/Library/CloudStorage"
     if isInside(cloudStorage) {
       let folder = path.dropFirst(cloudStorage.count).split(separator: "/").first
-      return .synced(folder.flatMap { SyncService(cloudStorageFolder: String($0)) })
+      return (.synced(folder.flatMap { SyncService(cloudStorageFolder: String($0)) }), path)
     }
-    if isInside("\(home)/Library/Mobile Documents") { return .synced(.iCloudDrive) }
-    if isInside("\(home)/Dropbox") { return .synced(.dropbox) }
+    if isInside("\(home)/Library/Mobile Documents") { return (.synced(.iCloudDrive), path) }
+    if isInside("\(home)/Dropbox") { return (.synced(.dropbox), path) }
 
     var existing = URL(fileURLWithPath: path)
-    while !FileManager.default.fileExists(atPath: existing.path), existing.path != "/" {
+    while Darwin.access(existing.path, F_OK) != 0, existing.path != "/" {
       existing.deleteLastPathComponent()
     }
     // Documents and Desktop keep their usual paths while iCloud syncs them,
-    // so the folders on the way there are asked too.
+    // so the folders on the way there are asked too (stopping before `home`
+    // and `/` since macOS never syncs the home directory itself, `/Users`, or `/`).
     var folder = existing
-    while folder.path != "/" {
-      if probe.isInICloud(folder) { return .synced(.iCloudDrive) }
+    while folder.path != home && folder.path != "/" {
+      if probe.isInICloud(folder) { return (.synced(.iCloudDrive), path) }
       folder.deleteLastPathComponent()
     }
-    return probe.isOnNetworkVolume(existing) ? .networkVolume : nil
+    return (probe.isOnNetworkVolume(existing) ? .networkVolume : nil, path)
   }
 
   static func refuseNewDatabase(
