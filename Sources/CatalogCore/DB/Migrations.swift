@@ -51,8 +51,48 @@ extension Database {
     migrator.registerMigration(Self.domainPortMigration) { database in
       try DomainPortRekey.run(database)
     }
+    // Performance indexes and an O(1) asset change counter for cache stamps.
+    migrator.registerMigration("v9_performance_indexes") { database in
+      try database.execute(sql: Self.performanceIndexesSchema)
+    }
     return migrator
   }
+
+  private static let performanceIndexesSchema = """
+    CREATE INDEX IF NOT EXISTS ix_asset_state_uploaded ON asset(state, uploaded_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS ix_asset_key ON asset(key);
+    CREATE INDEX IF NOT EXISTS ix_asset_sha256 ON asset(sha256);
+    CREATE INDEX IF NOT EXISTS ix_asset_backend_state_key ON asset(backend_id, state, key);
+    CREATE INDEX IF NOT EXISTS ix_asset_tag_tag ON asset_tag(tag_id, asset_id);
+    CREATE INDEX IF NOT EXISTS ix_usage_project_scan_asset ON usage(project_id, last_scan_id, asset_id);
+    CREATE INDEX IF NOT EXISTS ix_usage_asset_scan ON usage(asset_id, project_id, last_scan_id);
+    CREATE INDEX IF NOT EXISTS ix_run_event_run_level ON run_event(run_id, level);
+    CREATE INDEX IF NOT EXISTS ix_run_kind_started ON run(kind, started_at DESC);
+    CREATE INDEX IF NOT EXISTS ix_run_running ON run(state) WHERE state = 'running';
+
+    CREATE TABLE IF NOT EXISTS asset_change_counter (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      seq INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT OR IGNORE INTO asset_change_counter (id, seq) VALUES (1, 0);
+
+    CREATE TRIGGER IF NOT EXISTS tr_asset_change_insert AFTER INSERT ON asset BEGIN
+      UPDATE asset_change_counter SET seq = seq + 1 WHERE id = 1;
+    END;
+    CREATE TRIGGER IF NOT EXISTS tr_asset_change_delete AFTER DELETE ON asset BEGIN
+      UPDATE asset_change_counter SET seq = seq + 1 WHERE id = 1;
+    END;
+    CREATE TRIGGER IF NOT EXISTS tr_asset_change_update AFTER UPDATE ON asset
+    WHEN OLD.state IS NOT NEW.state
+      OR OLD.updated_at IS NOT NEW.updated_at
+      OR OLD.key IS NOT NEW.key
+      OR OLD.backend_id IS NOT NEW.backend_id
+    BEGIN
+      UPDATE asset_change_counter SET seq = seq + 1 WHERE id = 1;
+    END;
+
+    ANALYZE;
+    """
 
   private static let domainSchema = """
     CREATE TABLE domain (

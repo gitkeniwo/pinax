@@ -25,6 +25,29 @@ public enum AssetSource: String, Sendable, Hashable, CaseIterable, Codable {
     case nil: return provenance.sourceURL == nil ? .pinax : .migrated
     }
   }
+
+  /// Native SQLite expression matching `AssetSource.of(meta:)` without crossing
+  /// into Swift per row.
+  static func sqlExpression(column: String = "a.meta") -> String {
+    """
+    CASE
+      WHEN \(column) IS NULL OR \(column) = '' OR \(column) = '{}' THEN 'pinax'
+      WHEN json_valid(\(column)) AND json_type(\(column)) = 'object' THEN
+        CASE
+          WHEN json_type(\(column), '$.imported_from') = 'text' AND json_extract(\(column), '$.imported_from') != '' THEN
+            CASE json_extract(\(column), '$.imported_from')
+              WHEN 'picgo' THEN 'picgo'
+              WHEN 'externals' THEN 'bucket'
+              WHEN 'bucket' THEN 'bucket'
+              ELSE 'other_import'
+            END
+          WHEN json_type(\(column), '$.source_url') = 'text' AND json_extract(\(column), '$.source_url') != '' THEN 'migrated'
+          ELSE 'pinax'
+        END
+      ELSE 'pinax'
+    END
+    """
+  }
 }
 
 /// The two provenance keys of `asset.meta`, parsed once.
@@ -35,9 +58,15 @@ public struct AssetProvenance: Sendable, Equatable {
   /// Meta that is missing, not JSON, or not an object has neither key; so
   /// does a key whose value is not a non-empty string.
   public init(meta: String?) {
-    let object = meta.flatMap {
-      try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
+    guard let meta, !meta.isEmpty, meta != "{}",
+      meta.contains("\"imported_from\"") || meta.contains("\"source_url\"")
+        || meta.contains("\\u")
+    else {
+      importedFrom = nil
+      sourceURL = nil
+      return
     }
+    let object = try? JSONSerialization.jsonObject(with: Data(meta.utf8)) as? [String: Any]
     func text(_ key: String) -> String? {
       guard let value = object?[key] as? String, !value.isEmpty else { return nil }
       return value

@@ -77,17 +77,15 @@ public struct AssetSort: Sendable, Equatable {
     case .name: "COALESCE(a.orig_filename, a.key) COLLATE NOCASE"
     case .byteSize: "a.byte_size"
     case .kind: "a.mime"
-    case .source: "pinax_asset_source(a.meta)"
+    case .source: AssetSource.sqlExpression()
     case .domain: Self.domainExpression
     }
   }
 
   /// The backend's prefix without its scheme, lowercased: the host first,
   /// so it orders as the column reads.
-  static let domainExpression = """
-    COALESCE((SELECT lower(substr(b.url_prefix, instr(b.url_prefix, '://') + 3)) \
-    FROM backend b WHERE b.id = a.backend_id), '')
-    """
+  static let domainExpression =
+    "COALESCE(lower(substr(b_sort.url_prefix, instr(b_sort.url_prefix, '://') + 3)), '')"
 
   /// The cursor's bound placeholder: sizes compare as integers, the rest as text.
   var cursorPlaceholder: String {
@@ -113,9 +111,15 @@ public struct AssetSort: Sendable, Equatable {
 
   /// The cursor's value for `asset`; Domain reads its backend's prefix.
   func sortValue(of asset: Asset, in db: GRDB.Database) throws -> String {
-    guard field == .domain, let id = asset.id else { return sortValue(of: asset) }
+    guard field == .domain else { return sortValue(of: asset) }
     return try String.fetchOne(
-      db, sql: "SELECT \(sqlExpression) FROM asset a WHERE a.id = ?", arguments: [id]) ?? ""
+      db,
+      sql: """
+        SELECT COALESCE(lower(substr(url_prefix, instr(url_prefix, '://') + 3)), '')
+        FROM backend WHERE id = ?
+        """,
+      arguments: [asset.backendID]
+    ) ?? ""
   }
 }
 
@@ -209,44 +213,50 @@ extension CatalogAssets {
     let parts = querySQL(query, includeCursor: false)
     return try Int.fetchOne(
       db,
-      sql: "SELECT COUNT(DISTINCT a.id) FROM asset a\(parts.joins)\(parts.whereClause)",
+      sql: "SELECT COUNT(*) FROM asset a\(parts.joins)\(parts.whereClause)",
       arguments: StatementArguments(parts.arguments)
     ) ?? 0
   }
 
   static func fetchPage(_ query: AssetQuery, in db: GRDB.Database) throws -> AssetPage {
     guard query.limit > 0 else { return AssetPage(items: [], next: nil) }
-    let parts = querySQL(query, includeCursor: true)
+    let parts = querySQL(query, includeCursor: true, includeSortJoin: query.sort.field == .domain)
     var arguments = parts.arguments
     arguments.append(query.limit + 1)
-    let assets = try Asset.fetchAll(
+    let rows = try Row.fetchAll(
       db,
       sql: """
-        SELECT DISTINCT a.*
+        SELECT a.*
         FROM asset a\(parts.joins)\(parts.whereClause)
         \(query.sort.orderByClause)
         LIMIT ?
         """,
       arguments: StatementArguments(arguments)
     )
-    guard assets.count > query.limit else {
-      return AssetPage(
-        items: try catalogItems(for: assets, in: db),
-        tagsByAssetID: try tagsByAssetID(for: assets, in: db),
-        favoriteIDs: try favoriteIDs(among: assets, in: db),
-        labelsByAssetID: try labelsByAssetID(for: assets, in: db),
-        next: nil)
+    let hasMore = rows.count > query.limit
+    let keptRows = hasMore ? rows.prefix(query.limit) : rows[...]
+    var keptAssets: [Asset] = []
+    keptAssets.reserveCapacity(keptRows.count)
+    var favorites: Set<Int64> = []
+    for row in keptRows {
+      let asset = try Asset(row: row)
+      keptAssets.append(asset)
+      if let id = asset.id, (row["favorite"] as Bool?) == true {
+        favorites.insert(id)
+      }
     }
-    let kept = Array(assets.prefix(query.limit))
-    guard let last = kept.last, let lastID = last.id else {
-      return AssetPage(items: [], next: nil)
+    let nextCursor: AssetCursor?
+    if hasMore, let last = keptAssets.last, let lastID = last.id {
+      nextCursor = AssetCursor(sortValue: try query.sort.sortValue(of: last, in: db), id: lastID)
+    } else {
+      nextCursor = nil
     }
     return AssetPage(
-      items: try catalogItems(for: kept, in: db),
-      tagsByAssetID: try tagsByAssetID(for: kept, in: db),
-      favoriteIDs: try favoriteIDs(among: kept, in: db),
-      labelsByAssetID: try labelsByAssetID(for: kept, in: db),
-      next: AssetCursor(sortValue: try query.sort.sortValue(of: last, in: db), id: lastID)
+      items: try catalogItems(for: keptAssets, in: db),
+      tagsByAssetID: try tagsByAssetID(for: keptAssets, in: db),
+      favoriteIDs: favorites,
+      labelsByAssetID: try labelsByAssetID(for: keptAssets, in: db),
+      next: nextCursor
     )
   }
 
@@ -321,12 +331,17 @@ extension CatalogAssets {
   /// The single place that turns an `AssetQuery` into SQL joins, a WHERE clause,
   /// and bound arguments. Every read that filters assets must go through here so
   /// the gallery's grid, counts, and month filter can never disagree.
-  static func querySQL(_ query: AssetQuery, includeCursor: Bool) -> (
+  static func querySQL(
+    _ query: AssetQuery, includeCursor: Bool, includeSortJoin: Bool = false
+  ) -> (
     joins: String, whereClause: String, arguments: [DatabaseValueConvertible?]
   ) {
     var joins = ""
     var conditions: [String] = []
     var arguments: [DatabaseValueConvertible?] = []
+    if includeSortJoin || (includeCursor && query.after != nil && query.sort.field == .domain) {
+      joins += " LEFT JOIN backend b_sort ON b_sort.id = a.backend_id"
+    }
     if let project = query.project {
       let scope = projectScope(
         "(SELECT id FROM project WHERE slug = ?)", membersOnly: query.membersOnly)
@@ -354,7 +369,7 @@ extension CatalogAssets {
     if !query.sources.isEmpty {
       let sources = AssetSource.allCases.filter(query.sources.contains)
       conditions.append(
-        "\(AssetSource.sqlFunction.name)(a.meta) IN (\(sources.map { _ in "?" }.joined(separator: ",")))")
+        "\(AssetSource.sqlExpression()) IN (\(sources.map { _ in "?" }.joined(separator: ",")))")
       arguments.append(contentsOf: sources.map(\.rawValue))
     }
     if let since = query.since {
@@ -407,8 +422,7 @@ extension CatalogAssets {
       let sort = query.sort
       let op = sort.direction == .ascending ? ">" : "<"
       let (expr, value) = (sort.sqlExpression, sort.cursorPlaceholder)
-      conditions.append("(\(expr) \(op) \(value) OR (\(expr) = \(value) AND a.id \(op) ?))")
-      arguments.append(after.sortValue)
+      conditions.append("(\(expr), a.id) \(op) (\(value), ?)")
       arguments.append(after.sortValue)
       arguments.append(after.id)
     }
@@ -433,19 +447,26 @@ extension CatalogAssets {
   ) throws -> [Int64: [String]] {
     let assetIDs = assets.compactMap(\.id)
     guard !assetIDs.isEmpty else { return [:] }
-    let rows = try Row.fetchAll(
-      db,
-      sql: """
-        SELECT at.asset_id, t.name
-        FROM asset_tag at
-        JOIN tag t ON t.id = at.tag_id
-        WHERE at.asset_id IN (\(assetIDs.map { _ in "?" }.joined(separator: ",")))
-        ORDER BY at.asset_id, t.name
-        """,
-      arguments: StatementArguments(assetIDs)
-    )
-    return Dictionary(grouping: rows, by: { $0["asset_id"] as Int64 })
-      .mapValues { $0.map { $0["name"] as String } }
+    var grouped: [Int64: [String]] = [:]
+    try forEachIDChunk(assetIDs) { chunk, placeholders in
+      let rows = try Row.fetchAll(
+        db,
+        sql: """
+          SELECT at.asset_id, t.name
+          FROM asset_tag at
+          JOIN tag t ON t.id = at.tag_id
+          WHERE at.asset_id IN (\(placeholders))
+          ORDER BY at.asset_id, t.name
+          """,
+        arguments: StatementArguments(chunk)
+      )
+      for row in rows {
+        let assetID: Int64 = row["asset_id"]
+        let name: String = row["name"]
+        grouped[assetID, default: []].append(name)
+      }
+    }
+    return grouped
   }
 }
 

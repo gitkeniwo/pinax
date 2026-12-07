@@ -39,6 +39,7 @@ import Testing
   /// One row per shape the classifier knows, including bad JSON.
   static let fixtureMetas = [
     "{}",
+    "",
     #"{"imported_from":"picgo"}"#,
     #"{"imported_from":"picgo"}"#,
     #"{"imported_from":"externals"}"#,
@@ -46,9 +47,21 @@ import Testing
     #"{"imported_from":"bucket"}"#,
     #"{"imported_from":"hexo"}"#,
     #"{"source_url":"https://old.pinax.invalid/m.png"}"#,
+    #"{"imported_from":"","source_url":"https://old.pinax.invalid/n.png"}"#,
+    #"{"imported_from":7,"source_url":"https://old.pinax.invalid/o.png"}"#,
     "not json",
+    #"{"imported_from":"picgo""#,
     #"{"imported_from":""}"#,
+    #"{"imported_from":7}"#,
+    #"{"imported_from":true}"#,
+    #"{"imported_from":null}"#,
+    #"{"source_url":123}"#,
+    #"{"source_url":""}"#,
+    #"{"note":"\"imported_from\":\"picgo\""}"#,
+    "[]",
     "[1]",
+    "123",
+    #""picgo""#,
   ]
 
   @Test("Every single source and every combination returns exactly what the classifier says")
@@ -75,13 +88,46 @@ import Testing
         query.sources = [source]
         return try CatalogAssets.count(query, in: database)
       }
-      #expect(try count(.pinax) == 4)
+      #expect(try count(.pinax) == 15)
       #expect(try count(.picgo) == 2)
       #expect(try count(.bucket) == 3)
       #expect(try count(.otherImport) == 1)
-      #expect(try count(.migrated) == 1)
+      #expect(try count(.migrated) == 3)
       // No sources is no filter.
       #expect(try CatalogAssets.count(AssetQuery(), in: database) == Self.fixtureMetas.count)
+
+      // Legacy pinax_asset_source() and native SQL AssetSort(.source) agree on every row
+      // and page cleanly with cursor.
+      let pairs = try database.read { db in
+        try Row.fetchAll(
+          db,
+          sql: "SELECT id, meta, pinax_asset_source(meta) AS fn_src FROM asset ORDER BY id")
+      }
+      for row in pairs {
+        let meta: String = row["meta"]
+        let fnSrc: String = row["fn_src"]
+        #expect(fnSrc == AssetSource.of(meta: meta).rawValue)
+      }
+      var pagedItems: [CatalogAssetItem] = []
+      var cursor: AssetCursor?
+      repeat {
+        var q = AssetQuery()
+        q.sort = AssetSort(field: .source, direction: .ascending)
+        q.limit = 5
+        q.after = cursor
+        let page = try CatalogAssets.page(q, in: database)
+        pagedItems.append(contentsOf: page.items)
+        cursor = page.next
+      } while cursor != nil
+      #expect(pagedItems.count == Self.fixtureMetas.count)
+      let pagedIDs = pagedItems.compactMap(\.asset.id)
+      #expect(Set(pagedIDs) == Set(all.compactMap(\.id)))
+      let expectedSourceOrder = all.sorted { lhs, rhs in
+        let ls = AssetSource.of(meta: lhs.meta).rawValue
+        let rs = AssetSource.of(meta: rhs.meta).rawValue
+        return ls == rs ? (lhs.id ?? 0) < (rhs.id ?? 0) : ls < rs
+      }.compactMap(\.id)
+      #expect(pagedIDs == expectedSourceOrder)
     }
   }
 

@@ -220,24 +220,54 @@ public enum CatalogAssets {
     -> [Int64: Set<String>]
   {
     guard !assetIDs.isEmpty else { return [:] }
-    let placeholders = Array(repeating: "?", count: assetIDs.count).joined(separator: ",")
-    let rows = try Row.fetchAll(
-      db,
-      sql: """
-        SELECT ap.asset_id, p.slug
-        FROM asset_project ap
-        JOIN project p ON p.id = ap.project_id
-        WHERE ap.asset_id IN (\(placeholders))
-        """,
-      arguments: StatementArguments(assetIDs)
-    )
     var result: [Int64: Set<String>] = [:]
-    for row in rows {
-      let assetID: Int64 = row["asset_id"]
-      let slug: String = row["slug"]
-      result[assetID, default: []].insert(slug)
+    try forEachIDChunk(assetIDs) { chunk, placeholders in
+      let rows = try Row.fetchAll(
+        db,
+        sql: """
+          SELECT ap.asset_id, p.slug
+          FROM asset_project ap
+          JOIN project p ON p.id = ap.project_id
+          WHERE ap.asset_id IN (\(placeholders))
+          """,
+        arguments: StatementArguments(chunk)
+      )
+      for row in rows {
+        let assetID: Int64 = row["asset_id"]
+        let slug: String = row["slug"]
+        result[assetID, default: []].insert(slug)
+      }
     }
     return result
+  }
+
+  static func forEachIDChunk<C: Collection>(
+    _ ids: C,
+    chunkSize: Int = 500,
+    _ body: (_ chunk: [Int64], _ placeholders: String) throws -> Void
+  ) rethrows where C.Element == Int64 {
+    let array = Array(ids)
+    guard !array.isEmpty else { return }
+    var index = 0
+    while index < array.count {
+      let end = min(index + chunkSize, array.count)
+      let chunk = Array(array[index..<end])
+      let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+      try body(chunk, placeholders)
+      index = end
+    }
+  }
+
+  static func deleteOrphanedTags(from tagIDs: Set<Int64>, in db: GRDB.Database) throws {
+    try forEachIDChunk(tagIDs) { chunk, placeholders in
+      try db.execute(
+        sql: """
+          DELETE FROM tag WHERE id IN (\(placeholders))
+            AND NOT EXISTS (SELECT 1 FROM asset_tag WHERE tag_id = tag.id)
+          """,
+        arguments: StatementArguments(chunk)
+      )
+    }
   }
 
   static func resolve(_ identifier: String, in db: GRDB.Database) throws -> CatalogAssetItem {
@@ -818,8 +848,18 @@ public enum CatalogAssets {
     else {
       throw AssetCatalogError.invalidSHA256Prefix(identifier)
     }
+    let lower = identifier.lowercased()
+    var upperBytes = Array(lower.utf8)
+    while let last = upperBytes.last {
+      if last < 0xFF {
+        upperBytes[upperBytes.count - 1] = last + 1
+        break
+      }
+      upperBytes.removeLast()
+    }
+    let upper = String(decoding: upperBytes, as: UTF8.self)
     let matches = try Asset
-      .filter(Column("sha256").like("\(identifier.lowercased())%"))
+      .filter(Column("sha256") >= lower && Column("sha256") < upper)
       .order(Column("sha256"), Column("key"))
       .fetchAll(db)
     guard !matches.isEmpty else {

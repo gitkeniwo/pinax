@@ -161,27 +161,37 @@ extension CatalogAssets {
     try await database.read { db in
       let ids = try resolveAll(identifiers, db: db).compactMap(\.id)
       guard !ids.isEmpty else { return 0 }
-      return try Int.fetchOne(
-        db,
-        sql: """
-          SELECT COUNT(DISTINCT asset_id) FROM asset_live_usage
-          WHERE asset_id IN (\(ids.map { _ in "?" }.joined(separator: ",")))
-          """,
-        arguments: StatementArguments(ids)) ?? 0
+      var count = 0
+      try forEachIDChunk(ids) { chunk, placeholders in
+        count += try Int.fetchOne(
+          db,
+          sql: """
+            SELECT COUNT(DISTINCT asset_id) FROM asset_live_usage
+            WHERE asset_id IN (\(placeholders))
+            """,
+          arguments: StatementArguments(chunk)
+        ) ?? 0
+      }
+      return count
     }
   }
 
   static func favoriteIDs(among assets: [Asset], in db: GRDB.Database) throws -> Set<Int64> {
     let ids = assets.compactMap(\.id)
     guard !ids.isEmpty else { return [] }
-    return Set(
-      try Int64.fetchAll(
+    var favorites: Set<Int64> = []
+    try forEachIDChunk(ids) { chunk, placeholders in
+      let found = try Int64.fetchAll(
         db,
         sql: """
           SELECT id FROM asset
-          WHERE favorite = 1 AND id IN (\(ids.map { _ in "?" }.joined(separator: ",")))
+          WHERE favorite = 1 AND id IN (\(placeholders))
           """,
-        arguments: StatementArguments(ids)))
+        arguments: StatementArguments(chunk)
+      )
+      favorites.formUnion(found)
+    }
+    return favorites
   }
 
   static func labelsByAssetID(
@@ -189,16 +199,23 @@ extension CatalogAssets {
   ) throws -> [Int64: [AssetLabel]] {
     let ids = assets.compactMap(\.id)
     guard !ids.isEmpty else { return [:] }
-    let rows = try Row.fetchAll(
-      db,
-      sql: """
-        SELECT asset_id, label FROM asset_label
-        WHERE asset_id IN (\(ids.map { _ in "?" }.joined(separator: ",")))
-        """,
-      arguments: StatementArguments(ids))
-    return Dictionary(grouping: rows, by: { $0["asset_id"] as Int64 }).mapValues { rows in
-      let labels = Set(rows.compactMap { AssetLabel(rawValue: $0["label"]) })
-      return AssetLabel.allCases.filter(labels.contains)
+    var labelsByID: [Int64: Set<AssetLabel>] = [:]
+    try forEachIDChunk(ids) { chunk, placeholders in
+      let rows = try Row.fetchAll(
+        db,
+        sql: """
+          SELECT asset_id, label FROM asset_label
+          WHERE asset_id IN (\(placeholders))
+          """,
+        arguments: StatementArguments(chunk)
+      )
+      for row in rows {
+        guard let label = AssetLabel(rawValue: row["label"]) else { continue }
+        labelsByID[row["asset_id"] as Int64, default: []].insert(label)
+      }
+    }
+    return labelsByID.mapValues { labels in
+      AssetLabel.allCases.filter(labels.contains)
     }
   }
 
@@ -296,21 +313,31 @@ extension CatalogAssets {
   ) throws -> [CurationState] {
     let ids = assets.compactMap(\.id)
     guard !ids.isEmpty else { return [] }
-    let current = try Asset.fetchAll(db, keys: ids)
-    let states = Dictionary(uniqueKeysWithValues: current.map { ($0.id ?? -1, $0.state) })
+    var states: [Int64: String] = [:]
+    var projects: [Int64: [String]] = [:]
+    try forEachIDChunk(ids) { chunk, placeholders in
+      for asset in try Asset.fetchAll(db, keys: chunk) {
+        if let id = asset.id { states[id] = asset.state }
+      }
+      let memberships = try Row.fetchAll(
+        db,
+        sql: """
+          SELECT ap.asset_id AS asset_id, p.slug AS slug
+          FROM asset_project ap JOIN project p ON p.id = ap.project_id
+          WHERE ap.asset_id IN (\(placeholders))
+          ORDER BY p.slug
+          """,
+        arguments: StatementArguments(chunk)
+      )
+      for row in memberships {
+        projects[row["asset_id"] as Int64, default: []].append(row["slug"] as String)
+      }
+    }
+    for key in projects.keys {
+      projects[key]?.sort()
+    }
     let favorites = try favoriteIDs(among: assets, in: db)
     let labels = try labelsByAssetID(for: assets, in: db)
-    let memberships = try Row.fetchAll(
-      db,
-      sql: """
-        SELECT ap.asset_id AS asset_id, p.slug AS slug
-        FROM asset_project ap JOIN project p ON p.id = ap.project_id
-        WHERE ap.asset_id IN (\(ids.map { _ in "?" }.joined(separator: ",")))
-        ORDER BY p.slug
-        """,
-      arguments: StatementArguments(ids))
-    let projects = Dictionary(grouping: memberships, by: { $0["asset_id"] as Int64 })
-      .mapValues { rows in rows.map { $0["slug"] as String } }
     return ids.map { id in
       CurationState(
         state: states[id] ?? "", favorite: favorites.contains(id), labels: labels[id] ?? [],

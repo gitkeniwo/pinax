@@ -176,3 +176,29 @@ func sharedKeyAcrossBackendsIsAmbiguous() throws {
     #expect(try CatalogAssets.resolve("archive/old.png", in: database).asset.id == 2)
   }
 }
+
+@Test("SHA-256 byte-range prefix lookup handles boundary characters and case")
+func sha256ByteRangeLookup() throws {
+  try withAssetCatalog { database in
+    try database.write { db in
+      try db.execute(
+        sql: """
+          INSERT INTO asset
+            (id, sha256, backend_id, key, byte_size, mime, state, meta, uploaded_at, created_at, updated_at)
+          VALUES
+            (3, '000009ffffffffffffffffffffffffffffffffffffffffffffffffffffffffff', 1,
+             'blog/nine.png', 100, 'image/png', 'active', '{}', 't', 't', 't'),
+            (4, '00000affffffffffffffffffffffffffffffffffffffffffffffffffffffffff', 1,
+             'blog/a.png', 100, 'image/png', 'active', '{}', 't', 't', 't'),
+            (5, 'ffffff0000000000000000000000000000000000000000000000000000000000', 1,
+             'blog/f.png', 100, 'image/png', 'active', '{}', 't', 't', 't');
+          """)
+    }
+    #expect(try CatalogAssets.resolve("000009", in: database).asset.id == 3)
+    #expect(try CatalogAssets.resolve("00000A", in: database).asset.id == 4)
+    #expect(try CatalogAssets.resolve("FFFFFF", in: database).asset.id == 5)
+    #expect(throws: AssetCatalogError.assetNotFound("000008")) {
+      _ = try CatalogAssets.resolve("000008", in: database)
+    }
+  }
+}
