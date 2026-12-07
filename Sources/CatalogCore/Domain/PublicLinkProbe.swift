@@ -139,16 +139,7 @@ public struct URLSessionPublicLinkProber: PublicLinkProbing {
 
   public init(session: URLSession? = nil, timeout: TimeInterval = 10) {
     self.timeout = timeout
-    if let session {
-      self.session = session
-    } else {
-      let config = URLSessionConfiguration.ephemeral
-      config.timeoutIntervalForRequest = timeout
-      config.requestCachePolicy = .reloadIgnoringLocalCacheData
-      config.urlCache = nil
-      config.httpShouldSetCookies = false
-      self.session = URLSession(configuration: config)
-    }
+    self.session = session ?? PinaxHTTP.uncachedSession
   }
 
   public func probe(url: URL, testedKey: String?) async -> PublicLinkCheckResult {

@@ -1,3 +1,4 @@
+import CatalogCore
 import Foundation
 
 public typealias OriginalImageFetcher = @Sendable (URL) async throws -> Data
@@ -51,7 +52,7 @@ public actor OriginalImageCache {
   }
 
   public static let defaultFetcher: OriginalImageFetcher = { url in
-    let (data, response) = try await URLSession.shared.data(from: url)
+    let (data, response) = try await PinaxHTTP.session.data(from: url)
     return try RemoteImageStatusError.check(data, response)
   }
 

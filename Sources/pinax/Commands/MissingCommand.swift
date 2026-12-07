@@ -32,7 +32,7 @@ struct MissingCommand: AsyncParsableCommand {
       format: format,
       checkerFactory: { selectedBackend in
         let credentials = try reindexCredentials(for: selectedBackend)
-        return S3ObjectDeleter(backend: selectedBackend, credentials: credentials)
+        return S3MissingObjectChecker(backend: selectedBackend, credentials: credentials)
       },
       in: database
     )

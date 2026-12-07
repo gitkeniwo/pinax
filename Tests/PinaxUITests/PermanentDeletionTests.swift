@@ -332,12 +332,16 @@ import Testing
     #expect(pending.keeping == [Self.sha(2)])
     await model.confirmDeletion(pending)
 
-    // One object at a time, in the grid's order (newest first).
+    // Per-key HEAD -> DELETE -> HEAD sequence; concurrent across keys.
     #expect(
-      DeletionBucket.trace == [
+      DeletionBucket.trace.filter { $0.hasSuffix("blog/b.png") } == [
         "HEAD /images/blog/b.png", "DELETE /images/blog/b.png", "HEAD /images/blog/b.png",
+      ])
+    #expect(
+      DeletionBucket.trace.filter { $0.hasSuffix("blog/a.png") } == [
         "HEAD /images/blog/a.png", "DELETE /images/blog/a.png", "HEAD /images/blog/a.png",
       ])
+    #expect(DeletionBucket.trace.count == 6)
     #expect(DeletionBucket.forbidden.isEmpty)
     #expect(model.rows.isEmpty)
     #expect(model.selectedIDs.isEmpty)

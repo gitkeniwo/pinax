@@ -66,7 +66,7 @@ public struct CatalogMissingObjectsChecker: MissingObjectsChecking {
       backend.keychainRef.isEmpty ? nil : try CredentialStore().load(for: backend.keychainRef)
     },
     headCheckerFactory: @escaping HeadCheckerFactory = { backend, credentials in
-      S3ObjectDeleter(backend: backend, credentials: credentials)
+      S3MissingObjectChecker(backend: backend, credentials: credentials)
     },
     maxConcurrency: Int = 8
   ) {

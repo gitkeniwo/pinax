@@ -90,32 +90,39 @@ public struct OriginalDownloader: Sendable {
   }
 
   public func download(_ request: DownloadRequest, to folder: URL) async throws -> URL {
+    let data = try await fetchVerified(request)
+    return try saveVerified(data, filename: request.filename, to: folder)
+  }
+
+  public func fetchVerified(_ request: DownloadRequest) async throws -> Data {
     let fetchedData: Data
     do {
       fetchedData = try await fetcher.fetch(request.sourceURL).data
     } catch let error as PublicObjectFetchError {
       throw OriginalDownloadError.fetch(Self.reason(error))
     }
-    let data: Data
     if Hashing.sha256(of: fetchedData) == request.sha256 {
-      data = fetchedData
-    } else if let signedReader,
+      return fetchedData
+    }
+    if let signedReader,
       let backendSlug = request.backendSlug,
       let objectKey = request.objectKey,
       let reader = try? await signedReader(backendSlug),
       let stored = try? await reader.getObject(key: objectKey),
       Hashing.sha256(of: stored.data) == request.sha256
     {
-      data = stored.data
-    } else {
-      throw OriginalDownloadError.checksumMismatch
+      return stored.data
     }
+    throw OriginalDownloadError.checksumMismatch
+  }
+
+  public func saveVerified(_ data: Data, filename: String, to folder: URL) throws -> URL {
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     // `.withoutOverwriting` makes the no-overwrite rule hold even when a file
     // appears between the name check and the write: that write fails, and
     // the next free name is taken.
     while true {
-      let destination = Self.availableURL(for: request.filename, in: folder)
+      let destination = Self.availableURL(for: filename, in: folder)
       do {
         try data.write(to: destination, options: .withoutOverwriting)
         return destination

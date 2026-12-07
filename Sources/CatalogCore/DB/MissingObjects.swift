@@ -823,24 +823,70 @@ public enum CatalogMissingObjects {
     progress: (@Sendable (MissingObjectsProgress) -> Void)?
   ) async -> ProbeBatchResult {
     let total = keys.count
-    let concurrency = max(1, min(maxConcurrency, total))
+    var keysToHead = keys.enumerated().map { ($0.offset, $0.element) }
+    var completed = 0
+
+    if keys.count > 4,
+      let listChecker = checker as? any ObjectListChecking,
+      let presentKeys = try? await listChecker.listKeys()
+    {
+      if Task.isCancelled {
+        return ProbeBatchResult(
+          completed: 0,
+          absentIndices: [],
+          unverified: [],
+          cancelled: true
+        )
+      }
+      var remaining: [(Int, String)] = []
+      remaining.reserveCapacity(keys.count)
+      for (index, key) in keys.enumerated() {
+        if presentKeys.contains(key) {
+          completed += 1
+        } else {
+          remaining.append((index, key))
+        }
+      }
+      if completed > 0 {
+        progress?(MissingObjectsProgress(completed: completed, total: total))
+      }
+      if remaining.isEmpty {
+        return ProbeBatchResult(
+          completed: total,
+          absentIndices: [],
+          unverified: [],
+          cancelled: false
+        )
+      }
+      keysToHead = remaining
+    }
+
+    if Task.isCancelled {
+      return ProbeBatchResult(
+        completed: completed,
+        absentIndices: [],
+        unverified: [],
+        cancelled: true
+      )
+    }
+
+    let headCount = keysToHead.count
+    let concurrency = max(1, min(maxConcurrency, headCount))
     var absentIndices: [Int] = []
     var unverified: [(index: Int, summary: String)] = []
-    var completed = 0
     var wasCancelled = false
 
     await withTaskGroup(of: IndexedCheckOutcome.self) { group in
-      var nextIndex = 0
+      var nextPosition = 0
 
       func dispatchNext() -> Bool {
         if Task.isCancelled {
           wasCancelled = true
           return false
         }
-        guard nextIndex < total else { return false }
-        let index = nextIndex
-        let key = keys[index]
-        nextIndex += 1
+        guard nextPosition < headCount else { return false }
+        let (index, key) = keysToHead[nextPosition]
+        nextPosition += 1
         group.addTask {
           if Task.isCancelled {
             return .cancelled

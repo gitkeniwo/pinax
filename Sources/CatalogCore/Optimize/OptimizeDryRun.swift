@@ -79,9 +79,7 @@ public enum OptimizeDryRun {
   /// A session for the reader. `URLSession.shared` would keep a copy of each
   /// cacheable object in the on-disk URL cache.
   public static func uncachedSession() -> URLSession {
-    let configuration = URLSessionConfiguration.ephemeral
-    configuration.urlCache = nil
-    return URLSession(configuration: configuration)
+    PinaxHTTP.uncachedSession
   }
 
   /// - Parameters:

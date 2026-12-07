@@ -70,7 +70,7 @@ public struct URLSessionPublicObjectFetcher: PublicObjectFetching {
   /// - Parameter throttleBackoff: the wait before the one retry after an
   ///   HTTP 429 or 503, when the response names no shorter `Retry-After`.
   public init(
-    session: URLSession = .shared, requestTimeout: TimeInterval = 60,
+    session: URLSession = PinaxHTTP.session, requestTimeout: TimeInterval = 60,
     throttleBackoff: TimeInterval = 2
   ) {
     self.session = session
@@ -152,11 +152,7 @@ public struct URLSessionPublicObjectFetcher: PublicObjectFetching {
 
   /// RFC 9110's IMF-fixdate, the only form a conforming server sends.
   static func httpDate(_ value: String) -> Date? {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = TimeZone(identifier: "GMT")
-    formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
-    return formatter.date(from: value)
+    ThreadLocalFormatters.httpIMF.date(from: value)
   }
 
   private static func describe(_ error: Error) -> String {

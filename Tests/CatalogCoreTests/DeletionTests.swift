@@ -128,7 +128,8 @@ import Testing
     let results = try await CatalogDeletion.purge(in: f.db, remote: f.remote)
     #expect(
       results.map(\.outcome) == [.refusedMismatch(found: nil), .refusedMismatch(found: f.sha("someone else"))])
-    #expect(FakeBucket.trace == ["HEAD /bucket/\(picgo)", "HEAD /bucket/\(other)"])
+    #expect(Set(FakeBucket.trace) == ["HEAD /bucket/\(picgo)", "HEAD /bucket/\(other)"])
+    #expect(FakeBucket.trace.count == 2)
     #expect(FakeBucket.forbidden.isEmpty)
     let pending = try CatalogDeletion.pending(in: f.db)
     #expect(pending.map(\.phase) == [.refused, .refused])
@@ -257,11 +258,15 @@ import Testing
     #expect(try await CatalogDeletion.resume(in: f.db, remote: f.remote).map(\.outcome) == [.deleted(versioned: false)])
     #expect(try f.count("pending_deletion") == 0)
     #expect(
-      FakeBucket.trace == [
+      FakeBucket.trace.filter { $0.hasSuffix(Self.a) } == [
         "HEAD /bucket/\(Self.a)", "DELETE /bucket/\(Self.a)",
-        "HEAD /bucket/\(Self.b)", "DELETE /bucket/\(Self.b)", "HEAD /bucket/\(Self.b)",
         "HEAD /bucket/\(Self.a)", "DELETE /bucket/\(Self.a)", "HEAD /bucket/\(Self.a)",
       ])
+    #expect(
+      FakeBucket.trace.filter { $0.hasSuffix(Self.b) } == [
+        "HEAD /bucket/\(Self.b)", "DELETE /bucket/\(Self.b)", "HEAD /bucket/\(Self.b)",
+      ])
+    #expect(FakeBucket.trace.count == 8)
     #expect(FakeBucket.forbidden.isEmpty)
   }
 
