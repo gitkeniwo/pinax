@@ -74,7 +74,7 @@ public struct CatalogExternalsMigrator: ExternalsMigrating {
     database: CatalogDatabasePool,
     fetcher: any PublicObjectFetching = URLSessionPublicObjectFetcher(),
     credentialsLoader: @escaping @Sendable (Backend) throws -> BackendCredentials? = {
-      try Keychain().load(for: $0.keychainRef)
+      try CredentialStore().load(for: $0.keychainRef)
     },
     cacheRoot: URL = ExternalMigration.defaultCacheRoot(),
     commands: CommandSourcePolicy = .deny,

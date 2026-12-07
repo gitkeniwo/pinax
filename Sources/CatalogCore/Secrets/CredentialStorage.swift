@@ -1,6 +1,7 @@
 import Foundation
 
-/// Where backend credentials are kept: the Keychain, or a stand-in in tests.
+/// Where backend credentials are kept: the Keychain, a file, or a stand-in in
+/// tests.
 public protocol CredentialStorage: Sendable {
   /// Whether there is an entry, without reading its secret.
   func contains(_ reference: String) throws -> Bool
@@ -12,25 +13,25 @@ public protocol CredentialStorage: Sendable {
 extension Keychain: CredentialStorage {}
 
 public enum CredentialStorageError: Error, LocalizedError, CustomStringConvertible {
-  /// Every library on this Mac shares the Keychain, so the entry can belong
+  /// Every library on this Mac shares the stored credentials, so the entry can belong
   /// to another one. Nothing was changed.
   case alreadyExists(reference: String)
   /// The entry could not be put back if needed, so it was not replaced.
   case existingUnreadable(reference: String, underlying: any Error)
-  /// The catalog could not be changed, and neither could the Keychain be put
+  /// The catalog could not be changed, and neither could the credentials be put
   /// back as it was.
   case rollbackFailed(reference: String, cause: any Error, underlying: any Error)
 
   public var description: String {
     switch self {
     case let .alreadyExists(reference):
-      return "The Keychain already has credentials for '\(reference)', "
+      return "There are already stored credentials for '\(reference)', "
         + "possibly used by another Pinax library."
     case let .existingUnreadable(reference, underlying):
-      return "The Keychain entry '\(reference)' exists but could not be read, "
+      return "The stored credentials '\(reference)' exist but could not be read, "
         + "so nothing was changed: \(underlying)"
     case let .rollbackFailed(reference, cause, underlying):
-      return "\(cause)\nThe Keychain entry '\(reference)' was changed and could not be "
+      return "\(cause)\nThe stored credentials '\(reference)' were changed and could not be "
         + "put back: \(underlying)"
     }
   }

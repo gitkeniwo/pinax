@@ -72,7 +72,7 @@ struct ImportPicGoGalleryCommand: AsyncParsableCommand {
     let credentials: BackendCredentials
     if selected.keychainRef.isEmpty {
       throw CLIError.credentials(credentialMissingMessage(for: selected))
-    } else if let stored = try Keychain().load(for: selected.keychainRef) {
+    } else if let stored = try CredentialStore().load(for: selected.keychainRef) {
       credentials = stored
     } else {
       throw CLIError.credentials(credentialMissingMessage(for: selected))

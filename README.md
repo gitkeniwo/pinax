@@ -35,11 +35,13 @@ Pinax is not notarized, because it has no Apple Developer ID. macOS blocks the f
 
 Releases and nightly builds are signed with the same self-signed certificate, so after you click "Always Allow" once when Pinax first reads a backend credential, Keychain keeps that answer across updates.
 
+If macOS still asks for your keychain password after each update, turn on Settings › Backends › All Backends › Keep all keys in a file. The keys of all backends move to `~/Library/Application Support/tech.gitkeniwo.pinax/credentials.json`, which only your account can read, but so can any app running as you. The `pinax` CLI uses the file whenever it is there. Turning the switch off moves the keys back to Keychain.
+
 Every commit to `main` that passes CI updates the [`nightly` prerelease](https://github.com/gitkeniwo/pinax/releases/tag/nightly); nightly builds are not tested beyond CI. To build from source, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Get started
 
-**In the app**, click Connect a Bucket… in the empty main window, or + in Settings › Backends. Pinax checks the connection before saving and keeps the keys in Keychain.
+**In the app**, click Connect a Bucket… in the empty main window, or + in Settings › Backends. Pinax checks the connection before saving and keeps the keys in Keychain (or in the credentials file, if you switched to it).
 
 **From the command line**, run:
 
@@ -104,7 +106,7 @@ Most commands take `--format json` and exit with a fixed status code. Every comm
 - Pinax deletes an object only after you confirm those named, archived assets, one object at a time, and only if its stored SHA-256 still matches. It never uses bulk-delete requests, prefixes or lifecycle rules, and never deletes on a timer.
 - Optimize overwrites an object only in a run you confirmed, after saving the original to a folder you chose, and only if the object has not changed since it was read.
 - Missing Objects (`missing --apply`) removes only local records; `import bucket` and `reindex` only read the bucket.
-- Keys live only in Keychain, never in the database, a backup or a command argument.
+- Keys live in Keychain, or in a file only you can read if you switch to it; never in the database, a backup or a command argument.
 - Pinax will not create a catalog on iCloud Drive, Dropbox or a network drive.
 
 Backups, `reindex` and recovering a lost database: [docs/RECOVERY.md](docs/RECOVERY.md).

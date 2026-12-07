@@ -41,7 +41,7 @@ struct DoctorCommand: ParsableCommand {
       }
     }
     try Database.migrate(database)
-    let keychain = Keychain()
+    let keychain = CredentialStore()
     return try CatalogDoctor.run(
       database: database,
       databaseURL: databaseURL,
@@ -81,7 +81,7 @@ struct RestoreCommand: ParsableCommand {
   var format: OutputFormat = .table
 
   mutating func run() throws {
-    let keychain = Keychain()
+    let keychain = CredentialStore()
     let fileURL = URL(fileURLWithPath: file)
     if try CatalogFile.state(at: DBLocation.locate()) != .catalog {
       // A backup that cannot be used must not leave an empty catalog behind.
@@ -172,7 +172,7 @@ struct ReindexCommand: AsyncParsableCommand {
       )
     }
     if !dryRun, !selectedBackend.keychainRef.isEmpty,
-      (try? Keychain().contains(selectedBackend.keychainRef)) == false
+      (try? CredentialStore().contains(selectedBackend.keychainRef)) == false
     {
       FileHandle.standardError.write(
         Data((credentialMissingMessage(for: selectedBackend) + "\n").utf8))
@@ -245,7 +245,7 @@ func resolveReindexBackend(
 func reindexCredentials(
   for backend: Backend,
   usingLegacyEntry: Bool = false,
-  keychain: any CredentialStorage = Keychain(),
+  keychain: any CredentialStorage = CredentialStore(),
   environment: [String: String] = ProcessInfo.processInfo.environment
 ) throws -> BackendCredentials {
   if !backend.keychainRef.isEmpty,

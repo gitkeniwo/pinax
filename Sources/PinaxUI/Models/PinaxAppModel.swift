@@ -181,7 +181,7 @@ public final class PinaxAppModel: ObservableObject {
       defaultFilename:),
     credentialExists: (@Sendable (String) throws -> Bool)? = nil,
     deletionRemote: DeletionRemote? = nil,
-    keychain: any CredentialStorage = Keychain(),
+    keychain: any CredentialStorage = CredentialStore(),
     backendSetup: ((DatabasePool) -> any BackendSetupServing)? = nil,
     loadPicGoConfig: @escaping @Sendable () -> PicGoS3Config? = FirstRunModel.homePicGoConfig,
     picGoImporter: ((DatabasePool) -> any PicGoGalleryImporting)? = nil,
@@ -663,7 +663,8 @@ public final class PinaxAppModel: ObservableObject {
       picGoImporter: picGoGalleryImporter,
       bucketImporter: bucketImporter,
       missingObjectsChecker: missingObjectsChecker,
-      linkHealth: healthStore)
+      linkHealth: healthStore,
+      credentialSwitcher: keychain as? any CredentialLocationSwitching)
     backends = backendsModel
     backends?.onBackendsChanged = { [weak self, weak galleryModel, weak settings] in
       settings?.load()

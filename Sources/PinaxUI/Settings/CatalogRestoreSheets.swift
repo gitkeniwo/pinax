@@ -152,7 +152,7 @@ struct RestoreConfirmationSheet: View {
             }
           }
         } footer: {
-          Text("Not in the backup: credentials (Keychain) and app preferences.")
+          Text("Not in the backup: credentials and app preferences.")
             .pinaxSecondary()
         }
       }

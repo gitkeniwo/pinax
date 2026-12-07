@@ -35,7 +35,7 @@ Reindex restores image asset rows only. It cannot restore projects, tags, projec
 
 ## Lost database file
 
-The credentials stay in Keychain when the SQLite file is lost. To get the backend back, either add it again, or set `PINAX_S3_ENDPOINT`, `PINAX_S3_BUCKET` and `PINAX_S3_URL_PREFIX` (`PINAX_S3_REGION` is optional) and run:
+The credentials stay in Keychain (or the credentials file) when the SQLite file is lost. To get the backend back, either add it again, or set `PINAX_S3_ENDPOINT`, `PINAX_S3_BUCKET` and `PINAX_S3_URL_PREFIX` (`PINAX_S3_REGION` is optional) and run:
 
 ```sh
 pinax init --no-input && pinax reindex --backend r2

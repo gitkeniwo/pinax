@@ -63,7 +63,7 @@ Changes to Pinax must keep these rules:
 4. Never edit a committed migration; add a new migration instead.
 5. Never place the database on iCloud Drive, Dropbox, or another network filesystem. `pinax doctor` must detect these locations and refuse to run.
 6. `CatalogCore` must not import `ArgumentParser`.
-7. Credentials must only be stored in Keychain. They must never be stored in the database or another file.
+7. Credentials are stored in Keychain, or, only after the user switches it on, in `credentials.json` (mode `0600`) in Pinax's Application Support folder. They must never be stored in the database or any other file.
 
 ## Commits
 
