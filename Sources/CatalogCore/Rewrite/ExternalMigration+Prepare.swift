@@ -130,15 +130,30 @@ extension ExternalMigration {
 
       // Step 3: keys, one per sha256, rendered for the first project that
       // names the URL; or the catalog's asset with that sha256.
+      let uniqueSHAs = Array(Set(downloaded.values.map(\.sha256)))
+      var existingBySHA: [String: Asset] = [:]
+      if let backendID = backend.id, !uniqueSHAs.isEmpty {
+        existingBySHA = try await database.read { db in
+          var map: [String: Asset] = [:]
+          try CatalogAssets.forEachChunk(uniqueSHAs) { chunk, placeholders in
+            let assets = try Asset.fetchAll(
+              db,
+              sql: "SELECT * FROM asset WHERE backend_id = ? AND sha256 IN (\(placeholders))",
+              arguments: StatementArguments([backendID] + chunk))
+            for asset in assets {
+              map[asset.sha256] = asset
+            }
+          }
+          return map
+        }
+      }
       var newURLs: [String: String] = [:]
       var keyBySHA: [String: (key: String, url: String)] = [:]
       var reusedURLs = Set<String>()
       var plannedEventsBatch: [RunEvent] = []
       for url in urls {
         guard let download = downloaded[url] else { continue }
-        let existing = try await database.read { db in
-          try Asset.filter(Column("backend_id") == backend.id && Column("sha256") == download.sha256).fetchOne(db)
-        }
+        let existing = existingBySHA[download.sha256]
         let event: MigrationPlannedEvent
         if let existing, let assetID = existing.id {
           let newURL = URLResolver.url(for: existing, backend: backend)

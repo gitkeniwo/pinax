@@ -787,7 +787,15 @@ public enum UsageScanner {
     }
   }
 
-  private static func findDoubleSlash(
+  static func containsDoubleSlash(_ data: Data) -> Bool {
+    guard data.count >= 2 else { return false }
+    return data.withUnsafeBytes { raw in
+      guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return false }
+      return findDoubleSlash(in: base, count: raw.count, from: 0) != nil
+    }
+  }
+
+  static func findDoubleSlash(
     in base: UnsafePointer<UInt8>, count: Int, from start: Int
   ) -> Int? {
     var idx = start
@@ -903,12 +911,17 @@ public enum UsageScanner {
   }
 
   /// The file's bytes, or nil when it is too large or looks binary.
-  static func readData(_ url: URL) throws -> Data? {
+  static func readData(_ url: URL, knownSize: Int? = nil) throws -> Data? {
     do {
-      let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+      let size = try knownSize ?? (url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
       if size > maximumFileSize { return nil }
       let data = try Data(contentsOf: url)
-      if data.prefix(binaryProbeLength).contains(0) { return nil }
+      if data.count > maximumFileSize { return nil }
+      let hasNul = data.withUnsafeBytes { raw in
+        guard let base = raw.baseAddress else { return false }
+        return memchr(base, 0, min(raw.count, binaryProbeLength)) != nil
+      }
+      if hasNul { return nil }
       return data
     } catch {
       throw UsageScanError.unreadable(path: url.path, reason: error.localizedDescription)

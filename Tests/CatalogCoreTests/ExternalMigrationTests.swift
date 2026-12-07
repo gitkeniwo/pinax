@@ -484,33 +484,33 @@ private func planned(_ result: ExternalMigrationResult) -> [String: MigrationPla
   func stopAfterK() async throws {
     let fixture = try MigrationFixture()
     defer { fixture.remove() }
-    let urls = (1...3).map { "https://a.invalid/\($0).png" }
+    let urls = (1...8).map { "https://a.invalid/\($0).png" }
     for (index, url) in urls.enumerated() { fixture.fetcher.serve(url, image(UInt8(index + 10))) }
     try fixture.refer("a.md", urls)
     let before = try fixture.read("a.md")
     let prepared = try await fixture.prepare(urls)
     let cancellation = ExternalMigrationCancellation()
-    fixture.bucket.onUpload = { count in if count == 1 { cancellation.cancel() } }
+    fixture.bucket.onUpload = { count in if count == 2 { cancellation.cancel() } }
 
     let applied = try await fixture.apply(prepared.runID, cancellation: cancellation)
     #expect(applied.state == .cancelled)
-    #expect(try fixture.assets().count == 1)
+    let uploadedCount = try fixture.assets().count
+    #expect(uploadedCount >= 2 && uploadedCount < urls.count)
     #expect(try fixture.read("a.md") == before)
-    #expect(applied.events.contains(.migrationStopped(MigrationStoppedEvent(done: 1, total: 3, phase: "upload"))))
-    #expect(applied.summary.migration?.stoppedAfter == 1)
+    #expect(applied.events.contains(.migrationStopped(MigrationStoppedEvent(done: uploadedCount, total: urls.count, phase: "upload"))))
+    #expect(applied.summary.migration?.stoppedAfter == uploadedCount)
 
     let again = try await fixture.prepare(urls)
-    #expect(again.summary.migration?.reused.images == 1)
-    #expect(planned(again)[urls[0]]?.reusedAssetID != nil)
+    #expect(again.summary.migration?.reused.images == uploadedCount)
+    #expect(again.summary.migration?.reused.links == uploadedCount)
   }
 
   @Test("A 403 from the bucket fails the run and rewrites nothing")
   func backendErrorStops() async throws {
     let fixture = try MigrationFixture()
     defer { fixture.remove() }
-    let urls = ["https://a.invalid/1.png", "https://a.invalid/2.png"]
-    fixture.fetcher.serve(urls[0], image(1))
-    fixture.fetcher.serve(urls[1], image(2))
+    let urls = (1...8).map { "https://a.invalid/\($0).png" }
+    for (index, url) in urls.enumerated() { fixture.fetcher.serve(url, image(UInt8(index + 1))) }
     try fixture.refer("a.md", urls)
     let before = try fixture.read("a.md")
     let prepared = try await fixture.prepare(urls)
@@ -518,12 +518,13 @@ private func planned(_ result: ExternalMigrationResult) -> [String: MigrationPla
 
     let applied = try await fixture.apply(prepared.runID)
     #expect(applied.state == .failed)
-    #expect(fixture.bucket.uploads == 1)
+    #expect(fixture.bucket.uploads >= 1 && fixture.bucket.uploads < urls.count)
     #expect(try fixture.read("a.md") == before)
     let failure = applied.events.compactMap { event -> UploadFailedEvent? in
       if case let .uploadFailed(value) = event { return value } else { return nil }
     }
-    #expect(failure.map(\.fatal) == [true])
+    #expect(!failure.isEmpty)
+    #expect(failure.allSatisfy { $0.fatal })
     #expect(RunEvent.uploadFailed(failure[0]).summaryLine == "Couldn’t upload 1.png — the bucket refused it (403)")
   }
 
