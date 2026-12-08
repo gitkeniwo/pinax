@@ -119,22 +119,60 @@ public actor ThumbnailCache {
   static let memoryCostLimit = 256 * 1024 * 1024
   static let memoryCountLimit = 512
   static let defaultDecodeConcurrency = 3
+  static var recommendedDecodeConcurrency: Int {
+    min(6, max(3, ProcessInfo.processInfo.activeProcessorCount / 2))
+  }
+  static let defaultDiskCapacity: Int64 = 512 * 1024 * 1024
+  static let maxInfoCount = 2048
+
+  private final class InfoBox: NSObject, @unchecked Sendable {
+    let info: RemoteImageInfo
+    init(_ info: RemoteImageInfo) { self.info = info }
+  }
+
+  private struct SlotWaiter {
+    let id: UInt64
+    let continuation: CheckedContinuation<Void, Error>
+  }
+
+  private struct CoalescedWaiter {
+    let id: UInt64
+    let keepingInfo: Bool
+    let continuation: CheckedContinuation<ThumbnailLoad?, Error>
+  }
+
+  private final class CoalescedFetch {
+    var wantsInfo: Bool
+    var waiters: [CoalescedWaiter] = []
+    var task: Task<Void, Never>?
+
+    init(wantsInfo: Bool) {
+      self.wantsInfo = wantsInfo
+    }
+  }
 
   private let directory: URL
   private let fetcher: ThumbnailFetcher
   private let signedFallback: (@Sendable (_ backendSlug: String, _ objectKey: String) async throws -> Data)?
   private let onFallback: (@Sendable (_ request: ThumbnailRequest, _ result: Result<Void, Error>) -> Void)?
   private let maxConcurrentDownloads: Int
+  private let diskCapacity: Int64
   nonisolated let decodePool: ThumbnailDecodePool
   /// `NSCache` is documented thread-safe, and isolating it would force the
   /// reflow peek (below) through an actor hop it cannot afford; the unsafe
   /// opt-out is exactly this one constant, whose every use is a cache call.
   private nonisolated(unsafe) let memory = NSCache<NSString, CGImage>()
-  /// The originals' facts by request key; on disk beside each
+  /// Bounded cache of the originals' facts by request key; on disk beside each
   /// thumbnail as `<sha>.json`, so a cache hit has them without a request.
-  private var infos: [String: RemoteImageInfo] = [:]
+  private let infos = NSCache<NSString, InfoBox>()
   private var inFlightCount = 0
-  private var waiting: [CheckedContinuation<Void, Never>] = []
+  private var nextWaiterID: UInt64 = 0
+  private var waiting: [SlotWaiter] = []
+  private var inFlight: [String: CoalescedFetch] = [:]
+  private var hasScheduledDiskSweep = false
+
+  var waitingDownloadCount: Int { waiting.count }
+  var inFlightRequestCount: Int { inFlight.count }
 
   public init(
     cacheDirectory: URL? = nil,
@@ -149,7 +187,8 @@ public actor ThumbnailCache {
       signedFallback: signedFallback,
       onFallback: onFallback,
       maxConcurrentDownloads: maxConcurrentDownloads,
-      decodeConcurrency: Self.defaultDecodeConcurrency,
+      decodeConcurrency: Self.recommendedDecodeConcurrency,
+      diskCapacity: Self.defaultDiskCapacity,
       beforeDecode: nil
     )
   }
@@ -162,6 +201,7 @@ public actor ThumbnailCache {
     onFallback: (@Sendable (_ request: ThumbnailRequest, _ result: Result<Void, Error>) -> Void)? = nil,
     maxConcurrentDownloads: Int,
     decodeConcurrency: Int,
+    diskCapacity: Int64 = ThumbnailCache.defaultDiskCapacity,
     beforeDecode: (@Sendable () -> Void)?
   ) {
     let base =
@@ -173,9 +213,11 @@ public actor ThumbnailCache {
     self.signedFallback = signedFallback
     self.onFallback = onFallback
     self.maxConcurrentDownloads = max(1, maxConcurrentDownloads)
+    self.diskCapacity = max(0, diskCapacity)
     self.decodePool = ThumbnailDecodePool(limit: decodeConcurrency, beforeWork: beforeDecode)
     memory.countLimit = Self.memoryCountLimit
     memory.totalCostLimit = Self.memoryCostLimit
+    infos.countLimit = Self.maxInfoCount
   }
 
   /// What an image costs against `memoryCostLimit`.
@@ -205,7 +247,7 @@ public actor ThumbnailCache {
     }
     let url = fileURL(for: request)
     guard FileManager.default.fileExists(atPath: url.path),
-      let image = await decodePool.run({ Self.decode(url) })
+      let image = try? await decodePool.run({ Self.decode(url) })
     else { return nil }
     remember(image, for: request.sha256)
     return image
@@ -242,11 +284,11 @@ public actor ThumbnailCache {
   /// The original's facts for a cached thumbnail; nil when they were never
   /// recorded. Reads memory, then disk — never the network.
   public func cachedInfo(for request: ThumbnailRequest) -> RemoteImageInfo? {
-    if let hit = infos[request.sha256] { return hit }
+    if let hit = infos.object(forKey: request.sha256 as NSString) { return hit.info }
     guard let data = try? Data(contentsOf: infoURL(for: request)),
       let info = try? JSONDecoder().decode(RemoteImageInfo.self, from: data)
     else { return nil }
-    infos[request.sha256] = info
+    infos.setObject(InfoBox(info), forKey: request.sha256 as NSString)
     return info
   }
 
@@ -258,7 +300,7 @@ public actor ThumbnailCache {
   /// memory and disk.
   public func forget(sha256: String) {
     memory.removeObject(forKey: sha256 as NSString)
-    infos[sha256] = nil
+    infos.removeObject(forKey: sha256 as NSString)
     let request = ThumbnailRequest(sha256: sha256, sourceURL: directory)
     try? FileManager.default.removeItem(at: fileURL(for: request))
     try? FileManager.default.removeItem(at: infoURL(for: request))
@@ -267,10 +309,32 @@ public actor ThumbnailCache {
   /// Stores a thumbnail generated from bytes already in hand — the upload
   /// path, where the original is local and must never cost a download. This
   /// is the one place upload and cache legitimately touch.
-  public func store(data: Data, for request: ThumbnailRequest) -> CGImage? {
-    guard let image = Self.thumbnail(from: data) else { return nil }
-    writeAtomically(image, for: request)
+  public func store(data: Data, for request: ThumbnailRequest) async -> CGImage? {
+    let destination = fileURL(for: request)
+    guard let image = try? await decodePool.run({ () -> CGImage? in
+      guard let image = Self.thumbnail(from: data) else { return nil }
+      Self.writeAtomically(image, to: destination)
+      return image
+    }) else { return nil }
     remember(image, for: request.sha256)
+    scheduleDiskSweepIfNeeded()
+    return image
+  }
+
+  /// Stores a thumbnail decoded directly from a local file URL via ImageIO,
+  /// avoiding loading multi-megabyte originals into a duplicate `Data` buffer.
+  public func store(fileAt fileURL: URL, for request: ThumbnailRequest) async -> CGImage? {
+    if let hit = memory.object(forKey: request.sha256 as NSString) {
+      return hit
+    }
+    let destination = self.fileURL(for: request)
+    guard let image = try? await decodePool.run({ () -> CGImage? in
+      guard let image = Self.thumbnail(fromFileAt: fileURL) else { return nil }
+      Self.writeAtomically(image, to: destination)
+      return image
+    }) else { return nil }
+    remember(image, for: request.sha256)
+    scheduleDiskSweepIfNeeded()
     return image
   }
 
@@ -290,7 +354,7 @@ public actor ThumbnailCache {
     let wasCached = await cachedImage(for: request) != nil
     guard let load = try await fetch(request, keepingInfo: true) else { return nil }
     guard load.info == nil, wasCached else { return load }
-    await acquireSlot()
+    try await acquireSlot()
     defer { releaseSlot() }
     if let info = cachedInfo(for: request) { return ThumbnailLoad(image: load.image, info: info) }
     guard let data = try? await fetcher(request.sourceURL), let info = RemoteImageInfo.read(data)
@@ -300,7 +364,7 @@ public actor ThumbnailCache {
   }
 
   private func keep(_ info: RemoteImageInfo, for request: ThumbnailRequest) {
-    infos[request.sha256] = info
+    infos.setObject(InfoBox(info), forKey: request.sha256 as NSString)
     Self.writeInfo(info, to: infoURL(for: request))
   }
 
@@ -311,16 +375,120 @@ public actor ThumbnailCache {
   }
 
   private func fetch(_ request: ThumbnailRequest, keepingInfo: Bool) async throws -> ThumbnailLoad? {
-    if let cached = await cachedImage(for: request) {
-      return ThumbnailLoad(image: cached, info: keepingInfo ? cachedInfo(for: request) : nil)
+    try Task.checkCancellation()
+    if let hit = memory.object(forKey: request.sha256 as NSString) {
+      return ThumbnailLoad(image: hit, info: keepingInfo ? cachedInfo(for: request) : nil)
     }
+    let sha256 = request.sha256
+    let entry: CoalescedFetch
+    if let existing = inFlight[sha256] {
+      entry = existing
+      if keepingInfo { entry.wantsInfo = true }
+    } else {
+      let created = CoalescedFetch(wantsInfo: keepingInfo)
+      inFlight[sha256] = created
+      entry = created
+      created.task = Task { [weak self] in
+        await self?.runCoalescedFetch(request, sha256: sha256, entry: created)
+      }
+    }
+
+    nextWaiterID &+= 1
+    let waiterID = nextWaiterID
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        enqueueCoalescedWaiter(
+          sha256: sha256, entry: entry, id: waiterID, keepingInfo: keepingInfo,
+          continuation: continuation)
+      }
+    } onCancel: {
+      Task { await self.cancelCoalescedWaiter(sha256: sha256, entry: entry, id: waiterID) }
+    }
+  }
+
+  private func enqueueCoalescedWaiter(
+    sha256: String,
+    entry: CoalescedFetch,
+    id: UInt64,
+    keepingInfo: Bool,
+    continuation: CheckedContinuation<ThumbnailLoad?, Error>
+  ) {
+    if Task.isCancelled {
+      continuation.resume(throwing: CancellationError())
+      if entry.waiters.isEmpty, inFlight[sha256] === entry {
+        inFlight[sha256] = nil
+        entry.task?.cancel()
+      }
+      return
+    }
+    entry.waiters.append(
+      CoalescedWaiter(id: id, keepingInfo: keepingInfo, continuation: continuation))
+  }
+
+  private func cancelCoalescedWaiter(sha256: String, entry: CoalescedFetch, id: UInt64) {
+    guard let index = entry.waiters.firstIndex(where: { $0.id == id }) else { return }
+    let waiter = entry.waiters.remove(at: index)
+    waiter.continuation.resume(throwing: CancellationError())
+    if entry.waiters.isEmpty, inFlight[sha256] === entry {
+      inFlight[sha256] = nil
+      entry.task?.cancel()
+    }
+  }
+
+  private func runCoalescedFetch(
+    _ request: ThumbnailRequest, sha256: String, entry: CoalescedFetch
+  ) async {
+    let result: Result<ThumbnailLoad?, Error>
+    do {
+      let loaded = try await performFetch(request, entry: entry)
+      result = .success(loaded)
+    } catch {
+      result = .failure(error)
+    }
+    finishCoalesced(sha256: sha256, entry: entry, result: result)
+  }
+
+  private func finishCoalesced(
+    sha256: String, entry: CoalescedFetch, result: Result<ThumbnailLoad?, Error>
+  ) {
+    if inFlight[sha256] === entry {
+      inFlight[sha256] = nil
+    }
+    let waiters = entry.waiters
+    entry.waiters.removeAll()
+    for waiter in waiters {
+      switch result {
+      case let .success(load):
+        if let load {
+          waiter.continuation.resume(
+            returning: ThumbnailLoad(
+              image: load.image, info: waiter.keepingInfo ? load.info : nil))
+        } else {
+          waiter.continuation.resume(returning: nil)
+        }
+      case let .failure(error):
+        waiter.continuation.resume(throwing: error)
+      }
+    }
+  }
+
+  private func performFetch(
+    _ request: ThumbnailRequest, entry: CoalescedFetch
+  ) async throws -> ThumbnailLoad? {
+    try Task.checkCancellation()
+    if let cached = await cachedImage(for: request) {
+      return ThumbnailLoad(image: cached, info: entry.wantsInfo ? cachedInfo(for: request) : nil)
+    }
+    try Task.checkCancellation()
     let data: Data
     do {
-      await acquireSlot()
+      try await acquireSlot()
       defer { releaseSlot() }
+      try Task.checkCancellation()
       if let raced = await cachedImage(for: request) {
-        return ThumbnailLoad(image: raced, info: keepingInfo ? cachedInfo(for: request) : nil)
+        return ThumbnailLoad(image: raced, info: entry.wantsInfo ? cachedInfo(for: request) : nil)
       }
+      try Task.checkCancellation()
       do {
         data = try await fetcher(request.sourceURL)
       } catch is CancellationError {
@@ -343,19 +511,31 @@ public actor ThumbnailCache {
         }
       }
     }
+    try Task.checkCancellation()
     // The slot is back in the pool; everything below is ImageIO and disk.
     let destination = fileURL(for: request)
     let infoDestination = infoURL(for: request)
-    let made: (image: CGImage, info: RemoteImageInfo?)? = await decodePool.run {
+    let wantsInfoNow = entry.wantsInfo
+    var made: (image: CGImage, info: RemoteImageInfo?)? = try await decodePool.run {
       guard let image = Self.thumbnail(from: data) else { return nil }
       Self.writeAtomically(image, to: destination)
-      guard keepingInfo, let info = RemoteImageInfo.read(data) else { return (image, nil) }
+      guard wantsInfoNow, let info = RemoteImageInfo.read(data) else { return (image, nil) }
       Self.writeInfo(info, to: infoDestination)
       return (image, info)
     }
+    if let current = made, current.info == nil, entry.wantsInfo,
+      let info = try await decodePool.run({ () -> RemoteImageInfo? in
+        guard let info = RemoteImageInfo.read(data) else { return nil }
+        Self.writeInfo(info, to: infoDestination)
+        return info
+      })
+    {
+      made = (current.image, info)
+    }
     guard let made else { return nil }
     remember(made.image, for: request.sha256)
-    if let info = made.info { infos[request.sha256] = info }
+    if let info = made.info { infos.setObject(InfoBox(info), forKey: request.sha256 as NSString) }
+    scheduleDiskSweepIfNeeded()
     return ThumbnailLoad(image: made.image, info: made.info)
   }
 
@@ -363,27 +543,86 @@ public actor ThumbnailCache {
   /// by hand-off on resume rather than re-taking it. Releasing and re-acquiring
   /// separately would open a window where a fresh caller sees a temporarily low
   /// count and overshoots the bound.
-  private func acquireSlot() async {
+  private func acquireSlot() async throws {
+    try Task.checkCancellation()
     if inFlightCount < maxConcurrentDownloads {
       inFlightCount += 1
       return
     }
-    await withCheckedContinuation { continuation in
-      waiting.append(continuation)
+    nextWaiterID &+= 1
+    let waiterID = nextWaiterID
+    try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        enqueueSlotWaiter(id: waiterID, continuation: continuation)
+      }
+    } onCancel: {
+      Task { await self.cancelSlotWaiter(id: waiterID) }
     }
+  }
+
+  private func enqueueSlotWaiter(id: UInt64, continuation: CheckedContinuation<Void, Error>) {
+    if Task.isCancelled {
+      continuation.resume(throwing: CancellationError())
+      return
+    }
+    if inFlightCount < maxConcurrentDownloads {
+      inFlightCount += 1
+      continuation.resume()
+      return
+    }
+    waiting.append(SlotWaiter(id: id, continuation: continuation))
+  }
+
+  private func cancelSlotWaiter(id: UInt64) {
+    guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
+    let waiter = waiting.remove(at: index)
+    waiter.continuation.resume(throwing: CancellationError())
   }
 
   private func releaseSlot() {
     if waiting.isEmpty {
       inFlightCount -= 1
     } else {
-      waiting.removeFirst().resume()
+      waiting.removeLast().continuation.resume()
     }
   }
 
-  private func writeAtomically(_ image: CGImage, for request: ThumbnailRequest) {
-    let destinationPath = fileURL(for: request)
-    Self.writeAtomically(image, to: destinationPath)
+  private func scheduleDiskSweepIfNeeded() {
+    guard diskCapacity > 0, !hasScheduledDiskSweep else { return }
+    hasScheduledDiskSweep = true
+    Task.detached(priority: .background) { [weak self] in
+      self?.pruneDiskCacheIfNeeded()
+    }
+  }
+
+  /// Sweeps oldest cached thumbnails if the disk cache exceeds `diskCapacity`.
+  nonisolated func pruneDiskCacheIfNeeded() {
+    guard diskCapacity > 0 else { return }
+    let dir = directory
+    let cap = diskCapacity
+    let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
+    guard
+      let enumerator = FileManager.default.enumerator(
+        at: dir, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles])
+    else { return }
+    var entries: [(url: URL, size: Int64, date: Date)] = []
+    var total: Int64 = 0
+    for case let url as URL in enumerator {
+      guard let values = try? url.resourceValues(forKeys: keys),
+        values.isRegularFile == true
+      else { continue }
+      let size = Int64(values.fileSize ?? 0)
+      total += size
+      entries.append((url, size, values.contentModificationDate ?? .distantPast))
+    }
+    guard total > cap else { return }
+    entries.sort { $0.date < $1.date }
+    for entry in entries where total > cap {
+      do {
+        try FileManager.default.removeItem(at: entry.url)
+        total -= entry.size
+      } catch {}
+    }
   }
 
   private nonisolated static func writeAtomically(_ image: CGImage, to destinationPath: URL) {
@@ -431,6 +670,19 @@ public actor ThumbnailCache {
     guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
       return nil
     }
+    return thumbnail(from: source)
+  }
+
+  /// Decodes a downscaled thumbnail directly from a file URL without loading
+  /// the entire file into an intermediate `Data` buffer.
+  public static func thumbnail(fromFileAt url: URL) -> CGImage? {
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+      return nil
+    }
+    return thumbnail(from: source)
+  }
+
+  private static func thumbnail(from source: CGImageSource) -> CGImage? {
     let options: [CFString: Any] = [
       kCGImageSourceCreateThumbnailFromImageAlways: true,
       kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
@@ -446,12 +698,25 @@ public actor ThumbnailCache {
 /// cache's actor and Swift's cooperative pool; a queued job receives its
 /// place by hand-off, as the download slots do.
 actor ThumbnailDecodePool {
+  private struct Waiter {
+    let id: UInt64
+    let continuation: CheckedContinuation<Void, Error>
+  }
+
+  private final class CancellationFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    func cancel() { lock.withLock { cancelled = true } }
+    var isCancelled: Bool { lock.withLock { cancelled } }
+  }
+
   nonisolated let limit: Int
   private nonisolated let queue = DispatchQueue(
     label: "PinaxUI.ThumbnailDecodePool", qos: .userInitiated, attributes: .concurrent)
   private nonisolated let beforeWork: (@Sendable () -> Void)?
   private(set) var running = 0
-  private var waiting: [CheckedContinuation<Void, Never>] = []
+  private var nextWaiterID: UInt64 = 0
+  private var waiting: [Waiter] = []
 
   init(limit: Int, beforeWork: (@Sendable () -> Void)? = nil) {
     self.limit = max(1, limit)
@@ -461,33 +726,82 @@ actor ThumbnailDecodePool {
   /// Jobs waiting for a place.
   var queued: Int { waiting.count }
 
-  nonisolated func run<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
-    await acquire()
-    let result = await withCheckedContinuation { (continuation: CheckedContinuation<T, Never>) in
-      queue.async { [beforeWork] in
-        beforeWork?()
-        continuation.resume(returning: work())
-      }
+  nonisolated func run<T: Sendable>(_ work: @escaping @Sendable () -> T) async throws -> T {
+    try Task.checkCancellation()
+    try await acquire()
+    if Task.isCancelled {
+      await release()
+      throw CancellationError()
     }
-    await release()
-    return result
+    let flag = CancellationFlag()
+    do {
+      let result: T = try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { continuation in
+          queue.async { [beforeWork] in
+            if flag.isCancelled {
+              continuation.resume(throwing: CancellationError())
+              return
+            }
+            beforeWork?()
+            if flag.isCancelled {
+              continuation.resume(throwing: CancellationError())
+              return
+            }
+            continuation.resume(returning: work())
+          }
+        }
+      } onCancel: {
+        flag.cancel()
+      }
+      await release()
+      return result
+    } catch {
+      await release()
+      throw error
+    }
   }
 
-  private func acquire() async {
+  private func acquire() async throws {
+    try Task.checkCancellation()
     if running < limit {
       running += 1
       return
     }
-    await withCheckedContinuation { continuation in
-      waiting.append(continuation)
+    nextWaiterID &+= 1
+    let waiterID = nextWaiterID
+    try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        enqueueWaiter(id: waiterID, continuation: continuation)
+      }
+    } onCancel: {
+      Task { await self.cancelWaiter(id: waiterID) }
     }
+  }
+
+  private func enqueueWaiter(id: UInt64, continuation: CheckedContinuation<Void, Error>) {
+    if Task.isCancelled {
+      continuation.resume(throwing: CancellationError())
+      return
+    }
+    if running < limit {
+      running += 1
+      continuation.resume()
+      return
+    }
+    waiting.append(Waiter(id: id, continuation: continuation))
+  }
+
+  private func cancelWaiter(id: UInt64) {
+    guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
+    let waiter = waiting.remove(at: index)
+    waiter.continuation.resume(throwing: CancellationError())
   }
 
   private func release() {
     if waiting.isEmpty {
       running -= 1
     } else {
-      waiting.removeFirst().resume()
+      waiting.removeLast().continuation.resume()
     }
   }
 }
