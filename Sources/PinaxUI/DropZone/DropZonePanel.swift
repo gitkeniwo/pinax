@@ -59,10 +59,13 @@ public final class DropZoneController: ObservableObject {
   /// the look the preferences push (layout).
   let viewState = DropZoneViewState()
   private var modelCancellable: AnyCancellable?
-  private var preferencesCancellable: AnyCancellable?
+  private var lookCancellable: AnyCancellable?
+  private var placementCancellable: AnyCancellable?
   private var screenObserver: (any NSObjectProtocol)?
   private var reduceMotionObserver: (any NSObjectProtocol)?
   private var resizeObserver: (any NSObjectProtocol)?
+  private(set) var applyLookCount = 0
+  private(set) var placementCheckCount = 0
   /// The display the visible panel was last placed on. With "follow cursor"
   /// on, a drag that crosses between displays re-places the zone onto the
   /// display the cursor is now on.
@@ -98,12 +101,12 @@ public final class DropZoneController: ObservableObject {
     modelCancellable = model.objectWillChange
       .receive(on: DispatchQueue.main)
       .sink { [weak self] _ in self?.refreshWindowVisibility() }
-    preferencesCancellable = preferences.objectWillChange
-      .receive(on: DispatchQueue.main)
-      .sink { [weak self] _ in
-        self?.applyLook()
-        self?.replaceIfVisible()
-      }
+    lookCancellable = preferences.observeDropZoneLook { [weak self] in
+      self?.applyLook()
+    }
+    placementCancellable = preferences.observeDropZonePlacement { [weak self] in
+      self?.replaceIfVisible()
+    }
     // Undock, dock, resolution change: re-place whatever is on screen now.
     // The panel never survives this on a cached origin.
     screenObserver = NotificationCenter.default.addObserver(
@@ -260,8 +263,12 @@ public final class DropZoneController: ObservableObject {
   /// deliberately absent: a panel stranded off-screen by a removed display
   /// is fixed by the same recomputation that honors a new corner.
   private func replaceIfVisible() {
+    placementCheckCount += 1
     guard let panel, panel.isVisible else { return }
-    position(panel, on: targetScreen())
+    position(
+      panel,
+      on: targetScreen(followsCursor: preferences.dropZoneFollowsCursor),
+      corner: preferences.dropZoneCorner)
   }
 
   private func ensurePanel() -> DropZonePanel {
@@ -302,6 +309,7 @@ public final class DropZoneController: ObservableObject {
   /// palette both follow it — and Match System leaves it to the system.
   /// Only this panel's appearance is touched, never the app's.
   private func applyLook() {
+    applyLookCount += 1
     viewState.layout = preferences.dropZoneLayout
     panel?.appearance = preferences.dropZoneAppearance.nsAppearance
     // Settings ▸ Size; a live resize in progress is left alone.
@@ -312,10 +320,12 @@ public final class DropZoneController: ObservableObject {
     if viewState.panelSize != size { viewState.panelSize = size }
   }
 
-  private func position(_ panel: DropZonePanel, on screen: NSScreen?) {
+  private func position(
+    _ panel: DropZonePanel, on screen: NSScreen?, corner: DropZoneCorner? = nil
+  ) {
     guard let visibleFrame = screen?.visibleFrame else { return }
     let origin = DropZonePlacement.origin(
-      corner: preferences.dropZoneCorner,
+      corner: corner ?? preferences.dropZoneCorner,
       panelSize: panel.frame.size,
       visibleFrame: visibleFrame)
     if isAppearing {
@@ -334,8 +344,8 @@ public final class DropZoneController: ObservableObject {
 
   /// "Follow cursor across screens" on: the display under the mouse (that is
   /// where a live drag is). Off: the main display.
-  private func targetScreen() -> NSScreen? {
-    if preferences.dropZoneFollowsCursor {
+  private func targetScreen(followsCursor: Bool? = nil) -> NSScreen? {
+    if followsCursor ?? preferences.dropZoneFollowsCursor {
       let location = NSEvent.mouseLocation
       if let containing = NSScreen.screens.first(where: { NSMouseInRect(location, $0.frame, false) }) {
         return containing

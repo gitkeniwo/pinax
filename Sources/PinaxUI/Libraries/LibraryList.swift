@@ -104,11 +104,48 @@ public struct LibraryList: @unchecked Sendable {
   /// copied to it. It outlives the list entry, so they are not copied again.
   static let defaultIDKey = "pinax.libraries.defaultID"
 
+  private final class Cache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data: Data?
+    private var libraries: [Library]?
+    private(set) var decodeCount = 0
+
+    func get(matching rawData: Data) -> [Library]? {
+      lock.withLock {
+        guard data == rawData else { return nil }
+        return libraries
+      }
+    }
+
+    func set(_ libraries: [Library], for rawData: Data) {
+      lock.withLock {
+        self.data = rawData
+        self.libraries = libraries
+      }
+    }
+
+    func recordDecode() {
+      lock.withLock { decodeCount += 1 }
+    }
+
+    func clear() {
+      lock.withLock {
+        data = nil
+        libraries = nil
+      }
+    }
+
+    var currentDecodeCount: Int { lock.withLock { decodeCount } }
+  }
+
   /// `UserDefaults` is safe to read from any thread.
   private let defaults: UserDefaults
   /// Where the library is that needs no `PINAX_DB`.
   public let defaultCatalogURL: URL
   private let bookmarks: LibraryBookmarks
+  private let cache = Cache()
+
+  var decodeCount: Int { cache.currentDecodeCount }
 
   public init(
     defaults: UserDefaults = .standard,
@@ -124,11 +161,25 @@ public struct LibraryList: @unchecked Sendable {
 
   /// Default first, the rest by name.
   public func libraries() throws -> [Library] {
-    guard let stored = defaults.object(forKey: Self.librariesKey) else { return [] }
-    guard let data = stored as? Data,
-      let libraries = try? PropertyListDecoder().decode([Library].self, from: data)
-    else { throw LibraryListError.unreadable }
-    return libraries.sorted { a, b in
+    guard let stored = defaults.object(forKey: Self.librariesKey) else {
+      cache.clear()
+      return []
+    }
+    guard let data = stored as? Data else { throw LibraryListError.unreadable }
+    if let cached = cache.get(matching: data) {
+      return cached
+    }
+    guard let decoded = try? PropertyListDecoder().decode([Library].self, from: data) else {
+      throw LibraryListError.unreadable
+    }
+    cache.recordDecode()
+    let sorted = sortLibraries(decoded)
+    cache.set(sorted, for: data)
+    return sorted
+  }
+
+  private func sortLibraries(_ libraries: [Library]) -> [Library] {
+    libraries.sorted { a, b in
       let (aIsDefault, bIsDefault) = (isDefault(a), isDefault(b))
       guard aIsDefault == bIsDefault else { return aIsDefault }
       let order = a.name.localizedStandardCompare(b.name)
@@ -362,7 +413,9 @@ public struct LibraryList: @unchecked Sendable {
   }
 
   private func store(_ libraries: [Library]) throws {
-    defaults.set(try PropertyListEncoder().encode(libraries), forKey: Self.librariesKey)
+    let data = try PropertyListEncoder().encode(libraries)
+    defaults.set(data, forKey: Self.librariesKey)
+    cache.set(sortLibraries(libraries), for: data)
   }
 
   private static func isSamePath(_ a: String, _ b: String) -> Bool {

@@ -1,4 +1,5 @@
 import CatalogCore
+import Combine
 import Foundation
 
 /// Machine-local preferences: settings live in `UserDefaults`, never in the
@@ -68,6 +69,7 @@ public final class PreferencesStore: ObservableObject {
       guard oldValue != isDropZoneEnabled else { return }
       defaults.set(isDropZoneEnabled, forKey: Self.dropZoneEnabledKey)
       onDropZoneEnabledChange?(isDropZoneEnabled)
+      menuBarPreferencesChanged.send()
     }
   }
 
@@ -75,43 +77,79 @@ public final class PreferencesStore: ObservableObject {
   /// from Clop's bottom-right so the two panels do not overlap out of the
   /// box; the modifier gate is off; auto-hide is 30 s; URL copy is on.
   @Published public var dropZoneCorner: DropZoneCorner {
-    didSet { defaults.set(dropZoneCorner.rawValue, forKey: Self.dropZoneCornerKey) }
+    didSet {
+      guard oldValue != dropZoneCorner else { return }
+      defaults.set(dropZoneCorner.rawValue, forKey: Self.dropZoneCornerKey)
+      dropZonePlacementChanged.send()
+    }
   }
 
   @Published public var dropZoneRequiresModifier: Bool {
-    didSet { defaults.set(dropZoneRequiresModifier, forKey: Self.dropZoneRequiresModifierKey) }
+    didSet {
+      guard oldValue != dropZoneRequiresModifier else { return }
+      defaults.set(dropZoneRequiresModifier, forKey: Self.dropZoneRequiresModifierKey)
+      dropZoneBehaviourChanged.send()
+    }
   }
 
   @Published public var dropZoneModifier: DropZoneModifier {
-    didSet { defaults.set(dropZoneModifier.rawValue, forKey: Self.dropZoneModifierKey) }
+    didSet {
+      guard oldValue != dropZoneModifier else { return }
+      defaults.set(dropZoneModifier.rawValue, forKey: Self.dropZoneModifierKey)
+      dropZoneBehaviourChanged.send()
+    }
   }
 
   @Published public var dropZoneFollowsCursor: Bool {
-    didSet { defaults.set(dropZoneFollowsCursor, forKey: Self.dropZoneFollowsCursorKey) }
+    didSet {
+      guard oldValue != dropZoneFollowsCursor else { return }
+      defaults.set(dropZoneFollowsCursor, forKey: Self.dropZoneFollowsCursorKey)
+      dropZonePlacementChanged.send()
+    }
   }
 
   @Published public var dropZoneAutoHideSeconds: Int {
-    didSet { defaults.set(dropZoneAutoHideSeconds, forKey: Self.dropZoneAutoHideSecondsKey) }
+    didSet {
+      guard oldValue != dropZoneAutoHideSeconds else { return }
+      defaults.set(dropZoneAutoHideSeconds, forKey: Self.dropZoneAutoHideSecondsKey)
+      dropZoneBehaviourChanged.send()
+    }
   }
 
   @Published public var copiesURLsOnUpload: Bool {
-    didSet { defaults.set(copiesURLsOnUpload, forKey: Self.copiesURLsOnUploadKey) }
+    didSet {
+      guard oldValue != copiesURLsOnUpload else { return }
+      defaults.set(copiesURLsOnUpload, forKey: Self.copiesURLsOnUploadKey)
+      dropZoneBehaviourChanged.send()
+    }
   }
 
   /// Every drop waits for review, as if ⇧ were held. Off by default.
   @Published public var dropZoneAlwaysReviews: Bool {
-    didSet { defaults.set(dropZoneAlwaysReviews, forKey: Self.dropZoneAlwaysReviewsKey) }
+    didSet {
+      guard oldValue != dropZoneAlwaysReviews else { return }
+      defaults.set(dropZoneAlwaysReviews, forKey: Self.dropZoneAlwaysReviewsKey)
+      dropZoneBehaviourChanged.send()
+    }
   }
 
   /// The panel's look — Match System and List by
   /// default. Applied by `DropZoneController`; the main window never reads
   /// them.
   @Published public var dropZoneAppearance: DropZoneAppearance {
-    didSet { defaults.set(dropZoneAppearance.rawValue, forKey: Self.dropZoneAppearanceKey) }
+    didSet {
+      guard oldValue != dropZoneAppearance else { return }
+      defaults.set(dropZoneAppearance.rawValue, forKey: Self.dropZoneAppearanceKey)
+      dropZoneLookChanged.send()
+    }
   }
 
   @Published public var dropZoneLayout: DropZoneLayout {
-    didSet { defaults.set(dropZoneLayout.rawValue, forKey: Self.dropZoneLayoutKey) }
+    didSet {
+      guard oldValue != dropZoneLayout else { return }
+      defaults.set(dropZoneLayout.rawValue, forKey: Self.dropZoneLayoutKey)
+      dropZoneLookChanged.send()
+    }
   }
 
   /// Where the panel's uploads start — Current Project by default.
@@ -127,8 +165,11 @@ public final class PreferencesStore: ObservableObject {
   /// a value from the slider, the panel's edge or the store is clamped.
   @Published public private(set) var dropZoneSize: CGSize {
     didSet {
+      guard oldValue != dropZoneSize else { return }
       defaults.set(Double(dropZoneSize.width), forKey: Self.dropZoneWidthKey)
       defaults.set(Double(dropZoneSize.height), forKey: Self.dropZoneHeightKey)
+      dropZoneLookChanged.send()
+      dropZonePlacementChanged.send()
     }
   }
 
@@ -336,6 +377,7 @@ public final class PreferencesStore: ObservableObject {
       guard oldValue != currentProjectSlug else { return }
       library.set(currentProjectSlug, forKey: LibraryDefaults.currentProjectKey)
       onCurrentProjectChange?(currentProjectSlug)
+      menuBarPreferencesChanged.send()
     }
   }
 
@@ -395,6 +437,7 @@ public final class PreferencesStore: ObservableObject {
     didSet {
       guard oldValue != menuBarChartUnit else { return }
       defaults.set(menuBarChartUnit.rawValue, forKey: Self.menuBarChartUnitKey)
+      menuBarPreferencesChanged.send()
     }
   }
 
@@ -404,6 +447,7 @@ public final class PreferencesStore: ObservableObject {
     didSet {
       guard oldValue != menuBarStorageSplit else { return }
       defaults.set(menuBarStorageSplit.rawValue, forKey: Self.menuBarStorageSplitKey)
+      menuBarPreferencesChanged.send()
     }
   }
 
@@ -429,6 +473,27 @@ public final class PreferencesStore: ObservableObject {
   public var onCurrentProjectChange: ((String?) -> Void)?
   public var onDropZoneUploadIntoChange: ((DropZoneUploadInto) -> Void)?
   public var onDockIconChange: (() -> Void)?
+
+  private let dropZoneBehaviourChanged = ChangeEvent()
+  private let dropZoneLookChanged = ChangeEvent()
+  private let dropZonePlacementChanged = ChangeEvent()
+  private let menuBarPreferencesChanged = ChangeEvent()
+
+  func observeDropZoneBehaviour(_ handler: @escaping @MainActor () -> Void) -> AnyCancellable {
+    dropZoneBehaviourChanged.observe(handler)
+  }
+
+  func observeDropZoneLook(_ handler: @escaping @MainActor () -> Void) -> AnyCancellable {
+    dropZoneLookChanged.observe(handler)
+  }
+
+  func observeDropZonePlacement(_ handler: @escaping @MainActor () -> Void) -> AnyCancellable {
+    dropZonePlacementChanged.observe(handler)
+  }
+
+  func observeMenuBar(_ handler: @escaping @MainActor () -> Void) -> AnyCancellable {
+    menuBarPreferencesChanged.observe(handler)
+  }
 
   /// - Parameter library: the open library's preferences; without it they
   ///   are kept under the plain keys.
@@ -563,5 +628,26 @@ public final class PreferencesStore: ObservableObject {
       let direction = AssetSort.Direction(rawValue: parts[1])
     else { return AssetSort() }
     return AssetSort(field: field, direction: direction)
+  }
+}
+
+/// Closure-based main-actor change notifier that avoids Combine `PublishedSubject`
+/// back-reference cycles under `Mirror` inspection in view tests.
+@MainActor
+final class ChangeEvent {
+  private var handlers: [UUID: @MainActor () -> Void] = [:]
+
+  func observe(_ handler: @escaping @MainActor () -> Void) -> AnyCancellable {
+    let id = UUID()
+    handlers[id] = handler
+    return AnyCancellable { [weak self] in
+      self?.handlers.removeValue(forKey: id)
+    }
+  }
+
+  func send() {
+    for handler in handlers.values {
+      handler()
+    }
   }
 }

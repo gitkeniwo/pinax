@@ -90,16 +90,26 @@ extension PinaxAppModel {
           case .open: break
           }
         }
-        database = try Self.openCatalog(at: catalogURL, createIfNeeded: creates)
+        let url = catalogURL
+        let shouldCreate = creates
+        database = try await Task.detached(priority: .userInitiated) {
+          try Self.openCatalog(at: url, createIfNeeded: shouldCreate)
+        }.value
       }
       noteOpened(database)
+      let noteOpenedTask: Task<Void, Never>?
       if let library {
-        // A list that cannot be changed is no reason to keep the library closed.
-        try? library.list.noteOpened(library)
         library.preferences.forgetAcceptedUpgrade()
         refreshLibraries()
+        noteOpenedTask = Task.detached(priority: .utility) {
+          try? library.list.noteOpened(library)
+        }
+      } else {
+        noteOpenedTask = nil
       }
       await load(database)
+      await noteOpenedTask?.value
+      if library != nil { refreshLibraries() }
       openState = .open
     } catch {
       openState = .failed(.problem(LibraryProblem(error)))

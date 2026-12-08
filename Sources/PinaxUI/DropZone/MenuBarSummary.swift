@@ -137,6 +137,11 @@ final class MenuBarPanelModel: ObservableObject {
     let message: String
   }
 
+  struct ViewSnapshot {
+    let summary: MenuBarSummary
+    let library: MenuBarLibrary?
+  }
+
   /// How long "✓ Link copied" stays on the cell.
   static let feedbackSeconds: TimeInterval = 1.5
 
@@ -150,7 +155,20 @@ final class MenuBarPanelModel: ObservableObject {
   private let notificationCenter: NotificationCenter
   /// The window the panel is drawn in, once the view is in one.
   private weak var window: AnyObject?
+  private weak var observedApp: PinaxAppModel?
+  private var fixedLibrary: MenuBarLibrary?
   private var keyObserver: AnyCancellable?
+  private var resignObserver: AnyCancellable?
+  private var closeObserver: AnyCancellable?
+  private var cancellables: Set<AnyCancellable> = []
+  private var zoneCancellables: Set<AnyCancellable> = []
+  private var observersInstalled = false
+  private var isAttached = false
+  private(set) var isPanelOpen = false
+  private var cachedSnapshot: ViewSnapshot?
+  private var needsSnapshotRefresh = true
+  private var isSnapshotRefreshScheduled = false
+  private(set) var snapshotBuildCount = 0
   private let copier: ((String) -> Void)?
   /// Runs `action` after the delay; production sleeps, tests hold it.
   private let schedule: (TimeInterval, @escaping @MainActor () -> Void) -> Void
@@ -198,28 +216,137 @@ final class MenuBarPanelModel: ObservableObject {
     return nil
   }
 
+  func configure(app: PinaxAppModel, fixedLibrary: MenuBarLibrary?) {
+    self.observedApp = app
+    if fixedLibrary != nil {
+      self.fixedLibrary = fixedLibrary
+    }
+    installObserversIfNeeded(app: app)
+  }
+
+  func resolveSnapshot(app: PinaxAppModel, fixedLibrary: MenuBarLibrary?) -> ViewSnapshot {
+    configure(app: app, fixedLibrary: fixedLibrary)
+    if let cached = cachedSnapshot {
+      if isAttached && !isPanelOpen {
+        return cached
+      }
+      if !needsSnapshotRefresh {
+        return cached
+      }
+    }
+    return rebuildSnapshot(app: app)
+  }
+
   func attach(window: AnyObject, app: PinaxAppModel) {
     guard window !== self.window else { return }
     self.window = window
+    self.observedApp = app
+    self.isAttached = true
+    let nsWindow = window as? NSWindow
+    self.isPanelOpen = (nsWindow?.isKeyWindow == true) || (nsWindow?.isVisible == true)
+    installObserversIfNeeded(app: app)
     keyObserver = notificationCenter
       .publisher(for: NSWindow.didBecomeKeyNotification, object: window)
       .receive(on: DispatchQueue.main)
       .sink { [weak self, weak app] _ in
         guard let self, let app else { return }
+        self.setPanelOpen(true, app: app)
         Task { await self.panelOpened(app: app) }
       }
-    if (window as? NSWindow)?.isKeyWindow == true {
+    resignObserver = notificationCenter
+      .publisher(for: NSWindow.didResignKeyNotification, object: window)
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        self?.isPanelOpen = false
+      }
+    closeObserver = notificationCenter
+      .publisher(for: NSWindow.willCloseNotification, object: window)
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        self?.isPanelOpen = false
+      }
+    if nsWindow?.isKeyWindow == true {
       Task { await panelOpened(app: app) }
     }
   }
 
+  func setAttachedForTesting(isOpen: Bool, app: PinaxAppModel) {
+    isAttached = true
+    observedApp = app
+    installObserversIfNeeded(app: app)
+    setPanelOpen(isOpen, app: app)
+  }
+
+  private func setPanelOpen(_ open: Bool, app: PinaxAppModel) {
+    isPanelOpen = open
+    if open && (needsSnapshotRefresh || cachedSnapshot == nil) {
+      _ = rebuildSnapshot(app: app)
+      objectWillChange.send()
+    }
+  }
+
+  private func rebuildSnapshot(app: PinaxAppModel) -> ViewSnapshot {
+    let summary = MenuBarSummary(app: app, clipboard: clipboard?.info)
+    let library = summary.isFirstRun ? nil : fixedLibrary ?? MenuBarLibrary(app: app)
+    let snapshot = ViewSnapshot(summary: summary, library: library)
+    cachedSnapshot = snapshot
+    needsSnapshotRefresh = false
+    snapshotBuildCount += 1
+    return snapshot
+  }
+
+  private func installObserversIfNeeded(app: PinaxAppModel) {
+    guard !observersInstalled else { return }
+    observersInstalled = true
+    let preferences = app.preferences
+
+    app.observeMenuBarState { [weak self] in
+      self?.markSnapshotDirty()
+    }
+    .store(in: &cancellables)
+
+    app.observeDropZoneController { [weak self, weak app] in
+      self?.rewireZoneObservers(app?.dropZone)
+      self?.markSnapshotDirty()
+    }
+    .store(in: &cancellables)
+    rewireZoneObservers(app.dropZone)
+
+    preferences.observeMenuBar { [weak self] in
+      self?.markSnapshotDirty()
+    }
+    .store(in: &cancellables)
+  }
+
+  private func rewireZoneObservers(_ controller: DropZoneController?) {
+    zoneCancellables.removeAll()
+    guard let zone = controller?.model else { return }
+    zone.observeMenuBarState { [weak self] in
+      self?.markSnapshotDirty()
+    }
+    .store(in: &zoneCancellables)
+  }
+
+  private func markSnapshotDirty() {
+    needsSnapshotRefresh = true
+    guard !isAttached || isPanelOpen else { return }
+    guard !isSnapshotRefreshScheduled else { return }
+    isSnapshotRefreshScheduled = true
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      self.isSnapshotRefreshScheduled = false
+      guard !self.isAttached || self.isPanelOpen, let app = self.observedApp else { return }
+      _ = self.rebuildSnapshot(app: app)
+      self.objectWillChange.send()
+    }
+  }
+
   /// The panel opened: opening it is looking at the failures, and
-  /// the clipboard, RECENT and the Library numbers are read again.
+  /// the clipboard, RECENT and the Library numbers are read again when stale.
   func panelOpened(app: PinaxAppModel) async {
     app.menuBarActivity.markFailuresSeen()
     await refreshClipboard()
-    await app.refreshRecentUploads()
-    await app.backends?.load()
+    await app.refreshMenuBarOnOpen()
   }
 
   /// The card opened the Library page: it starts on the card's unit, Year
@@ -234,6 +361,10 @@ final class MenuBarPanelModel: ObservableObject {
     clipboard = await Task.detached(priority: .userInitiated) {
       ClipboardImageProbe.probe(pasteboard)
     }.value
+    needsSnapshotRefresh = true
+    if let app = observedApp, !isAttached || isPanelOpen {
+      _ = rebuildSnapshot(app: app)
+    }
   }
 
   func copyLink(_ upload: RecentUpload) {

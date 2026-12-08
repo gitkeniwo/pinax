@@ -437,7 +437,7 @@ struct StatusThumbnail: View {
       }
       .accessibilityElement(children: .contain)
       .accessibilityLabel(status.accessibilityLabel)
-      .preference(key: DropZoneMotionKey.self, value: [card.id: motion])
+      .modifier(CardMotionReporter(cardID: card.id, motion: motion))
       // A new phase cross-fades the status; the card itself stays put.
       .animation(DropZonePanelMotion.status(reducesMotion: reducesMotion), value: status.kind)
       .onChange(of: status.kind, initial: true) { _, kind in
@@ -457,6 +457,19 @@ struct StatusThumbnail: View {
       ringFills: status.kind == .uploading && !reducesMotion,
       ringFades: status.kind == .uploaded && card.landedAt != nil && !ringFinished
         && !reducesMotion)
+  }
+
+  private struct CardMotionReporter: ViewModifier {
+    let cardID: UUID
+    let motion: DropZoneMotion
+
+    func body(content: Content) -> some View {
+      if DropZoneLayoutCapture.isEnabled {
+        content.preference(key: DropZoneMotionKey.self, value: [cardID: motion])
+      } else {
+        content
+      }
+    }
   }
 
   private var layerOutset: CGFloat {
