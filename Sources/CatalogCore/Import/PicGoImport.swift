@@ -311,52 +311,43 @@ public enum PicGoGalleryImporter {
       if let runID {
         let finishNow = Date()
         let verb = dryRun ? "Would import" : "Imported"
+        var runEvents: [RunEvent] = []
+        runEvents.reserveCapacity(prepared.count + skipped.count + 2)
         for asset in prepared {
-          _ = try? RunLog.append(
+          runEvents.append(
             .maintenanceItem(
               MaintenanceItemEvent(
                 verb: verb,
                 object: asset.key,
                 detail: ImportRunLog.byteText(asset.byteSize),
-                level: .info)),
-            to: runID,
-            in: database,
-            now: finishNow)
+                level: .info)))
         }
         if alreadyPresent > 0 {
           let noun = alreadyPresent == 1 ? "asset" : "assets"
-          _ = try? RunLog.append(
+          runEvents.append(
             .maintenanceItem(
               MaintenanceItemEvent(
                 verb: "Already in library",
                 object: backend.slug,
                 detail: "\(alreadyPresent) \(noun)",
-                level: .info)),
-            to: runID,
-            in: database,
-            now: finishNow)
+                level: .info)))
         }
         for skip in skipped {
-          _ = try? RunLog.append(
+          runEvents.append(
             .maintenanceItem(
               MaintenanceItemEvent(
                 verb: "Skipped",
                 object: skip.url,
                 detail: skip.detail ?? skip.reason,
-                level: .warning)),
-            to: runID,
-            in: database,
-            now: finishNow)
+                level: .warning)))
         }
         var parts = [dryRun ? "\(prepared.count) would import" : "\(prepared.count) imported"]
         if !skipped.isEmpty { parts.append("\(skipped.count) skipped") }
         let detail = parts.joined(separator: ", ")
-        _ = try? RunLog.append(
+        runEvents.append(
           .activityFinished(
-            ActivityFinishedEvent(detail: detail, hasIssues: !skipped.isEmpty)),
-          to: runID,
-          in: database,
-          now: finishNow)
+            ActivityFinishedEvent(detail: detail, hasIssues: !skipped.isEmpty)))
+        _ = try? RunLog.append(runEvents, to: runID, in: database, now: finishNow)
         try? RunLog.finish(
           runID,
           state: .finished,

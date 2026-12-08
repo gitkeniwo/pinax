@@ -167,7 +167,7 @@ public struct RunEventRecord: Equatable, Sendable, Encodable {
   /// One JSONL line, keys sorted.
   public var jsonLine: String {
     // Every payload is plain strings and numbers; encoding cannot fail.
-    String(decoding: (try? RunLog.encoder.encode(self)) ?? Data(), as: UTF8.self)
+    String(decoding: (try? RunLog.encodeJSON(self)) ?? Data(), as: UTF8.self)
   }
 }
 
@@ -185,19 +185,51 @@ public enum RunLogError: Error, Equatable, CustomStringConvertible {
 
 /// The `run` and `run_event` tables.
 public enum RunLog {
+  private enum ThreadCacheKey {
+    static let encoder = "CatalogCore.RunLog.encoder"
+    static let decoder = "CatalogCore.RunLog.decoder"
+    static let fractionalISO = "CatalogCore.RunLog.fractionalISO"
+    static let internetISO = "CatalogCore.RunLog.internetISO"
+  }
+
+  private static func threadLocal<Value: AnyObject>(
+    key: String, make: () -> Value
+  ) -> Value {
+    let dictionary = Thread.current.threadDictionary
+    if let existing = dictionary[key] as? Value {
+      return existing
+    }
+    let created = make()
+    dictionary[key] = created
+    return created
+  }
+
   static var encoder: JSONEncoder {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     return encoder
   }
 
+  static func encodeJSON<T: Encodable>(_ value: T) throws -> Data {
+    let encoder = threadLocal(key: ThreadCacheKey.encoder) { Self.encoder }
+    return try encoder.encode(value)
+  }
+
+  static func decodeJSON<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+    let decoder = threadLocal(key: ThreadCacheKey.decoder) { JSONDecoder() }
+    return try decoder.decode(type, from: data)
+  }
+
   static func json<T: Encodable>(_ value: T) throws -> String {
-    String(decoding: try encoder.encode(value), as: UTF8.self)
+    String(decoding: try encodeJSON(value), as: UTF8.self)
   }
 
   static func timestamp(_ date: Date) -> String {
-    let formatter = ISO8601DateFormatter()
-    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    let formatter = threadLocal(key: ThreadCacheKey.fractionalISO) {
+      let formatter = ISO8601DateFormatter()
+      formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+      return formatter
+    }
     return formatter.string(from: date)
   }
 
@@ -225,18 +257,58 @@ public enum RunLog {
   public static func append(
     _ event: RunEvent, to runID: Int64, in database: CatalogDatabasePool, now: Date = Date()
   ) throws -> RunEventRecord {
-    let data = try event.dataJSON()
+    try append([event], to: runID, in: database, now: now)[0]
+  }
+
+  /// Appends `events` in order with consecutive `seq` values starting after the
+  /// run's current maximum `seq`, all in a single write transaction.
+  @discardableResult
+  public static func append(
+    _ events: [RunEvent], to runID: Int64, in database: CatalogDatabasePool, now: Date = Date()
+  ) throws -> [RunEventRecord] {
+    guard !events.isEmpty else { return [] }
     let at = timestamp(now)
+    let encoded = try events.map { (event: $0, data: try $0.dataJSON()) }
     return try database.write { db in
-      let seq =
-        try Int.fetchOne(
-          db, sql: "SELECT COALESCE(MAX(seq), 0) + 1 FROM run_event WHERE run_id = ?",
-          arguments: [runID]) ?? 1
-      try db.execute(
-        sql: "INSERT INTO run_event (run_id, seq, at, level, type, data) VALUES (?, ?, ?, ?, ?, ?)",
-        arguments: [runID, seq, at, event.level.rawValue, event.type, data])
-      return RunEventRecord(seq: seq, at: at, level: event.level, event: event)
+      try appendEncoded(encoded, to: runID, at: at, in: db)
     }
+  }
+
+  /// Appends `events` inside an existing write transaction.
+  @discardableResult
+  static func append(
+    _ events: [RunEvent], to runID: Int64, in db: GRDB.Database, now: Date = Date()
+  ) throws -> [RunEventRecord] {
+    guard !events.isEmpty else { return [] }
+    let at = timestamp(now)
+    let encoded = try events.map { (event: $0, data: try $0.dataJSON()) }
+    return try appendEncoded(encoded, to: runID, at: at, in: db)
+  }
+
+  private static func appendEncoded(
+    _ encoded: [(event: RunEvent, data: String)],
+    to runID: Int64,
+    at: String,
+    in db: GRDB.Database
+  ) throws -> [RunEventRecord] {
+    var nextSeq =
+      try Int.fetchOne(
+        db, sql: "SELECT COALESCE(MAX(seq), 0) + 1 FROM run_event WHERE run_id = ?",
+        arguments: [runID]) ?? 1
+    let statement = try db.cachedStatement(
+      sql: "INSERT INTO run_event (run_id, seq, at, level, type, data) VALUES (?, ?, ?, ?, ?, ?)"
+    )
+    var records: [RunEventRecord] = []
+    records.reserveCapacity(encoded.count)
+    for item in encoded {
+      let seq = nextSeq
+      nextSeq += 1
+      try statement.execute(arguments: [
+        runID, seq, at, item.event.level.rawValue, item.event.type, item.data,
+      ])
+      records.append(RunEventRecord(seq: seq, at: at, level: item.event.level, event: item.event))
+    }
+    return records
   }
 
   public static func finish(
@@ -261,11 +333,20 @@ public enum RunLog {
   }
 
   static func parseTimestamp(_ stamp: String) -> Date? {
-    let formatter = ISO8601DateFormatter()
-    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    if let date = formatter.date(from: stamp) { return date }
-    formatter.formatOptions = [.withInternetDateTime]
-    return formatter.date(from: stamp)
+    let fractional = threadLocal(key: ThreadCacheKey.fractionalISO) {
+      let formatter = ISO8601DateFormatter()
+      formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+      return formatter
+    }
+    if let date = fractional.date(from: stamp) {
+      return date
+    }
+    let internet = threadLocal(key: ThreadCacheKey.internetISO) {
+      let formatter = ISO8601DateFormatter()
+      formatter.formatOptions = [.withInternetDateTime]
+      return formatter
+    }
+    return internet.date(from: stamp)
   }
 
   /// Appends a single-file upload event to the local calendar day's coalesced
@@ -306,7 +387,7 @@ public enum RunLog {
         runID = existing["id"]
         let startedAt: String = existing["started_at"]
         if let rawSummary: String = existing["summary"],
-          let decoded = try? JSONDecoder().decode(DailyUploadRunSummary.self, from: Data(rawSummary.utf8))
+          let decoded = try? decodeJSON(DailyUploadRunSummary.self, from: Data(rawSummary.utf8))
         {
           summary = decoded
         } else {

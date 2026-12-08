@@ -114,9 +114,11 @@ extension ExternalMigration {
     defer { removeCache(baseID, in: database, root: cacheRoot) }
     var log = EventSink(runID: runID, database: database)
     do {
-      if let started { try log.write(.migrationStarted(started)) }
+      var preambleEvents: [RunEvent] = []
+      if let started { preambleEvents.append(.migrationStarted(started)) }
       for status in statuses {
-        try log.write(.sourceStatus(SourceStatusEvent(project: status.project, source: status.source.label, git: status.source.git)))
+        preambleEvents.append(
+          .sourceStatus(SourceStatusEvent(project: status.project, source: status.source.label, git: status.source.git)))
       }
 
       // Step 3: reused assets need no upload; the rest go one sha256 at a time.
@@ -126,10 +128,11 @@ extension ExternalMigration {
         guard let assetID = planned[url]!.reusedAssetID else { continue }
         guard let asset = try await database.read({ db in try Asset.fetchOne(db, key: assetID) }) else { continue }
         let newURL = URLResolver.url(for: asset, backend: backend)
-        try log.write(.assetReused(AssetReusedEvent(url: url, assetID: assetID, newURL: newURL)))
+        preambleEvents.append(.assetReused(AssetReusedEvent(url: url, assetID: assetID, newURL: newURL)))
         actual[url] = newURL
         reusedURLs.append(url)
       }
+      try log.write(preambleEvents)
       var groups: [(sha256: String, urls: [String])] = []
       for url in plannedOrder where planned[url]!.reusedAssetID == nil {
         let sha = planned[url]!.sha256
@@ -180,10 +183,12 @@ extension ExternalMigration {
         }
         if outcome.deduplicated, let assetID {
           // Uploaded since the preparation: the catalog already has it.
+          var reusedEvents: [RunEvent] = []
           for url in group.urls {
-            try log.write(.assetReused(AssetReusedEvent(url: url, assetID: assetID, newURL: outcome.url)))
+            reusedEvents.append(.assetReused(AssetReusedEvent(url: url, assetID: assetID, newURL: outcome.url)))
             actual[url] = outcome.url
           }
+          try log.write(reusedEvents)
           reusedURLs += group.urls
           done += 1
           continue
@@ -209,21 +214,23 @@ extension ExternalMigration {
           case .mismatch: reason = "serves a different file"
           case .ok: reason = "ok"
           }
-          for url in group.urls {
-            try log.write(.verifyFailed(VerifyFailedEvent(url: url, newURL: outcome.url, reason: reason)))
-          }
+          try log.write(group.urls.map {
+            .verifyFailed(VerifyFailedEvent(url: $0, newURL: outcome.url, reason: reason))
+          })
           failedURLs += group.urls
           done += 1
           continue
         }
+        var uploadEvents: [RunEvent] = []
         for url in group.urls {
-          try log.write(.uploadFinished(UploadFinishedEvent(
+          uploadEvents.append(.uploadFinished(UploadFinishedEvent(
             url: url, key: outcome.key, newURL: outcome.url, assetID: assetID ?? 0, bytes: outcome.byteSize)))
           if outcome.key != planned[url]!.key {
-            try log.write(.keyChanged(KeyChangedEvent(url: url, plannedKey: planned[url]!.key, key: outcome.key)))
+            uploadEvents.append(.keyChanged(KeyChangedEvent(url: url, plannedKey: planned[url]!.key, key: outcome.key)))
           }
           actual[url] = outcome.url
         }
+        try log.write(uploadEvents)
         uploadedURLs += group.urls
         done += 1
         progress?(ExternalMigrationProgress(phase: .upload, done: done, total: groups.count, host: host(of: first)))
@@ -263,8 +270,9 @@ extension ExternalMigration {
       // the uploads have happened.
       let samePlan = actual == plannedURLs
       var changedSincePlan = 0
+      var skippedEvents: [RunEvent] = []
       var plans = try self.plans(baseParams.targets, newURLs: actual, database: database, git: git)
-      plans = try plans.map { plan in
+      plans = plans.map { plan in
         var kept: [RewriteFilePlan] = []
         for file in plan.files {
           guard file.newContent != nil else {
@@ -278,7 +286,7 @@ extension ExternalMigration {
             kept.append(file)
           } else {
             changedSincePlan += 1
-            try log.write(.fileSkipped(FileSkippedEvent(
+            skippedEvents.append(.fileSkipped(FileSkippedEvent(
               project: plan.project, source: file.sourceLabel, path: file.path,
               reason: RewriteFileSkipReason.changedSincePlan.rawValue)))
           }
@@ -287,6 +295,7 @@ extension ExternalMigration {
           project: plan.project, rules: plan.rules, sources: plan.sources, files: kept, targets: plan.targets,
           protocolRelative: plan.protocolRelative, summary: plan.summary)
       }
+      try log.write(skippedEvents)
       let written = try RewriteRuns.write(
         plans, allowedSources: allowedSources, backupRoot: backupRoot, runID: runID, git: git, log: &log)
       // Step 5.

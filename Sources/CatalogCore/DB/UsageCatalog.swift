@@ -260,15 +260,14 @@ public enum CatalogUsage {
         let distinctFiles = Set(
           document.refs.map { MissingDocumentReference.parse(sourceReference: $0.sourceReference).relativePath }
         ).count
-        try RunLog.append(
-          .scanSourceFinished(
-            ScanSourceFinishedEvent(source: expectedProject, files: distinctFiles, refs: result.foundCount)),
-          to: runID, in: database, now: now
-        )
         let filesLabel = "\(distinctFiles) \(distinctFiles == 1 ? "file" : "files")"
         let refsLabel = "\(result.foundCount) \(result.foundCount == 1 ? "ref" : "refs")"
         try RunLog.append(
-          .activityFinished(ActivityFinishedEvent(detail: "\(filesLabel), \(refsLabel)")),
+          [
+            .scanSourceFinished(
+              ScanSourceFinishedEvent(source: expectedProject, files: distinctFiles, refs: result.foundCount)),
+            .activityFinished(ActivityFinishedEvent(detail: "\(filesLabel), \(refsLabel)")),
+          ],
           to: runID, in: database, now: now
         )
         try RunLog.finish(
@@ -284,11 +283,10 @@ public enum CatalogUsage {
       if let runID {
         let message = String(describing: error)
         _ = try? RunLog.append(
-          .scanFailed(ScanFailedEvent(source: expectedProject, error: message)),
-          to: runID, in: database, now: now
-        )
-        _ = try? RunLog.append(
-          .activityFinished(ActivityFinishedEvent(detail: message, failed: true)),
+          [
+            .scanFailed(ScanFailedEvent(source: expectedProject, error: message)),
+            .activityFinished(ActivityFinishedEvent(detail: message, failed: true)),
+          ],
           to: runID, in: database, now: now
         )
         try? RunLog.finish(

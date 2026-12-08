@@ -68,10 +68,13 @@ public enum CatalogLibrary {
 
   /// Throws what makes an existing catalog impossible to open, before
   /// anything there is written to.
-  static func refuseUnusable(at databaseURL: URL) throws {
+  static func refuseUnusable(
+    at databaseURL: URL,
+    appliedMigrations: Set<String>?
+  ) throws {
     // While another program keeps changing the catalog, `migrate` still
     // refuses a newer one.
-    let applied = try CatalogFile.appliedMigrations(at: databaseURL) ?? []
+    let applied = appliedMigrations ?? []
     let unknown = applied.subtracting(Database.migrator.migrations)
     guard unknown.isEmpty else { throw NewerCatalogError(unknownMigrations: unknown.sorted()) }
     if let item = readOnlyItem(of: databaseURL) {
@@ -81,13 +84,16 @@ public enum CatalogLibrary {
 
   private static func condition(of databaseURL: URL) -> LibraryInspection.Condition {
     do {
-      switch try CatalogFile.state(at: databaseURL) {
+      guard let inspection = try CatalogFile.inspect(at: databaseURL) else {
+        return .unreadable(reason: "it is being changed")
+      }
+      let applied: Set<String>
+      switch inspection {
       case .missing: return .missing
       case .empty: return .notLibrary(.empty)
-      case .catalog: break
-      }
-      guard let applied = try CatalogFile.appliedMigrations(at: databaseURL) else {
-        return .unreadable(reason: "it is being changed")
+      case let .catalog(migrations):
+        guard let migrations else { return .unreadable(reason: "it is being changed") }
+        applied = migrations
       }
       let known = Database.migrator.migrations
       let unknown = applied.subtracting(known)

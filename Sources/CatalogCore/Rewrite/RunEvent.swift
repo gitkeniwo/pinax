@@ -392,9 +392,8 @@ public enum RunEvent: Equatable, Sendable {
   }
 
   public init(type: String, data: String) throws {
-    let decoder = JSONDecoder()
     let bytes = Data(data.utf8)
-    func decode<T: Decodable>(_: T.Type) throws -> T { try decoder.decode(T.self, from: bytes) }
+    func decode<T: Decodable>(_: T.Type) throws -> T { try RunLog.decodeJSON(T.self, from: bytes) }
     switch type {
     case "run_started": self = .runStarted(try decode(RewriteRunParams.self))
     case "source_status": self = .sourceStatus(try decode(SourceStatusEvent.self))

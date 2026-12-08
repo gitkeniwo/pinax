@@ -174,9 +174,7 @@ enum DeleteCommandOperations {
           DeletionRunLog.ItemOutcome(
             key: $0.key, outcome: $0.outcome, byteSize: bytesByKey[$0.key] ?? 0)
         }
-        for item in items {
-          DeletionRunLog.recordRemoteOutcome(runID: combinedRunID, item: item, in: database)
-        }
+        DeletionRunLog.recordRemoteOutcomes(runID: combinedRunID, items: items, in: database)
         DeletionRunLog.finish(
           runID: combinedRunID,
           purgedItems: items,

@@ -392,7 +392,7 @@ struct MaintenanceRunLogTests {
     try Database.migrate(freshDB)
     #expect(try RunLog.runs(query: RunQuery(kinds: [.dbUpgrade]), in: freshDB).isEmpty)
 
-    // 3. Partial DB (v5_run applied, v6..v8 not yet applied) -> migrate records v5 → v8
+    // 3. Partial DB (v5_run applied, v6..v9 not yet applied) -> migrate records v5 → v9
     let v5URL = dir.appendingPathComponent("v5.sqlite")
     let v5DB = try Database.open(at: v5URL)
     try Database.migrator.migrate(v5DB, upTo: "v5_run")
@@ -404,11 +404,12 @@ struct MaintenanceRunLogTests {
     #expect(upgradeRun.kind.category == .maintenance)
     #expect(upgradeRun.state == .finished)
     let params = try JSONDecoder().decode(ActivityRunParams.self, from: Data(upgradeRun.params.utf8))
-    #expect(params.subject == "v5 → v8")
+    #expect(params.subject == "v5 → v9")
     let events = try RunLog.events(of: upgradeRun.id, in: v5DB).map(\.event)
     #expect(events.contains(.maintenanceItem(MaintenanceItemEvent(verb: "Applied", object: "v6_asset_source_sha256", level: .info))))
     #expect(events.contains(.maintenanceItem(MaintenanceItemEvent(verb: "Applied", object: "v7_domain", level: .info))))
     #expect(events.contains(.maintenanceItem(MaintenanceItemEvent(verb: "Applied", object: "v8_domain_default_port", level: .info))))
+    #expect(events.contains(.maintenanceItem(MaintenanceItemEvent(verb: "Applied", object: "v9_performance_indexes", level: .info))))
   }
 }
 

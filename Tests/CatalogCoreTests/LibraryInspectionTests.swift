@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import os
 import Testing
 
 @testable import CatalogCore
@@ -239,6 +240,25 @@ import Testing
         let problem = DatabasePathSafety.problem(at: url, homeDirectory: home, probe: probe)
         #expect((problem == nil) == (hazard == nil), "\(path)")
       }
+
+      // Ancestor iCloud walk stops before `home` and never probes `home`, `/Users`, or `/`.
+      let probedPaths = OSAllocatedUnfairLock<[String]>(initialState: [])
+      let countingProbe = LocationProbe(
+        isInICloud: { path in
+          probedPaths.withLock { $0.append(path.path) }
+          return false
+        },
+        isOnNetworkVolume: { _ in false })
+      let localFolder = home.appendingPathComponent("LocalFolder")
+      try FileManager.default.createDirectory(at: localFolder, withIntermediateDirectories: true)
+      let localURL = localFolder.appendingPathComponent("catalog.sqlite")
+      #expect(
+        DatabasePathSafety.hazard(at: localURL, homeDirectory: home, probe: countingProbe) == nil)
+      #expect(probedPaths.withLock { $0 } == [DBLocation.realPath(of: localFolder.path)])
+      #expect(LocationProbe.system.isOnNetworkVolume(home) == false)
+      #expect(
+        LocationProbe.system.isOnNetworkVolume(
+          home.appendingPathComponent("does-not-exist-\(UUID().uuidString)")) == false)
     }
   }
 

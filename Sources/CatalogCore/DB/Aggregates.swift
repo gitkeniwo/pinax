@@ -89,7 +89,7 @@ extension CatalogAssets {
     let rows = try Row.fetchAll(
       db,
       sql: """
-        SELECT substr(a.uploaded_at, 1, 7) AS month, COUNT(DISTINCT a.id) AS count
+        SELECT substr(a.uploaded_at, 1, 7) AS month, COUNT(*) AS count
         FROM asset a\(parts.joins)\(parts.whereClause)
         GROUP BY month
         ORDER BY month DESC
@@ -199,14 +199,17 @@ extension CatalogAssets {
   }
 
   /// A cheap fingerprint of the asset table, for caches of aggregates over
-  /// it (the key-prefix tree): it moves on an insert
-  /// (row count, newest id), a delete (row count), a state change (active
-  /// count) and any edit that stamps `updated_at`. Equal stamps mean the
+  /// it (the key-prefix tree): it moves on an insert, a delete, a state or key/backend
+  /// change, and any edit that stamps `updated_at`. Equal stamps mean the
   /// cached levels are still the data's; the reader, not a write hook,
   /// notices, so a change made by the CLI in another process counts too.
   public static func changeStamp(in database: DatabasePool) async throws -> String {
     try await database.read { db in
-      try String.fetchOne(
+      if try db.tableExists("asset_change_counter") {
+        return try String.fetchOne(
+          db, sql: "SELECT CAST(seq AS TEXT) FROM asset_change_counter WHERE id = 1") ?? "0"
+      }
+      return try String.fetchOne(
         db,
         sql: """
           SELECT COUNT(*) || ':' || IFNULL(MAX(id), '') || ':'

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import GRDB
 
@@ -57,7 +58,9 @@ public struct LocationProbe: Sendable {
       (try? $0.resourceValues(forKeys: [.isUbiquitousItemKey]))?.isUbiquitousItem == true
     },
     isOnNetworkVolume: {
-      (try? $0.resourceValues(forKeys: [.volumeIsLocalKey]))?.volumeIsLocal == false
+      var st = statfs()
+      guard statfs($0.path, &st) == 0 else { return false }
+      return (st.f_flags & UInt32(MNT_LOCAL)) == 0
     })
 }
 
@@ -67,11 +70,14 @@ public enum DatabasePathSafety {
     homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
     probe: LocationProbe = .system
   ) -> String? {
-    let path = databaseURL.standardizedFileURL.resolvingSymlinksInPath().path
-    switch hazard(at: databaseURL, homeDirectory: homeDirectory, probe: probe) {
-    case .synced: return "The database path is inside a synced storage directory: \(path)"
-    case .networkVolume: return "The database path is on a network filesystem: \(path)"
-    case nil: return nil
+    let assessment = assessHazard(at: databaseURL, homeDirectory: homeDirectory, probe: probe)
+    switch assessment.hazard {
+    case .synced:
+      return "The database path is inside a synced storage directory: \(assessment.path)"
+    case .networkVolume:
+      return "The database path is on a network filesystem: \(assessment.path)"
+    case nil:
+      return nil
     }
   }
 
@@ -80,6 +86,14 @@ public enum DatabasePathSafety {
     homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
     probe: LocationProbe = .system
   ) -> LibraryLocationHazard? {
+    assessHazard(at: databaseURL, homeDirectory: homeDirectory, probe: probe).hazard
+  }
+
+  private static func assessHazard(
+    at databaseURL: URL,
+    homeDirectory: URL,
+    probe: LocationProbe
+  ) -> (hazard: LibraryLocationHazard?, path: String) {
     let path = DBLocation.realPath(of: databaseURL.path)
     let home = DBLocation.realPath(of: homeDirectory.path)
     // Most Macs' volumes ignore case.
@@ -89,23 +103,24 @@ public enum DatabasePathSafety {
     let cloudStorage = "\(home)/Library/CloudStorage"
     if isInside(cloudStorage) {
       let folder = path.dropFirst(cloudStorage.count).split(separator: "/").first
-      return .synced(folder.flatMap { SyncService(cloudStorageFolder: String($0)) })
+      return (.synced(folder.flatMap { SyncService(cloudStorageFolder: String($0)) }), path)
     }
-    if isInside("\(home)/Library/Mobile Documents") { return .synced(.iCloudDrive) }
-    if isInside("\(home)/Dropbox") { return .synced(.dropbox) }
+    if isInside("\(home)/Library/Mobile Documents") { return (.synced(.iCloudDrive), path) }
+    if isInside("\(home)/Dropbox") { return (.synced(.dropbox), path) }
 
     var existing = URL(fileURLWithPath: path)
-    while !FileManager.default.fileExists(atPath: existing.path), existing.path != "/" {
+    while Darwin.access(existing.path, F_OK) != 0, existing.path != "/" {
       existing.deleteLastPathComponent()
     }
     // Documents and Desktop keep their usual paths while iCloud syncs them,
-    // so the folders on the way there are asked too.
+    // so the folders on the way there are asked too (stopping before `home`
+    // and `/` since macOS never syncs the home directory itself, `/Users`, or `/`).
     var folder = existing
-    while folder.path != "/" {
-      if probe.isInICloud(folder) { return .synced(.iCloudDrive) }
+    while folder.path != home && folder.path != "/" {
+      if probe.isInICloud(folder) { return (.synced(.iCloudDrive), path) }
       folder.deleteLastPathComponent()
     }
-    return probe.isOnNetworkVolume(existing) ? .networkVolume : nil
+    return (probe.isOnNetworkVolume(existing) ? .networkVolume : nil, path)
   }
 
   static func refuseNewDatabase(
@@ -376,14 +391,12 @@ public enum CatalogDoctor {
         {
           let message = String(describing: error)
           _ = try? RunLog.append(
-            .activityStarted(ActivityStartedEvent(subject: "catalog")),
-            to: runID, in: database, now: now)
-          _ = try? RunLog.append(
-            .maintenanceItem(
-              MaintenanceItemEvent(verb: "Failed", object: "doctor", detail: message, level: .error)),
-            to: runID, in: database, now: now)
-          _ = try? RunLog.append(
-            .activityFinished(ActivityFinishedEvent(detail: message, failed: true)),
+            [
+              .activityStarted(ActivityStartedEvent(subject: "catalog")),
+              .maintenanceItem(
+                MaintenanceItemEvent(verb: "Failed", object: "doctor", detail: message, level: .error)),
+              .activityFinished(ActivityFinishedEvent(detail: message, failed: true)),
+            ],
             to: runID, in: database, now: now)
           try? RunLog.finish(
             runID, state: .failed,
@@ -398,9 +411,7 @@ public enum CatalogDoctor {
     if recordRun, (try? database.read { try $0.tableExists("run") }) == true {
       let runID = try RunLog.start(
         kind: .doctor, dryRun: false, params: ActivityRunParams(), in: database, now: now)
-      try RunLog.append(
-        .activityStarted(ActivityStartedEvent(subject: "catalog")),
-        to: runID, in: database, now: now)
+      var events: [RunEvent] = [.activityStarted(ActivityStartedEvent(subject: "catalog"))]
       var okCount = 0
       var warningCount = 0
       var errorCount = 0
@@ -425,10 +436,9 @@ public enum CatalogDoctor {
           level = .error
           errorCount += 1
         }
-        try RunLog.append(
+        events.append(
           .maintenanceItem(
-            MaintenanceItemEvent(verb: verb, object: check.name, detail: check.detail, level: level)),
-          to: runID, in: database, now: now)
+            MaintenanceItemEvent(verb: verb, object: check.name, detail: check.detail, level: level)))
       }
       var summaryParts: [String] = []
       if okCount > 0 { summaryParts.append("\(okCount) passed") }
@@ -439,11 +449,11 @@ public enum CatalogDoctor {
         summaryParts.append("\(errorCount) \(errorCount == 1 ? "failure" : "failures")")
       }
       let detail = summaryParts.isEmpty ? "0 checks" : summaryParts.joined(separator: ", ")
-      try RunLog.append(
+      events.append(
         .activityFinished(
           ActivityFinishedEvent(
-            detail: detail, hasIssues: warningCount > 0, failed: errorCount > 0)),
-        to: runID, in: database, now: now)
+            detail: detail, hasIssues: warningCount > 0, failed: errorCount > 0)))
+      try RunLog.append(events, to: runID, in: database, now: now)
       try RunLog.finish(
         runID,
         state: errorCount > 0 ? .failed : .finished,
@@ -640,14 +650,12 @@ public enum CatalogBackups {
         {
           let message = String(describing: error)
           _ = try? RunLog.append(
-            .activityStarted(ActivityStartedEvent(subject: "catalog")),
-            to: runID, in: database, now: now)
-          _ = try? RunLog.append(
-            .maintenanceItem(
-              MaintenanceItemEvent(verb: "Failed", object: "backup", detail: message, level: .error)),
-            to: runID, in: database, now: now)
-          _ = try? RunLog.append(
-            .activityFinished(ActivityFinishedEvent(detail: message, failed: true)),
+            [
+              .activityStarted(ActivityStartedEvent(subject: "catalog")),
+              .maintenanceItem(
+                MaintenanceItemEvent(verb: "Failed", object: "backup", detail: message, level: .error)),
+              .activityFinished(ActivityFinishedEvent(detail: message, failed: true)),
+            ],
             to: runID, in: database, now: now)
           try? RunLog.finish(
             runID, state: .failed,
@@ -664,14 +672,12 @@ public enum CatalogBackups {
       let runID = try RunLog.start(
         kind: .backup, dryRun: false, params: ActivityRunParams(subtitle: detail), in: database, now: now)
       try RunLog.append(
-        .activityStarted(ActivityStartedEvent(subject: "catalog")),
-        to: runID, in: database, now: now)
-      try RunLog.append(
-        .maintenanceItem(
-          MaintenanceItemEvent(verb: "Exported", object: "backup", detail: detail, level: .info)),
-        to: runID, in: database, now: now)
-      try RunLog.append(
-        .activityFinished(ActivityFinishedEvent(detail: detail)),
+        [
+          .activityStarted(ActivityStartedEvent(subject: "catalog")),
+          .maintenanceItem(
+            MaintenanceItemEvent(verb: "Exported", object: "backup", detail: detail, level: .info)),
+          .activityFinished(ActivityFinishedEvent(detail: detail)),
+        ],
         to: runID, in: database, now: now)
       try RunLog.finish(
         runID, state: .finished,
@@ -746,15 +752,13 @@ public enum CatalogBackups {
       now: now
     )
     try RunLog.append(
-      .activityStarted(ActivityStartedEvent(subject: sourceName ?? "catalog")),
-      to: runID, in: database, now: now)
-    try RunLog.append(
-      .maintenanceItem(
-        MaintenanceItemEvent(
-          verb: "Restored", object: sourceName ?? "catalog", detail: detail, level: .info)),
-      to: runID, in: database, now: now)
-    try RunLog.append(
-      .activityFinished(ActivityFinishedEvent(detail: detail)),
+      [
+        .activityStarted(ActivityStartedEvent(subject: sourceName ?? "catalog")),
+        .maintenanceItem(
+          MaintenanceItemEvent(
+            verb: "Restored", object: sourceName ?? "catalog", detail: detail, level: .info)),
+        .activityFinished(ActivityFinishedEvent(detail: detail)),
+      ],
       to: runID, in: database, now: now)
     try RunLog.finish(
       runID,
@@ -781,15 +785,13 @@ public enum CatalogBackups {
     ) else { return }
     let message = String(describing: error)
     _ = try? RunLog.append(
-      .activityStarted(ActivityStartedEvent(subject: sourceName ?? "catalog")),
-      to: runID, in: database, now: now)
-    _ = try? RunLog.append(
-      .maintenanceItem(
-        MaintenanceItemEvent(
-          verb: "Failed", object: sourceName ?? "restore", detail: message, level: .error)),
-      to: runID, in: database, now: now)
-    _ = try? RunLog.append(
-      .activityFinished(ActivityFinishedEvent(detail: message, failed: true)),
+      [
+        .activityStarted(ActivityStartedEvent(subject: sourceName ?? "catalog")),
+        .maintenanceItem(
+          MaintenanceItemEvent(
+            verb: "Failed", object: sourceName ?? "restore", detail: message, level: .error)),
+        .activityFinished(ActivityFinishedEvent(detail: message, failed: true)),
+      ],
       to: runID, in: database, now: now)
     try? RunLog.finish(
       runID,

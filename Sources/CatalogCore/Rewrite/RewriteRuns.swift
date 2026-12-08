@@ -125,13 +125,15 @@ public enum RewriteRuns {
       kind: kind, backendID: backendID, dryRun: true, params: params, in: database)
     var log = EventSink(runID: runID, database: database)
     do {
-      try log.write(.runStarted(params))
+      var startEvents: [RunEvent] = [.runStarted(params)]
       for plan in plans {
         for source in plan.sources {
-          try log.write(.sourceStatus(SourceStatusEvent(project: plan.project, source: source.label, git: source.git)))
+          startEvents.append(
+            .sourceStatus(SourceStatusEvent(project: plan.project, source: source.label, git: source.git)))
         }
-        for event in plannedEvents(plan) { try log.write(event) }
+        startEvents.append(contentsOf: plannedEvents(plan))
       }
+      try log.write(startEvents)
       var summary = planSummary(plans)
       var verifications: [String: TargetVerification] = [:]
       if let verifier {
@@ -163,20 +165,22 @@ public enum RewriteRuns {
           if let first = reasons.first, !reasons.contains(nil) { oldReasons[target.url] = first }
         }
         var counts: [String: Int] = [:]
+        var verifyEvents: [RunEvent] = []
         for target in targets.sorted(by: { $0.url < $1.url }) {
           guard let verification = verifications[target.url] else { continue }
           let event = TargetVerifiedEvent(
             url: target.url, expectedSHA256: target.expectedSHA256, verification: verification,
             oldReason: oldReasons[target.url])
           counts[event.result.rawValue, default: 0] += 1
-          try log.write(.targetVerified(event))
+          verifyEvents.append(.targetVerified(event))
         }
         summary.verified = counts
         summary.notInCatalog = targets.filter { $0.expectedSHA256 == nil }.count
         if cancellation?.isCancelled == true {
           let done = verifications.count + oldResults.count
-          try log.write(.migrationStopped(MigrationStoppedEvent(
+          verifyEvents.append(.migrationStopped(MigrationStoppedEvent(
             done: done, total: targets.count + oldURLs.count, phase: "check")))
+          try log.write(verifyEvents)
           summary.errors = log.errors
           try log.write(.runFinished(summary))
           try RunLog.finish(runID, state: .cancelled, summary: summary, in: database)
@@ -184,6 +188,7 @@ public enum RewriteRuns {
             runID: runID, plans: plans, verifications: verifications, events: log.events, summary: summary,
             state: .cancelled)
         }
+        try log.write(verifyEvents)
       }
       summary.errors = log.errors
       try log.write(.runFinished(summary))
@@ -283,13 +288,15 @@ public enum RewriteRuns {
       in: database)
     var log = EventSink(runID: runID, database: database)
     do {
-      try log.write(.runStarted(params))
+      var preWriteEvents: [RunEvent] = [.runStarted(params)]
       for status in statuses {
-        try log.write(.sourceStatus(SourceStatusEvent(project: status.project, source: status.source.label, git: status.source.git)))
+        preWriteEvents.append(
+          .sourceStatus(SourceStatusEvent(project: status.project, source: status.source.label, git: status.source.git)))
       }
       if let beforeWriting {
-        for event in try beforeWriting() { try log.write(event) }
+        preWriteEvents.append(contentsOf: try beforeWriting())
       }
+      try log.write(preWriteEvents)
       phase?(.rewriting(files: plans.reduce(0) { $0 + $1.files.count { $0.newContent != nil } }))
       let written = try write(
         plans, allowedSources: allowedSources, backupRoot: backupRoot, runID: runID, git: git, log: &log)
@@ -395,6 +402,7 @@ public enum RewriteRuns {
   ) throws -> WrittenFiles {
     var written = WrittenFiles()
     let backupFolder = RewriteApplier.newBackupFolder(runID: runID)
+    var writeEvents: [RunEvent] = []
     for plan in plans {
       let prefix = plan.project + "/"
       let labels = Set(allowedSources.filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) })
@@ -405,7 +413,7 @@ public enum RewriteRuns {
         written.results.append(RewriteRunFileResult(project: plan.project, result: result))
         switch result.outcome {
         case let .written(before, after, edits, backup):
-          try log.write(.fileWritten(FileWrittenEvent(
+          writeEvents.append(.fileWritten(FileWrittenEvent(
             project: plan.project, source: result.sourceLabel, path: result.path,
             beforeSHA256: before, afterSHA256: after, edits: edits, backupPath: backup)))
           let (repository, path) = repositoryPath(
@@ -413,11 +421,11 @@ public enum RewriteRuns {
           written.changed[repository ?? RewriteRunSummary.notInGitKey, default: []].append(path)
         case let .skipped(reason):
           written.skippedFiles[reason.rawValue, default: 0] += 1
-          try log.write(.fileSkipped(FileSkippedEvent(
+          writeEvents.append(.fileSkipped(FileSkippedEvent(
             project: plan.project, source: result.sourceLabel, path: result.path, reason: reason.rawValue)))
         case let .failed(message):
           written.failed += 1
-          try log.write(.fileFailed(FileFailedEvent(
+          writeEvents.append(.fileFailed(FileFailedEvent(
             project: plan.project, source: result.sourceLabel, path: result.path, error: message)))
         }
       }
@@ -425,6 +433,7 @@ public enum RewriteRuns {
         written.rescanned.append(plan.project)
       }
     }
+    try log.write(writeEvents)
     return written
   }
 
@@ -434,17 +443,19 @@ public enum RewriteRuns {
     runner: CommandSourceRunning, log: inout EventSink,
     phase: (@Sendable (RewriteApplyPhase) -> Void)? = nil
   ) throws {
+    var rescanEvents: [RunEvent] = []
     for project in projects {
       phase?(.rescanning(project: project))
       do {
         let scan = try UsageScanner.scan(
           project: project, in: database, commands: commands, runner: runner)
         let sync = try CatalogUsage.sync(scan.document, project: project, in: database)
-        try log.write(.rescanFinished(RescanFinishedEvent(project: project, refs: sync.foundCount, files: scan.files)))
+        rescanEvents.append(.rescanFinished(RescanFinishedEvent(project: project, refs: sync.foundCount, files: scan.files)))
       } catch {
-        try log.write(.rescanFailed(RescanFailedEvent(project: project, error: String(describing: error))))
+        rescanEvents.append(.rescanFailed(RescanFailedEvent(project: project, error: String(describing: error))))
       }
     }
+    try log.write(rescanEvents)
   }
 
   /// A refusal's heading and at most `shown` failed checks, then
@@ -558,8 +569,13 @@ struct EventSink {
   var events: [RunEvent] = []
 
   mutating func write(_ event: RunEvent) throws {
-    if event.level == .error { errors += 1 }
-    try RunLog.append(event, to: runID, in: database)
-    events.append(event)
+    try write([event])
+  }
+
+  mutating func write(_ batch: [RunEvent]) throws {
+    guard !batch.isEmpty else { return }
+    for event in batch where event.level == .error { errors += 1 }
+    try RunLog.append(batch, to: runID, in: database)
+    events.append(contentsOf: batch)
   }
 }

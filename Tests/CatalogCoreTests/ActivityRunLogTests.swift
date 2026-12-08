@@ -359,4 +359,37 @@ struct ActivityRunLogTests {
     #expect(lines[0] == events[0].jsonLine)
     #expect(lines[1] == events[1].jsonLine)
   }
+
+  @Test("Batched RunLog.append preserves sequential seq numbers across calls")
+  func batchedAppend() throws {
+    let (db, dir) = try makeDatabase()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let t0 = iso("2026-11-29T10:00:00.000Z")
+    let runID = try RunLog.start(
+      kind: .missing, dryRun: false, params: ActivityRunParams(subject: "r2"), in: db, now: t0)
+
+    #expect(try RunLog.append([], to: runID, in: db, now: t0).isEmpty)
+
+    let firstBatch: [RunEvent] = (1...30).map { index in
+      .missingFound(MissingFoundEvent(key: "img-\(index).png", statusDetail: "Active (404)"))
+    }
+    let insertedFirst = try RunLog.append(firstBatch, to: runID, in: db, now: t0)
+    #expect(insertedFirst.map(\.seq) == Array(1...30))
+
+    let secondBatch: [RunEvent] = (31...45).map { index in
+      .missingUnverified(MissingUnverifiedEvent(key: "img-\(index).png", error: "HTTP 500"))
+    }
+    let insertedSecond = try RunLog.append(secondBatch, to: runID, in: db, now: t0)
+    #expect(insertedSecond.map(\.seq) == Array(31...45))
+
+    let all = try RunLog.events(of: runID, in: db)
+    #expect(all.count == 45)
+    #expect(all.map(\.seq) == Array(1...45))
+    #expect(all.map(\.event) == firstBatch + secondBatch)
+
+    let tail = try RunLog.events(of: runID, after: 30, in: db)
+    #expect(tail.map(\.seq) == Array(31...45))
+    #expect(tail.map(\.event) == secondBatch)
+  }
 }

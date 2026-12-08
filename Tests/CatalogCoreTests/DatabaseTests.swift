@@ -234,6 +234,57 @@ func projectDeleteCascade() throws {
   }
 }
 
+@Test("O(1) changeStamp triggers track asset inserts, deletes, and structural updates only")
+func changeStampTriggerBehavior() async throws {
+  let directory = FileManager.default.temporaryDirectory
+    .appendingPathComponent(UUID().uuidString, isDirectory: true)
+  defer { try? FileManager.default.removeItem(at: directory) }
+  let database = try CatalogCore.Database.open(
+    at: directory.appendingPathComponent("catalog.sqlite")
+  )
+  try CatalogCore.Database.migrate(database)
+  try await database.write { db in
+    try insertBackendAssetAndProject(db)
+  }
+
+  var stamp = try await CatalogAssets.changeStamp(in: database)
+  #expect(Int(stamp) != nil)
+
+  // Non-tracked columns (favorite, note) do NOT bump the counter.
+  try await database.write { db in
+    try db.execute(sql: "UPDATE asset SET favorite = 1, note = 'kept' WHERE id = 1")
+  }
+  #expect(try await CatalogAssets.changeStamp(in: database) == stamp)
+
+  // Updating state, updated_at, key, and backend_id each bump the counter.
+  try await database.write { db in
+    try db.execute(
+      sql: """
+        INSERT INTO backend (id, slug, kind, endpoint, bucket, url_prefix, keychain_ref, created_at, updated_at)
+        VALUES (2, 'b2', 's3', 'https://s3.invalid', 'b', 'https://b2.invalid', '', 't', 't')
+        """)
+  }
+  #expect(try await CatalogAssets.changeStamp(in: database) == stamp)
+
+  for sql in [
+    "UPDATE asset SET state = 'archived' WHERE id = 1",
+    "UPDATE asset SET updated_at = '2026-08-21T00:00:00Z' WHERE id = 1",
+    "UPDATE asset SET key = 'blog/renamed.png' WHERE id = 1",
+    "UPDATE asset SET backend_id = 2 WHERE id = 1",
+  ] {
+    try await database.write { db in try db.execute(sql: sql) }
+    let next = try await CatalogAssets.changeStamp(in: database)
+    #expect(next != stamp, "Expected changeStamp to move after: \(sql)")
+    stamp = next
+  }
+
+  // Deleting an asset bumps the counter.
+  try await database.write { db in
+    try db.execute(sql: "DELETE FROM asset WHERE id = 1")
+  }
+  #expect(try await CatalogAssets.changeStamp(in: database) != stamp)
+}
+
 private func withDatabase(
   migrated: Bool = true,
   _ body: (DatabasePool) throws -> Void
