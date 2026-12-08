@@ -1574,6 +1574,9 @@ public final class GalleryModel: ObservableObject {
     async let stampTask = catalog.changeStamp()
     guard let backends = try? await backendsTask else { return }
     let stamp = try? await stampTask
+    if folderChildrenStamp == nil, let stamp {
+      folderChildrenStamp = stamp
+    }
     if backends != domainBackends { domainBackends = backends }
     notInLibrary.setBackends(backends)
     missingObjects.setBackends(backends)
@@ -1621,9 +1624,6 @@ public final class GalleryModel: ObservableObject {
       }
       if let fetchError { errorMessage = fetchError }
     }
-    if folderChildrenStamp == nil, let stamp {
-      folderChildrenStamp = stamp
-    }
     if let domain = usageDomain, !backends.contains(where: { $0.prefixes.contains(domain) }) {
       usageDomain = nil
     }
@@ -1665,10 +1665,16 @@ public final class GalleryModel: ObservableObject {
       return
     }
     folderChildrenStamp = stamp
-    if let backends = try? await catalog.domainBackends(), backends != domainBackends {
+    let levelsToRefresh = Array(folderChildren.keys)
+    let projectsToRefresh = Array(projectUsage.keys)
+    guard !levelsToRefresh.isEmpty || !projectsToRefresh.isEmpty else {
+      return
+    }
+    if !levelsToRefresh.isEmpty,
+      let backends = try? await catalog.domainBackends(), backends != domainBackends {
       domainBackends = backends
     }
-    for level in Array(folderChildren.keys) where !folderChildrenInFlight.contains(level) {
+    for level in levelsToRefresh where !folderChildrenInFlight.contains(level) {
       guard let backendID = backendID(level.backend) else { continue }
       folderChildrenInFlight.insert(level)
       defer { folderChildrenInFlight.remove(level) }
@@ -1680,7 +1686,7 @@ public final class GalleryModel: ObservableObject {
       }
     }
     // The opened project rows too.
-    for slug in Array(projectUsage.keys) where !projectUsageInFlight.contains(slug) {
+    for slug in projectsToRefresh where !projectUsageInFlight.contains(slug) {
       await fetchProjectUsage(slug)
     }
   }
