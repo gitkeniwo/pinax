@@ -284,13 +284,11 @@ struct MenuBarLibrary: Equatable {
   }
 
   private static func date(_ stored: String) -> Date? {
-    let parser = ISO8601DateFormatter()
-    parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return parser.date(from: stored) ?? ISO8601DateFormatter().date(from: stored)
+    PinaxFormat.parseISO8601(stored)
   }
 
   private static func iso(_ date: Date) -> String {
-    ISO8601DateFormatter().string(from: date)
+    PinaxFormat.isoString(from: date)
   }
 }
 

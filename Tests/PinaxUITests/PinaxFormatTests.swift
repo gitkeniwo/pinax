@@ -99,4 +99,38 @@ import Testing
     #expect(PinaxFormat.dimensions(width: 0, height: 0) == nil)
     #expect(!PinaxFormat.fileSize(1_200_000).isEmpty)
   }
+
+  @Test func memoizedDateAndMonthTitleRemainBoundedAndThreadSafe() async {
+    let baseDay = PinaxFormat.date("2026-03-03T14:05:00Z", style: .day, locale: Locale(identifier: "en_US"))
+    let baseTime = PinaxFormat.date(
+      "2026-03-03T14:05:00.789Z", style: .dayTime, locale: Locale(identifier: "en_GB"))
+    let baseMonth = PinaxFormat.monthTitle("2026-03")
+
+    // Exceed the thread-local 2048/512 memoization capacity cleanly without crashes or stale entries.
+    for index in 0..<2_300 {
+      let month = (index % 12) + 1
+      let day = (index % 28) + 1
+      let hour = index % 24
+      let iso = String(format: "20%02d-%02d-%02dT%02d:15:00Z", 10 + (index % 20), month, day, hour)
+      let rendered = PinaxFormat.date(iso, style: .dayTime, locale: Locale(identifier: "en_US"))
+      #expect(!rendered.isEmpty)
+      let title = PinaxFormat.monthTitle(String(format: "20%02d-%02d", 10 + (index % 50), month))
+      #expect(!title.month.isEmpty)
+    }
+
+    await withTaskGroup(of: Bool.self) { group in
+      for _ in 0..<8 {
+        group.addTask {
+          let d = PinaxFormat.date("2026-03-03T14:05:00Z", style: .day, locale: Locale(identifier: "en_US"))
+          let t = PinaxFormat.date(
+            "2026-03-03T14:05:00.789Z", style: .dayTime, locale: Locale(identifier: "en_GB"))
+          let m = PinaxFormat.monthTitle("2026-03")
+          return d == baseDay && t == baseTime && m == baseMonth
+        }
+      }
+      for await matched in group {
+        #expect(matched)
+      }
+    }
+  }
 }

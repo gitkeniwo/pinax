@@ -369,9 +369,7 @@ public struct OverviewModel: Equatable {
   static func lastScan(_ project: CatalogStats.ProjectUsage, now: Date, calendar: Calendar) -> String {
     if project.usageTracking == .notTracked { return "Not tracked" }
     guard let stored = project.lastScanAt else { return "Never scanned" }
-    let parser = ISO8601DateFormatter()
-    parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    guard let at = parser.date(from: stored) ?? ISO8601DateFormatter().date(from: stored) else {
+    guard let at = PinaxFormat.parseISO8601(stored) else {
       return stored
     }
     let time = calendar.dateComponents([.hour, .minute], from: at)

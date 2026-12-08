@@ -14,17 +14,60 @@ public enum PinaxFormat {
     case month
   }
 
-  private static let internetDate: ISO8601DateFormatter = {
-    let formatter = ISO8601DateFormatter()
-    formatter.formatOptions = [.withInternetDateTime]
-    return formatter
-  }()
+  private enum ThreadKey {
+    static let internetDate = "PinaxUI.PinaxFormat.internetDate"
+    static let internetDateFraction = "PinaxUI.PinaxFormat.internetDateFraction"
+    static let rfc1123 = "PinaxUI.PinaxFormat.rfc1123"
+    static let gregorianCalendar = "PinaxUI.PinaxFormat.gregorianCalendar"
+    static let relativeFormatters = "PinaxUI.PinaxFormat.relativeFormatters"
+    static let dateMemo = "PinaxUI.PinaxFormat.dateMemo"
+    static let monthTitleMemo = "PinaxUI.PinaxFormat.monthTitleMemo"
+  }
 
-  private static let internetDateWithFraction: ISO8601DateFormatter = {
-    let formatter = ISO8601DateFormatter()
-    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return formatter
-  }()
+  private final class ThreadBox<Value> {
+    var value: Value
+    init(_ value: Value) { self.value = value }
+  }
+
+  private struct DateMemoKey: Hashable {
+    let iso: String
+    let style: DateStyle
+    let localeIdentifier: String
+    let timeZoneIdentifier: String
+    let timeZoneOffset: Int
+  }
+
+  private struct MonthMemoKey: Hashable {
+    let yyyyMM: String
+    let localeIdentifier: String
+    let timeZoneIdentifier: String
+  }
+
+  private static func threadCached<T: AnyObject>(key: String, make: () -> T) -> T {
+    let dictionary = Thread.current.threadDictionary
+    if let existing = dictionary[key] as? T {
+      return existing
+    }
+    let created = make()
+    dictionary[key] = created
+    return created
+  }
+
+  private static var internetDate: ISO8601DateFormatter {
+    threadCached(key: ThreadKey.internetDate) {
+      let formatter = ISO8601DateFormatter()
+      formatter.formatOptions = [.withInternetDateTime]
+      return formatter
+    }
+  }
+
+  private static var internetDateWithFraction: ISO8601DateFormatter {
+    threadCached(key: ThreadKey.internetDateFraction) {
+      let formatter = ISO8601DateFormatter()
+      formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+      return formatter
+    }
+  }
 
   /// Formats a stored ISO 8601 timestamp for display.
   ///
@@ -34,21 +77,39 @@ public enum PinaxFormat {
   /// Each style is one `.dateTime` call, so the locale picks the field order
   /// and the separators. `locale` exists for the tests; call sites omit it.
   public static func date(_ iso: String, style: DateStyle, locale: Locale = .current) -> String {
-    guard let parsed = parse(iso) else { return iso }
+    let tz = TimeZone.current
+    let cache = threadCached(key: ThreadKey.dateMemo) { ThreadBox([DateMemoKey: String]()) }
+    let key = DateMemoKey(
+      iso: iso,
+      style: style,
+      localeIdentifier: locale.identifier,
+      timeZoneIdentifier: tz.identifier,
+      timeZoneOffset: tz.secondsFromGMT()
+    )
+    if let cached = cache.value[key] {
+      return cached
+    }
+    guard let parsed = parseISO8601(iso) else { return iso }
+    let formatted: String
     switch style {
     case .day:
-      return parsed.formatted(.dateTime.locale(locale).month(.abbreviated).day().year())
+      formatted = parsed.formatted(.dateTime.locale(locale).month(.abbreviated).day().year())
     case .dayTime:
       // `.minute()` is the shortest form: paired with an explicit hour width
       // it wrote 14:05 as "14:5". `.minute(.twoDigits)` asks for the two
       // digits rather than inheriting them from the locale's own pattern.
       // `.hour()` keeps the AM/PM marker, without which 15:05 and 03:05 look
       // the same on a twelve-hour clock.
-      return parsed.formatted(
+      formatted = parsed.formatted(
         .dateTime.locale(locale).month(.abbreviated).day().year().hour().minute(.twoDigits))
     case .month:
-      return parsed.formatted(.dateTime.locale(locale).month(.wide).year())
+      formatted = parsed.formatted(.dateTime.locale(locale).month(.wide).year())
     }
+    if cache.value.count >= 2048 {
+      cache.value.removeAll(keepingCapacity: true)
+    }
+    cache.value[key] = formatted
+    return formatted
   }
 
   /// "2 days ago", from a stored ISO 8601 time; the string as stored when
@@ -56,10 +117,23 @@ public enum PinaxFormat {
   public static func relativeDate(_ iso: String, now: Date = Date(), locale: Locale = .current)
     -> String
   {
-    guard let date = parse(iso) else { return iso }
-    let formatter = RelativeDateTimeFormatter()
-    formatter.locale = locale
-    formatter.unitsStyle = .full
+    guard let date = parseISO8601(iso) else { return iso }
+    let formatters = threadCached(key: ThreadKey.relativeFormatters) {
+      ThreadBox([String: RelativeDateTimeFormatter]())
+    }
+    let formatter: RelativeDateTimeFormatter
+    if let existing = formatters.value[locale.identifier] {
+      formatter = existing
+    } else {
+      let created = RelativeDateTimeFormatter()
+      created.locale = locale
+      created.unitsStyle = .full
+      if formatters.value.count >= 16 {
+        formatters.value.removeAll(keepingCapacity: true)
+      }
+      formatters.value[locale.identifier] = created
+      formatter = created
+    }
     return formatter.localizedString(for: date, relativeTo: now)
   }
 
@@ -118,21 +192,27 @@ public enum PinaxFormat {
   /// Parses an ISO 8601 timestamp (including fractional seconds) or HTTP RFC 1123 date.
   public static func parseTimestamp(_ value: String?) -> Date? {
     guard let value else { return nil }
-    return parse(value) ?? rfc1123.date(from: value)
+    return parseISO8601(value) ?? rfc1123.date(from: value)
   }
 
-  private static let rfc1123: DateFormatter = {
-    let formatter = DateFormatter()
-    formatter.calendar = Calendar(identifier: .gregorian)
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = TimeZone(secondsFromGMT: 0)
-    formatter.dateFormat = "EEE',' dd MMM yyyy HH':'mm':'ss z"
-    formatter.isLenient = false
-    return formatter
-  }()
+  private static var rfc1123: DateFormatter {
+    threadCached(key: ThreadKey.rfc1123) {
+      let formatter = DateFormatter()
+      formatter.calendar = Calendar(identifier: .gregorian)
+      formatter.locale = Locale(identifier: "en_US_POSIX")
+      formatter.timeZone = TimeZone(secondsFromGMT: 0)
+      formatter.dateFormat = "EEE',' dd MMM yyyy HH':'mm':'ss z"
+      formatter.isLenient = false
+      return formatter
+    }
+  }
 
-  private static func parse(_ iso: String) -> Date? {
+  static func parseISO8601(_ iso: String) -> Date? {
     internetDate.date(from: iso) ?? internetDateWithFraction.date(from: iso)
+  }
+
+  static func isoString(from date: Date) -> String {
+    internetDate.string(from: date)
   }
 
   /// Splits a `yyyy-MM` bucket (what `availableMonths` returns) into the two
@@ -140,17 +220,38 @@ public enum PinaxFormat {
   ///
   /// Anything that does not parse comes back as its own month with no year.
   public static func monthTitle(_ yyyyMM: String) -> (month: String, year: String) {
+    let locale = Locale.current
+    let tz = TimeZone.current
+    let cache = threadCached(key: ThreadKey.monthTitleMemo) {
+      ThreadBox([MonthMemoKey: (month: String, year: String)]())
+    }
+    let key = MonthMemoKey(
+      yyyyMM: yyyyMM, localeIdentifier: locale.identifier, timeZoneIdentifier: tz.identifier)
+    if let cached = cache.value[key] {
+      return cached
+    }
     let parts = yyyyMM.split(separator: "-")
+    let calendarBox = threadCached(key: ThreadKey.gregorianCalendar) {
+      ThreadBox(Calendar(identifier: .gregorian))
+    }
+    if calendarBox.value.timeZone != tz {
+      calendarBox.value.timeZone = tz
+    }
     guard parts.count == 2,
       let year = Int(parts[0]),
       let month = Int(parts[1]),
-      let date = Calendar(identifier: .gregorian).date(
+      let date = calendarBox.value.date(
         from: DateComponents(year: year, month: month, day: 1)
       )
     else {
       return (yyyyMM, "")
     }
-    return (date.formatted(.dateTime.month(.wide)), String(year))
+    let result = (date.formatted(.dateTime.month(.wide)), String(year))
+    if cache.value.count >= 512 {
+      cache.value.removeAll(keepingCapacity: true)
+    }
+    cache.value[key] = result
+    return result
   }
 
   /// A human name for a MIME type ("PNG image"), falling back to the subtype
@@ -177,7 +278,11 @@ public enum PinaxFormat {
 
   /// "1.2 MB", the way Finder writes it; "0 bytes", not "Zero kB".
   public static func fileSize(_ bytes: Int64) -> String {
-    bytes.formatted(.byteCount(style: .file, spellsOutZero: false))
+    fileSize(bytes, locale: .current)
+  }
+
+  static func fileSize(_ bytes: Int64, locale: Locale) -> String {
+    bytes.formatted(.byteCount(style: .file, spellsOutZero: false).locale(locale))
   }
 
   /// An image this size or over is large — decimal,
