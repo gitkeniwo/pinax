@@ -223,7 +223,7 @@ import Testing
     #expect(document["mode"] as? String == "dry_run")
     let options = try #require(document["options"] as? [String: Any])
     #expect(options["longest_edge"] is NSNull)
-    #expect(options["fingerprint"] as? String == "enone-q85-m1")
+    #expect(options["fingerprint"] as? String == "enone-q85-m1-cheic.jxl.bmp.tiff.png")
     #expect(options["quality"] as? Int == 85)
     let sample = try #require(document["sample"] as? [String: Any])
     #expect(

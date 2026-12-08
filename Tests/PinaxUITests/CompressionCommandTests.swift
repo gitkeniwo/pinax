@@ -96,6 +96,31 @@ import Testing
     #expect(help.contains("40 to 100") && help.contains("(default 85)"), "\(help)")
   }
 
+  @Test("project set takes the formats to convert, none or default, and show prints them")
+  func projectSetConvertToJPEG() throws {
+    let (database, directory) = try makeUITestDatabase()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    for (argument, stored, shown) in [
+      ("png,webp,heic", [.heic, .webp, .png], "heic,webp,png"),
+      ("none", [], "none"),
+      ("default", ConvertibleFormat.defaults, "heic,jxl,bmp,tiff,png"),
+    ] as [(String, Set<ConvertibleFormat>, String)] {
+      let command = try parse(
+        ["project", "set", "--slug", "blog", "--convert-to-jpeg", argument], as: ProjectSet.self)
+      _ = try command.perform(in: database)
+      let settings = try CatalogConfiguration.projectSettings(slug: "blog", in: database)
+      #expect(settings.compression.options.convertsToJPEG == stored, "\(argument)")
+      #expect(!settings.compression.isEnabled)
+      let show = try parse(["project", "show", "blog"], as: ProjectShow.self).output(in: database)
+      #expect(show.contains("convert-to-jpeg: \(shown)\n"), "\(show)")
+    }
+    for argument in ["gif", "heic,", "jpeg"] {
+      #expect(throws: (any Error).self) {
+        try Pinax.parseAsRoot(["project", "set", "--slug", "blog", "--convert-to-jpeg", argument])
+      }
+    }
+  }
+
   @Test("project set rejects a bad longest edge or quality")
   func projectSetRejects() {
     for arguments in [

@@ -79,6 +79,9 @@ public struct ProjectCompression: Equatable, Sendable {
     }
     if let value = CompressionQuality(json: object["quality"]) { options.quality = value }
     if let value = object["removeMetadata"] as? Bool { options.removesMetadata = value }
+    if let names = object["convertToJPEG"] as? [String] {
+      options.convertsToJPEG = Set(names.compactMap(ConvertibleFormat.init(rawValue:)))
+    }
   }
 
   var json: [String: Any] {
@@ -87,6 +90,7 @@ public struct ProjectCompression: Equatable, Sendable {
       "longestEdge": options.longestEdge.map { $0 as Any } ?? NSNull(),
       "quality": options.quality.percent,
       "removeMetadata": options.removesMetadata,
+      "convertToJPEG": ConvertibleFormat.ordered(options.convertsToJPEG).map(\.rawValue),
     ]
   }
 }

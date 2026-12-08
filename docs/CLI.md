@@ -150,7 +150,7 @@ Refused (77) unless every asset is archived, at most 100 per call, and unused (o
 |---|---|---|
 | `project add` | New project | `--slug` `--name` `--key-prefix` `--backend` (not needed with only one) `--key-template` `--format` |
 | `project ls` · `project show SLUG` | Read | `--format` |
-| `project set --slug S` | Change settings | `--name` `--key-prefix` `--backend` `--no-backend` (deprecated) `--usage-tracking tracked\|not-tracked` `--key-template` `--reset-key-template` `--compress/--no-compress` `--longest-edge` `--quality high\|medium\|small` `--remove-metadata/--keep-metadata` `--watch on\|off` `--schedule off\|hourly\|daily` `--format` |
+| `project set --slug S` | Change settings | `--name` `--key-prefix` `--backend` `--no-backend` (deprecated) `--usage-tracking tracked\|not-tracked` `--key-template` `--reset-key-template` `--compress/--no-compress` `--longest-edge` `--quality high\|medium\|small` `--remove-metadata/--keep-metadata` `--convert-to-jpeg heic,webp,avif,jxl,bmp,tiff,png\|none\|default` `--watch on\|off` `--schedule off\|hourly\|daily` `--format` |
 | `project rm SLUG` | Remove project; assets and remote objects stay | `--confirm` (else 77) `--dry-run` `--format` |
 | `project source ls SLUG` | Usage-scan sources | `--format` |
 | `project source add SLUG [PATH]` | Folder or command source. A command gets `PINAX_PROJECT`, `PINAX_SOURCE`, `PINAX_URL_PREFIXES` and `PINAX_DB` (the open catalog) | `--command` `--in` `--label` `--include` `--exclude` `--format` |

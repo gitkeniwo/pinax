@@ -11,7 +11,7 @@ public struct UploadCompressionFacts: Equatable, Sendable {
   public let sourceWidth: Int?
   public let sourceHeight: Int?
   public let sourceMime: String
-  /// The copy is in another format than the original (HEIC or PNG to JPEG).
+  /// The copy is in another format than the original (such as HEIC or PNG to JPEG).
   public let formatChanged: Bool
 
   public init(
@@ -56,6 +56,9 @@ public struct UploadCompressionFacts: Equatable, Sendable {
     if let edge = record["longest_edge"] as? NSNumber { options.longestEdge = edge.intValue }
     if let quality = CompressionQuality(json: record["quality"]) { options.quality = quality }
     if let removes = record["remove_metadata"] as? Bool { options.removesMetadata = removes }
+    if let fingerprint = record["fingerprint"] as? String {
+      options.convertsToJPEG = CompressionOptions.convertedFormats(inFingerprint: fingerprint)
+    }
     self.init(
       options: options,
       sourceSHA256: sourceSHA256,

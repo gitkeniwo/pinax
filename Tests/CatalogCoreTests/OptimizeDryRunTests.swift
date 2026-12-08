@@ -411,7 +411,7 @@ import Testing
     #expect(record.backendID == 1 && record.fromRunID == nil)
     let params = try JSONDecoder().decode(OptimizeRunParams.self, from: Data(record.params.utf8))
     #expect(params.backend == "r2" && params.prefix == "p/" && params.names == ["full.jpg"])
-    #expect(params.fingerprint == "enone-q60-m0" && params.keepMetadata)
+    #expect(params.fingerprint == "enone-q60-m0-cheic.jxl.bmp.tiff.png" && params.keepMetadata)
     #expect(params.sample == 3 && params.seed == nil)
     // With no seed given, the run's number is the seed.
     #expect(result.report.seed == UInt64(result.runID))

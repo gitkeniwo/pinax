@@ -473,6 +473,8 @@ struct ProjectShow: ParsableCommand {
         "key-template: \(record.keyTemplate ?? "default")",
         "backend: \(record.backend ?? "-")",
         "usage-tracking: \(record.usageTracking)",
+        "convert-to-jpeg: "
+          + (record.convertToJPEG.isEmpty ? "none" : record.convertToJPEG.joined(separator: ",")),
         "watch: \(settings.autoScan.watch ? "on" : "off")",
         "schedule: \(settings.autoScan.schedule.rawValue)",
         "assets: \(record.assets)",
@@ -529,6 +531,12 @@ struct ProjectSet: ParsableCommand {
   var quality: CompressionQuality?
   @Flag(help: "Whether a compressed copy drops the original's metadata, location included.")
   var metadata: MetadataArgument?
+  @Option(
+    name: .customLong("convert-to-jpeg"),
+    help:
+      "Formats a compressed upload converts, such as heic,tiff,png, or none, or default (heic,jxl,bmp,tiff,png). Transparent images become PNG."
+  )
+  var convertToJPEG: ConvertToJPEGArgument?
   @Option(help: "Rescan when the project's source folders change: on or off.")
   var watch: WatchArgument?
   @Option(help: "Rescan on a schedule while the app is open: off, hourly or daily.")
@@ -547,6 +555,7 @@ struct ProjectSet: ParsableCommand {
 
   private var changesCompression: Bool {
     compress != nil || longestEdge != nil || quality != nil || metadata != nil
+      || convertToJPEG != nil
   }
 
   private var changesAutoScan: Bool {
@@ -594,6 +603,7 @@ struct ProjectSet: ParsableCommand {
         if let longestEdge { compression.options.longestEdge = longestEdge.pixels }
         if let quality { compression.options.quality = quality }
         if let metadata { compression.options.removesMetadata = metadata == .removeMetadata }
+        if let convertToJPEG { compression.options.convertsToJPEG = convertToJPEG.formats }
       }
     }
     if changesAutoScan {
@@ -661,6 +671,29 @@ struct ProjectRemove: ParsableCommand {
       )
       : nil
     return ManagementReport(output: text, notes: notes, failure: failure)
+  }
+}
+
+/// `--convert-to-jpeg`: a comma-separated list of formats, `none` or
+/// `default`.
+struct ConvertToJPEGArgument: ExpressibleByArgument, Equatable {
+  let formats: Set<ConvertibleFormat>
+
+  init?(argument: String) {
+    switch argument {
+    case "none": formats = []
+    case "default": formats = ConvertibleFormat.defaults
+    default:
+      let names = argument.split(separator: ",", omittingEmptySubsequences: false)
+        .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+      let parsed = names.compactMap(ConvertibleFormat.init(rawValue:))
+      guard parsed.count == names.count else { return nil }
+      formats = Set(parsed)
+    }
+  }
+
+  static var allValueStrings: [String] {
+    ConvertibleFormat.allCases.map(\.rawValue) + ["none", "default"]
   }
 }
 

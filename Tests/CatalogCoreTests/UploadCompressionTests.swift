@@ -62,7 +62,7 @@ import Testing
     let meta = try #require(
       try JSONSerialization.jsonObject(with: Data(asset.meta.utf8)) as? [String: Any])
     let record = try #require(meta["compression"] as? [String: Any])
-    #expect(record["fingerprint"] as? String == "e2048-q85-m1")
+    #expect(record["fingerprint"] as? String == "e2048-q85-m1-cheic.jxl.bmp.tiff.png")
     #expect(record["source_bytes"] as? Int == Self.photoPNG.count)
     #expect(record["source_mime"] as? String == "image/png")
   }
@@ -145,7 +145,7 @@ import Testing
     // Rewrite the record the way earlier versions wrote it.
     let stored = try #require(try fixture.assets().first)
     let legacy = stored.meta
-      .replacingOccurrences(of: "e2048-q85-m1", with: "e2048-qhigh-m1")
+      .replacingOccurrences(of: "e2048-q85-m1-cheic.jxl.bmp.tiff.png", with: "e2048-qhigh-m1")
       .replacingOccurrences(of: #""quality":85"#, with: #""quality":"high""#)
     #expect(legacy.contains("qhigh") && legacy.contains(#""quality":"high""#), "\(legacy)")
     try await fixture.database.write { db in
@@ -492,7 +492,7 @@ private struct FixedInventory: ObjectInventory {
   }
 }
 
-private final class CompressionFixture {
+final class CompressionFixture {
   let directory: URL
   let database: CatalogDatabasePool
   let backend: Backend

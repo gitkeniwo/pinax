@@ -147,6 +147,9 @@ public enum ExternalMigration {
     case "image/gif": return "gif"
     case "image/webp": return "webp"
     case "image/heic": return "heic"
+    case "image/avif": return "avif"
+    case "image/jxl": return "jxl"
+    case "image/bmp": return "bmp"
     case "image/tiff": return "tiff"
     case "image/svg+xml": return "svg"
     default: return nil

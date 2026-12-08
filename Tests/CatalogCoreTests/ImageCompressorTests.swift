@@ -264,11 +264,11 @@ import Testing
 
   @Test func fingerprintIsStable() {
     #expect(CompressionOptions.default == CompressionOptions(longestEdge: 2048, quality: 85, removesMetadata: true))
-    #expect(CompressionOptions.default.fingerprint == "e2048-q85-m1")
+    #expect(CompressionOptions.default.fingerprint == "e2048-q85-m1-cheic.jxl.bmp.tiff.png")
     #expect(
       CompressionOptions(longestEdge: nil, quality: 60, removesMetadata: false).fingerprint
-        == "enone-q60-m0")
-    #expect(CompressionOptions(longestEdge: 3840, quality: 75).fingerprint == "e3840-q75-m1")
+        == "enone-q60-m0-cheic.jxl.bmp.tiff.png")
+    #expect(CompressionOptions(longestEdge: 3840, quality: 75).fingerprint == "e3840-q75-m1-cheic.jxl.bmp.tiff.png")
 
     var all = Set<String>()
     for edge in [1600, 2048, 2560, 3840, nil] as [Int?] {
@@ -315,11 +315,11 @@ import Testing
 
   @Test("Fingerprints that name the old steps read as their percentage")
   func legacyFingerprints() {
-    #expect(CompressionOptions.normalizedFingerprint("e2048-qhigh-m1") == "e2048-q85-m1")
-    #expect(CompressionOptions.normalizedFingerprint("enone-qmedium-m0") == "enone-q75-m0")
-    #expect(CompressionOptions.normalizedFingerprint("e3840-qsmall-m1") == "e3840-q60-m1")
-    #expect(CompressionOptions.normalizedFingerprint("e2048-q72-m1") == "e2048-q72-m1")
-    #expect(CompressionOptions.normalizedFingerprint("e2048-qhuge-m1") == "e2048-qhuge-m1")
+    #expect(CompressionOptions.normalizedFingerprint("e2048-qhigh-m1") == "e2048-q85-m1-cheic.jxl.bmp.tiff.png")
+    #expect(CompressionOptions.normalizedFingerprint("enone-qmedium-m0") == "enone-q75-m0-cheic.jxl.bmp.tiff.png")
+    #expect(CompressionOptions.normalizedFingerprint("e3840-qsmall-m1") == "e3840-q60-m1-cheic.jxl.bmp.tiff.png")
+    #expect(CompressionOptions.normalizedFingerprint("e2048-q72-m1") == "e2048-q72-m1-cheic.jxl.bmp.tiff.png")
+    #expect(CompressionOptions.normalizedFingerprint("e2048-qhuge-m1") == "e2048-qhuge-m1-cheic.jxl.bmp.tiff.png")
     #expect(
       CompressionOptions.normalizedFingerprint("e2048-qhigh-m1") == CompressionOptions.default.fingerprint)
   }

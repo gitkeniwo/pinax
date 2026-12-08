@@ -368,9 +368,9 @@ struct ProjectUsageDocumentRows: View {
 }
 
 /// How a project's uploads are compressed: a switch, then the longest
-/// edge, the quality and whether metadata goes. Only the uploaded copy is
-/// compressed. Every choice is written at once; while the switch is off the
-/// three rows below it keep their values but are disabled and dimmed, as
+/// edge, the quality, whether metadata goes and which formats are converted.
+/// Only the uploaded copy is compressed. Every choice is written at once;
+/// while the switch is off the four rows below it keep their values but are disabled and dimmed, as
 /// the Drop Zone page's sections are under its switch.
 struct ProjectCompressionSection: View {
   let row: ProjectSettingsRow
@@ -382,6 +382,8 @@ struct ProjectCompressionSection: View {
   static let qualityTitle = "Quality"
   static let metadataTitle = "Remove metadata"
   static let metadataNote = "Includes location."
+  static let convertTitle = "Convert to JPEG"
+  static let convertNote = "Transparent images become PNG."
   static let dontResize = "Don't resize"
   /// The menu's sizes, in pixels; Don't resize follows a divider.
   static let longestEdges = [1600, 2048, 2560, 3840]
@@ -421,6 +423,10 @@ struct ProjectCompressionSection: View {
     binding(\.options.removesMetadata)
   }
 
+  var convertsToJPEG: Binding<Set<ConvertibleFormat>> {
+    binding(\.options.convertsToJPEG)
+  }
+
   private func binding<Value>(_ keyPath: WritableKeyPath<ProjectCompression, Value>) -> Binding<Value> {
     Binding(
       get: { row.compression[keyPath: keyPath] },
@@ -455,6 +461,9 @@ struct ProjectCompressionSection: View {
           SettingsRow(Self.metadataTitle, subtitle: Self.metadataNote) {
             SettingsRowSwitch(Self.metadataTitle, isOn: removesMetadata)
           }
+          SettingsRowDivider()
+          SettingsFormatsRow(
+            Self.convertTitle, subtitle: Self.convertNote, formats: convertsToJPEG)
         }
         .disabled(!compression.isEnabled)
         .opacity(compression.isEnabled ? 1 : Metrics.disabledOpacity)

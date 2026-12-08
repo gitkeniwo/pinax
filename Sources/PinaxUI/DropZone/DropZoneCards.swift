@@ -130,13 +130,22 @@ struct DropZoneCardStatus: Equatable {
       guard let copy = prepared.compression else {
         compresses = false
         canCompress = false
-        let reason = prepared.originalReason ?? .notSmaller
-        lead = Self.note(reason)
-        shelfLead = Self.shortNote(reason)
         unsent = nil
         percent = nil
         isSaving = false
         formatChange = nil
+        // A format the user keeps is not a failure to compress: its size
+        // says enough, beside the pill that names it.
+        if let sourceSize, DropZoneConvertChoice(prepared: prepared)?.keepsOriginal == true {
+          lead = sourceSize
+          shelfLead = sourceSize
+          meta = sourceDimensions ?? ""
+          help = [sourceSize, sourceDimensions].compactMap(\.self).joined(separator: " · ")
+          return
+        }
+        let reason = prepared.originalReason ?? .notSmaller
+        lead = Self.note(reason)
+        shelfLead = Self.shortNote(reason)
         meta = [sourceDimensions, sourceSize].compactMap(\.self).joined(separator: " · ")
         help = meta
         return
@@ -336,10 +345,11 @@ func dropZoneProjectName(_ slug: String?, in projects: [Project]) -> String {
 extension DropZoneCardStatus {
   /// `listText` as drawn: a saving's percentage in its own hue, semibold;
   /// a copy that will not be sent in `unsent`.
-  func listWords(saving: Color, unsent: Color = .secondary) -> Text {
+  /// Without `format` for a card whose convert pill says it instead.
+  func listWords(saving: Color, unsent: Color = .secondary, format: Bool = true) -> Text {
     if let review {
       return Self.reviewWords(
-        review, lead: review.lead, saving: saving, unsent: unsent, format: true)
+        review, lead: review.lead, saving: saving, unsent: unsent, format: format)
     }
     guard let when, let savings else { return Text(listText) }
     var words = Text(when)
@@ -1064,12 +1074,20 @@ struct ResultCardView: View {
       }
       .lineLimit(1)
     } else if status.kind == .review {
-      status.listWords(saving: palette.done, unsent: palette.tertiary)
-        .foregroundStyle(palette.secondary)
-        .pinaxSecondary()
-        .monospacedDigit()
-        .lineLimit(1)
-        .help(status.listText)
+      let choice = card.prepared.flatMap(DropZoneConvertChoice.init(prepared:))
+      HStack(spacing: 0) {
+        let words = status.listWords(
+          saving: palette.done, unsent: palette.tertiary, format: choice == nil)
+        (choice == nil ? words : Text("\(words) · "))
+          .foregroundStyle(palette.secondary)
+          .pinaxSecondary()
+          .monospacedDigit()
+          .lineLimit(1)
+          .help(status.listText)
+        if let choice {
+          DropZoneConvertPill(card: card, choice: choice, model: model)
+        }
+      }
     } else if status.kind == .uploaded {
       if let warning = status.linkWarning {
         HStack(spacing: 0) {

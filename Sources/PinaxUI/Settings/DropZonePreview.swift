@@ -109,7 +109,8 @@ enum DropZonePreviewSamples {
           fileURL: pictures.urls[picture] ?? URL(fileURLWithPath: filename),
           projectSlug: projectSlug, compression: copy, sourceByteSize: original?.bytes,
           sourceWidth: original?.width, sourceHeight: original?.height,
-          compressesByDefault: true, originalReason: copy == nil ? .notSmaller : nil)
+          compressesByDefault: true, originalReason: copy == nil ? .notSmaller : nil,
+          traits: traits(of: filename))
         return card(
           filename, picture, .review(useOriginal: useOriginal), compression: copy,
           prepared: prepared)
@@ -214,6 +215,12 @@ enum DropZonePreviewSamples {
 
   /// A JPEG (unless `sourceMime` says otherwise) recompressed with the
   /// default options.
+  /// What a sample's name says it is: the HEIC and PNG ones offer a choice.
+  private static func traits(of filename: String) -> ImageCompressor.SourceTraits {
+    let mime = MimeDetector.mimeType(forExtension: (filename as NSString).pathExtension)
+    return ImageCompressor.SourceTraits(format: mime.flatMap(ConvertibleFormat.init(mime:)))
+  }
+
   private static func compression(
     from sourceBytes: Int64, _ sourceWidth: Int, _ sourceHeight: Int,
     to bytes: Int64, _ width: Int, _ height: Int, sourceMime: String = "image/jpeg"

@@ -38,6 +38,12 @@ extension View {
     font(.callout)
   }
 
+  /// A format in the Convert to JPEG pop-up (10, semibold).
+  public func pinaxSettingsFormatPill() -> some View {
+    font(.system(size: 10, weight: .semibold))
+      .lineLimit(1)
+  }
+
   /// A row pop-up's ⌃⌄ (the grouped form's: 10, semibold).
   public func pinaxSettingsPopUpChevron() -> some View {
     font(.system(size: 10, weight: .semibold))
