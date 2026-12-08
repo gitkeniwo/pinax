@@ -29,11 +29,19 @@ final class AutoScanEngine {
       // Each check also reads what changed outside the app, and watches a
       // folder that has come back.
       projects: { [weak self] in self?.reload() ?? [] },
+      asyncProjects: { [weak self] in await self?.reloadAsync() ?? [] },
       onDue: { [weak self] project, reason in self?.request(project, reason: reason) })
   }
 
   func start() {
-    scheduler.start()
+    Task { @MainActor [weak self] in
+      await self?.startAsync()
+    }
+  }
+
+  func startAsync() async {
+    let projects = await reloadAsync()
+    await scheduler.startAsync(initialProjects: projects)
   }
 
   var isPaused: Bool { held != nil }
@@ -68,6 +76,17 @@ final class AutoScanEngine {
   @discardableResult
   func reload() -> [AutoScanProject] {
     guard let projects = try? AutoScanProject.load(from: database) else { return [] }
+    watcher.update(projects)
+    return projects
+  }
+
+  /// Asynchronous variant that loads `AutoScanProject` rows off `@MainActor`.
+  @discardableResult
+  func reloadAsync() async -> [AutoScanProject] {
+    let database = self.database
+    guard let projects = try? await Task.detached(priority: .utility, operation: {
+      try AutoScanProject.load(from: database)
+    }).value else { return [] }
     watcher.update(projects)
     return projects
   }
