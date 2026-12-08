@@ -219,8 +219,7 @@ extension GalleryModel {
 
   /// The eligible JPEGs among `ids`, if any.
   func optimizeScope(ids: [Int64]) -> OptimizeScope? {
-    let wanted = Set(ids)
-    return OptimizeScope(rows: selectableRows.filter { wanted.contains($0.id) })
+    OptimizeScope(rows: ids.compactMap(selectableRow(id:)))
   }
 
   /// The menu's Optimize N Images…: a selection only, and only while it

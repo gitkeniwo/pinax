@@ -130,7 +130,7 @@ struct AssetTableView: View {
   private var trailingColumns: some TableColumnContent<GalleryModel.Row, KeyPathComparator<GalleryModel.Row>> {
     TableColumn("Size", sortUsing: Self.comparator(.byteSize)) { row in
       if !row.isUsageReference {
-        Text(PinaxFormat.fileSize(row.item.asset.byteSize))
+        Text(row.tableSizeText)
           .pinaxBody()
           .monospacedDigit()
           .foregroundStyle(Self.textStyle(selected: Self.isSelected(row, in: model)))
@@ -139,10 +139,7 @@ struct AssetTableView: View {
     }
     TableColumn("Dimensions") { row in
       if !row.isUsageReference {
-        Text(
-          PinaxFormat.dimensions(width: row.item.asset.width, height: row.item.asset.height)
-            ?? "—"
-        )
+        Text(row.tableDimensionsText)
         .pinaxBody()
         .monospacedDigit()
         .foregroundStyle(Self.textStyle(selected: Self.isSelected(row, in: model)))
@@ -151,7 +148,7 @@ struct AssetTableView: View {
     }
     TableColumn("Uploaded", sortUsing: Self.comparator(.uploadedAt)) { row in
       if !row.isUsageReference {
-        Text(PinaxFormat.date(row.item.asset.uploadedAt, style: .dayTime))
+        Text(row.dayTimeText)
           .pinaxBody()
           .monospacedDigit()
           .foregroundStyle(Self.textStyle(selected: Self.isSelected(row, in: model)))
@@ -245,7 +242,7 @@ struct AssetTableView: View {
   /// The Source column's words: PicGo and Bucket imports by name; Pinax
   /// uploads, and the two kinds with no copy yet, blank.
   static func source(_ row: GalleryModel.Row) -> String {
-    SourceCaption.name(of: AssetSource.of(meta: row.item.asset.meta)) ?? ""
+    row.sourceCaptionName
   }
 
   /// Uses and Domain only on Usage, Project only there
@@ -291,7 +288,7 @@ struct AssetTableView: View {
     switch row.usage {
     case let .reference(reference)?: return reference.reference.isOldDomain ? "Old" : "Current"
     case .image?, .line?: return ""
-    case nil: return DomainHost.host(row.item.backend.urlPrefix)
+    case nil: return row.domainHost
     }
   }
 
@@ -332,7 +329,7 @@ struct AssetTableView: View {
   /// kind, "markdown".
   static func kind(_ row: GalleryModel.Row) -> String {
     if case let .reference(reference) = row.usage { return reference.reference.kind }
-    return PinaxFormat.shortKind(mime: row.item.asset.mime)
+    return row.formatText
   }
 
   /// The model's `sort` as the table's sort order: the header arrow shows
@@ -387,15 +384,11 @@ extension GalleryModel.Row {
   }
 
   fileprivate var domainSortKey: String {
-    DomainHost.host(item.backend.urlPrefix).lowercased()
+    domainHost.lowercased()
   }
 
   fileprivate var sourceSortKey: String {
-    AssetSource.of(meta: item.asset.meta).rawValue
-  }
-
-  fileprivate var tableName: String {
-    item.asset.originalFilename ?? (item.asset.key as NSString).lastPathComponent
+    source.rawValue
   }
 }
 

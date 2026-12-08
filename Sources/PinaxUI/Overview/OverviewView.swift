@@ -70,7 +70,8 @@ struct OverviewContent: View {
           heatmap: overview.heatmap,
           pitch: layout.heatPitch,
           scrolls: layout.heatScrolls,
-          hoverLine: hoverLine(overview.heatmap),
+          hoverState: model.overviewHoverState,
+          calendar: model.overviewCalendar,
           hover: { model.overviewHoveredDay = $0 },
           open: { model.openOverviewDay($0) })
         columns(overview)
@@ -117,13 +118,6 @@ struct OverviewContent: View {
         OverviewProjectsList(projects: overview.projects, open: { model.openOverviewProject($0, $1) })
       }
     }
-  }
-
-  private func hoverLine(_ heatmap: OverviewModel.Heatmap) -> String? {
-    guard let day = model.overviewHoveredDay,
-      let cell = heatmap.cells.first(where: { $0.day == day })
-    else { return nil }
-    return OverviewModel.dayLine(cell.day, count: cell.count, calendar: model.overviewCalendar)
   }
 }
 
@@ -323,15 +317,47 @@ struct OverviewHeatmapCard: View {
   let heatmap: OverviewModel.Heatmap
   let pitch: CGFloat
   let scrolls: Bool
-  let hoverLine: String?
+  private let explicitHoverLine: String?
+  var hoverState: OverviewHoverState?
+  var calendar: Calendar
   let hover: (Date?) -> Void
   let open: (Date) -> Void
 
+  init(
+    heatmap: OverviewModel.Heatmap,
+    pitch: CGFloat,
+    scrolls: Bool,
+    hoverLine: String? = nil,
+    hoverState: OverviewHoverState? = nil,
+    calendar: Calendar = .current,
+    hover: @escaping (Date?) -> Void,
+    open: @escaping (Date) -> Void
+  ) {
+    self.heatmap = heatmap
+    self.pitch = pitch
+    self.scrolls = scrolls
+    self.explicitHoverLine = hoverLine
+    self.hoverState = hoverState
+    self.calendar = calendar
+    self.hover = hover
+    self.open = open
+  }
+
+  var hoverLine: String? {
+    if let explicitHoverLine { return explicitHoverLine }
+    guard let day = hoverState?.hoveredDay,
+      let cell = heatmap.cells.first(where: { $0.day == day })
+    else { return nil }
+    return OverviewModel.dayLine(cell.day, count: cell.count, calendar: calendar)
+  }
+
   var body: some View {
     OverviewCard(title: "Upload Activity", systemImage: "square.grid.3x3.fill", tint: OverviewPalette.activity) {
-      Text(hoverLine ?? heatmap.header)
-        .pinaxSecondary()
-        .monospacedDigit()
+      OverviewHeatmapHeaderText(
+        heatmap: heatmap,
+        explicitHoverLine: explicitHoverLine,
+        hoverState: hoverState,
+        calendar: calendar)
     } content: {
       if scrolls {
         ScrollView(.horizontal, showsIndicators: false) { map }
@@ -423,7 +449,36 @@ struct OverviewHeatmapCard: View {
     let origin = geometry[plot].origin
     let point = CGPoint(x: location.x - origin.x, y: location.y - origin.y)
     guard let (week, row) = proxy.value(at: point, as: (String, String).self) else { return nil }
+    if let w = Int(week), let r = Int(row) {
+      let index = w * 7 + r
+      if heatmap.cells.indices.contains(index),
+        heatmap.cells[index].week == w, heatmap.cells[index].row == r
+      {
+        return heatmap.cells[index].day
+      }
+    }
     return heatmap.cells.first { String($0.week) == week && String($0.row) == row }?.day
+  }
+}
+
+private struct OverviewHeatmapHeaderText: View {
+  let heatmap: OverviewModel.Heatmap
+  let explicitHoverLine: String?
+  let hoverState: OverviewHoverState?
+  let calendar: Calendar
+
+  var body: some View {
+    Text(line ?? heatmap.header)
+      .pinaxSecondary()
+      .monospacedDigit()
+  }
+
+  private var line: String? {
+    if let explicitHoverLine { return explicitHoverLine }
+    guard let day = hoverState?.hoveredDay,
+      let cell = heatmap.cells.first(where: { $0.day == day })
+    else { return nil }
+    return OverviewModel.dayLine(cell.day, count: cell.count, calendar: calendar)
   }
 }
 

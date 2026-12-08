@@ -24,7 +24,7 @@ extension GalleryModel {
     feed(
       .deletion,
       $deletionProgress.combineLatest($deletionNotice, $deletionError).map(Self.deletionItem))
-    feed(.scan, $usageScanActivity.map { $0.map(Self.scanItem) })
+    feed(.scan, usageScanActivitySubject.map { $0.map(Self.scanItem) })
     feed(.quickLook, $quickLookErrorMessage.map { $0.map { ActivityItem(text: $0, phase: .failed) } })
     feed(
       .externalsImport,
