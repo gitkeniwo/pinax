@@ -161,12 +161,13 @@ import Testing
 
   // MARK: - Formats
 
-  @Test func skipsAPNGWithOneTransparentPixel() throws {
+  @Test func refusesAPhotoPNGWithOneTransparentPixel() throws {
+    // Transparent, so JPEG is not tried; a photo, so the palette is refused.
     let image = try F.photo(width: 400, height: 300, noise: 10, alphaInfo: .premultipliedLast) {
       x, y in x == 17 && y == 23 ? 0 : 255
     }
     let result = ImageCompressor.compress(try F.png(image), options: .default)
-    #expect(result == .skipped(.transparent))
+    #expect(result == .skipped(.tooManyColors))
   }
 
   @Test func convertsAnOpaquePNGToJPEG() throws {
@@ -186,7 +187,8 @@ import Testing
   }
 
   @Test func leavesAScreenshotPNGThatWouldNotShrink() throws {
-    let source = try F.png(F.screenshot(width: 1440, height: 900))
+    // Already tiny: the indexed copy cannot save 20 kB.
+    let source = try F.png(F.screenshot(width: 480, height: 300))
     #expect(ImageCompressor.compress(source, options: .default) == .skipped(.notSmaller))
     let unresized = CompressionOptions(longestEdge: nil, quality: 60)
     #expect(ImageCompressor.compress(source, options: unresized) == .skipped(.notSmaller))
@@ -340,7 +342,7 @@ import Testing
     }
     #expect(
       ImageCompressor.compress(try F.png(tailTransparent), options: .default)
-        == .skipped(.transparent))
+        == .skipped(.tooManyColors))
 
     // 3. Direct BGRA (premultipliedFirst + byteOrder32Little) CGImage alpha inspection.
     let width = 33

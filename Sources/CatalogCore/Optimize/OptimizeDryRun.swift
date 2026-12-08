@@ -191,6 +191,13 @@ public enum OptimizeDryRun {
     }
   }
 
+  /// The object's Content-Type without parameters, lowercased.
+  static func mediaType(of object: S3StoredObject) -> String? {
+    object.contentType?
+      .split(separator: ";").first?
+      .trimmingCharacters(in: .whitespaces).lowercased()
+  }
+
   /// Reads one object and says what replacing it would do. The bytes stay in
   /// memory. Throws only for a catalog error or a cancelled task; a failed
   /// read is an outcome.
@@ -229,7 +236,10 @@ public enum OptimizeDryRun {
 
     var notSmallerSize: Int?
     let result = autoreleasepool {
-      ImageCompressor.compress(object.data, options: options) { notSmallerSize = $0 }
+      // In place: the key and Content-Type stay, so the format must too.
+      ImageCompressor.compress(object.data, options: options, rules: .keepFormat) {
+        notSmallerSize = $0
+      }
     }
     let copy: CompressedImage
     switch result {
@@ -237,6 +247,13 @@ public enum OptimizeDryRun {
       // A copy that saves too little keeps its size, so the inspector can
       // say what it would have been.
       event.bytesAfter = notSmallerSize.map(Int64.init)
+      if let held = ImageCompressor.sourceMime(of: object.data),
+        mediaType(of: object) != held
+      {
+        return ending(
+          .formatWouldChange,
+          detail: "served as \(object.contentType ?? "no Content-Type"), holds \(held)")
+      }
       return ending(OptimizeOutcome(reason))
     case let .compressed(image):
       copy = image
@@ -249,10 +266,7 @@ public enum OptimizeDryRun {
     event.heightAfter = copy.height
     event.sha256After = hash
 
-    let mediaType = object.contentType?
-      .split(separator: ";").first?
-      .trimmingCharacters(in: .whitespaces).lowercased()
-    guard mediaType == copy.mime, copy.sourceMime == copy.mime else {
+    guard mediaType(of: object) == copy.mime, copy.sourceMime == copy.mime else {
       return ending(
         .formatWouldChange,
         detail: "served as \(object.contentType ?? "no Content-Type"), holds \(copy.sourceMime)")
@@ -298,6 +312,7 @@ extension OptimizeOutcome {
     switch reason {
     case .notSmaller: self = .notSmaller
     case .transparent: self = .transparent
+    case .tooManyColors: self = .tooManyColors
     case .animated: self = .animated
     case .unsupportedFormat: self = .unsupportedFormat
     case .unreadable: self = .unreadable
