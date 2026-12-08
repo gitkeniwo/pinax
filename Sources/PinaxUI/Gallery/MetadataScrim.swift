@@ -28,7 +28,12 @@ final class GridHoverState {
   /// The grid's pointer report: the cell whose frame holds `point` (both
   /// in the grid's scroll space) is hovered; over a gap or a header, none.
   func pointer(at point: CGPoint, in frames: [GalleryModel.Row.ID: CGRect]) {
-    let id = frames.first { $0.value.contains(point) }?.key
+    let id: GalleryModel.Row.ID?
+    if let hoveredID, let current = frames[hoveredID], current.contains(point) {
+      id = hoveredID
+    } else {
+      id = frames.first { $0.value.contains(point) }?.key
+    }
     guard id != hoveredID else { return }
     withTransaction(Self.instant) { hoveredID = id }
   }
@@ -56,7 +61,11 @@ struct MetadataScrim: View {
   static var transactionProbe: (@MainActor (Transaction) -> Void)?
 
   var isShown: Bool {
-    visibility.showsScrim(hovered: hover?.hoveredID == id, selected: isSelected)
+    switch visibility {
+    case .always: return true
+    case .off: return false
+    case .hoverOrSelected: return isSelected || hover?.hoveredID == id
+    }
   }
 
   var body: some View {

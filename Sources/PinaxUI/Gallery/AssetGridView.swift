@@ -575,6 +575,18 @@ private final class RestoreTargetBox {
   var reportOffset: CGFloat?
 }
 
+/// Non-observable scroll-anchoring & frame telemetry box so `.onPreferenceChange`
+/// updates during 60/120 fps scroll never invalidate `AssetGridView.body`.
+@MainActor
+private final class GridFrameTrackingBox {
+  var rowFrames: [GalleryModel.Row.ID: CGRect] = [:]
+  var viewportHeight: CGFloat = 0
+  var lastAnchorID: GalleryModel.Row.ID?
+  var lastAnchorY: CGFloat?
+  var lastTrustedWidth: CGFloat?
+  var lastTrustedPitch: CGFloat?
+}
+
 /// The departing layout's visible region at a rung change: the cells and month headers the user was looking at, at the
 /// scroll-space frames they had, and the pinned header as it was. Drawn
 /// over the scroll view, not in its content, so the restore's scrolling
@@ -732,22 +744,11 @@ struct AssetGridView: View {
   /// of the mess.
   @State private var displayedColumns: Int?
 
-  /// Scroll anchoring. `rowFrames`/`viewportHeight` are the
-  /// selector's inputs; `lastAnchorID`/`lastAnchorY` are updated on every
-  /// accepted frame report while idle, so at the moment the rung changes
-  /// they already name the row under the centre line of the layout the user
-  /// is looking at and the exact viewport y it sits at. `lastTrusted*`
-  /// carry the accepted layout's geometry so the coarse restore jump can
-  /// run on zero new measurements (cell widths are `cellWidth` arithmetic,
-  /// heights scale with width at fixed per-asset aspect).
-  @State private var rowFrames: [GalleryModel.Row.ID: CGRect] = [:]
+  /// Scroll anchoring telemetry (held in a reference box so per-frame
+  /// scroll preference reports never re-evaluate `body`).
+  @State private var frameTracking = GridFrameTrackingBox()
   /// Which month header is pinned; only `StickyMonthHeader` reads it.
   @State private var stickyHeader = StickyMonthHeaderState()
-  @State private var viewportHeight: CGFloat = 0
-  @State private var lastAnchorID: GalleryModel.Row.ID?
-  @State private var lastAnchorY: CGFloat?
-  @State private var lastTrustedWidth: CGFloat?
-  @State private var lastTrustedPitch: CGFloat?
   /// What a cell adds below its square (captions): the one number that is
   /// the same at every width, so a row's height at any width is
   /// `cellWidth + captionExtra`. Read from the trusted frames.
@@ -970,7 +971,7 @@ struct AssetGridView: View {
       // 5 cases.
       .onContinuousHover(coordinateSpace: .named(Self.scrollSpace)) { phase in
         switch phase {
-        case let .active(point): hover.pointer(at: point, in: rowFrames)
+        case let .active(point): hover.pointer(at: point, in: frameTracking.rowFrames)
         case .ended: hover.clear()
         }
       }
@@ -1038,7 +1039,7 @@ struct AssetGridView: View {
             key: ViewportHeightKey.self, value: geo.size.height)
         })
       .onPreferenceChange(RowFramesKey.self) { frames in
-        rowFrames = frames
+        frameTracking.rowFrames = frames
         restoreTarget.reportOffset = scrollBox.offset
         correctOnReport()
         // Track the anchor continuously while idle: at the rung change this
@@ -1050,7 +1051,13 @@ struct AssetGridView: View {
           trackWidthAnchor(frames)
         }
       }
-      .onPreferenceChange(ViewportHeightKey.self) { viewportHeight = $0 }
+      .onPreferenceChange(ViewportHeightKey.self) { height in
+        let changed = abs(height - frameTracking.viewportHeight) > 0.5
+        frameTracking.viewportHeight = height
+        if changed, isIdle, !frameTracking.rowFrames.isEmpty {
+          trackIdle(frameTracking.rowFrames)
+        }
+      }
       .preference(key: GridRestoresSettledKey.self, value: settledRestores)
       .preference(
         key: GridFadeStateKey.self,
@@ -1084,10 +1091,10 @@ struct AssetGridView: View {
     idleLayout.offset = scrollBox.offset
     if displayedColumns == nil { displayedColumns = columns }
     if let id = Self.anchorRowID(
-      frames: frames, viewportHeight: viewportHeight)
+      frames: frames, viewportHeight: frameTracking.viewportHeight)
     {
-      lastAnchorID = id
-      lastAnchorY = frames[id]?.midY
+      frameTracking.lastAnchorID = id
+      frameTracking.lastAnchorY = frames[id]?.midY
       let trusted = trustedFrames(frames)
       if let width = trusted.values.first?.width, width > 0,
         let maxHeight = trusted.values.map(\.height).max(), maxHeight > 0
@@ -1096,9 +1103,12 @@ struct AssetGridView: View {
         // cell, so the pitch the arithmetic coarse must predict
         // follows the tallest cell — using the modal height measurably
         // under-jumps on mixed-aspect catalogs.
-        lastTrustedWidth = width
-        lastTrustedPitch = maxHeight + Self.rowSpacing
-        captionExtra = maxHeight - width
+        frameTracking.lastTrustedWidth = width
+        frameTracking.lastTrustedPitch = maxHeight + Self.rowSpacing
+        let measured = maxHeight - width
+        if captionExtra == nil || abs(measured - (captionExtra ?? 0)) > 0.5 {
+          captionExtra = measured
+        }
       }
     }
   }
@@ -1128,11 +1138,10 @@ struct AssetGridView: View {
 
   /// What the user is looking at now, from the last idle reports.
   private func freezeVisibleLayout(columns: Int) -> FrozenGrid {
-    let rows = Dictionary(
-      model.rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    func visible(_ frame: CGRect) -> Bool { frame.maxY > 0 && frame.minY < viewportHeight }
+    let viewport = frameTracking.viewportHeight
+    func visible(_ frame: CGRect) -> Bool { frame.maxY > 0 && frame.minY < viewport }
     let cells = trustedFrames(idleLayout.frames).compactMap { id, frame in
-      visible(frame) ? rows[id].map { FrozenGrid.Cell(row: $0, frame: frame) } : nil
+      visible(frame) ? model.rowsByID[id].map { FrozenGrid.Cell(row: $0, frame: frame) } : nil
     }
     var headers: [FrozenGrid.Header] = []
     var sticky: StickyMonthHeaderState?
@@ -1173,7 +1182,7 @@ struct AssetGridView: View {
   private func rowsAbove(_ id: GalleryModel.Row.ID, columns: Int) -> Int? {
     guard columns > 0 else { return nil }
     guard model.showsRowSections else {
-      return model.rows.firstIndex { $0.id == id }.map { $0 / columns }
+      return model.rowIndexByID[id].map { $0 / columns }
     }
     var above = 0
     for group in model.groupedRows {
@@ -1219,7 +1228,8 @@ struct AssetGridView: View {
   private func scrollIntoView(
     _ id: GalleryModel.Row.ID, move: GalleryModel.GridMove, attempt: Int = 0
   ) {
-    if let frame = rowFrames[id], isRealisedFrame(frame) {
+    let viewportHeight = frameTracking.viewportHeight
+    if let frame = frameTracking.rowFrames[id], isRealisedFrame(frame) {
       let margin = Self.gridInset / 2
       // Grouped, the pinned month header covers the viewport's top edge.
       let top = margin + (model.showsRowSections ? DesignMetrics.sectionHeader.height : 0)
@@ -1282,16 +1292,16 @@ struct AssetGridView: View {
       VStack(alignment: .leading, spacing: Self.rowSpacing) {
         ForEach(model.groupedRows, id: \.month) { group in
           GridSectionHeader(model: model, key: group.month, loaded: group.rows.count)
-          .onGeometryChange(for: CGRect.self) { proxy in
-            proxy.frame(in: .named(Self.scrollSpace))
-          } action: { frame in
-            stickyHeader.report(month: group.month, minY: frame.minY)
-            if isIdle { idleLayout.headers[group.month] = frame }
-          }
-          .onDisappear {
-            stickyHeader.forget(month: group.month)
-            idleLayout.headers[group.month] = nil
-          }
+            .onGeometryChange(for: CGRect.self) { proxy in
+              proxy.frame(in: .named(Self.scrollSpace))
+            } action: { frame in
+              stickyHeader.report(month: group.month, minY: frame.minY)
+              if isIdle { idleLayout.headers[group.month] = frame }
+            }
+            .onDisappear {
+              stickyHeader.forget(month: group.month)
+              idleLayout.headers[group.month] = nil
+            }
           grid(columns: columns, rows: group.rows)
             .frame(
               height: exactGridHeight(columns: columns, rowCount: group.rows.count),
@@ -1393,8 +1403,8 @@ struct AssetGridView: View {
     // moved but the tracker's gate has kept `lastAnchorID` at the user's
     // row (measured). From now on the restore owns a frozen (id, y); the
     // tracker stays frozen (`restoring`) until the newest loop finishes.
-    let anchorID = lastAnchorID
-    let anchorY = lastAnchorY
+    let anchorID = frameTracking.lastAnchorID
+    let anchorY = frameTracking.lastAnchorY
     fadeAnchorID = anchorID
     restoreGeneration += 1
     let generation = restoreGeneration
@@ -1640,7 +1650,7 @@ struct AssetGridView: View {
         if let gap, let walkGap, gap < walkGap { spent = 0 }
       }
     } else if attempt >= 2, trusted.count >= 3,
-      let index = model.rows.firstIndex(where: { $0.id == id }),
+      let index = model.rowIndexByID[id],
       let sample = trusted.values.first, sample.height > 0,
       let offset = scrollBox.offset
     {
@@ -1649,8 +1659,8 @@ struct AssetGridView: View {
       let anchorContentY = row * pitch + sample.height / 2
       scrollBox.scroll(by: anchorContentY - targetY - offset)
     } else if !arithmeticCoarseDone, attempt >= 1,
-      let index = model.rows.firstIndex(where: { $0.id == id }),
-      let oldWidth = lastTrustedWidth, let oldPitch = lastTrustedPitch,
+      let index = model.rowIndexByID[id],
+      let oldWidth = frameTracking.lastTrustedWidth, let oldPitch = frameTracking.lastTrustedPitch,
       oldWidth > 0, let offset = scrollBox.offset
     {
       // Usable while the dictionary is empty or garbage — measured: the
@@ -1709,12 +1719,10 @@ struct AssetGridView: View {
     id: GalleryModel.Row.ID, trusted: [GalleryModel.Row.ID: CGRect],
     attempt: Int
   ) -> Int? {
-    let order = Dictionary(
-      model.rows.enumerated().map { ($1.id, $0) },
-      uniquingKeysWith: { first, _ in first })
-    guard let anchorIndex = order[id] else { return nil }
+    let viewportHeight = frameTracking.viewportHeight
+    guard let anchorIndex = model.rowIndexByID[id] else { return nil }
     let realised = trusted.filter { isRealisedFrame($0.value) }.keys
-      .compactMap { order[$0] }
+      .compactMap { model.rowIndexByID[$0] }
     guard let first = realised.min(), let last = realised.max() else { return nil }
     if anchorIndex < first {
       scrollBox.scroll(by: -viewportHeight)
@@ -1791,16 +1799,16 @@ struct AssetGridView: View {
   /// seven at the new, so the modal pick was the old layout and the loop
   /// scrolled 1787 pt off the anchor's stale frame.
   private func newLayoutFrames() -> [GalleryModel.Row.ID: CGRect] {
-    guard let gridWidth else { return trustedFrames(rowFrames) }
+    guard let gridWidth else { return trustedFrames(frameTracking.rowFrames) }
     let width = Self.cellWidth(columns: columns, paneWidth: gridWidth + Self.gridInset)
-    return rowFrames.filter { abs($0.value.width - width) <= 0.5 }
+    return frameTracking.rowFrames.filter { abs($0.value.width - width) <= 0.5 }
   }
 
   /// A frame the lazy container actually laid out (not an estimate): a
   /// realised row's centre is within one row height of the viewport.
   private func isRealisedFrame(_ frame: CGRect) -> Bool {
     frame.height > 0 && frame.midY > -frame.height
-      && frame.midY < viewportHeight + frame.height
+      && frame.midY < frameTracking.viewportHeight + frame.height
   }
 
   /// The pinch path: `MagnifyGesture` feeds the zoom accumulator.

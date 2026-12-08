@@ -570,13 +570,17 @@ private struct QuickLookAnchorRegion: NSViewRepresentable {
 
   func makeNSView(context: Context) -> AnchorView {
     let view = AnchorView()
+    view.registeredSHA256 = sha256
     view.identifier = Self.identifier(for: sha256)
     quickLook?.registerTransitionAnchor(view, for: sha256, sizing: sizing)
     return view
   }
 
   func updateNSView(_ view: AnchorView, context: Context) {
-    view.identifier = Self.identifier(for: sha256)
+    if view.registeredSHA256 != sha256 {
+      view.registeredSHA256 = sha256
+      view.identifier = Self.identifier(for: sha256)
+    }
     quickLook?.registerTransitionAnchor(view, for: sha256, sizing: sizing)
   }
 
@@ -585,6 +589,7 @@ private struct QuickLookAnchorRegion: NSViewRepresentable {
   }
 
   final class AnchorView: NSView {
+    var registeredSHA256: String?
     override func hitTest(_ point: NSPoint) -> NSView? {
       nil
     }

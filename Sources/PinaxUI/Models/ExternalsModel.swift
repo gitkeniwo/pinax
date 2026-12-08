@@ -18,15 +18,27 @@ public enum ExternalsPresentation: Equatable, Sendable {
 
 @MainActor
 public final class ExternalsModel: ObservableObject {
-  @Published public private(set) var referenceSet: ExternalReferenceSet?
+  @Published public private(set) var referenceSet: ExternalReferenceSet? {
+    didSet { cachedGroups = nil }
+  }
   /// The report's scope: the app's current project,
   /// set by the gallery; nil = All Projects.
   @Published public var selectedProjectSlug: String? {
-    didSet { if oldValue != selectedProjectSlug { selection = [] } }
+    didSet {
+      if oldValue != selectedProjectSlug {
+        selection = []
+        cachedGroups = nil
+      }
+    }
   }
   /// The half shown: Your Domains, unless it is empty.
   @Published public var domain: ExternalDomain = .yours {
-    didSet { if oldValue != domain { selection = [] } }
+    didSet {
+      if oldValue != domain {
+        selection = []
+        cachedGroups = nil
+      }
+    }
   }
   /// Each half's view, Grid or the grouped list (the
   /// toolbar's Table segment); in memory, like the library's own.
@@ -45,12 +57,18 @@ public final class ExternalsModel: ObservableObject {
   /// The page's order — Used In by default — and its
   /// Group by File switch; the shell remembers both (`PreferencesStore`).
   @Published public var sort: ExternalSort {
-    didSet { if oldValue != sort { onSortChange?(sort) } }
+    didSet {
+      if oldValue != sort {
+        cachedGroups = nil
+        onSortChange?(sort)
+      }
+    }
   }
   @Published public var groupsByFile: Bool {
     didSet {
       guard oldValue != groupsByFile else { return }
       expandedGroups = [:]
+      cachedGroups = nil
       onGroupsByFileChange?(groupsByFile)
     }
   }
@@ -66,7 +84,9 @@ public final class ExternalsModel: ObservableObject {
   /// Copy URL and ⌘C write here; tests pass a named pasteboard.
   var pasteboard: NSPasteboard = .general
   @Published public private(set) var isLoading = false
-  @Published public private(set) var loadError: String?
+  @Published public private(set) var loadError: String? {
+    didSet { cachedGroups = nil }
+  }
 
   // MARK: Import into Catalog
 
@@ -77,7 +97,9 @@ public final class ExternalsModel: ObservableObject {
   /// Cells marked by the batch in flight, by raw URL.
   @Published public internal(set) var importCellStates: [String: ExternalImportCellState] = [:]
   /// Why a row stayed after an import, by raw URL.
-  @Published public internal(set) var importFailures: [String: ExternalImportFailure] = [:]
+  @Published public internal(set) var importFailures: [String: ExternalImportFailure] = [:] {
+    didSet { cachedGroups = nil }
+  }
   /// The closable result bar under the header.
   @Published public internal(set) var importSummary: ExternalImportSummary?
   /// A run that failed outright (the catalog, not a URL), for the status bar.
@@ -157,6 +179,14 @@ public final class ExternalsModel: ObservableObject {
   private var generation = 0
   /// The scope the shown half was chosen for; a new scope chooses again.
   private var loadedScope: String??
+  private var cachedGroups: [ExternalGroup]?
+  private final class InFlightThumbnailLoad {
+    var task: Task<Void, Never>?
+    var waiters: [UUID: CheckedContinuation<ExternalThumbnail, Never>] = [:]
+    var persistentWaiters = 0
+    var finishedResult: ExternalThumbnail?
+  }
+  private var inFlightThumbnails: [String: InFlightThumbnailLoad] = [:]
 
   public init(
     reader: ExternalUsageReading, thumbnails: ThumbnailCache? = nil,
@@ -263,34 +293,39 @@ public final class ExternalsModel: ObservableObject {
   /// rows in the page's order. Group by File groups by the
   /// referencing file instead (`fileGroups`).
   public var groups: [ExternalGroup] {
+    if let cachedGroups { return cachedGroups }
     guard case let .results(shown) = presentation else { return [] }
     let rows = Self.ordered(shown, by: sort) { self.importFailure($0)?.category }
+    let built: [ExternalGroup]
     if groupsByFile {
       let files = Self.fileGroups(rows, showsProject: selectedProjectSlug == nil)
-      guard sort.field == .refs else { return files }
-      return files.sorted { lhs, rhs in
-        Self.refsPrecede(lhs, rhs, direction: sort.direction)
+      built =
+        sort.field == .refs
+        ? files.sorted { lhs, rhs in Self.refsPrecede(lhs, rhs, direction: sort.direction) }
+        : files
+    } else {
+      var order: [String] = []
+      var grouped: [String: ExternalGroup] = [:]
+      for row in rows {
+        let key = Self.groupKey(row)
+        if grouped[key.id] == nil {
+          order.append(key.id)
+          grouped[key.id] = ExternalGroup(
+            id: key.id, host: key.host, match: row.match, rows: [])
+        }
+        grouped[key.id]?.rows.append(row)
+      }
+      built = order.compactMap { grouped[$0] }.sorted { lhs, rhs in
+        if sort.field == .refs { return Self.refsPrecede(lhs, rhs, direction: sort.direction) }
+        let lhsOld = lhs.match.map { !$0.isCurrent } ?? false
+        let rhsOld = rhs.match.map { !$0.isCurrent } ?? false
+        if lhsOld != rhsOld { return !lhsOld }
+        if lhs.rows.count != rhs.rows.count { return lhs.rows.count > rhs.rows.count }
+        return lhs.host < rhs.host
       }
     }
-    var order: [String] = []
-    var grouped: [String: ExternalGroup] = [:]
-    for row in rows {
-      let key = Self.groupKey(row)
-      if grouped[key.id] == nil {
-        order.append(key.id)
-        grouped[key.id] = ExternalGroup(
-          id: key.id, host: key.host, match: row.match, rows: [])
-      }
-      grouped[key.id]?.rows.append(row)
-    }
-    return order.compactMap { grouped[$0] }.sorted { lhs, rhs in
-      if sort.field == .refs { return Self.refsPrecede(lhs, rhs, direction: sort.direction) }
-      let lhsOld = lhs.match.map { !$0.isCurrent } ?? false
-      let rhsOld = rhs.match.map { !$0.isCurrent } ?? false
-      if lhsOld != rhsOld { return !lhsOld }
-      if lhs.rows.count != rhs.rows.count { return lhs.rows.count > rhs.rows.count }
-      return lhs.host < rhs.host
-    }
+    cachedGroups = built
+    return built
   }
 
   /// Refs' order: the larger group first descending (the header's first
@@ -345,6 +380,105 @@ public final class ExternalsModel: ObservableObject {
     load(row, allowingOther: false)
   }
 
+  /// Cancellable async loader used by SwiftUI `.task(id: row.rawURL)` so
+  /// scrolled-away cells cancel unneeded requests unless another visible cell
+  /// is still awaiting the same URL.
+  public func loadThumbnailTask(_ row: ExternalReference) async {
+    guard row.domain == .yours, let thumbnails, let url = Self.webURL(row) else { return }
+    let rawURL = row.rawURL
+    if let state = thumbnailStates[rawURL] {
+      if case .failed = state {
+        // Already failed; retry below unless already in flight.
+      } else if case .loading = state, inFlightThumbnails[rawURL] != nil {
+        // Join the in-flight load below.
+      } else {
+        return
+      }
+    }
+    let entry = startOrJoinThumbnailLoad(url: url, rawURL: rawURL, thumbnails: thumbnails)
+    let waiterID = UUID()
+    let state: ExternalThumbnail = await withTaskCancellationHandler {
+      await withCheckedContinuation { (continuation: CheckedContinuation<ExternalThumbnail, Never>) in
+        if Task.isCancelled {
+          continuation.resume(returning: .loading)
+        } else if let done = entry.finishedResult {
+          continuation.resume(returning: done)
+        } else {
+          entry.waiters[waiterID] = continuation
+        }
+      }
+    } onCancel: {
+      Task { @MainActor [weak self] in
+        self?.cancelThumbnailWaiter(waiterID, rawURL: rawURL, entry: entry)
+      }
+    }
+    guard !Task.isCancelled else { return }
+    if thumbnailStates[rawURL] == .loading && state != .loading {
+      thumbnailStates[rawURL] = state
+    }
+  }
+
+  private func startOrJoinThumbnailLoad(
+    url: URL, rawURL: String, thumbnails: ThumbnailCache
+  ) -> InFlightThumbnailLoad {
+    if let existing = inFlightThumbnails[rawURL] {
+      return existing
+    }
+    thumbnailStates[rawURL] = .loading
+    let request = Self.thumbnailRequest(url, rawURL: rawURL)
+    let entry = InFlightThumbnailLoad()
+    inFlightThumbnails[rawURL] = entry
+    entry.task = Task<Void, Never> { [weak self] in
+      let state: ExternalThumbnail
+      do {
+        // The original's facts come back with the image, from this
+        // one request or the record a past one left.
+        let load = try await thumbnails.load(for: request)
+        state = load.map { .loaded($0.image, $0.info) } ?? .failed("Not an image")
+      } catch is CancellationError {
+        state = .loading
+      } catch {
+        state = .failed(UserFacingErrorMessage.resolve(error))
+      }
+      self?.finishThumbnailLoad(rawURL: rawURL, entry: entry, state: state)
+    }
+    return entry
+  }
+
+  private func cancelThumbnailWaiter(
+    _ waiterID: UUID, rawURL: String, entry: InFlightThumbnailLoad
+  ) {
+    if let continuation = entry.waiters.removeValue(forKey: waiterID) {
+      continuation.resume(returning: .loading)
+    }
+    guard inFlightThumbnails[rawURL] === entry,
+      entry.waiters.isEmpty && entry.persistentWaiters == 0
+    else { return }
+    entry.task?.cancel()
+    inFlightThumbnails[rawURL] = nil
+    if thumbnailStates[rawURL] == .loading {
+      thumbnailStates[rawURL] = nil
+    }
+  }
+
+  private func finishThumbnailLoad(
+    rawURL: String, entry: InFlightThumbnailLoad, state: ExternalThumbnail
+  ) {
+    entry.finishedResult = state
+    if inFlightThumbnails[rawURL] === entry {
+      inFlightThumbnails[rawURL] = nil
+    }
+    let pending = entry.waiters
+    entry.waiters.removeAll()
+    for continuation in pending.values {
+      continuation.resume(returning: state)
+    }
+    // A reload in between dropped the entry; a later appearance asks again.
+    if thumbnailStates[rawURL] == .loading && state != .loading {
+      thumbnailStates[rawURL] = state
+    }
+  }
+
   /// "Load preview" on an Other Domains row.
   /// It asks for exactly that one URL through the same thumbnail pipeline,
   /// and only when no image is already on its way; a failed attempt may be
@@ -376,19 +510,25 @@ public final class ExternalsModel: ObservableObject {
       // be retried by the inspector's button.
       if case .failed = state {} else { return false }
     }
-    thumbnailStates[rawURL] = .loading
-    Task {
-      let state: ExternalThumbnail
-      do {
-        // The original's facts come back with the image, from this
-        // one request or the record a past one left.
-        let load = try await thumbnails.load(for: Self.thumbnailRequest(url, rawURL: rawURL))
-        state = load.map { .loaded($0.image, $0.info) } ?? .failed("Not an image")
-      } catch {
-        state = .failed(UserFacingErrorMessage.resolve(error))
+    let entry = startOrJoinThumbnailLoad(url: url, rawURL: rawURL, thumbnails: thumbnails)
+    entry.persistentWaiters += 1
+    let waiterID = UUID()
+    Task { @MainActor [weak self] in
+      let state = await withCheckedContinuation { continuation in
+        if let done = entry.finishedResult {
+          continuation.resume(returning: done)
+        } else {
+          entry.waiters[waiterID] = continuation
+        }
       }
-      // A reload in between dropped the entry; a later appearance asks again.
-      if thumbnailStates[rawURL] == .loading { thumbnailStates[rawURL] = state }
+      guard let self else { return }
+      entry.persistentWaiters = max(0, entry.persistentWaiters - 1)
+      if self.inFlightThumbnails[rawURL] === entry && entry.waiters.isEmpty && entry.persistentWaiters == 0 {
+        self.inFlightThumbnails[rawURL] = nil
+      }
+      if self.thumbnailStates[rawURL] == .loading && state != .loading {
+        self.thumbnailStates[rawURL] = state
+      }
       if case .loaded = state { finished?(true) } else { finished?(false) }
     }
     return true

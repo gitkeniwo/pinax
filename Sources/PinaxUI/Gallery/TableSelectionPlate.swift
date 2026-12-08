@@ -20,10 +20,13 @@ struct AssetTableSelectionPlate: NSViewRepresentable {
   }
 
   func updateNSView(_ view: TablePlateHost, context: Context) {
-    view.selectedIndexes = selectedIndexes
-    view.enabled = enabled
+    let changed = view.selectedIndexes != selectedIndexes || view.enabled != enabled
+    if changed {
+      view.selectedIndexes = selectedIndexes
+      view.enabled = enabled
+      view.applyNow()
+    }
     view.schedule()
-    view.applyNow()
   }
 }
 
@@ -35,6 +38,7 @@ final class TablePlateHost: NSView {
   private var observers: [NSObjectProtocol] = []
   private var settleTimer: Timer?
   private var settleTicks = 0
+  private var isScheduled = false
 
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
@@ -102,33 +106,60 @@ final class TablePlateHost: NSView {
   }
 
   /// Layout and SwiftUI both settle a runloop turn later than the call that
-  /// asked, so re-apply after they do.
+  /// asked, so re-apply after they do (coalesced per run-loop turn).
   func schedule() {
-    DispatchQueue.main.async { [weak self] in self?.apply() }
+    guard !isScheduled else { return }
+    isScheduled = true
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.isScheduled = false
+      self.apply()
+    }
   }
 
   func applyNow() { apply() }
 
   private func apply() {
     guard let table else { return }
-    table.selectionHighlightStyle = .none
+    if table.selectionHighlightStyle != .none {
+      table.selectionHighlightStyle = .none
+    }
     let rows = table.rows(in: table.visibleRect)
     guard rows.length > 0 else { return }
+    let plateInsetX = DesignMetrics.assetTable.selectionInset
+    let plateInsetY = DesignMetrics.assetTable.selectionVerticalInset
+    let clearCG = NSColor.clear.cgColor
     for index in rows.lowerBound..<rows.upperBound {
       guard let row = table.rowView(atRow: index, makeIfNecessary: false) else { continue }
-      row.selectionHighlightStyle = .none
-      row.wantsLayer = true
-      row.backgroundColor = .clear
-      row.layer?.backgroundColor = NSColor.clear.cgColor
-      row.layer?.cornerRadius = 0
-      row.subviews.filter { $0 is PinaxRowPlate }.forEach { $0.removeFromSuperview() }
-      guard selectedIndexes.contains(index) else { continue }
-      let plate = PinaxRowPlate()
-      plate.frame = row.bounds.insetBy(
-        dx: DesignMetrics.assetTable.selectionInset,
-        dy: DesignMetrics.assetTable.selectionVerticalInset)
-      plate.autoresizingMask = [.width, .height]
-      row.addSubview(plate, positioned: .below, relativeTo: nil)
+      if row.selectionHighlightStyle != .none { row.selectionHighlightStyle = .none }
+      if !row.wantsLayer { row.wantsLayer = true }
+      if row.backgroundColor != .clear { row.backgroundColor = .clear }
+      if let layer = row.layer {
+        if layer.backgroundColor != clearCG { layer.backgroundColor = clearCG }
+        if layer.cornerRadius != 0 { layer.cornerRadius = 0 }
+      }
+      let shouldSelect = enabled && selectedIndexes.contains(index)
+      var existingPlate: PinaxRowPlate?
+      for subview in row.subviews {
+        if let plate = subview as? PinaxRowPlate {
+          if shouldSelect, existingPlate == nil {
+            existingPlate = plate
+          } else {
+            plate.removeFromSuperview()
+          }
+        }
+      }
+      if shouldSelect {
+        let targetFrame = row.bounds.insetBy(dx: plateInsetX, dy: plateInsetY)
+        if let plate = existingPlate {
+          if plate.frame != targetFrame { plate.frame = targetFrame }
+        } else {
+          let plate = PinaxRowPlate()
+          plate.frame = targetFrame
+          plate.autoresizingMask = [.width, .height]
+          row.addSubview(plate, positioned: .below, relativeTo: nil)
+        }
+      }
     }
   }
 
@@ -245,7 +276,11 @@ final class ListHighlightHost: NSView {
     let rows = table.rows(in: table.visibleRect)
     guard rows.length > 0 else { return }
     for index in rows.lowerBound..<rows.upperBound {
-      table.rowView(atRow: index, makeIfNecessary: false)?.selectionHighlightStyle = .none
+      if let row = table.rowView(atRow: index, makeIfNecessary: false),
+        row.selectionHighlightStyle != .none
+      {
+        row.selectionHighlightStyle = .none
+      }
     }
   }
 

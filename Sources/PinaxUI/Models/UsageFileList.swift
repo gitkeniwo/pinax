@@ -172,24 +172,36 @@ extension UsageBrowser {
   public func fileListGroups(
     sort: UsageFileSort, dates: [UsageFile.ID: UsageFileDates], scope: UsageFolderScope?
   ) -> [UsageFileListGroup] {
-    var groups: [String: UsageFileListGroup] = [:]
+    struct MutableGroup {
+      let projectSlug: String
+      let directory: [String]
+      var files: [UsageFile]
+    }
+    var groups: [String: MutableGroup] = [:]
     var order: [String] = []
     for file in sortedFiles(by: sort, dates: dates) {
+      if let scope, file.projectSlug != scope.project { continue }
       let directory = displayDirectoryComponents(file)
       if let scope, !scope.contains(project: file.projectSlug, directory: directory) { continue }
-      let group = UsageFileListGroup(projectSlug: file.projectSlug, directory: directory, files: [])
-      if let existing = groups[group.id] {
-        groups[group.id] = UsageFileListGroup(
-          projectSlug: existing.projectSlug, directory: existing.directory,
-          files: existing.files + [file])
+      let key =
+        directory.isEmpty
+        ? file.projectSlug
+        : "\(file.projectSlug)\u{0}\(directory.joined(separator: "\u{0}"))"
+      if groups[key] != nil {
+        groups[key]!.files.append(file)
       } else {
-        groups[group.id] = UsageFileListGroup(
+        groups[key] = MutableGroup(
           projectSlug: file.projectSlug, directory: directory, files: [file])
-        order.append(group.id)
+        order.append(key)
       }
     }
-    return order.compactMap { groups[$0] }.sorted {
-      ([$0.projectSlug] + $0.directory).lexicographicallyPrecedes([$1.projectSlug] + $1.directory)
+    return order.compactMap { id in
+      groups[id].map {
+        UsageFileListGroup(projectSlug: $0.projectSlug, directory: $0.directory, files: $0.files)
+      }
+    }.sorted { lhs, rhs in
+      if lhs.projectSlug != rhs.projectSlug { return lhs.projectSlug < rhs.projectSlug }
+      return lhs.directory.lexicographicallyPrecedes(rhs.directory)
     }
   }
 }
