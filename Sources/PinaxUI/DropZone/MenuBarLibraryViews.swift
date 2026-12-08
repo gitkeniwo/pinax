@@ -113,8 +113,8 @@ struct MenuBarUploadBars: View {
 /// hidden), and sits at the top when it does, the space left above the
 /// footer.
 struct MenuBarLibraryPage: View {
-  @ObservedObject var app: PinaxAppModel
-  @ObservedObject var preferences: PreferencesStore
+  let app: PinaxAppModel
+  let preferences: PreferencesStore
   /// Holds the page's own Day / Week / Month.
   @ObservedObject var panel: MenuBarPanelModel
   let library: MenuBarLibrary

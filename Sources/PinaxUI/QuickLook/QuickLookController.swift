@@ -121,6 +121,9 @@ public final class QuickLookController: NSObject, @preconcurrency QLPreviewPanel
   private var failures: Set<String> = []
   /// Placeholders written while the panel was open, by sha256.
   private var placeholders: [String: URL] = [:]
+  private var placeholderTasks: [String: Task<Void, Never>] = [:]
+  private var neighborPrefetchTask: Task<Void, Never>?
+  private var transitionImageTask: Task<Void, Never>?
   private var remoteRequest: OriginalImageRequest?
   /// Our own writes to the panel; the index notifications they cause are
   /// not the user's.
@@ -233,6 +236,7 @@ public final class QuickLookController: NSObject, @preconcurrency QLPreviewPanel
 
   public func toggleLocal(_ url: URL) {
     loader.cancel()
+    cancelBackgroundWork()
     remoteRequest = nil
     entries = []
     transitionSHA256 = nil
@@ -382,56 +386,122 @@ public final class QuickLookController: NSObject, @preconcurrency QLPreviewPanel
       ? "original unavailable"
       : isCurrent ? "loading original…" : "thumbnail"
     return PinaxPreviewItem(
-      url: placeholderURL(item) ?? thumbnailURL(item), title: "\(filename) — \(state)")
+      url: placeholderURL(item, reloadWhenReady: isCurrent) ?? thumbnailURL(item),
+      title: "\(filename) — \(state)")
   }
 
-  /// The thumbnail drawn up to the library's `width × height` (capped to the
-  /// largest screen, aspect kept) and visibly soft, so the
-  /// panel opens — and pages — at the original's size and the original
-  /// only sharpens it. Not an `OriginalImageCache` entry; deleted on close.
-  /// Nil without a library size or a thumbnail file: the thumbnail is shown.
-  private func placeholderURL(_ item: CatalogAssetItem) -> URL? {
+  /// Returns an already-generated placeholder immediately in O(1); otherwise
+  /// returns nil (so Quick Look shows the cached thumbnail immediately on frame 0
+  /// with zero main-thread blocking) and generates a smooth JPEG placeholder off-main.
+  private func placeholderURL(_ item: CatalogAssetItem, reloadWhenReady: Bool) -> URL? {
     let sha256 = item.asset.sha256
     if let url = placeholders[sha256] { return url }
-    guard let width = item.asset.width, let height = item.asset.height, width > 0, height > 0,
-      let thumbnailURL = thumbnailURL(item),
-      let thumbnail = ThumbnailCache.decode(thumbnailURL)
-    else { return nil }
-    let limit = NSScreen.screens.map { max($0.frame.width, $0.frame.height) }.max() ?? 2560
-    let scale = min(1, limit / CGFloat(max(width, height)))
-    let size = CGSize(
-      width: max(1, (CGFloat(width) * scale).rounded()),
-      height: max(1, (CGFloat(height) * scale).rounded()))
-    // Through a tiny copy first: an upscaled 512 px thumbnail can pass for
-    // the original, a 64 px one cannot.
-    let tinyScale = min(1, 64 / max(size.width, size.height))
-    guard
-      let tiny = Self.draw(
-        thumbnail,
-        size: CGSize(
-          width: max(1, (size.width * tinyScale).rounded()),
-          height: max(1, (size.height * tinyScale).rounded()))),
-      let image = Self.draw(tiny, size: size)
-    else { return nil }
-    let url = placeholderDirectory.appendingPathComponent("\(sha256).png")
-    try? FileManager.default.createDirectory(
-      at: placeholderDirectory, withIntermediateDirectories: true)
-    guard
-      let destination = CGImageDestinationCreateWithURL(
-        url as CFURL, UTType.png.identifier as CFString, 1, nil)
-    else { return nil }
-    CGImageDestinationAddImage(destination, image, nil)
-    guard CGImageDestinationFinalize(destination) else { return nil }
-    placeholders[sha256] = url
-    return url
+    let diskURL = placeholderFileURL(for: sha256)
+    if FileManager.default.fileExists(atPath: diskURL.path) {
+      placeholders[sha256] = diskURL
+      return diskURL
+    }
+    schedulePlaceholder(for: item, reloadWhenReady: reloadWhenReady)
+    return nil
   }
 
-  private static func draw(_ image: CGImage, size: CGSize) -> CGImage? {
+  private func placeholderFileURL(for sha256: String) -> URL {
+    placeholderDirectory.appendingPathComponent("\(sha256).jpg")
+  }
+
+  @discardableResult
+  private func schedulePlaceholder(
+    for item: CatalogAssetItem, reloadWhenReady: Bool
+  ) -> Task<Void, Never>? {
+    let sha256 = item.asset.sha256
+    if let existing = placeholderTasks[sha256] { return existing }
+    guard placeholders[sha256] == nil, originals[sha256] == nil,
+      let width = item.asset.width, let height = item.asset.height, width > 0, height > 0
+    else { return nil }
+    let memoryImage = thumbnails.peekMemoryImage(for: sha256)
+    let thumbURL = memoryImage == nil ? thumbnailURL(item) : nil
+    guard memoryImage != nil || thumbURL != nil else { return nil }
+    let limit = NSScreen.screens.map { max($0.frame.width, $0.frame.height) }.max() ?? 2560
+    let directory = placeholderDirectory
+    let destination = placeholderFileURL(for: sha256)
+
+    let task = Task { [weak self] in
+      let createdURL = await Task.detached(
+        priority: reloadWhenReady ? .userInitiated : .utility
+      ) { () -> URL? in
+        guard !Task.isCancelled else { return nil }
+        guard let thumbnail = memoryImage ?? thumbURL.flatMap(ThumbnailCache.decode) else {
+          return nil
+        }
+        guard !Task.isCancelled else { return nil }
+        let scale = min(1, limit / CGFloat(max(width, height)))
+        let size = CGSize(
+          width: max(1, (CGFloat(width) * scale).rounded()),
+          height: max(1, (CGFloat(height) * scale).rounded()))
+        // Through a tiny copy first: an upscaled 512 px thumbnail can pass for
+        // the original, a 64 px one cannot.
+        let tinyScale = min(1, 64 / max(size.width, size.height))
+        guard
+          let tiny = Self.draw(
+            thumbnail,
+            size: CGSize(
+              width: max(1, (size.width * tinyScale).rounded()),
+              height: max(1, (size.height * tinyScale).rounded()))),
+          let image = Self.draw(tiny, size: size)
+        else { return nil }
+        guard !Task.isCancelled else { return nil }
+        let tempURL = directory.appendingPathComponent("\(sha256)-\(UUID().uuidString).tmp")
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        guard
+          let cgDestination = CGImageDestinationCreateWithURL(
+            tempURL as CFURL, UTType.jpeg.identifier as CFString, 1, nil)
+        else { return nil }
+        let options: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.75]
+        CGImageDestinationAddImage(cgDestination, image, options as CFDictionary)
+        guard CGImageDestinationFinalize(cgDestination) else {
+          try? FileManager.default.removeItem(at: tempURL)
+          return nil
+        }
+        do {
+          if FileManager.default.fileExists(atPath: destination.path) {
+            try? FileManager.default.removeItem(at: tempURL)
+          } else {
+            try FileManager.default.moveItem(at: tempURL, to: destination)
+          }
+          return destination
+        } catch {
+          try? FileManager.default.removeItem(at: tempURL)
+          return FileManager.default.fileExists(atPath: destination.path) ? destination : nil
+        }
+      }.value
+
+      guard let self else {
+        if let createdURL { try? FileManager.default.removeItem(at: createdURL) }
+        return
+      }
+      self.placeholderTasks[sha256] = nil
+      guard !Task.isCancelled, self.isRemote, self.originals[sha256] == nil else {
+        if let createdURL { try? FileManager.default.removeItem(at: createdURL) }
+        return
+      }
+      guard let createdURL else { return }
+      self.placeholders[sha256] = createdURL
+      if reloadWhenReady, self.entries.indices.contains(self.currentIndex),
+        self.entries[self.currentIndex].asset.sha256 == sha256
+      {
+        self.present(reload: true)
+      }
+    }
+    placeholderTasks[sha256] = task
+    return task
+  }
+
+  nonisolated private static func draw(_ image: CGImage, size: CGSize) -> CGImage? {
     guard
       let context = CGContext(
         data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8,
         bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
     else { return nil }
     context.interpolationQuality = .high
     context.draw(image, in: CGRect(origin: .zero, size: size))
@@ -447,18 +517,40 @@ public final class QuickLookController: NSObject, @preconcurrency QLPreviewPanel
     localItem = nil
     entries = newEntries
     currentIndex = index
-    transitionSHA256 = catalogItem.asset.sha256
-    transitionImage = thumbnailURL(catalogItem).flatMap(NSImage.init(contentsOf:))
-
     let sha256 = catalogItem.asset.sha256
+    transitionSHA256 = sha256
+    transitionImageTask?.cancel()
+    transitionImageTask = nil
+    if let memoryCG = thumbnails.peekMemoryImage(for: sha256) {
+      transitionImage = NSImage(
+        cgImage: memoryCG, size: NSSize(width: memoryCG.width, height: memoryCG.height))
+    } else {
+      transitionImage = nil
+      if let thumbURL = thumbnailURL(catalogItem) {
+        transitionImageTask = Task { [weak self] in
+          let decoded = await Task.detached(priority: .userInitiated) {
+            ThumbnailCache.decode(thumbURL)
+          }.value
+          guard let self, !Task.isCancelled, self.transitionSHA256 == sha256, let decoded else {
+            return
+          }
+          self.transitionImage = NSImage(
+            cgImage: decoded, size: NSSize(width: decoded.width, height: decoded.height))
+        }
+      }
+    }
+
     guard let request = Self.originalRequest(catalogItem) else {
       remoteRequest = nil
+      neighborPrefetchTask?.cancel()
+      neighborPrefetchTask = nil
       fail(sha256, "The original image URL is invalid.")
       return
     }
     remoteRequest = request
     navigator?.quickLookError(nil)
     present(reload: entriesChanged)
+    scheduleNeighborPrefetch(around: index, entries: newEntries)
 
     guard originals[sha256] == nil else {
       loader.cancel()
@@ -475,6 +567,35 @@ public final class QuickLookController: NSObject, @preconcurrency QLPreviewPanel
         self.fail(sha256, "Could not load the original image: \(error.localizedDescription)")
       }
     }
+  }
+
+  private func scheduleNeighborPrefetch(around index: Int, entries: [CatalogAssetItem]) {
+    neighborPrefetchTask?.cancel()
+    let neighbors = [index + 1, index - 1].filter { entries.indices.contains($0) && $0 != index }
+    guard !neighbors.isEmpty else {
+      neighborPrefetchTask = nil
+      return
+    }
+    neighborPrefetchTask = Task(priority: .utility) { [weak self] in
+      for neighborIndex in neighbors {
+        guard let self, !Task.isCancelled, self.isRemote else { return }
+        let neighbor = entries[neighborIndex]
+        let sha256 = neighbor.asset.sha256
+        guard self.originals[sha256] == nil, self.cachedOriginal(neighbor) == nil else { continue }
+        if let task = self.schedulePlaceholder(for: neighbor, reloadWhenReady: false) {
+          await task.value
+        }
+      }
+    }
+  }
+
+  private func cancelBackgroundWork() {
+    neighborPrefetchTask?.cancel()
+    neighborPrefetchTask = nil
+    transitionImageTask?.cancel()
+    transitionImageTask = nil
+    for task in placeholderTasks.values { task.cancel() }
+    placeholderTasks.removeAll()
   }
 
   /// The thumbnail stays; the title says the original is unavailable and the
@@ -511,6 +632,7 @@ public final class QuickLookController: NSObject, @preconcurrency QLPreviewPanel
 
   private func close() {
     loader.cancel()
+    cancelBackgroundWork()
     remoteRequest = nil
     transitionSHA256 = nil
     transitionImage = nil

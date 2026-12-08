@@ -77,9 +77,21 @@ public struct DropZoneView: View {
       tint: palette.panelTint, rim: palette.panelRim)
     .overlay(alignment: .topLeading) { preview }
     .coordinateSpace(name: Self.space)
-    .preference(key: DropZonePanelMotionKey.self, value: motionReport)
+    .modifier(PanelMotionReporter(report: motionReport))
     .modifier(PanelHookup(
         model: model, state: state, isActive: !isPreview, takesDrops: model.hasBackend))
+  }
+
+  private struct PanelMotionReporter: ViewModifier {
+    let report: DropZonePanelMotion.Report
+
+    func body(content: Content) -> some View {
+      if DropZoneLayoutCapture.isEnabled {
+        content.preference(key: DropZonePanelMotionKey.self, value: report)
+      } else {
+        content
+      }
+    }
   }
 
   /// The app's own panel only: the layout and motion reports its tests
@@ -99,17 +111,22 @@ public struct DropZoneView: View {
       }
     }
 
+    @ViewBuilder
     private func reporting(_ content: Content) -> some View {
-      content
-        .onPreferenceChange(DropZoneLayoutKey.self) { [state] frames in
-          MainActor.assumeIsolated { state.layoutFrames = frames }
-        }
-        .onPreferenceChange(DropZoneMotionKey.self) { [state] motions in
-          MainActor.assumeIsolated { state.motions = motions }
-        }
-        .onPreferenceChange(DropZonePanelMotionKey.self) { [state] report in
-          MainActor.assumeIsolated { state.panelMotion = report }
-        }
+      if DropZoneLayoutCapture.isEnabled {
+        content
+          .onPreferenceChange(DropZoneLayoutKey.self) { [state] frames in
+            MainActor.assumeIsolated { state.layoutFrames = frames }
+          }
+          .onPreferenceChange(DropZoneMotionKey.self) { [state] motions in
+            MainActor.assumeIsolated { state.motions = motions }
+          }
+          .onPreferenceChange(DropZonePanelMotionKey.self) { [state] report in
+            MainActor.assumeIsolated { state.panelMotion = report }
+          }
+      } else {
+        content
+      }
     }
   }
 
@@ -490,17 +507,34 @@ struct DropZoneLayoutKey: PreferenceKey {
   }
 }
 
+/// Controls test-only `GeometryReader` layout frame and motion preference capture
+/// for the Drop Zone. Defaults to off in production so the panel incurs zero
+/// layout instrumentation overhead, while test runners enable it automatically.
+enum DropZoneLayoutCapture {
+  static var isEnabled: Bool = {
+    NSClassFromString("XCTestCase") != nil
+      || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+      || ProcessInfo.processInfo.processName.contains("xctest")
+      || ProcessInfo.processInfo.processName.contains("swiftpm-testing")
+  }()
+}
+
 extension View {
+  @ViewBuilder
   func dropZoneLayout(_ role: DropZoneLayoutKey.Role, card: UUID? = nil) -> some View {
-    background(
-      GeometryReader { proxy in
-        Color.clear.preference(
-          key: DropZoneLayoutKey.self,
-          value: [
-            DropZoneLayoutKey.Part(card: card, role: role):
-              proxy.frame(in: .named(DropZoneView.space))
-          ])
-      })
+    if DropZoneLayoutCapture.isEnabled {
+      background(
+        GeometryReader { proxy in
+          Color.clear.preference(
+            key: DropZoneLayoutKey.self,
+            value: [
+              DropZoneLayoutKey.Part(card: card, role: role):
+                proxy.frame(in: .named(DropZoneView.space))
+            ])
+        })
+    } else {
+      self
+    }
   }
 }
 

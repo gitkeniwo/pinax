@@ -1570,14 +1570,59 @@ public final class GalleryModel: ObservableObject {
   /// removed, and whenever the catalog changed. A root the tree had not
   /// loaded yet gets its first level.
   public func refreshDomainBackends() async {
-    guard let backends = try? await catalog.domainBackends() else { return }
+    async let backendsTask = catalog.domainBackends()
+    async let stampTask = catalog.changeStamp()
+    guard let backends = try? await backendsTask else { return }
+    let stamp = try? await stampTask
+    if folderChildrenStamp == nil, let stamp {
+      folderChildrenStamp = stamp
+    }
     if backends != domainBackends { domainBackends = backends }
     notInLibrary.setBackends(backends)
     missingObjects.setBackends(backends)
     let slugs = Set(backends.map(\.slug))
     for level in folderChildren.keys where !slugs.contains(level.backend) { folderChildren[level] = nil }
-    for backend in backends {
-      await loadFolderChildren(under: KeyPrefixLevel(backend: backend.slug, prefix: nil))
+    let missingRoots = backends.compactMap { backend -> (level: KeyPrefixLevel, backendID: Int64)? in
+      let level = KeyPrefixLevel(backend: backend.slug, prefix: nil)
+      guard folderChildren[level] == nil, !folderChildrenInFlight.contains(level) else {
+        return nil
+      }
+      folderChildrenInFlight.insert(level)
+      return (level, backend.id)
+    }
+    if !missingRoots.isEmpty {
+      let catalog = self.catalog
+      var fetched: [(KeyPrefixLevel, KeyPrefixChildren.Value)] = []
+      var fetchError: String?
+      await withTaskGroup(of: (KeyPrefixLevel, Result<KeyPrefixChildren.Value, Error>).self) { group in
+        for root in missingRoots {
+          group.addTask {
+            do {
+              let children = try await catalog.keyPrefixChildren(
+                under: nil, backendID: root.backendID)
+              return (root.level, Result.success(children))
+            } catch {
+              return (root.level, Result.failure(error))
+            }
+          }
+        }
+        for await (level, result) in group {
+          switch result {
+          case let .success(children):
+            fetched.append((level, children))
+          case let .failure(error):
+            if fetchError == nil { fetchError = error.localizedDescription }
+          }
+        }
+      }
+      for root in missingRoots {
+        folderChildrenInFlight.remove(root.level)
+      }
+      folderChildrenFetchCount += missingRoots.count
+      for (level, children) in fetched {
+        folderChildren[level] = children
+      }
+      if let fetchError { errorMessage = fetchError }
     }
     if let domain = usageDomain, !backends.contains(where: { $0.prefixes.contains(domain) }) {
       usageDomain = nil
@@ -1620,10 +1665,16 @@ public final class GalleryModel: ObservableObject {
       return
     }
     folderChildrenStamp = stamp
-    if let backends = try? await catalog.domainBackends(), backends != domainBackends {
+    let levelsToRefresh = Array(folderChildren.keys)
+    let projectsToRefresh = Array(projectUsage.keys)
+    guard !levelsToRefresh.isEmpty || !projectsToRefresh.isEmpty else {
+      return
+    }
+    if !levelsToRefresh.isEmpty,
+      let backends = try? await catalog.domainBackends(), backends != domainBackends {
       domainBackends = backends
     }
-    for level in Array(folderChildren.keys) where !folderChildrenInFlight.contains(level) {
+    for level in levelsToRefresh where !folderChildrenInFlight.contains(level) {
       guard let backendID = backendID(level.backend) else { continue }
       folderChildrenInFlight.insert(level)
       defer { folderChildrenInFlight.remove(level) }
@@ -1635,7 +1686,7 @@ public final class GalleryModel: ObservableObject {
       }
     }
     // The opened project rows too.
-    for slug in Array(projectUsage.keys) where !projectUsageInFlight.contains(slug) {
+    for slug in projectsToRefresh where !projectUsageInFlight.contains(slug) {
       await fetchProjectUsage(slug)
     }
   }
@@ -3600,10 +3651,14 @@ public final class GalleryModel: ObservableObject {
   }
 
   public func loadInitialData() async {
-    await reload()
+    async let reloadTask: Void = reload()
     async let tagsTask = catalog.tagSummaries()
     async let projectsTask = catalog.projectSummaries()
     async let labelsTask = catalog.labelSummaries()
+    async let domainBackendsTask: Void = refreshDomainBackends()
+    async let deletionsTask: Void = refreshUnfinishedDeletions()
+
+    _ = await reloadTask
     do {
       tags = try await tagsTask
       projects = try await projectsTask
@@ -3615,10 +3670,7 @@ public final class GalleryModel: ObservableObject {
     // A launch onto a report surface loads no asset page, so no months yet.
     if availableMonths.isEmpty { await refreshMonths() }
     resolveTimeDefault()
-    await refreshDomainBackends()
-    // Read only: a launch shows what did not finish and sends nothing
-    // (README rule 1 — no delete without a confirmed request).
-    await refreshUnfinishedDeletions()
+    _ = await (domainBackendsTask, deletionsTask)
   }
 
   /// After Scan Now ingests a scan: the project list's scan times and the

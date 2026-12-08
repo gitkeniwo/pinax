@@ -43,8 +43,15 @@ public struct RecentUpload: Identifiable, Hashable, Sendable {
 /// gallery is published once the catalog has opened.
 @MainActor
 public final class PinaxAppModel: ObservableObject {
-  @Published public private(set) var gallery: GalleryModel?
-  @Published public private(set) var dropZone: DropZoneController?
+  @Published public private(set) var gallery: GalleryModel? {
+    didSet { menuBarStateChanged.send() }
+  }
+  @Published public private(set) var dropZone: DropZoneController? {
+    didSet {
+      dropZoneControllerChanged.send()
+      menuBarStateChanged.send()
+    }
+  }
   /// The Projects settings pane's model. Absent until the catalog opens
   /// (and forever if it failed to) — the pane says so instead of guessing.
   @Published public private(set) var projectSettings: ProjectSettingsModel?
@@ -55,23 +62,41 @@ public final class PinaxAppModel: ObservableObject {
   @Published public private(set) var backends: BackendsModel?
   /// Whether there is a backend, mirrored from the backends list for the
   /// menu bar, the drop zone and the main window.
-  @Published public private(set) var backendPresence: BackendPresence = .unknown
+  @Published public private(set) var backendPresence: BackendPresence = .unknown {
+    didSet {
+      if oldValue != backendPresence { menuBarStateChanged.send() }
+    }
+  }
   /// Opens or brings back the main window; its own view sets it.
   public var openGalleryWindow: (() -> Void)?
   @Published public private(set) var linkHealth: PublicLinkHealthStore?
   @Published public internal(set) var openState: LibraryOpenState = .opening
-  @Published public private(set) var recentUploads: [RecentUpload] = []
+  @Published public private(set) var recentUploads: [RecentUpload] = [] {
+    didSet {
+      if oldValue != recentUploads { menuBarStateChanged.send() }
+    }
+  }
   /// The menu bar's statistics card and Library page: the
   /// current project's numbers, read wherever `recentUploads` is.
-  @Published public private(set) var menuBarStats: CatalogStats?
+  @Published public private(set) var menuBarStats: CatalogStats? {
+    didSet {
+      if oldValue != menuBarStats { menuBarStateChanged.send() }
+    }
+  }
   /// The Settings window's page; Add Source… and Open Project Settings…
   /// on the reports turn it to Projects.
   @Published public var settingsTab: SettingsTab = .general
   /// The catalog's projects, for the Project menu;
   /// mirrored from the drop zone's list, which the same menu writes into.
-  @Published public private(set) var projects: [Project] = []
+  @Published public private(set) var projects: [Project] = [] {
+    didSet { menuBarStateChanged.send() }
+  }
   /// The projects with sources — what the Project menu's Scan Now can scan.
-  @Published public private(set) var sourcedProjects: Set<String> = []
+  @Published public private(set) var sourcedProjects: Set<String> = [] {
+    didSet {
+      if oldValue != sourcedProjects { menuBarStateChanged.send() }
+    }
+  }
   /// Whether the catalog is empty, mirrored from the
   /// backup model so File ▸ Import / Export re-evaluate.
   @Published public private(set) var isCatalogEmpty: Bool?
@@ -87,7 +112,11 @@ public final class PinaxAppModel: ObservableObject {
   /// with it.
   public internal(set) var library: LibrarySession?
   /// This Mac's list as last read, Default first.
-  @Published public internal(set) var listedLibraries: [ListedLibrary] = []
+  @Published public internal(set) var listedLibraries: [ListedLibrary] = [] {
+    didSet {
+      if oldValue != listedLibraries { menuBarStateChanged.send() }
+    }
+  }
   /// The ones whose file was not there when Settings last looked.
   @Published var missingLibraries: Set<Library.ID> = []
   @Published var libraryCounts: LibraryCounts?
@@ -143,9 +172,26 @@ public final class PinaxAppModel: ObservableObject {
   private let picGoGallerySource: URL
   private let picGoGalleryExists: @Sendable (URL) -> Bool
   private let choosePicGoGallery: @MainActor (URL) -> URL?
+  private let menuBarStateChanged = ChangeEvent()
+  private let dropZoneControllerChanged = ChangeEvent()
   private var backupCancellable: AnyCancellable?
   private var preferencesCancellable: AnyCancellable?
   private var projectCancellables: Set<AnyCancellable> = []
+  private var menuBarDataDirty = true
+  private var lastMenuBarRecentStamp: String?
+  private var lastMenuBarStatsStamp: String?
+  private var lastMenuBarStatsSlug: String?
+  private var lastMenuBarBackendStamp: String?
+  private(set) var dropZoneBehaviourSyncCount = 0
+  private(set) var menuBarStatsLoadCount = 0
+
+  func observeMenuBarState(_ handler: @escaping @MainActor () -> Void) -> AnyCancellable {
+    menuBarStateChanged.observe(handler)
+  }
+
+  func observeDropZoneController(_ handler: @escaping @MainActor () -> Void) -> AnyCancellable {
+    dropZoneControllerChanged.observe(handler)
+  }
 
   /// Puts the chosen Dock icon on the tile from
   /// launch on, whichever window opens first — installed by `init`, which
@@ -225,12 +271,11 @@ public final class PinaxAppModel: ObservableObject {
     preferences.onDropZoneEnabledChange = { [weak self] enabled in
       self?.dropZone?.setEnabled(enabled)
     }
-    // The zone model reads its behaviour inputs at decision time (drag
-    // sample, batch settle), but owns no preferences: the shell pushes the
-    // store's values in whenever any preference changes.
-    preferencesCancellable = preferences.objectWillChange
-      .receive(on: DispatchQueue.main)
-      .sink { [weak self] _ in self?.syncDropZoneBehaviour() }
+    // Push only DropZone behaviour preferences into the zone model when they
+    // actually change, isolating it from zoom/sort/overlay/sidebar updates.
+    preferencesCancellable = preferences.observeDropZoneBehaviour { [weak self] in
+      self?.syncDropZoneBehaviour()
+    }
     let applier = dockIcon(preferences)
     applier.start()
     dockIconApplier = applier
@@ -307,7 +352,6 @@ public final class PinaxAppModel: ObservableObject {
     let settings = ProjectSettingsModel(
       store: CatalogProjectSettingsStore(database: database),
       chooseFolder: chooseSourceFolder, chooseRunFolder: chooseRunFolder)
-    settings.load()
     let bucketImporter = CatalogBucketImporter(
       database: database, loadCredentials: loadCredentials)
     let missingObjectsChecker = CatalogMissingObjectsChecker(
@@ -420,6 +464,7 @@ public final class PinaxAppModel: ObservableObject {
     zoneModel.onUploadsSettled = { [weak galleryModel, weak self] in
       guard let galleryModel else { return }
       Task {
+        self?.invalidateMenuBarData()
         await galleryModel.loadInitialData()
         await self?.refreshRecentUploads()
         await self?.backup?.refreshCatalogState()
@@ -456,6 +501,7 @@ public final class PinaxAppModel: ObservableObject {
     // of the drop zone, and the menu bar's Recent Uploads re-reads.
     galleryModel.onAssetsDeleted = { [weak zoneModel, weak self] sha256s in
       zoneModel?.removeCards(for: sha256s)
+      self?.invalidateMenuBarData()
       Task { await self?.refreshRecentUploads() }
     }
     // The drop zone's uploads show in the main window's status bar.
@@ -490,7 +536,6 @@ public final class PinaxAppModel: ObservableObject {
       guard self?.dropZoneMirrorsCurrentProject ?? false else { return }
       zoneModel?.selectedProjectSlug = preferences.currentProjectSlug
     }
-    zoneModel.loadProjects()
     zoneModel.$projects
       .sink { [weak self, weak zoneModel, preferences] projects in
         // Before the zone drops a vanished selection: a fixed project
@@ -509,14 +554,13 @@ public final class PinaxAppModel: ObservableObject {
       .map { $0.map(\.slug) }
       .removeDuplicates()
       .dropFirst()
-      .sink { [weak zoneModel] _ in zoneModel?.loadProjects() }
+      .sink { [weak zoneModel] _ in
+        Task { await zoneModel?.loadProjectsAsync() }
+      }
       .store(in: &projectCancellables)
     galleryModel.$sourcedProjects
       .sink { [weak self] sourced in self?.sourcedProjects = sourced }
       .store(in: &projectCancellables)
-    // Project ▸ Scan Now reads which projects have sources from launch,
-    // whether or not the gallery window has loaded or shown a report.
-    await galleryModel.refreshSourcedProjects()
     // The settings pane reads and writes project rows through the same
     // CatalogConfiguration calls the CLI makes. Backend and prefix changes
     // take effect on the next upload without further wiring — the upload
@@ -606,7 +650,8 @@ public final class PinaxAppModel: ObservableObject {
       settings?.scanActivity = activity
     }
     usageSyncModel.onScanCompleted = { [weak self, weak galleryModel, weak settings] in
-      settings?.load()
+      self?.invalidateMenuBarData()
+      await settings?.loadAsync()
       await galleryModel?.reloadAfterUsageScan()
       await self?.backends?.loadDomainLinks()
     }
@@ -634,7 +679,8 @@ public final class PinaxAppModel: ObservableObject {
       self?.showCurrentProjectSettings()
     }
     galleryModel.onProjectsChanged = { [weak self, weak zoneModel] in
-      zoneModel?.loadProjects()
+      self?.invalidateMenuBarData()
+      await zoneModel?.loadProjectsAsync()
       if let slug = self?.preferences.currentProjectSlug,
         let projects = zoneModel?.projects,
         !projects.contains(where: { $0.slug == slug })
@@ -667,7 +713,8 @@ public final class PinaxAppModel: ObservableObject {
       credentialSwitcher: keychain as? any CredentialLocationSwitching)
     backends = backendsModel
     backends?.onBackendsChanged = { [weak self, weak galleryModel, weak settings] in
-      settings?.load()
+      self?.invalidateMenuBarData()
+      await settings?.loadAsync()
       await galleryModel?.refreshDomainBackends()
       await galleryModel?.reload()
       await self?.backup?.refreshCatalogState()
@@ -697,15 +744,22 @@ public final class PinaxAppModel: ObservableObject {
         picGoGalleryExists: picGoGalleryExists,
         choosePicGoGallerySource: choosePicGoGallery),
       backends: backendsModel, gallery: galleryModel, zone: zoneModel, settings: settings)
-    // Before any surface is up, so that none has to guess.
-    await backendsModel.loadRows()
+    // Publish core models immediately so GalleryView opens and starts loading page 1
+    // concurrently with settings, projects, backends, backup state, and menu bar data.
     gallery = galleryModel
     dropZone = controller
-    await backupModel.refreshCatalogState()
+    openState = .open
     controller.setEnabled(preferences.isDropZoneEnabled)
     syncDropZoneBehaviour()
-    await refreshRecentUploads()
     startAutoScan(database: database, usageSync: usageSyncModel, settings: settings)
+
+    async let settingsLoad: Void = settings.loadAsync()
+    async let zoneProjectsLoad: Void = zoneModel.loadProjectsAsync()
+    async let sourcedLoad: Void = galleryModel.refreshSourcedProjects()
+    async let backendsLoad: Void = backendsModel.loadRows()
+    async let backupLoad: Void = backupModel.refreshCatalogState()
+    async let recentLoad: Void = refreshRecentUploads(force: true)
+    _ = await (settingsLoad, zoneProjectsLoad, sourcedLoad, backendsLoad, backupLoad, recentLoad)
   }
 
   /// Watches and schedules from here on. Every read of the Projects page —
@@ -721,7 +775,13 @@ public final class PinaxAppModel: ObservableObject {
     // The snapshot is only the signal: the engine reads the catalog itself.
     settings.$snapshot
       .dropFirst()
-      .sink { [weak engine] _ in engine?.reload() }
+      .sink { [weak engine, weak settings] _ in
+        if settings?.lastLoadWasAsync == true {
+          Task { await engine?.reloadAsync() }
+        } else {
+          engine?.reload()
+        }
+      }
       .store(in: &projectCancellables)
     engine.start()
   }
@@ -742,22 +802,26 @@ public final class PinaxAppModel: ObservableObject {
         Task { await domain?.beginMoveToCurrent(backend: slug, oldDomain: old, links: links) }
       }
     }
-    backends.onDomainsChanged = { [weak gallery, weak settings] in
-      settings?.load()
+    backends.onDomainsChanged = { [weak self, weak gallery, weak settings] in
+      self?.invalidateMenuBarData()
+      await settings?.loadAsync()
       await gallery?.refreshDomainBackends()
     }
     // The one Scan Now; its completion reads the
     // Domains counts, Links use and the Usage menu again.
     backends.onScanBackend = { [weak self, weak settings] slug in
       guard let usageSync = self?.usageSync, let settings else { return }
-      if settings.snapshot == nil { settings.load() }
-      let targets = settings.snapshot?.scanTargets(uploadingTo: slug) ?? []
-      guard !targets.isEmpty else { return }
-      Task { await usageSync.scanNow(projects: targets, presenter: .settings) }
+      Task {
+        if settings.snapshot == nil { await settings.loadAsync() }
+        let targets = settings.snapshot?.scanTargets(uploadingTo: slug) ?? []
+        guard !targets.isEmpty else { return }
+        await usageSync.scanNow(projects: targets, presenter: .settings)
+      }
     }
     gallery.onOpenBackendSettings = { [weak self] slug in self?.showBackendSettings(slug: slug) }
-    gallery.onDomainsChanged = { [weak backends, weak settings] in
-      settings?.load()
+    gallery.onDomainsChanged = { [weak self, weak backends, weak settings] in
+      self?.invalidateMenuBarData()
+      await settings?.loadAsync()
       await backends?.load()
     }
   }
@@ -802,13 +866,14 @@ public final class PinaxAppModel: ObservableObject {
       .store(in: &projectCancellables)
     flow.onBackendAdded = { [weak backends] slug in await backends?.backendAdded(slug) }
     flow.onPicGoImported = { [weak self, weak gallery] in
+      self?.invalidateMenuBarData()
       await gallery?.reload()
       await gallery?.activityPanel.refresh()
       await self?.backup?.refreshCatalogState()
       await self?.refreshRecentUploads()
     }
     flow.projectSlugs = { [weak settings] in
-      settings?.load()
+      if settings?.snapshot == nil { settings?.load() }
       return settings?.snapshot?.rows.map(\.slug) ?? []
     }
     flow.createProject = { [weak self, weak settings, weak gallery] draft in
@@ -837,30 +902,80 @@ public final class PinaxAppModel: ObservableObject {
     gallery?.firstRun?.connect()
   }
 
+  func invalidateMenuBarData() {
+    menuBarDataDirty = true
+  }
+
+  /// Refreshes menu bar data when the popover opens, skipping full stats and
+  /// avoiding Keychain reads when the catalog and project scope are unchanged.
+  func refreshMenuBarOnOpen() async {
+    guard let gallery else { return }
+    let wasDirty = menuBarDataDirty
+    let stamp = try? await gallery.catalog.changeStamp()
+    await refreshRecentUploads(force: false, knownStamp: stamp)
+    if backends?.rows == nil || wasDirty || stamp == nil || stamp != lastMenuBarBackendStamp {
+      lastMenuBarBackendStamp = stamp
+      await backends?.loadRows()
+    }
+  }
+
   /// The menu bar's RECENT grid: newest first, at most `RecentUpload.limit`.
   /// Read-only, so it can never disturb the gallery's own query state.
   public func refreshRecentUploads() async {
+    await refreshRecentUploads(force: false, knownStamp: nil)
+  }
+
+  private func refreshRecentUploads(force: Bool, knownStamp: String? = nil) async {
     guard let gallery else { return }
-    var query = AssetQuery()
-    query.limit = RecentUpload.limit
-    guard let page = try? await gallery.catalog.page(query) else { return }
-    recentUploads = RecentUpload.make(from: page.items)
-    recentItems = Dictionary(
-      page.items.prefix(RecentUpload.limit).compactMap { item in
-        item.asset.id.map { ($0, item) }
-      }, uniquingKeysWith: { first, _ in first })
-    await refreshMenuBarStats()
+    let stamp: String?
+    if let knownStamp {
+      stamp = knownStamp
+    } else {
+      stamp = try? await gallery.catalog.changeStamp()
+    }
+    if force || menuBarDataDirty || stamp == nil || stamp != lastMenuBarRecentStamp {
+      var query = AssetQuery()
+      query.limit = RecentUpload.limit
+      if let page = try? await gallery.catalog.page(query) {
+        recentUploads = RecentUpload.make(from: page.items)
+        recentItems = Dictionary(
+          page.items.prefix(RecentUpload.limit).compactMap { item in
+            item.asset.id.map { ($0, item) }
+          }, uniquingKeysWith: { first, _ in first })
+        lastMenuBarRecentStamp = stamp
+      }
+    }
+    await refreshMenuBarStats(force: force, knownStamp: stamp)
   }
 
   /// The menu bar's Library numbers for the current project (nil = All
   /// Projects). Read-only, one `CatalogStats.load`.
   public func refreshMenuBarStats() async {
+    await refreshMenuBarStats(force: false, knownStamp: nil)
+  }
+
+  private func refreshMenuBarStats(force: Bool, knownStamp: String? = nil) async {
     guard let gallery else { return }
     let slug = preferences.currentProjectSlug
+    let stamp: String?
+    if let knownStamp {
+      stamp = knownStamp
+    } else {
+      stamp = try? await gallery.catalog.changeStamp()
+    }
+    if !force, !menuBarDataDirty, menuBarStats != nil,
+      let stamp, stamp == lastMenuBarStatsStamp, slug == lastMenuBarStatsSlug
+    {
+      return
+    }
+    menuBarStatsLoadCount += 1
     guard let stats = try? await gallery.catalog.overviewStats(project: slug, calendar: .current),
       slug == preferences.currentProjectSlug
     else { return }
     menuBarStats = stats
+    lastMenuBarStatsStamp = stamp
+    lastMenuBarStatsSlug = slug
+    menuBarDataDirty = false
   }
 
   /// The catalog rows behind `recentUploads`, for Quick Look.
@@ -874,9 +989,10 @@ public final class PinaxAppModel: ObservableObject {
   }
 
   /// Pushes the drop zone's behaviour preferences into the zone model.
-  /// Run once at start and again whenever any preference changes.
+  /// Run once at start and again whenever a DropZone behaviour preference changes.
   private func syncDropZoneBehaviour() {
     guard let zoneModel = dropZone?.model else { return }
+    dropZoneBehaviourSyncCount += 1
     zoneModel.dragVisibilityModifier =
       preferences.dropZoneRequiresModifier ? preferences.dropZoneModifier : nil
     zoneModel.autoHidesResultsAfter = TimeInterval(preferences.dropZoneAutoHideSeconds)
@@ -935,6 +1051,7 @@ public final class PinaxAppModel: ObservableObject {
     let targets = currentProjectScanTargets
     guard let usageSync, !targets.isEmpty else { return false }
     await usageSync.scanNow(projects: targets, presenter: .gallery)
+    invalidateMenuBarData()
     await refreshMenuBarStats()
     return usageSync.isEmptyScanConfirmationPresented(by: .gallery)
       || usageSync.isCommandApprovalPresented(by: .gallery)
@@ -978,8 +1095,10 @@ public final class PinaxAppModel: ObservableObject {
   /// settled upload refresh, plus the Settings pages.
   func reloadAfterCatalogRestore() async {
     catalogRestoreReloads += 1
-    projectSettings?.load()
-    dropZone?.model.loadProjects()
+    invalidateMenuBarData()
+    async let settingsLoad: Void = projectSettings?.loadAsync() ?? ()
+    async let zoneLoad: Void = dropZone?.model.loadProjectsAsync() ?? ()
+    _ = await (settingsLoad, zoneLoad)
     if let gallery {
       await gallery.loadInitialData()
       await gallery.refreshSourcedProjects()
@@ -988,7 +1107,7 @@ public final class PinaxAppModel: ObservableObject {
     gallery?.firstRun?.leave()
     await maintenance?.load()
     await usageSync?.loadProjects()
-    await refreshRecentUploads()
+    await refreshRecentUploads(force: true)
   }
 
   /// File ▸ Import Catalog Backup…: the one restore, shown in the main

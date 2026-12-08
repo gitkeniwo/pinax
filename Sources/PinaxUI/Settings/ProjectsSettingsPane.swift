@@ -95,7 +95,7 @@ struct ProjectsSettingsContent: View {
     // read but never write — and each visit to the tab picks up CLI-side
     // project changes.
     .task {
-      model.load()
+      await model.loadAsync()
       takeRequestedSlug()
     }
     // Add Source… / Open Project Settings… on a report.

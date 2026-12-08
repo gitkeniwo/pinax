@@ -289,6 +289,7 @@ public final class ProjectSettingsModel: ObservableObject {
   @Published public private(set) var isRenamingProject = false
   @Published public private(set) var pendingDeletion: ProjectDeletionSummary?
   @Published public private(set) var isDeletingProject = false
+  private(set) var lastLoadWasAsync = false
 
   public var onAdditionCommitted:
     ((ProjectAdditionPresenter, ProjectSettingsRow) async -> Void)?
@@ -527,6 +528,23 @@ public final class ProjectSettingsModel: ObservableObject {
   public func load() {
     do {
       snapshot = try store.snapshot()
+      saveError = nil
+    } catch {
+      saveError = UserFacingErrorMessage.resolve(error)
+    }
+  }
+
+  /// Loads the projects snapshot off `@MainActor` so startup and pane opening
+  /// never block the main thread on SQLite reads.
+  public func loadAsync() async {
+    let store = self.store
+    do {
+      let loaded = try await Task.detached(priority: .userInitiated) {
+        try store.snapshot()
+      }.value
+      lastLoadWasAsync = true
+      snapshot = loaded
+      lastLoadWasAsync = false
       saveError = nil
     } catch {
       saveError = UserFacingErrorMessage.resolve(error)

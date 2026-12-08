@@ -143,7 +143,10 @@ public final class DropZoneModel: ObservableObject {
   /// Shown beside the project when there is more than one library.
   @Published public var libraryName: String?
   @Published public private(set) var cards: [UploadCard] = [] {
-    didSet { refreshUploadProgress() }
+    didSet {
+      refreshUploadProgress()
+      menuBarStateChanged.send()
+    }
   }
   /// The main window's status bar line while uploads run, nil when
   /// none is pending. The shell forwards every change to the gallery.
@@ -187,7 +190,16 @@ public final class DropZoneModel: ObservableObject {
   /// The zone and the results list are one surface: the window shows
   /// while a qualifying drag is live, and from a drop (or Show Drop Zone)
   /// until the countdown, × or `disable()` ends the presentation.
-  @Published public private(set) var isWindowVisible = false
+  @Published public private(set) var isWindowVisible = false {
+    didSet {
+      if oldValue != isWindowVisible { menuBarStateChanged.send() }
+    }
+  }
+  private let menuBarStateChanged = ChangeEvent()
+
+  func observeMenuBarState(_ handler: @escaping @MainActor () -> Void) -> AnyCancellable {
+    menuBarStateChanged.observe(handler)
+  }
   /// The cards are on screen because of a drop or the menu bar's Show Drop
   /// Zone — the cause the countdown ends. The cards themselves
   /// outlive it: this run's uploads come back on the next Show Drop Zone.
@@ -307,11 +319,20 @@ public final class DropZoneModel: ObservableObject {
   }
 
   public func loadProjects() {
-    do {
-      projects = try service.projects()
-    } catch {
-      projects = []
-    }
+    let loaded = (try? service.projects()) ?? []
+    applyLoadedProjects(loaded)
+  }
+
+  public func loadProjectsAsync() async {
+    let service = self.service
+    let loaded = (try? await Task.detached(priority: .userInitiated) {
+      try service.projects()
+    }.value) ?? []
+    applyLoadedProjects(loaded)
+  }
+
+  private func applyLoadedProjects(_ loaded: [Project]) {
+    projects = loaded
     // A project that is gone reads as no project (All Projects).
     if let slug = selectedProjectSlug, !projects.contains(where: { $0.slug == slug }) {
       selectedProjectSlug = nil
@@ -665,11 +686,18 @@ public final class DropZoneModel: ObservableObject {
             projectSlug: item.projectSlug, fileURL: item.fileURL, result: result)
         }
         let phase: UploadCard.Phase
+        let resolvedBackend: DropZoneBackendInfo?
         switch result {
-        case let .success(outcome): phase = .done(outcome)
-        case let .failure(error): phase = .failed(Self.failureMessage(error))
+        case let .success(outcome):
+          phase = .done(outcome)
+          resolvedBackend = service.backendInfo(forProjectSlug: item.projectSlug)
+        case let .failure(error):
+          phase = .failed(Self.failureMessage(error))
+          resolvedBackend = nil
         }
-        await MainActor.run { self?.settle(phase, for: item.id) }
+        await MainActor.run {
+          self?.settle(phase, for: item.id, backendInfo: resolvedBackend)
+        }
       }
       if let batchRunID {
         let counts = await counter.counts()
@@ -748,14 +776,19 @@ public final class DropZoneModel: ObservableObject {
           result = .failure(error)
         }
         let phase: UploadCard.Phase
+        let resolvedBackend: DropZoneBackendInfo?
         switch result {
-        case let .success(outcome): phase = .done(outcome)
-        case let .failure(error): phase = .failed(Self.failureMessage(error))
+        case let .success(outcome):
+          phase = .done(outcome)
+          resolvedBackend = service.backendInfo(forProjectSlug: item.projectSlug)
+        case let .failure(error):
+          phase = .failed(Self.failureMessage(error))
+          resolvedBackend = nil
         }
         await MainActor.run {
           self?.recordReviewedSendResult(
             id: item.id, fileURL: item.fileURL, projectSlug: item.projectSlug, result: result)
-          self?.settle(phase, for: item.id)
+          self?.settle(phase, for: item.id, backendInfo: resolvedBackend)
         }
       }
     }
@@ -827,29 +860,43 @@ public final class DropZoneModel: ObservableObject {
     cards[index] = card
   }
 
-  private func settle(_ phase: UploadCard.Phase, for id: UUID) {
-    // Read before setPhase: the last card settling ends the batch, which
-    // resets the flag.
+  private func settle(
+    _ phase: UploadCard.Phase, for id: UUID, backendInfo: DropZoneBackendInfo? = nil
+  ) {
+    // Read before updating `cards`: the last card settling ends the batch,
+    // which resets the flag.
     if case .done = phase { batchHasSuccess = true }
     let batchSucceeded = batchHasSuccess
-    // What was stored has the last word: a reused copy brings its sizes, a
-    // reused original takes them away.
-    var resolvedBackend: DropZoneBackendInfo?
-    if case .done(let outcome) = phase, let index = cards.firstIndex(where: { $0.id == id }) {
-      cards[index].compression = CardCompression(outcome: outcome)
-      resolvedBackend = service.backendInfo(forProjectSlug: cards[index].projectSlug)
-      cards[index].backendSlug = resolvedBackend?.slug
+    var resolvedBackend = backendInfo
+    if let index = cards.firstIndex(where: { $0.id == id }) {
+      var updated = cards[index]
+      updated.phase = phase
+      if case .done(let outcome) = phase {
+        updated.compression = CardCompression(outcome: outcome)
+        if resolvedBackend == nil {
+          resolvedBackend = service.backendInfo(forProjectSlug: updated.projectSlug)
+        }
+        updated.backendSlug = resolvedBackend?.slug
+        if !outcome.deduplicated {
+          updated.landedAt = Date()
+        }
+      }
+      if case .done(let outcome) = phase, outcome.deduplicated,
+        let existingIndex = cards.firstIndex(where: { card in
+          guard card.id != id, case .done(let earlier) = card.phase else { return false }
+          return earlier.sha256 == outcome.sha256
+        })
+      {
+        var updatedCards = cards
+        updatedCards[index] = updated
+        updatedCards = Self.mergingDuplicate(
+          at: index, into: existingIndex, outcome: outcome, in: updatedCards)
+        cards = updatedCards
+      } else {
+        cards[index] = updated
+      }
     }
-    setPhase(phase, for: id)
     if case .failed = phase { onUploadFailed?() }
-    if case .done(let outcome) = phase, !outcome.deduplicated,
-      let index = cards.firstIndex(where: { $0.id == id })
-    {
-      cards[index].landedAt = Date()
-    }
-    if case .done(let outcome) = phase, outcome.deduplicated {
-      mergeDuplicate(id, outcome: outcome)
-    }
     if case .done(let outcome) = phase,
       let linkHealth,
       let backend = resolvedBackend,
@@ -868,28 +915,12 @@ public final class DropZoneModel: ObservableObject {
     endBatchIfSettled(succeeded: batchSucceeded)
   }
 
-  /// The last pending card has settled: the batch's links are copied, the
-  /// countdown may start, and the app hears of it.
-  private func endBatchIfSettled(succeeded: Bool) {
-    guard !cards.isEmpty, cards.allSatisfy({ !$0.phase.isPending }) else { return }
-    if succeeded { copySettledURLs() }
-    restartCountdown()
-    onUploadsSettled?()
-  }
-
-  /// A drop that the library already held: when a done
-  /// card with the same bytes is in the list, the new card goes and that one
-  /// moves to the front, now in the already-in-library look and labelled
-  /// with this drop's project. With no such card the new one stays.
-  private func mergeDuplicate(_ id: UUID, outcome: UploadOutcome) {
-    guard let index = cards.firstIndex(where: { $0.id == id }),
-      let existingIndex = cards.firstIndex(where: { card in
-        guard card.id != id, case .done(let earlier) = card.phase else { return false }
-        return earlier.sha256 == outcome.sha256
-      })
-    else { return }
-    let dropped = cards[index]
-    var existing = cards[existingIndex]
+  private static func mergingDuplicate(
+    at index: Int, into existingIndex: Int, outcome: UploadOutcome, in cards: [UploadCard]
+  ) -> [UploadCard] {
+    var updatedCards = cards
+    let dropped = updatedCards[index]
+    var existing = updatedCards[existingIndex]
     existing.phase = .done(outcome)
     existing.compression = dropped.compression
     existing.projectSlug = dropped.projectSlug
@@ -897,9 +928,19 @@ public final class DropZoneModel: ObservableObject {
     existing.moveError = nil
     existing.landedAt = nil
     existing.thumbnail = existing.thumbnail ?? dropped.thumbnail
-    cards.remove(at: max(index, existingIndex))
-    cards.remove(at: min(index, existingIndex))
-    cards.insert(existing, at: 0)
+    updatedCards.remove(at: max(index, existingIndex))
+    updatedCards.remove(at: min(index, existingIndex))
+    updatedCards.insert(existing, at: 0)
+    return updatedCards
+  }
+
+  /// The last pending card has settled: the batch's links are copied, the
+  /// countdown may start, and the app hears of it.
+  private func endBatchIfSettled(succeeded: Bool) {
+    guard !cards.isEmpty, cards.allSatisfy({ !$0.phase.isPending }) else { return }
+    if succeeded { copySettledURLs() }
+    restartCountdown()
+    onUploadsSettled?()
   }
 
   /// Copies what the panel shows: every currently-done card's URL, in card
@@ -976,9 +1017,9 @@ public final class DropZoneModel: ObservableObject {
     let items = targets.map { (id: $0.id, fileURL: $0.fileURL) }
     Task { [weak self] in
       await boundedForEach(items, maxConcurrent: 2) { item in
-        guard let data = try? Data(contentsOf: item.fileURL) else { return }
-        let request = ThumbnailRequest(sha256: Hashing.sha256(of: data), sourceURL: item.fileURL)
-        guard let image = await thumbnails.store(data: data, for: request) else { return }
+        guard let sha256 = try? Hashing.sha256(ofFileAt: item.fileURL) else { return }
+        let request = ThumbnailRequest(sha256: sha256, sourceURL: item.fileURL)
+        guard let image = await thumbnails.store(fileAt: item.fileURL, for: request) else { return }
         await MainActor.run { self?.setThumbnail(image, for: item.id) }
       }
     }

@@ -36,10 +36,101 @@ public struct SystemDragPasteboard: DragPasteboardReading {
 /// the model without a single extra pasteboard read.
 @MainActor
 public final class DragMonitor {
+  private final class DragEventGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var inFlight = false
+    private var gestureHasUnchangedCount = false
+    private var hasCachedURLs = false
+    private var lastFlags: UInt = 0
+    private var lastProbeUptimeNs: UInt64 = 0
+    private let throttleNs: UInt64 = 80_000_000
+
+    func shouldForwardMonitorEvent(
+      type: NSEvent.EventType,
+      flags: UInt,
+      nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds
+    ) -> Bool {
+      lock.withLock {
+        switch type {
+        case .leftMouseUp:
+          inFlight = false
+          gestureHasUnchangedCount = false
+          hasCachedURLs = false
+          lastFlags = 0
+          lastProbeUptimeNs = 0
+          return true
+        case .leftMouseDragged:
+          if inFlight { return false }
+          if hasCachedURLs {
+            if flags != lastFlags {
+              lastFlags = flags
+              lastProbeUptimeNs = nowNs
+              return true
+            }
+            if nowNs &- lastProbeUptimeNs < throttleNs {
+              return false
+            }
+            lastProbeUptimeNs = nowNs
+            return true
+          }
+          if gestureHasUnchangedCount {
+            return false
+          }
+          if lastProbeUptimeNs != 0, nowNs &- lastProbeUptimeNs < throttleNs {
+            return false
+          }
+          lastProbeUptimeNs = nowNs
+          return true
+        default:
+          return false
+        }
+      }
+    }
+
+    var shouldSkipDirectDragEvent: Bool {
+      lock.withLock { inFlight || gestureHasUnchangedCount }
+    }
+
+    func markInFlight() {
+      lock.withLock { inFlight = true }
+    }
+
+    func markReadResult(hasURLs: Bool, flags: UInt) {
+      lock.withLock {
+        inFlight = false
+        hasCachedURLs = hasURLs
+        gestureHasUnchangedCount = !hasURLs
+        lastFlags = flags
+      }
+    }
+
+    func markUnchangedResult(hasCachedURLs: Bool, flags: UInt) {
+      lock.withLock {
+        inFlight = false
+        self.hasCachedURLs = hasCachedURLs
+        if !hasCachedURLs {
+          gestureHasUnchangedCount = true
+        }
+        lastFlags = flags
+      }
+    }
+
+    func reset() {
+      lock.withLock {
+        inFlight = false
+        gestureHasUnchangedCount = false
+        hasCachedURLs = false
+        lastFlags = 0
+        lastProbeUptimeNs = 0
+      }
+    }
+  }
+
   private let pasteboard: any DragPasteboardReading
   private let onSample: @MainActor ([URL], NSEvent.ModifierFlags) -> Void
   private let onDragEnded: @MainActor () -> Void
 
+  private let gate = DragEventGate()
   private var inFlight = false
   private var lastResolvedChangeCount = 0
   /// The current drag session's resolved URLs. One drag writes the drag
@@ -49,6 +140,7 @@ public final class DragMonitor {
   private var cachedDragURLs: [URL] = []
   private var globalMonitor: Any?
   private var localMonitor: Any?
+  private(set) var dispatchedMonitorTaskCount = 0
 
   public init(
     pasteboard: any DragPasteboardReading = SystemDragPasteboard(),
@@ -65,6 +157,7 @@ public final class DragMonitor {
   /// the zone. Exposed separately from the monitors so tests need no NSEvent.
   public func baselinePasteboard() {
     lastResolvedChangeCount = pasteboard.changeCount
+    gate.reset()
   }
 
   public func start() {
@@ -78,17 +171,20 @@ public final class DragMonitor {
     globalMonitor = nil
     localMonitor = nil
     cachedDragURLs = []
+    inFlight = false
+    gate.reset()
   }
 
   private func installMonitors() {
     let mask: NSEvent.EventTypeMask = [.leftMouseDragged, .leftMouseUp]
+    let gate = self.gate
     globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
-      // NSEvent is not Sendable; the two values the main actor needs are
-      // extracted (as plain values) before the hop. The flags ride along so
-      // the model can gate visibility on the modifier held *during* the drag.
+      // NSEvent is not Sendable; filter and throttle before hopping to MainActor.
       let type = event.type
       let flags = event.modifierFlags.rawValue
+      guard gate.shouldForwardMonitorEvent(type: type, flags: flags) else { return }
       Task { @MainActor [weak self] in
+        self?.dispatchedMonitorTaskCount += 1
         self?.receive(type, flags: NSEvent.ModifierFlags(rawValue: flags))
       }
     }
@@ -97,11 +193,28 @@ public final class DragMonitor {
     localMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
       let type = event.type
       let flags = event.modifierFlags.rawValue
-      Task { @MainActor [weak self] in
-        self?.receive(type, flags: NSEvent.ModifierFlags(rawValue: flags))
+      if gate.shouldForwardMonitorEvent(type: type, flags: flags) {
+        Task { @MainActor [weak self] in
+          self?.dispatchedMonitorTaskCount += 1
+          self?.receive(type, flags: NSEvent.ModifierFlags(rawValue: flags))
+        }
       }
       return event
     }
+  }
+
+  /// Test seam for the synchronous `NSEvent` monitor pre-filter + task dispatch.
+  @discardableResult
+  func handleMonitorEvent(
+    type: NSEvent.EventType, flags: NSEvent.ModifierFlags = [],
+    nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds
+  ) -> Bool {
+    guard gate.shouldForwardMonitorEvent(type: type, flags: flags.rawValue, nowNs: nowNs) else {
+      return false
+    }
+    dispatchedMonitorTaskCount += 1
+    receive(type, flags: flags)
+    return true
   }
 
   private func receive(_ type: NSEvent.EventType, flags: NSEvent.ModifierFlags) {
@@ -116,8 +229,9 @@ public final class DragMonitor {
   }
 
   public func dragEventOccurred(flags: NSEvent.ModifierFlags = []) {
-    guard !inFlight else { return }
+    guard !inFlight, !gate.shouldSkipDirectDragEvent else { return }
     inFlight = true
+    gate.markInFlight()
     let pasteboard = self.pasteboard
     let known = lastResolvedChangeCount
     let flagBits = flags.rawValue
@@ -143,6 +257,7 @@ public final class DragMonitor {
     inFlight = false
     lastResolvedChangeCount = changeCount
     cachedDragURLs = urls
+    gate.markReadResult(hasURLs: !urls.isEmpty, flags: flags.rawValue)
     onSample(urls, flags)
   }
 
@@ -155,6 +270,7 @@ public final class DragMonitor {
   /// placement rides on.
   private func finishUnchangedSample(flags: NSEvent.ModifierFlags) {
     inFlight = false
+    gate.markUnchangedResult(hasCachedURLs: !cachedDragURLs.isEmpty, flags: flags.rawValue)
     guard !cachedDragURLs.isEmpty else { return }
     onSample(cachedDragURLs, flags)
   }
@@ -163,6 +279,8 @@ public final class DragMonitor {
     // The session is over: without this, any later mouse drag with an
     // unchanged pasteboard would resurrect this session's sample.
     cachedDragURLs = []
+    inFlight = false
+    gate.reset()
     onDragEnded()
   }
 }

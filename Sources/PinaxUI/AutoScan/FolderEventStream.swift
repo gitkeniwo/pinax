@@ -1,7 +1,7 @@
 import CoreServices
 import Foundation
 
-struct FolderEvent: Equatable {
+struct FolderEvent: Equatable, Sendable {
   var path: String
   var flags: FSEventStreamEventFlags
 
@@ -9,20 +9,24 @@ struct FolderEvent: Equatable {
 }
 
 /// One FSEvents stream over one folder, with file-level events, delivered on
-/// the main queue. It also reports the folder itself moving or going away.
-/// Stops when released.
-@MainActor
+/// a dedicated `.utility` serial queue off `@MainActor`. Stops when released.
 final class FolderEventStream {
-  private final class Handler {
-    let deliver: @MainActor ([FolderEvent]) -> Void
-    init(_ deliver: @escaping @MainActor ([FolderEvent]) -> Void) { self.deliver = deliver }
+  private static let defaultQueue = DispatchQueue(
+    label: "PinaxUI.FolderEventStream", qos: .utility)
+
+  private final class Handler: @unchecked Sendable {
+    let deliver: @Sendable ([FolderEvent]) -> Void
+    init(_ deliver: @escaping @Sendable ([FolderEvent]) -> Void) { self.deliver = deliver }
   }
 
-  // Touched only on the main actor, and by `deinit`.
-  private nonisolated(unsafe) var stream: FSEventStreamRef?
+  private var stream: FSEventStreamRef?
 
   /// Nil when the system will not start a stream.
-  init?(path: String, deliver: @escaping @MainActor ([FolderEvent]) -> Void) {
+  init?(
+    path: String,
+    queue: DispatchQueue = FolderEventStream.defaultQueue,
+    deliver: @escaping @Sendable ([FolderEvent]) -> Void
+  ) {
     let handler = Handler(deliver)
     // The stream owns the handler and releases it with itself.
     var context = FSEventStreamContext(
@@ -40,7 +44,7 @@ final class FolderEventStream {
       }
       // Delivering may end this very stream, and with it the handler.
       withExtendedLifetime(handler) {
-        MainActor.assumeIsolated { handler.deliver(events) }
+        handler.deliver(events)
       }
     }
     let flags =
@@ -55,7 +59,7 @@ final class FolderEventStream {
       Unmanaged.passUnretained(handler).release()
       return nil
     }
-    FSEventStreamSetDispatchQueue(created, .main)
+    FSEventStreamSetDispatchQueue(created, queue)
     guard FSEventStreamStart(created) else {
       FSEventStreamInvalidate(created)
       FSEventStreamRelease(created)

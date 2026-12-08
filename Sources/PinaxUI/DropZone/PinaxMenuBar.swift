@@ -13,10 +13,8 @@ public struct PinaxMenuBarContent: View {
 
   static let width: CGFloat = 340
 
-  @ObservedObject public var app: PinaxAppModel
-  /// Observed directly so preference toggles re-render this panel even
-  /// though the app model itself did not change.
-  @ObservedObject private var preferences: PreferencesStore
+  public let app: PinaxAppModel
+  private let preferences: PreferencesStore
   @StateObject private var panel = MenuBarPanelModel()
   @StateObject private var pager: MenuBarPager
   /// Where the statistics card sits on the home page, and the home page's
@@ -52,8 +50,9 @@ public struct PinaxMenuBarContent: View {
   }
 
   public var body: some View {
-    let summary = MenuBarSummary(app: app, clipboard: panel.clipboard?.info)
-    let library = summary.isFirstRun ? nil : fixedLibrary ?? MenuBarLibrary(app: app)
+    let snapshot = panel.resolveSnapshot(app: app, fixedLibrary: fixedLibrary)
+    let summary = snapshot.summary
+    let library = snapshot.library
     // The Library page lays out in the home page's height, so it waits
     // for that (the panel's first frame, before anything can be clicked).
     let canTurn = library != nil && homeHeight != nil
@@ -174,8 +173,8 @@ public struct PinaxMenuBarContent: View {
 // MARK: - Home and footer
 
 private struct MenuBarHome: View {
-  @ObservedObject var app: PinaxAppModel
-  @ObservedObject var preferences: PreferencesStore
+  let app: PinaxAppModel
+  let preferences: PreferencesStore
   @ObservedObject var panel: MenuBarPanelModel
   let summary: MenuBarSummary
   let library: MenuBarLibrary?
@@ -295,8 +294,8 @@ private struct PanelWindowReader: NSViewRepresentable {
 /// Pinax's current project — the same state as the Drop Zone's picker
 /// (`PreferencesStore.currentProjectSlug`) — as the canvas's filled pill.
 struct ProjectMenu: View {
-  @ObservedObject var app: PinaxAppModel
-  @ObservedObject var preferences: PreferencesStore
+  let app: PinaxAppModel
+  let preferences: PreferencesStore
 
   private var name: String {
     preferences.currentProjectSlug == nil
@@ -373,7 +372,7 @@ private struct ClipboardCard: View {
 // MARK: - RECENT
 
 private struct RecentGrid: View {
-  @ObservedObject var app: PinaxAppModel
+  let app: PinaxAppModel
   @ObservedObject var panel: MenuBarPanelModel
   let uploads: [RecentUpload]
 
@@ -400,7 +399,7 @@ private struct RecentGrid: View {
 }
 
 private struct RecentCell: View {
-  @ObservedObject var app: PinaxAppModel
+  let app: PinaxAppModel
   @ObservedObject var panel: MenuBarPanelModel
   let upload: RecentUpload
   @State private var image: CGImage?
@@ -484,8 +483,8 @@ private struct RecentCell: View {
 /// The rows under the divider, in the order `MenuBarSummary.footer` gives:
 /// whole-width rows like menu items, the switch on the right.
 struct MenuBarFooter: View {
-  @ObservedObject var app: PinaxAppModel
-  @ObservedObject var preferences: PreferencesStore
+  let app: PinaxAppModel
+  let preferences: PreferencesStore
   let summary: MenuBarSummary
   /// Closes the menu bar panel before Show Drop Zone brings the zone up.
   var dismissPanel: () -> Void = {}
@@ -498,7 +497,11 @@ struct MenuBarFooter: View {
         HStack {
           Text("Drop Zone While Dragging")
           Spacer()
-          Toggle("Drop Zone While Dragging", isOn: $preferences.isDropZoneEnabled)
+          Toggle(
+            "Drop Zone While Dragging",
+            isOn: Binding(
+              get: { preferences.isDropZoneEnabled },
+              set: { preferences.isDropZoneEnabled = $0 }))
             .toggleStyle(.switch)
             .labelsHidden()
             .controlSize(.small)

@@ -10,7 +10,7 @@ import Foundation
 @MainActor
 final class SourceWatcher {
   /// Everything that decides a stream and its filter.
-  struct Watch: Hashable {
+  struct Watch: Hashable, Sendable {
     var project: String
     var label: String
     var path: String
@@ -24,16 +24,31 @@ final class SourceWatcher {
     var root: String
   }
 
+  private final class DeliveryObserverState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var enabled = false
+
+    func setEnabled(_ value: Bool) { lock.withLock { enabled = value } }
+    var isEnabled: Bool { lock.withLock { enabled } }
+  }
+
   private let clock: ScanClock
   private let onChange: (String) -> Void
   private let onMissing: (String, UsageScanError) -> Void
+  private let filterQueue = DispatchQueue(label: "PinaxUI.SourceWatcher.filter", qos: .utility)
+  private let deliveryObserverState = DeliveryObserverState()
   private var wanted: [Watch] = []
   private var running: [Watch: Running] = [:]
   private var reportedMissing: Set<Watch> = []
   private var debouncers: [String: ScanDebouncer] = [:]
 
+  private(set) var streamStartCount = 0
+  private(set) var mainActorForwardCount = 0
+
   /// The paths of every delivery, before filtering.
-  var onDelivery: (([String]) -> Void)?
+  var onDelivery: (([String]) -> Void)? {
+    didSet { deliveryObserverState.setEnabled(onDelivery != nil) }
+  }
 
   init(
     clock: ScanClock, onChange: @escaping (String) -> Void,
@@ -51,13 +66,23 @@ final class SourceWatcher {
   /// Brings the streams in line with the projects: unchanged watches keep
   /// theirs, and a folder that has come back is watched again.
   func update(_ projects: [AutoScanProject]) {
-    wanted = projects.filter(\.autoScan.watch).flatMap { project in
+    let newWanted = projects.filter(\.autoScan.watch).flatMap { project in
       project.sources.filter { $0.kind == .folder }.map {
         Watch(
           project: project.slug, label: $0.label, path: $0.path, include: $0.effectiveInclude,
           exclude: $0.exclude)
       }
     }
+    // Skip restarting/checking streams when watched folders and glob patterns haven't changed
+    // and all expected streams are already running for existing folders.
+    if newWanted == wanted,
+      running.count == newWanted.count,
+      reportedMissing.isEmpty,
+      newWanted.allSatisfy({ running[$0] != nil && Self.folderExists($0.path) })
+    {
+      return
+    }
+    wanted = newWanted
     let keep = Set(wanted)
     running = running.filter { keep.contains($0.key) }
     reportedMissing.formIntersection(keep)
@@ -77,10 +102,32 @@ final class SourceWatcher {
 
   private func start(_ watch: Watch) {
     let root = Self.resolved(watch.path)
+    let includeSet = PathGlobSet(patterns: watch.include)
+    let excludeSet = PathGlobSet(patterns: watch.exclude)
+    let observerState = deliveryObserverState
     guard
       let stream = FolderEventStream(
-        path: root, deliver: { [weak self] events in self?.receive(events, for: watch) })
+        path: root, queue: filterQueue,
+        deliver: { [weak self] events in
+          let exists = Self.folderExists(watch.path)
+          let rootChanged = events.contains { $0.has(kFSEventStreamEventFlagRootChanged) }
+          let matched =
+            exists
+            && (rootChanged
+              || events.contains {
+                Self.isRelevant($0, under: root, includeSet: includeSet, excludeSet: excludeSet)
+              })
+          let reportsDelivery = observerState.isEnabled
+          guard !exists || rootChanged || matched || reportsDelivery else { return }
+          let deliveredPaths = reportsDelivery ? events.map(\.path) : []
+          Task { @MainActor [weak self] in
+            self?.receiveFiltered(
+              deliveredPaths: deliveredPaths, exists: exists, rootChanged: rootChanged,
+              matched: matched, for: watch)
+          }
+        })
     else { return }
+    streamStartCount += 1
     running[watch] = Running(stream: stream, root: root)
     reportedMissing.remove(watch)
   }
@@ -94,22 +141,24 @@ final class SourceWatcher {
     onMissing(watch.project, .sourceNotFound(label: watch.label, path: watch.path))
   }
 
-  private func receive(_ events: [FolderEvent], for watch: Watch) {
-    defer { onDelivery?(events.map(\.path)) }
-    guard let current = running[watch] else { return }
-    guard Self.folderExists(watch.path) else {
+  private func receiveFiltered(
+    deliveredPaths: [String], exists: Bool, rootChanged: Bool, matched: Bool, for watch: Watch
+  ) {
+    mainActorForwardCount += 1
+    defer {
+      if !deliveredPaths.isEmpty { onDelivery?(deliveredPaths) }
+    }
+    guard running[watch] != nil else { return }
+    guard exists else {
       lose(watch)
       return
     }
-    var changed = false
-    if events.contains(where: { $0.has(kFSEventStreamEventFlagRootChanged) }) {
+    if rootChanged {
       // Replaced by another folder at the same path.
       running[watch] = nil
       start(watch)
-      changed = true
     }
-    if changed || events.contains(where: { Self.isRelevant($0, under: current.root, watch: watch) })
-    {
+    if rootChanged || matched {
       debouncer(for: watch.project).noteChange()
     }
   }
@@ -138,6 +187,15 @@ final class SourceWatcher {
   /// scanner's own exclusions and the source's patterns decide, as they do
   /// when it walks the folder.
   static func isRelevant(_ event: FolderEvent, under root: String, watch: Watch) -> Bool {
+    isRelevant(
+      event, under: root,
+      includeSet: PathGlobSet(patterns: watch.include),
+      excludeSet: PathGlobSet(patterns: watch.exclude))
+  }
+
+  nonisolated static func isRelevant(
+    _ event: FolderEvent, under root: String, includeSet: PathGlobSet, excludeSet: PathGlobSet
+  ) -> Bool {
     // The system lost track of the details.
     if event.has(kFSEventStreamEventFlagMustScanSubDirs) { return true }
     let prefix = root.hasSuffix("/") ? root : root + "/"
@@ -153,13 +211,13 @@ final class SourceWatcher {
       return
         (event.has(kFSEventStreamEventFlagItemRenamed)
         || event.has(kFSEventStreamEventFlagItemRemoved))
-        && !PathGlob.matchesAny(watch.exclude, relative)
+        && !excludeSet.matches(relative)
     }
-    return PathGlob.matchesAny(watch.include, relative)
-      && !PathGlob.matchesAny(watch.exclude, relative)
+    return includeSet.matches(relative)
+      && !excludeSet.matches(relative)
   }
 
-  private static func folderExists(_ path: String) -> Bool {
+  nonisolated private static func folderExists(_ path: String) -> Bool {
     ProjectSettingsModel.folderExists(path)
   }
 
