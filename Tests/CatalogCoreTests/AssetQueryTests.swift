@@ -607,4 +607,82 @@ private func syncDetails(_ identifier: String, in database: DatabasePool) throws
       #expect(try CatalogAssets.count(paged, in: database) == 2)
     }
   }
+
+  @Test("sourceCounts grouped query matches per-source counts across scopes")
+  func sourceCountsMatchesPerSourceCountAcrossScopes() throws {
+    try withQueryDatabase { database in
+      try database.write { db in
+        let metas: [(meta: String, state: String, projectID: Int64?, uploadedAt: String, tag: String?)] = [
+          ("{}", "active", 1, "2026-08-01T10:00:00Z", "hero"),
+          (#"{"imported_from":"picgo"}"#, "active", 1, "2026-08-02T10:00:00Z", "hero"),
+          (#"{"imported_from":"picgo"}"#, "active", 2, "2026-08-03T10:00:00Z", nil),
+          (#"{"imported_from":"externals"}"#, "active", 1, "2026-08-04T10:00:00Z", nil),
+          (#"{"source_url":"https://old.example/x.png"}"#, "active", 1, "2026-08-05T10:00:00Z", "hero"),
+          (#"{"imported_from":"hexo"}"#, "active", nil, "2026-08-06T10:00:00Z", nil),
+          (#"{"imported_from":"picgo"}"#, "archived", 1, "2026-08-07T10:00:00Z", "hero"),
+        ]
+        for (index, row) in metas.enumerated() {
+          let sha = String(format: "%064x", index + 10)
+          var asset = Asset(
+            sha256: sha, backendID: 1, key: "blog/source-\(index).png",
+            byteSize: 200, width: 100, height: 100, mime: "image/png",
+            originalFilename: "source-\(index).png", state: row.state, meta: row.meta,
+            uploadedAt: row.uploadedAt, createdAt: row.uploadedAt, updatedAt: row.uploadedAt)
+          try asset.insert(db)
+          if let projectID = row.projectID {
+            try db.execute(
+              sql: """
+                INSERT INTO asset_project (asset_id, project_id, added_at)
+                SELECT id, ?, ? FROM asset WHERE sha256 = ?
+                """,
+              arguments: [projectID, row.uploadedAt, sha])
+          }
+          if let tag = row.tag {
+            try db.execute(sql: "INSERT OR IGNORE INTO tag (name) VALUES (?)", arguments: [tag])
+            try db.execute(
+              sql: """
+                INSERT INTO asset_tag (asset_id, tag_id)
+                SELECT a.id, t.id FROM asset a, tag t WHERE a.sha256 = ? AND t.name = ?
+                """,
+              arguments: [sha, tag])
+          }
+        }
+      }
+
+      func assertMatchesSingleCounts(_ query: AssetQuery, sourceLocation: SourceLocation = #_sourceLocation) throws {
+        let grouped = try CatalogAssets.sourceCounts(query, in: database)
+        let total = try CatalogAssets.count(query, in: database)
+        #expect(grouped.values.reduce(0, +) == total, sourceLocation: sourceLocation)
+        for source in AssetSource.allCases {
+          var single = query
+          single.sources = [source]
+          let expected = try CatalogAssets.count(single, in: database)
+          #expect((grouped[source] ?? 0) == expected, sourceLocation: sourceLocation)
+        }
+      }
+
+      var active = AssetQuery()
+      active.state = .active
+      try assertMatchesSingleCounts(active)
+
+      var archived = AssetQuery()
+      archived.state = .archived
+      try assertMatchesSingleCounts(archived)
+
+      var blogProject = AssetQuery()
+      blogProject.state = .active
+      blogProject.project = "blog"
+      try assertMatchesSingleCounts(blogProject)
+
+      var heroTag = AssetQuery()
+      heroTag.state = .active
+      heroTag.tag = "hero"
+      try assertMatchesSingleCounts(heroTag)
+
+      var emptySearch = AssetQuery()
+      emptySearch.state = .active
+      emptySearch.search = "nonexistent-match-xyz"
+      try assertMatchesSingleCounts(emptySearch)
+    }
+  }
 }

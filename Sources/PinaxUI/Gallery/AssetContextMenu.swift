@@ -115,16 +115,17 @@ struct AssetContextMenuItems: View {
 /// Clicking outside closes it — saving a note; Esc in a note discards,
 /// whether the Cancel button or the popover itself takes it.
 struct AssetContextEditorPopover: ViewModifier {
-  @ObservedObject var model: GalleryModel
+  let model: GalleryModel
   let rowID: GalleryModel.Row.ID
   /// The inspector's Add Tag… button opens it below itself.
   var arrowEdge: Edge = .trailing
 
   func body(content: Content) -> some View {
+    let _ = model.contextEditorState.contextEditor?.anchor
     content
       .popover(
         isPresented: Binding(
-          get: { model.contextEditor?.anchor == rowID },
+          get: { model.contextEditorState.contextEditor?.anchor == rowID },
           set: { if !$0 { model.contextEditorDidClose() } }),
         arrowEdge: arrowEdge
       ) {
@@ -227,7 +228,7 @@ struct ContextNoteEditor: View {
 
 /// The grid cells' context menu: the shared menu and its popover, per cell.
 struct AssetContextMenuModifier: ViewModifier {
-  @ObservedObject var model: GalleryModel
+  let model: GalleryModel
   let row: GalleryModel.Row
 
   func body(content: Content) -> some View {

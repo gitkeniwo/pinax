@@ -416,7 +416,7 @@ struct ExternalsGrid: View {
           )
           .contentShape(Rectangle())
           .onTapGesture { model.clickCell(row) }
-          .onAppear { model.loadThumbnail(row) }
+          .task(id: row.rawURL) { await model.loadThumbnailTask(row) }
           .contextMenu {
             ExternalMenuButtons(
               model: model,
@@ -728,7 +728,7 @@ struct ExternalsList: View {
               inFileGroup: group.isFile, childIndex: index, childCount: group.rows.count
             )
             .tag(row.id)
-            .onAppear { model.loadThumbnail(row) }
+            .task(id: row.rawURL) { await model.loadThumbnailTask(row) }
             .listRowInsets(Self.rowInsets)
             .listRowSeparator(.hidden)
             .listRowBackground(
@@ -1155,7 +1155,7 @@ struct ExternalInspector: View {
       shape.strokeBorder(
         PinaxPalette.inspectorPreviewRing, lineWidth: DesignMetrics.inspector.previewRingWidth)
     }
-    .onAppear { model.loadThumbnail(row) }
+    .task(id: row.rawURL) { await model.loadThumbnailTask(row) }
   }
 
   /// The preview's sentence: "Not loaded from host" for Other
@@ -1668,7 +1668,7 @@ struct ExternalSelectionInspector: View {
         shape.strokeBorder(
           PinaxPalette.inspectorPreviewRing, lineWidth: DesignMetrics.inspector.previewRingWidth)
       }
-      .onAppear { model.loadThumbnail(row) }
+      .task(id: row.rawURL) { await model.loadThumbnailTask(row) }
   }
 
   private func hostRow(_ host: ExternalSelectionSummary.Host) -> some View {

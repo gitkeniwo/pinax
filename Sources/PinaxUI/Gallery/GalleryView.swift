@@ -64,6 +64,7 @@ public struct GalleryView: View {
   /// owning) it here keeps one gallery model behind the window.
   @ObservedObject public var model: GalleryModel
   @State private var suppressFirstReloadToken = true
+  @State private var lastReloadToken: ReloadToken?
   /// The activity panel's switch, per window.
   @SceneStorage("activityPanelOpen") private var storedActivityPanelOpen = false
   // The panel's dragged height and run-list width, per window.
@@ -248,14 +249,19 @@ public struct GalleryView: View {
         }
       // The panel rises under the bar and the content above gives
       // way — one height animation, no split view.
-      ActivityPanelView(model: model.activityPanel, runListWidth: $storedActivityRunListWidth)
-        .frame(
-          height: model.isActivityPanelOpen
-            ? ActivityPanelModel.clampedHeight(CGFloat(storedActivityPanelHeight), windowHeight: centerColumnHeight)
-            : 0)
-        .clipped()
-        .opacity(model.isActivityPanelOpen ? 1 : 0)
-        .accessibilityHidden(!model.isActivityPanelOpen)
+      Group {
+        if model.isActivityPanelOpen {
+          ActivityPanelView(model: model.activityPanel, runListWidth: $storedActivityRunListWidth)
+            .transition(.opacity)
+        }
+      }
+      .frame(
+        height: model.isActivityPanelOpen
+          ? ActivityPanelModel.clampedHeight(CGFloat(storedActivityPanelHeight), windowHeight: centerColumnHeight)
+          : 0)
+      .clipped()
+      .opacity(model.isActivityPanelOpen ? 1 : 0)
+      .accessibilityHidden(!model.isActivityPanelOpen)
     }
     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { centerColumnHeight = $0 }
     .animation(ActivityPanelView.animation, value: model.isActivityPanelOpen)
@@ -315,9 +321,16 @@ public struct GalleryView: View {
     .modifier(DomainMigrationSheetMount(domain: model.domainMigration))
     .task { await model.loadInitialData() }
     .task(id: reloadToken) {
+      let token = reloadToken
+      let previous = lastReloadToken
+      lastReloadToken = token
       if suppressFirstReloadToken {
         suppressFirstReloadToken = false
         return
+      }
+      if Self.shouldDebounceSearch(from: previous, to: token) {
+        try? await Task.sleep(for: .milliseconds(160))
+        guard !Task.isCancelled else { return }
       }
       await model.reload()
     }
@@ -408,6 +421,20 @@ public struct GalleryView: View {
       Label("Search", systemImage: "magnifyingglass")
     }
     .help("Search")
+  }
+
+  static func shouldDebounceSearch(from previous: ReloadToken?, to current: ReloadToken) -> Bool {
+    guard let previous,
+      previous.searchText != current.searchText,
+      !(current.searchText ?? "").isEmpty
+    else { return false }
+    return previous.selection == current.selection
+      && previous.timeFilter == current.timeFilter
+      && previous.searchScope == current.searchScope
+      && previous.searchMatch == current.searchMatch
+      && previous.searchCaseSensitive == current.searchCaseSensitive
+      && previous.sourceFilter == current.sourceFilter
+      && previous.sort == current.sort
   }
 
 }

@@ -13,12 +13,17 @@ import SwiftUI
 /// completed a scan the list says nothing, so it is not shown; when only
 /// some have, candidates only in those projects wait in a collapsed group
 /// under the grid.
+@MainActor
+private final class OrphanFrameBox {
+  var frames: [GalleryModel.Row.ID: CGRect] = [:]
+}
+
 struct OrphanView: View {
   @ObservedObject var model: GalleryModel
   /// The grid's one hovered cell (`GridHoverState`), found from
   /// the cell frames, as the library grid does.
   @State private var hover = GridHoverState()
-  @State private var cellFrames: [GalleryModel.Row.ID: CGRect] = [:]
+  @State private var cellFramesBox = OrphanFrameBox()
   private static let hoverSpace = "pinax.orphans.grid"
 
   var body: some View {
@@ -53,10 +58,8 @@ struct OrphanView: View {
         }
       case .candidates:
         if let report = model.orphanReport, !report.assets.isEmpty {
-          let split = ReportHeaderModel.splitOrphans(report, health: model.orphanHealth)
-          grid(
-            split.scanned.map(GalleryModel.Row.init),
-            notYetScanned: split.notYetScanned.map(GalleryModel.Row.init))
+          let split = model.orphanSplitRows
+          grid(split.scanned, notYetScanned: split.notYetScanned)
         } else {
           ContentUnavailableView(.noOrphanCandidates)
         }
@@ -122,10 +125,10 @@ struct OrphanView: View {
       }
     }
     .coordinateSpace(name: Self.hoverSpace)
-    .onPreferenceChange(OrphanCellFramesKey.self) { cellFrames = $0 }
+    .onPreferenceChange(OrphanCellFramesKey.self) { cellFramesBox.frames = $0 }
     .onContinuousHover(coordinateSpace: .named(Self.hoverSpace)) { phase in
       switch phase {
-      case let .active(point): hover.pointer(at: point, in: cellFrames)
+      case let .active(point): hover.pointer(at: point, in: cellFramesBox.frames)
       case .ended: hover.clear()
       }
     }

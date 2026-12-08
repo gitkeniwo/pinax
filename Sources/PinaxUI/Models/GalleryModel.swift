@@ -2,6 +2,28 @@ import AppKit
 import CatalogCore
 import Combine
 import Foundation
+import Observation
+
+/// Isolated editor popover state so keystrokes and cell popovers do not
+/// invalidate every realized cell observing the monolithic `GalleryModel`.
+@MainActor @Observable
+public final class GalleryContextEditorState {
+  public fileprivate(set) var contextEditor: GalleryModel.ContextEditor?
+  public var contextTagQuery = ""
+  public fileprivate(set) var contextTagHighlight: String?
+  fileprivate var contextTagsAdded: Set<String> = []
+
+  public init() {}
+}
+
+/// Isolated Overview heatmap hover state so hovering cells only re-renders the
+/// single-line header caption, not the 371-cell chart or Overview cards.
+@MainActor @Observable
+public final class OverviewHoverState {
+  public fileprivate(set) var hoveredDay: Date?
+
+  public init() {}
+}
 
 @MainActor
 public final class GalleryModel: ObservableObject {
@@ -182,14 +204,26 @@ public final class GalleryModel: ObservableObject {
     public let source: AssetSource
     /// The upload day, as the cell's date line writes it.
     public let dayText: String
+    /// The upload date and time, as the table's Uploaded column writes it.
+    public let dayTimeText: String
     /// The upload month, `yyyy-MM`: the grid's month-section key.
     public let monthKey: String
     /// The byte size, as a file size.
     public let sizeText: String
+    /// The table's Size column ("0 bytes" for empty files).
+    public let tableSizeText: String
     /// The short file kind ("PNG", "JPEG", …).
     public let formatText: String
     /// "width × height", or nil when the catalog has no dimensions.
     public let dimensionsText: String?
+    /// The table's Dimensions column, or "—".
+    public let tableDimensionsText: String
+    /// The backend's current host, as the table's Domain column displays it.
+    public let domainHost: String
+    /// The table's Name column.
+    public let tableName: String
+    /// The table's Source column.
+    public let sourceCaptionName: String
 
     public init(_ item: CatalogAssetItem) {
       self.init(item, tags: [])
@@ -202,10 +236,16 @@ public final class GalleryModel: ObservableObject {
       self.item = parent.item
       self.source = parent.source
       self.dayText = parent.dayText
+      self.dayTimeText = parent.dayTimeText
       self.monthKey = parent.monthKey
       self.sizeText = parent.sizeText
+      self.tableSizeText = parent.tableSizeText
       self.formatText = parent.formatText
       self.dimensionsText = parent.dimensionsText
+      self.tableDimensionsText = parent.tableDimensionsText
+      self.domainHost = parent.domainHost
+      self.tableName = parent.tableName
+      self.sourceCaptionName = parent.sourceCaptionName
       self.tags = []
       self.isFavorite = false
       self.labels = []
@@ -219,10 +259,16 @@ public final class GalleryModel: ObservableObject {
       self.item = parent.item
       self.source = parent.source
       self.dayText = parent.dayText
+      self.dayTimeText = parent.dayTimeText
       self.monthKey = parent.monthKey
       self.sizeText = parent.sizeText
+      self.tableSizeText = parent.tableSizeText
       self.formatText = parent.formatText
       self.dimensionsText = parent.dimensionsText
+      self.tableDimensionsText = parent.tableDimensionsText
+      self.domainHost = parent.domainHost
+      self.tableName = parent.tableName
+      self.sourceCaptionName = parent.sourceCaptionName
       self.tags = []
       self.isFavorite = false
       self.labels = []
@@ -245,16 +291,26 @@ public final class GalleryModel: ObservableObject {
       self.id = item.asset.id ?? 0
       self.item = item
       let asset = item.asset
-      self.source = AssetSource.of(meta: asset.meta)
+      let resolvedSource = AssetSource.of(meta: asset.meta)
+      self.source = resolvedSource
       self.dayText = PinaxFormat.date(asset.uploadedAt, style: .day, locale: locale)
+      self.dayTimeText = PinaxFormat.date(asset.uploadedAt, style: .dayTime, locale: locale)
       self.monthKey = String(asset.uploadedAt.prefix(7))
-      self.sizeText = asset.byteSize.formatted(.byteCount(style: .file).locale(locale))
+      let formattedSize = asset.byteSize.formatted(.byteCount(style: .file).locale(locale))
+      self.sizeText = formattedSize
+      self.tableSizeText = asset.byteSize == 0
+        ? PinaxFormat.fileSize(0, locale: locale)
+        : formattedSize
       self.formatText = PinaxFormat.shortKind(mime: asset.mime)
       if let width = asset.width, let height = asset.height {
         self.dimensionsText = "\(width) × \(height)"
       } else {
         self.dimensionsText = nil
       }
+      self.tableDimensionsText = PinaxFormat.dimensions(width: asset.width, height: asset.height) ?? "—"
+      self.domainHost = DomainHost.host(item.backend.urlPrefix)
+      self.tableName = asset.originalFilename ?? (asset.key as NSString).lastPathComponent
+      self.sourceCaptionName = SourceCaption.name(of: resolvedSource) ?? ""
       self.tags = tags
       self.isFavorite = isFavorite
       self.labels = labels
@@ -349,9 +405,14 @@ public final class GalleryModel: ObservableObject {
   /// The drop zone's upload progress, pushed by the app shell; the
   /// status bar shows it on its right side, beside the download line.
   @Published public var uploadProgress: String?
+  let usageScanActivitySubject = CurrentValueSubject<UsageScanActivity?, Never>(nil)
   /// Scan Now's running count, result or failure, pushed by
   /// the app shell from `UsageSyncModel`; the status bar's right side.
-  @Published public var usageScanActivity: UsageScanActivity?
+  /// Routed to `activity` without firing `GalleryModel.objectWillChange`.
+  public var usageScanActivity: UsageScanActivity? {
+    get { usageScanActivitySubject.value }
+    set { usageScanActivitySubject.send(newValue) }
+  }
   /// The projects with at least one source folder — which of the reports'
   /// empty-state actions is Scan Now and which goes to Settings.
   @Published public private(set) var sourcedProjects: Set<String> = []
@@ -739,6 +800,9 @@ public final class GalleryModel: ObservableObject {
   @Published public private(set) var rows: [Row] = [] {
     didSet { rowsDidChange(from: oldValue) }
   }
+  /// O(1) lookup by row ID, kept synchronized with `rows`.
+  public private(set) var rowsByID: [Int64: Row] = [:]
+  private(set) var rowIndexByID: [Int64: Int] = [:]
 
   /// The Library tab's shown shortcut sections.
   /// Mirrored both ways with `PreferencesStore.libraryShortcuts` by the
@@ -863,6 +927,17 @@ public final class GalleryModel: ObservableObject {
   /// favourite, a label — swaps the new rows into the existing sections
   /// instead of cutting again.
   private func rowsDidChange(from old: [Row]) {
+    var byID: [Int64: Row] = [:]
+    byID.reserveCapacity(rows.count)
+    var indexByID: [Int64: Int] = [:]
+    indexByID.reserveCapacity(rows.count)
+    for (index, row) in rows.enumerated() where byID[row.id] == nil {
+      byID[row.id] = row
+      indexByID[row.id] = index
+    }
+    rowsByID = byID
+    rowIndexByID = indexByID
+
     let byFile = groupedRowsByFile
     guard byFile == showsUsageFileSections, old.count == rows.count,
       zip(old, rows).allSatisfy({
@@ -893,10 +968,13 @@ public final class GalleryModel: ObservableObject {
   @Published public private(set) var tagManagementError: String?
   /// The colour labels in use on active assets, for Collections ▸ Labels.
   @Published public private(set) var labels: [LabelSummary] = []
-  @Published public private(set) var projects: [ProjectSummary] = []
+  @Published public private(set) var projects: [ProjectSummary] = [] {
+    didSet { cachedOrphanRows = nil }
+  }
   @Published public private(set) var projectAdditionMessage: String?
   /// Every month in the catalog, for the sidebar's Time tree only.
   @Published public private(set) var availableMonths: [(month: String, count: Int)] = []
+  private var monthsStamp: String?
   /// The grouped grid's month header counts: the
   /// current query's total per `yyyy-MM`, fetched with `rows` on a reload
   /// and left alone by paging, so a header never grows as pages arrive.
@@ -922,8 +1000,26 @@ public final class GalleryModel: ObservableObject {
   /// Orphan-view state (read-only). `orphanHealth` is derived at
   /// load time so the caveat header can name every project whose scan history
   /// is missing or thin.
-  @Published public private(set) var orphanReport: OrphanReport?
-  @Published public private(set) var orphanHealth: [OrphanScanHealth] = []
+  @Published public private(set) var orphanReport: OrphanReport? {
+    didSet { cachedOrphanRows = nil }
+  }
+  @Published public private(set) var orphanHealth: [OrphanScanHealth] = [] {
+    didSet { cachedOrphanRows = nil }
+  }
+  private struct OrphanRowCache {
+    let contentIsCandidates: Bool
+    let scanned: [Row]
+    let notYetScanned: [Row]
+    let all: [Row]
+    let candidatesWithNotYetScanned: [Row]
+    let allByID: [Int64: Row]
+    let allIndexByID: [Int64: Int]
+    let scannedByID: [Int64: Row]
+    let scannedIndexByID: [Int64: Int]
+    let candidatesWithNotYetScannedByID: [Int64: Row]
+    let candidatesWithNotYetScannedIndexByID: [Int64: Int]
+  }
+  private var cachedOrphanRows: OrphanRowCache?
   /// Whether the orphan grid's "Not yet scanned (N)" group is open.
   /// Collapsed by default; view state, not persisted.
   @Published public var showsNotYetScannedOrphans = false
@@ -943,24 +1039,43 @@ public final class GalleryModel: ObservableObject {
   /// Only the references on an old domain.
   /// The Overview's numbers for the current project; nil
   /// until the first read lands.
-  @Published public private(set) var overviewStats: CatalogStats?
+  @Published public private(set) var overviewStats: CatalogStats? {
+    didSet { cachedOverview = nil }
+  }
   @Published public private(set) var overviewError: String?
   /// Week | Month | Year and how far back; the heat map fades the rest.
-  @Published public var overviewPeriod = OverviewPeriod()
+  @Published public var overviewPeriod = OverviewPeriod() {
+    didSet { if oldValue != overviewPeriod { cachedOverview = nil } }
+  }
+  public let overviewHoverState = OverviewHoverState()
   /// The heat-map day under the pointer: its line replaces the card's right end.
-  @Published public var overviewHoveredDay: Date?
+  /// Stored on `overviewHoverState` so hovering does not fire `GalleryModel.objectWillChange`.
+  public var overviewHoveredDay: Date? {
+    get { overviewHoverState.hoveredDay }
+    set { if overviewHoverState.hoveredDay != newValue { overviewHoverState.hoveredDay = newValue } }
+  }
   /// The Overview's "now" and calendar — the system's in the app, fixed in
   /// the tests. Weeks start on `overviewCalendar.firstWeekday`.
-  var overviewNow: () -> Date = Date.init
-  var overviewCalendar: Calendar = .autoupdatingCurrent
+  var overviewNow: () -> Date = Date.init {
+    didSet { cachedOverview = nil }
+  }
+  var overviewCalendar: Calendar = .autoupdatingCurrent {
+    didSet { if oldValue != overviewCalendar { cachedOverview = nil } }
+  }
+  private var cachedOverview: (day: Date, model: OverviewModel)?
 
   /// Everything the Overview draws, for the period chosen; nil before the
   /// first read.
   public var overview: OverviewModel? {
-    overviewStats.map {
-      OverviewModel(
-        stats: $0, period: overviewPeriod, now: overviewNow(), calendar: overviewCalendar)
+    guard let stats = overviewStats else { return nil }
+    let now = overviewNow()
+    let day = overviewCalendar.startOfDay(for: now)
+    if let cached = cachedOverview, cached.day == day {
+      return cached.model
     }
+    let built = OverviewModel(stats: stats, period: overviewPeriod, now: now, calendar: overviewCalendar)
+    cachedOverview = (day, built)
+    return built
   }
 
   /// A heat-map day or an Uploads bar: the Time navigator's month holding
@@ -1039,7 +1154,9 @@ public final class GalleryModel: ObservableObject {
       reloadUsageIfShown()
     }
   }
-  @Published public private(set) var usageBrowser: UsageBrowser?
+  @Published public private(set) var usageBrowser: UsageBrowser? {
+    didSet { cachedUsageFileListGroups = nil }
+  }
   /// The domain menu's figures, by prefix — the
   /// scope's links in the latest scans, in the catalog or not.
   @Published public private(set) var usageDomainLinks: [String: Int] = [:]
@@ -1100,18 +1217,31 @@ public final class GalleryModel: ObservableObject {
   /// The file list's order — Images' sections
   /// follow it too. View state, not persisted.
   @Published public var usageFileSort = UsageFileSort.standard {
-    didSet { if oldValue != usageFileSort { showUsageImages() } }
+    didSet {
+      if oldValue != usageFileSort {
+        cachedUsageFileListGroups = nil
+        showUsageImages()
+      }
+    }
   }
   /// The referencing files' dates on disk, read on each Usage reload.
-  @Published public private(set) var usageFileDates: [UsageFile.ID: UsageFileDates] = [:]
+  @Published public private(set) var usageFileDates: [UsageFile.ID: UsageFileDates] = [:] {
+    didSet { cachedUsageFileListGroups = nil }
+  }
   /// How a file's dates are read: the file system in the app, a table in
   /// the tests.
-  var usageFileDateReader: (URL) -> UsageFileDates = UsageFileDates.read
+  var usageFileDateReader: @Sendable (URL) -> UsageFileDates = { UsageFileDates.read($0) }
   /// The folder the file list is narrowed to (a group header's segment);
   /// nil is every file in scope.
   @Published public var usageFolderScope: UsageFolderScope? {
-    didSet { if oldValue != usageFolderScope { keepUsageFileSelectionVisible() } }
+    didSet {
+      if oldValue != usageFolderScope {
+        cachedUsageFileListGroups = nil
+        keepUsageFileSelectionVisible()
+      }
+    }
   }
+  private var cachedUsageFileListGroups: [UsageFileListGroup]?
   /// The list's collapsed groups, by `UsageFileListGroup.id`.
   @Published public var usageCollapsedGroups: Set<String> = []
   /// "Group by Folder": off, the list is the files alone.
@@ -1182,6 +1312,12 @@ public final class GalleryModel: ObservableObject {
   /// constructed for unselected rows, so membership must never be inferred
   /// from `selectedDetails`.
   @Published private var contextMenuMetadata: [String: ContextMenuMetadata] = [:]
+
+  var contextMenuMetadataCount: Int { contextMenuMetadata.count }
+
+  func contextMenuMetadataEntry(for sha256: String) -> (memberSlugs: Set<String>, note: String?)? {
+    contextMenuMetadata[sha256].map { ($0.memberSlugs, $0.note) }
+  }
 
   public init(
     catalog: ReadOnlyCatalog,
@@ -1366,7 +1502,7 @@ public final class GalleryModel: ObservableObject {
     }
     let loadedDetails = (try? await fetchContextMenuMetadata(for: loadedRows)) ?? [:]
     guard generation == currentGeneration else { return }
-    contextMenuMetadata.merge(loadedDetails) { _, fresh in fresh }
+    replaceContextMenuMetadata(merging: loadedDetails, keepingIdentifiers: loadedRows.map(\.item.asset.sha256))
     errorMessage = nil
     orphanReport = nil
     orphanHealth = []
@@ -1380,8 +1516,7 @@ public final class GalleryModel: ObservableObject {
     showReportPlace()
     hasShownAssets = true
     isLoadingPage = false
-    selectedIDs = selectedIDs.filter { id in rows.contains { $0.id == id } }
-    if selectedID != nil { await loadDetails() }
+    selectedIDs = selectedIDs.filter { rowsByID[$0] != nil }
   }
 
   /// The Tags header's `+` opens the Add Tag…
@@ -1472,8 +1607,16 @@ public final class GalleryModel: ObservableObject {
   /// stamp is read before the levels, so a change landing in between only
   /// costs one more refetch on the next check, never a stale count. Runs
   /// on every `reload`; with the stamp unchanged it issues no tree query.
-  private func refreshFolderChildrenIfCatalogChanged() async {
-    guard let stamp = try? await catalog.changeStamp(), stamp != folderChildrenStamp else {
+  private func refreshFolderChildrenIfCatalogChanged(knownStamp: String? = nil) async {
+    let stamp: String
+    if let knownStamp {
+      stamp = knownStamp
+    } else if let fetched = try? await catalog.changeStamp() {
+      stamp = fetched
+    } else {
+      return
+    }
+    guard stamp != folderChildrenStamp else {
       return
     }
     folderChildrenStamp = stamp
@@ -1789,7 +1932,7 @@ public final class GalleryModel: ObservableObject {
   private var quickLookEntries: (items: [CatalogAssetItem], index: Int)? {
     guard let selectedID else { return nil }
     let rows = selectableRows
-    if let index = rows.firstIndex(where: { $0.id == selectedID }) {
+    if let index = selectableRowIndex(id: selectedID) {
       return (rows.map(\.item), index)
     }
     return selectedCatalogItem.map { ([$0], 0) }
@@ -1841,9 +1984,8 @@ public final class GalleryModel: ObservableObject {
 
   private var selectedCatalogItem: CatalogAssetItem? {
     guard let selectedID else { return nil }
-    if let row = rows.first(where: { $0.id == selectedID }) { return row.item }
-    if let orphan = orphanReport?.assets.first(where: { $0.asset.id == selectedID }) {
-      return CatalogAssetItem(asset: orphan.asset, backend: orphan.backend)
+    if let row = rowsByID[selectedID] ?? selectableRow(id: selectedID) ?? orphanRow(id: selectedID) {
+      return row.item
     }
     return selectedDetails?.item
   }
@@ -1990,11 +2132,8 @@ public final class GalleryModel: ObservableObject {
   /// not in `rows`, but its details load through the same read path.
   public var selectedIdentifier: String? {
     guard let selectedID else { return nil }
-    if let row = rows.first(where: { $0.id == selectedID }) {
+    if let row = rowsByID[selectedID] ?? selectableRow(id: selectedID) ?? orphanRow(id: selectedID) {
       return row.item.asset.sha256
-    }
-    if let orphan = orphanReport?.assets.first(where: { $0.asset.id == selectedID }) {
-      return orphan.asset.sha256
     }
     return nil
   }
@@ -2006,11 +2145,12 @@ public final class GalleryModel: ObservableObject {
   /// right-click inside a selection of two or more targets the selection.
   public func contextMenuItems(for row: Row) -> [ContextMenuItem] {
     let target = contextMenuTarget(for: row)
+    let resolvedMembers = members(of: target)
     let destinations = projects.map {
       ContextMenuProject(
         slug: $0.slug,
         name: $0.name,
-        isMember: membership(ofProject: $0.slug, in: target) == true
+        isMember: membership(ofProject: $0.slug, inMembers: resolvedMembers) == true
       )
     }
     return [
@@ -2020,12 +2160,12 @@ public final class GalleryModel: ObservableObject {
       .addTag(target),
       .addToProject(target, destinations),
       .editNote(target),
-      .favorite(target, isFavorite: favoriteState(of: target) == true),
-      .label(target, labelChoices(for: target)),
+      .favorite(target, isFavorite: favoriteState(ofMembers: resolvedMembers) == true),
+      .label(target, labelChoices(forMembers: resolvedMembers)),
     ] + optimizeMenuItems(for: target) + [
-      .archive(target, putBack: isArchived(target)),
+      .archive(target, putBack: isArchivedMembers(resolvedMembers)),
     ] + (showsDeletePermanently
-      ? [.deletePermanently(target, isEnabled: canDeletePermanently(target))] : [])
+      ? [.deletePermanently(target, isEnabled: canDeletePermanentlyMembers(resolvedMembers))] : [])
   }
 
   public func beginContextAction(for target: ContextMenuTarget) {
@@ -2325,22 +2465,61 @@ public final class GalleryModel: ObservableObject {
 
   /// True when every member is a favourite, false when none is, nil when mixed.
   public func favoriteState(of target: ContextMenuTarget) -> Bool? {
-    let flags = Set(members(of: target).map(\.isFavorite))
-    return flags.count == 1 ? flags.first : nil
+    favoriteState(ofMembers: members(of: target))
+  }
+
+  private func favoriteState(ofMembers targetMembers: [ContextMenuRow]) -> Bool? {
+    var seenValue: Bool?
+    for member in targetMembers {
+      if let seenValue {
+        if seenValue != member.isFavorite { return nil }
+      } else {
+        seenValue = member.isFavorite
+      }
+    }
+    return seenValue
   }
 
   public func labelState(_ label: AssetLabel, of target: ContextMenuTarget) -> Bool? {
-    let flags = Set(members(of: target).map { $0.labels.contains(label) })
-    return flags.count == 1 ? flags.first : nil
+    labelState(label, ofMembers: members(of: target))
+  }
+
+  private func labelState(_ label: AssetLabel, ofMembers targetMembers: [ContextMenuRow]) -> Bool? {
+    var seenValue: Bool?
+    for member in targetMembers {
+      let has = member.labels.contains(label)
+      if let seenValue {
+        if seenValue != has { return nil }
+      } else {
+        seenValue = has
+      }
+    }
+    return seenValue
   }
 
   public func labelChoices(for target: ContextMenuTarget) -> [LabelChoice] {
-    AssetLabel.allCases.map { LabelChoice(label: $0, state: labelState($0, of: target)) }
+    labelChoices(forMembers: members(of: target))
+  }
+
+  private func labelChoices(forMembers targetMembers: [ContextMenuRow]) -> [LabelChoice] {
+    guard !targetMembers.isEmpty else {
+      return AssetLabel.allCases.map { LabelChoice(label: $0, state: nil) }
+    }
+    return AssetLabel.allCases.map { label in
+      LabelChoice(label: label, state: labelState(label, ofMembers: targetMembers))
+    }
   }
 
   func isArchived(_ target: ContextMenuTarget) -> Bool {
-    let targetMembers = members(of: target)
-    return !targetMembers.isEmpty && targetMembers.allSatisfy(\.isArchived)
+    isArchivedMembers(members(of: target))
+  }
+
+  private func isArchivedMembers(_ targetMembers: [ContextMenuRow]) -> Bool {
+    !targetMembers.isEmpty && targetMembers.allSatisfy(\.isArchived)
+  }
+
+  private func canDeletePermanentlyMembers(_ targetMembers: [ContextMenuRow]) -> Bool {
+    showsDeletePermanently && !isDeletionBusy && isArchivedMembers(targetMembers)
   }
 
   // The menu-bar and inspector forms act on the current selection.
@@ -2738,14 +2917,27 @@ public final class GalleryModel: ObservableObject {
     public var id: String { name }
   }
 
-  @Published public private(set) var contextEditor: ContextEditor?
+  public let contextEditorState = GalleryContextEditorState()
+  public private(set) var contextEditor: ContextEditor? {
+    get { contextEditorState.contextEditor }
+    set { contextEditorState.contextEditor = newValue }
+  }
   /// The Add Tag popover's field.
-  @Published public var contextTagQuery = ""
+  public var contextTagQuery: String {
+    get { contextEditorState.contextTagQuery }
+    set { contextEditorState.contextTagQuery = newValue }
+  }
   /// The list line ↑↓ moved to; Return adds it instead of the typed text.
-  @Published public private(set) var contextTagHighlight: String?
+  public private(set) var contextTagHighlight: String? {
+    get { contextEditorState.contextTagHighlight }
+    set { contextEditorState.contextTagHighlight = newValue }
+  }
   /// Tags added while this popover is open: the rows' tag lists are a page
   /// snapshot, so these keep their checkmarks honest until it closes.
-  private var contextTagsAdded: Set<String> = []
+  private var contextTagsAdded: Set<String> {
+    get { contextEditorState.contextTagsAdded }
+    set { contextEditorState.contextTagsAdded = newValue }
+  }
   /// The save a dismissed Edit Note popover started, for tests to await.
   private(set) var contextEditorSave: Task<Void, Never>?
   /// The note draft the Edit Note popover opened with. A draft still equal
@@ -2813,8 +3005,8 @@ public final class GalleryModel: ObservableObject {
 
   private func tagsOnAllMembers(of target: ContextMenuTarget) -> Set<String> {
     let ids = members(of: target).map(\.rowID)
-    let byID = Dictionary(selectableRows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    let common = ids.map { Set(byID[$0]?.tags ?? []) }.reduce(nil) { (all: Set<String>?, tags) in
+    let common = ids.map { Set(selectableRow(id: $0)?.tags ?? []) }.reduce(nil) {
+      (all: Set<String>?, tags) in
       all.map { $0.intersection(tags) } ?? tags
     }
     return (common ?? []).union(contextTagsAdded)
@@ -2858,8 +3050,12 @@ public final class GalleryModel: ObservableObject {
   public func addTag(_ name: String, to target: ContextMenuTarget) async {
     selectContextTarget(target)
     guard let editor else { return }
-    for member in members(of: target) {
-      await addTag(name, identifier: member.identifier, editor: editor)
+    let identifiers = members(of: target).map(\.identifier)
+    guard !identifiers.isEmpty else { return }
+    if identifiers.count == 1 {
+      await addTag(name, identifier: identifiers[0], editor: editor)
+    } else {
+      await performEdit { try await editor.addTag(name, to: identifiers) }
     }
   }
 
@@ -3008,8 +3204,25 @@ public final class GalleryModel: ObservableObject {
   public func saveNote(for target: ContextMenuTarget) async {
     selectContextTarget(target)
     guard let editor else { return }
-    for member in members(of: target) {
-      await saveNote(identifier: member.identifier, editor: editor)
+    let targetMembers = members(of: target)
+    guard !targetMembers.isEmpty else { return }
+    let draft = noteDraft
+    let identifiers = targetMembers.map(\.identifier)
+    let succeeded = await performEdit {
+      if identifiers.count == 1 {
+        try await editor.setNote(draft, for: identifiers[0])
+      } else {
+        try await editor.setNote(draft, for: identifiers)
+      }
+    }
+    guard succeeded else { return }
+    let normalized = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    let stored: String? = normalized.isEmpty ? nil : normalized
+    for member in targetMembers {
+      contextMenuMetadata[member.identifier] = ContextMenuMetadata(
+        memberSlugs: contextMenuMetadata[member.identifier]?.memberSlugs ?? [],
+        note: stored
+      )
     }
   }
 
@@ -3035,25 +3248,35 @@ public final class GalleryModel: ObservableObject {
     selectContextTarget(target)
     guard let editor else { return }
     let targetMembers = members(of: target)
-    for item in targetMembers {
-      await setProjectMembership(
-        member,
-        slug: slug,
-        confirmedUnlink: confirmedUnlink,
-        identifier: item.identifier,
-        editor: editor
-      )
+    guard !targetMembers.isEmpty else { return }
+    let identifiers = targetMembers.map(\.identifier)
+    let succeeded = await performEdit {
+      if member {
+        if identifiers.count == 1 {
+          try await editor.addToProject(slug, identifier: identifiers[0])
+        } else {
+          try await editor.addToProject(slug, identifiers: identifiers)
+        }
+      } else {
+        if identifiers.count == 1 {
+          try await editor.removeFromProject(
+            slug, identifier: identifiers[0], confirmed: confirmedUnlink)
+        } else {
+          try await editor.removeFromProject(
+            slug, identifiers: identifiers, confirmed: confirmedUnlink)
+        }
+      }
     }
     // `loadDetails` refreshes only a single selection; a set's memberships
     // are re-read here, or its checkboxes and menus keep the old state.
-    guard case .selection = target else { return }
+    guard succeeded, case .selection = target else { return }
     await refreshMemberships(of: Set(targetMembers.map(\.rowID)))
   }
 
   private func refreshMemberships(of rowIDs: Set<Int64>) async {
-    let affected = selectableRows.filter { rowIDs.contains($0.id) }
-    guard let memberships = try? await catalog.projectMemberships(
-      assetIDs: affected.map(\.id))
+    let affected = rowIDs.compactMap(selectableRow(id:))
+    guard !affected.isEmpty,
+      let memberships = try? await catalog.projectMemberships(assetIDs: affected.map(\.id))
     else { return }
     for row in affected {
       let identifier = row.item.asset.sha256
@@ -3122,10 +3345,20 @@ public final class GalleryModel: ObservableObject {
   }
 
   private func membership(ofProject slug: String, in target: ContextMenuTarget) -> Bool? {
-    let flags = Set(members(of: target).map {
-      contextMenuMetadata[$0.identifier]?.memberSlugs.contains(slug) ?? false
-    })
-    return flags.count == 1 ? flags.first : nil
+    membership(ofProject: slug, inMembers: members(of: target))
+  }
+
+  private func membership(ofProject slug: String, inMembers targetMembers: [ContextMenuRow]) -> Bool? {
+    var seenValue: Bool?
+    for member in targetMembers {
+      let isMember = contextMenuMetadata[member.identifier]?.memberSlugs.contains(slug) ?? false
+      if let seenValue {
+        if seenValue != isMember { return nil }
+      } else {
+        seenValue = isMember
+      }
+    }
+    return seenValue
   }
 
   private var selectionTarget: ContextMenuTarget? {
@@ -3164,9 +3397,7 @@ public final class GalleryModel: ObservableObject {
     case let .row(row):
       return [row]
     case let .selection(ids):
-      let visible = Dictionary(
-        selectableRows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-      return ids.compactMap { visible[$0].map(contextMenuRow(for:)) }
+      return ids.compactMap { selectableRow(id: $0).map(contextMenuRow(for:)) }
     }
   }
 
@@ -3331,13 +3562,14 @@ public final class GalleryModel: ObservableObject {
     base.sources = []
     base.after = nil
     do {
+      let bySource = try await catalog.sourceCounts(base)
       var counts = SourceCounts()
-      counts.all = try await catalog.count(base)
-      for source in AssetSource.allCases {
-        var query = base
-        query.sources = [source]
-        counts[source] = try await catalog.count(query)
+      var total = 0
+      for (source, count) in bySource {
+        counts[source] = count
+        total += count
       }
+      counts.all = total
       sourceCounts = counts
     } catch {}
   }
@@ -3450,6 +3682,7 @@ public final class GalleryModel: ObservableObject {
   }
 
   public func reload() async {
+    var knownStamp: String?
     switch sidebarSelection {
     case .overview:
       await reloadOverview()
@@ -3468,12 +3701,12 @@ public final class GalleryModel: ObservableObject {
     case .projectFolder, .projectFile:
       await reloadProjectSourceRows()
     default:
-      await reloadAssets()
+      knownStamp = await reloadAssets()
     }
-    await refreshFolderChildrenIfCatalogChanged()
+    await refreshFolderChildrenIfCatalogChanged(knownStamp: knownStamp)
   }
 
-  private func reloadAssets() async {
+  private func reloadAssets() async -> String? {
     generation += 1
     let currentGeneration = generation
     let place = NavigationHistory.Place(navigator, sidebarSelection)
@@ -3511,22 +3744,25 @@ public final class GalleryModel: ObservableObject {
       async let monthTotalsTask = SwitchTiming.timed("totals") {
         groupable ? try await catalog.availableMonths(matching: query) : []
       }
+      async let stampTask = catalog.changeStamp()
       let page = try await pageTask
       SwitchTiming.mark("page")
-      guard generation == currentGeneration else { return }
+      guard generation == currentGeneration else { return nil }
       let loadedRows = Row.rows(from: page)
       let loadedDetails = try await SwitchTiming.timed("metadata") {
         try await fetchContextMenuMetadata(for: loadedRows)
       }
       SwitchTiming.mark("metadata")
-      guard generation == currentGeneration else { return }
+      guard generation == currentGeneration else { return nil }
       let loadedMonthTotals = try await monthTotalsTask
       let count = try? await countTask
       let unfiltered = try? await unfilteredTask
+      let stamp = try? await stampTask
       SwitchTiming.mark("counts")
-      guard generation == currentGeneration else { return }
+      guard generation == currentGeneration else { return nil }
       // One synchronous step: SwiftUI draws all of it in one frame.
-      contextMenuMetadata.merge(loadedDetails) { _, fresh in fresh }
+      replaceContextMenuMetadata(
+        merging: loadedDetails, keepingIdentifiers: loadedRows.map(\.item.asset.sha256))
       errorMessage = nil
       // Leaving the orphan/usage selections invalidates their snapshots: the
       // details fallback must not find items from a view that is no longer shown.
@@ -3555,12 +3791,16 @@ public final class GalleryModel: ObservableObject {
         await loadDetails()
         SwitchTiming.mark("details")
       }
-      await SwitchTiming.timed("refreshMonths") { await refreshMonths() }
-      SwitchTiming.mark("refreshMonths")
+      if stamp == nil || stamp != monthsStamp {
+        await SwitchTiming.timed("refreshMonths") { await refreshMonths(knownStamp: stamp) }
+        SwitchTiming.mark("refreshMonths")
+      }
+      return stamp
     } catch {
-      guard generation == currentGeneration else { return }
+      guard generation == currentGeneration else { return nil }
       errorMessage = error.localizedDescription
       SwitchTiming.endWithoutCells()
+      return nil
     }
   }
 
@@ -3604,6 +3844,7 @@ public final class GalleryModel: ObservableObject {
     isLoadingPage = true
     errorMessage = nil
     rows = []
+    if !contextMenuMetadata.isEmpty { contextMenuMetadata = [:] }
     nextCursor = nil
     canLoadMore = false
     usageBrowser = nil
@@ -3621,7 +3862,8 @@ public final class GalleryModel: ObservableObject {
       let loadedDetails = try await fetchContextMenuMetadata(
         for: report.assets.map(Row.init))
       guard generation == currentGeneration else { return }
-      contextMenuMetadata.merge(loadedDetails) { _, fresh in fresh }
+      replaceContextMenuMetadata(
+        merging: loadedDetails, keepingIdentifiers: report.assets.map(\.asset.sha256))
       orphanReport = report
       projects = (try? await projectsTask) ?? projects
       sourcedProjects = (try? await sourcedTask) ?? sourcedProjects
@@ -3669,17 +3911,29 @@ public final class GalleryModel: ObservableObject {
         try await usageTask, oldDomainsOnly: usageOldDomainsOnly, domain: usageDomain)
       guard generation == currentGeneration else { return }
       let assetRows = browser.usage.assets.values.map(Row.init)
-      let loadedDetails = try await fetchContextMenuMetadata(for: assetRows)
+      let fileURLs: [(UsageFile.ID, URL)] = browser.files.compactMap { file in
+        UsageSourceFile.url(
+          project: file.projectSlug, path: file.path, sources: browser.usage.projectSources
+        ).map { (file.id, $0) }
+      }
+      let reader = usageFileDateReader
+      async let detailsTask = fetchContextMenuMetadata(for: assetRows)
+      async let datesTask = Task.detached(priority: .userInitiated) {
+        var result: [UsageFile.ID: UsageFileDates] = [:]
+        result.reserveCapacity(fileURLs.count)
+        for (id, url) in fileURLs {
+          result[id] = reader(url)
+        }
+        return result
+      }.value
+      let loadedDetails = try await detailsTask
+      let loadedDates = await datesTask
       guard generation == currentGeneration else { return }
-      contextMenuMetadata.merge(loadedDetails) { _, fresh in fresh }
+      replaceContextMenuMetadata(
+        merging: loadedDetails, keepingIdentifiers: assetRows.map(\.item.asset.sha256))
       projects = (try? await projectsTask) ?? projects
       sourcedProjects = (try? await sourcedTask) ?? sourcedProjects
-      usageFileDates = Dictionary(
-        uniqueKeysWithValues: browser.files.compactMap { file in
-          UsageSourceFile.url(
-            project: file.projectSlug, path: file.path, sources: browser.usage.projectSources
-          ).map { (file.id, usageFileDateReader($0)) }
-        })
+      usageFileDates = loadedDates
       usageDomainLinks = (try? await domainLinksTask) ?? [:]
       usageBrowser = browser
       if let scope = usageFolderScope, !browser.files.contains(where: { $0.projectSlug == scope.project }) {
@@ -3731,11 +3985,16 @@ public final class GalleryModel: ObservableObject {
     var built: [Row] = []
     // The list's order with every folder open and no scope: grouped, the
     // directories in turn.
-    let files =
-      usageGroupsByFolder
-      ? browser.fileListGroups(sort: usageFileSort, dates: usageFileDates, scope: nil)
-        .flatMap(\.files)
-      : browser.sortedFiles(by: usageFileSort, dates: usageFileDates)
+    let files: [UsageFile]
+    if usageGroupsByFolder {
+      let groups =
+        usageFolderScope == nil
+        ? usageFileListGroups
+        : browser.fileListGroups(sort: usageFileSort, dates: usageFileDates, scope: nil)
+      files = groups.flatMap(\.files)
+    } else {
+      files = browser.sortedFiles(by: usageFileSort, dates: usageFileDates)
+    }
     for file in files {
       for image in file.images {
         guard let usage = images[image.assetID], var row = imageRow(usage) else { continue }
@@ -3748,14 +4007,18 @@ public final class GalleryModel: ObservableObject {
       }
     }
     rows = built
-    selectedIDs = selectedIDs.filter { id in rows.contains { $0.id == id } }
+    selectedIDs = selectedIDs.filter { rowsByID[$0] != nil }
   }
 
   /// The file list as drawn: the files in the folder scope, grouped
   /// by directory when the list groups, in `usageFileSort`'s order.
   public var usageFileListGroups: [UsageFileListGroup] {
-    usageBrowser?.fileListGroups(
-      sort: usageFileSort, dates: usageFileDates, scope: usageFolderScope) ?? []
+    if let cachedUsageFileListGroups { return cachedUsageFileListGroups }
+    let built =
+      usageBrowser?.fileListGroups(
+        sort: usageFileSort, dates: usageFileDates, scope: usageFolderScope) ?? []
+    cachedUsageFileListGroups = built
+    return built
   }
 
   /// The Files segment's count: what the left column lists.
@@ -3817,7 +4080,7 @@ public final class GalleryModel: ObservableObject {
     case .files:
       return browser.files.first { $0.id == usageSelectedFileID }
     case .images:
-      guard let id = selectedID, let section = rows.first(where: { $0.id == id })?.usageSection
+      guard let id = selectedID, let section = rowsByID[id]?.usageSection
       else { return nil }
       return browser.files.first { $0.id == section.fileID }
     }
@@ -3871,6 +4134,7 @@ public final class GalleryModel: ObservableObject {
     isLoadingPage = true
     errorMessage = nil
     rows = []
+    if !contextMenuMetadata.isEmpty { contextMenuMetadata = [:] }
     nextCursor = nil
     canLoadMore = false
     orphanReport = nil
@@ -3922,6 +4186,7 @@ public final class GalleryModel: ObservableObject {
     isLoadingPage = true
     errorMessage = nil
     rows = []
+    if !contextMenuMetadata.isEmpty { contextMenuMetadata = [:] }
     nextCursor = nil
     canLoadMore = false
     orphanReport = nil
@@ -3967,7 +4232,7 @@ public final class GalleryModel: ObservableObject {
   /// `reindex` assigns ids in listing order).
   public func loadNextPageIfNearEnd(visibleRowID: Int64) {
     guard canLoadMore, !isLoadingPage,
-      let index = rows.firstIndex(where: { $0.id == visibleRowID }),
+      let index = rowIndexByID[visibleRowID],
       index >= rows.count - 20
     else { return }
     Task { await loadNextPage() }
@@ -3999,19 +4264,49 @@ public final class GalleryModel: ObservableObject {
   /// The time navigator's tree is built from these, so they cover the whole
   /// catalog: scoped to the selection, selecting a month would prune
   /// every other month out of the tree it was selected from.
-  private func refreshMonths() async {
+  private func refreshMonths(knownStamp: String? = nil) async {
     do {
       var active = AssetQuery()
       active.state = .active
+      let stamp: String?
+      if let knownStamp {
+        stamp = knownStamp
+      } else {
+        stamp = try? await catalog.changeStamp()
+      }
       let months = try await catalog.availableMonths(matching: active)
+      monthsStamp = stamp
       // A view switch does not change the catalog's months; an
       // unchanged list must not publish (every observer of the model would
       // draw again — measured 50 ms on the Time navigator).
       guard !months.elementsEqual(availableMonths, by: { $0 == $1 }) else { return }
       availableMonths = months
     } catch {
+      monthsStamp = nil
       if !availableMonths.isEmpty { availableMonths = [] }
     }
+  }
+
+  private func replaceContextMenuMetadata(
+    merging loaded: [String: ContextMenuMetadata],
+    keepingIdentifiers kept: [String]
+  ) {
+    var pruned: [String: ContextMenuMetadata] = [:]
+    pruned.reserveCapacity(kept.count + loaded.count)
+    for id in kept {
+      if let entry = loaded[id] ?? contextMenuMetadata[id] {
+        pruned[id] = entry
+      }
+    }
+    if let selectedID = selectedDetails?.item.asset.sha256,
+      let entry = loaded[selectedID] ?? contextMenuMetadata[selectedID]
+    {
+      pruned[selectedID] = entry
+    }
+    for (id, entry) in loaded where pruned[id] == nil {
+      pruned[id] = entry
+    }
+    contextMenuMetadata = pruned
   }
 
   /// Rows are not published to either grid until their menu details exist.
@@ -4154,10 +4449,10 @@ public final class GalleryModel: ObservableObject {
   public func showInLibrary(assetID: Int64) async {
     select(.all, in: .library)
     await reload()
-    while !rows.contains(where: { $0.id == assetID }), canLoadMore {
+    while rowsByID[assetID] == nil, canLoadMore {
       await loadNextPage()
     }
-    if let row = rows.first(where: { $0.id == assetID }) {
+    if let row = rowsByID[assetID] {
       select(row, mode: .replace)
     }
   }
@@ -4176,7 +4471,7 @@ public final class GalleryModel: ObservableObject {
     usageExpandedIDs.insert(assetID)
     select(.usage, in: .reports)
     await reload()
-    if let row = rows.first(where: { $0.id == assetID }) {
+    if let row = rowsByID[assetID] {
       select(row, mode: .replace)
     }
   }
@@ -4216,16 +4511,17 @@ public final class GalleryModel: ObservableObject {
       }
       selectionAnchor = row.id
     case .extend:
-      let order = selectableRows.map(\.id)
+      let order = selectableRows
       guard let anchor = selectionAnchor,
-            let from = order.firstIndex(of: anchor),
-            let to = order.firstIndex(of: row.id)
+            let from = selectableRowIndex(id: anchor),
+            let to = selectableRowIndex(id: row.id)
       else {
         select(row, mode: .replace)
         return
       }
-      let range = order[min(from, to)...max(from, to)]
-      selectedIDs.formUnion(range)
+      for idx in min(from, to)...max(from, to) {
+        selectedIDs.insert(order[idx].id)
+      }
     }
   }
 
@@ -4316,7 +4612,7 @@ public final class GalleryModel: ObservableObject {
     let order = rows
     guard let first = order.first, let last = order.last else { return nil }
     guard let cursor = selectionCursor ?? selectionAnchor,
-      let index = order.firstIndex(where: { $0.id == cursor })
+      let index = rowIndexByID[cursor]
     else {
       return move == .end ? last : first
     }
@@ -4326,34 +4622,140 @@ public final class GalleryModel: ObservableObject {
     case .left: return index > 0 ? order[index - 1] : nil
     case .right: return index + 1 < order.count ? order[index + 1] : nil
     case .up, .down:
-      let lines = visualLines
-      guard
-        let line = lines.firstIndex(where: { $0.contains { $0.id == cursor } }),
-        let column = lines[line].firstIndex(where: { $0.id == cursor })
-      else { return nil }
-      let next = move == .up ? line - 1 : line + 1
-      guard lines.indices.contains(next) else { return nil }
-      return lines[next][min(column, lines[next].count - 1)]
-    }
-  }
-
-  /// The grid's drawn rows: `gridColumns` wide, cut per month section when
-  /// the grid groups (a section's last row may be short).
-  private var visualLines: [[Row]] {
-    let columns = max(1, gridColumns)
-    let sections = showsRowSections ? groupedRows.map(\.rows) : [rows]
-    return sections.flatMap { section in
-      stride(from: 0, to: section.count, by: columns).map {
-        Array(section[$0..<min($0 + columns, section.count)])
+      let columns = max(1, gridColumns)
+      if !showsRowSections {
+        let line = index / columns
+        let column = index % columns
+        let nextLine = move == .up ? line - 1 : line + 1
+        let lineCount = (order.count + columns - 1) / columns
+        guard nextLine >= 0, nextLine < lineCount else { return nil }
+        let nextStart = nextLine * columns
+        let nextEnd = min(nextStart + columns, order.count)
+        return order[min(nextStart + column, nextEnd - 1)]
       }
+      var offset = 0
+      for (sectionIdx, section) in groupedRows.enumerated() {
+        let count = section.rows.count
+        if index < offset + count {
+          let inSection = index - offset
+          let lineInSection = inSection / columns
+          let column = inSection % columns
+          if move == .up {
+            if lineInSection > 0 {
+              return section.rows[(lineInSection - 1) * columns + column]
+            }
+            guard sectionIdx > 0 else { return nil }
+            let prev = groupedRows[sectionIdx - 1].rows
+            guard !prev.isEmpty else { return nil }
+            let lastLineStart = ((prev.count - 1) / columns) * columns
+            return prev[min(lastLineStart + column, prev.count - 1)]
+          } else {
+            let nextStart = (lineInSection + 1) * columns
+            if nextStart < count {
+              return section.rows[min(nextStart + column, count - 1)]
+            }
+            guard sectionIdx + 1 < groupedRows.count else { return nil }
+            let nextSection = groupedRows[sectionIdx + 1].rows
+            guard !nextSection.isEmpty else { return nil }
+            return nextSection[min(column, nextSection.count - 1)]
+          }
+        }
+        offset += count
+      }
+      return nil
     }
   }
 
   /// Total bytes of the selected rows that are loaded on this surface; the
   /// status bar's multi-selection summary.
   public var selectedByteTotal: Int64 {
-    selectableRows.filter { selectedIDs.contains($0.id) }
-      .reduce(0) { $0 + $1.item.asset.byteSize }
+    guard !selectedIDs.isEmpty else { return 0 }
+    var total: Int64 = 0
+    if sidebarSelection == .orphans {
+      for id in selectedIDs {
+        if let row = selectableRow(id: id) {
+          total += row.item.asset.byteSize
+        }
+      }
+      return total
+    }
+    for id in selectedIDs {
+      if let row = rowsByID[id] {
+        total += row.item.asset.byteSize
+      }
+    }
+    return total
+  }
+
+  private func rebuildOrphanRowCacheIfNeeded() -> OrphanRowCache? {
+    guard let report = orphanReport else { return nil }
+    if let cached = cachedOrphanRows { return cached }
+    let notTracked = Set(report.notTrackedProjects)
+    let content = ReportHeaderModel.compose(
+      orphanCandidates: report.assets.count, health: orphanHealth,
+      projects: projects.filter { !notTracked.contains($0.slug) }
+    ).content
+    let split = ReportHeaderModel.splitOrphans(report, health: orphanHealth)
+    let scanned = split.scanned.map(Row.init)
+    let notYetScanned = split.notYetScanned.map(Row.init)
+    let all = report.assets.map(Row.init)
+    let candidatesWithNotYetScanned = scanned + notYetScanned
+    func index(_ source: [Row]) -> (rows: [Int64: Row], indices: [Int64: Int]) {
+      var map: [Int64: Row] = [:]
+      var idx: [Int64: Int] = [:]
+      map.reserveCapacity(source.count)
+      idx.reserveCapacity(source.count)
+      for (i, row) in source.enumerated() where map[row.id] == nil {
+        map[row.id] = row
+        idx[row.id] = i
+      }
+      return (map, idx)
+    }
+    let allIdx = index(all)
+    let scannedIdx = index(scanned)
+    let bothIdx = index(candidatesWithNotYetScanned)
+    let cache = OrphanRowCache(
+      contentIsCandidates: content == .candidates,
+      scanned: scanned,
+      notYetScanned: notYetScanned,
+      all: all,
+      candidatesWithNotYetScanned: candidatesWithNotYetScanned,
+      allByID: allIdx.rows,
+      allIndexByID: allIdx.indices,
+      scannedByID: scannedIdx.rows,
+      scannedIndexByID: scannedIdx.indices,
+      candidatesWithNotYetScannedByID: bothIdx.rows,
+      candidatesWithNotYetScannedIndexByID: bothIdx.indices
+    )
+    cachedOrphanRows = cache
+    return cache
+  }
+
+  var orphanSplitRows: (scanned: [Row], notYetScanned: [Row]) {
+    guard let cache = rebuildOrphanRowCacheIfNeeded() else { return ([], []) }
+    return (cache.scanned, cache.notYetScanned)
+  }
+
+  private func orphanRow(id: Int64) -> Row? {
+    rebuildOrphanRowCacheIfNeeded()?.allByID[id]
+  }
+
+  func selectableRow(id: Int64) -> Row? {
+    if sidebarSelection == .orphans, let cache = rebuildOrphanRowCacheIfNeeded() {
+      if !cache.contentIsCandidates { return cache.allByID[id] }
+      if showsNotYetScannedOrphans { return cache.candidatesWithNotYetScannedByID[id] }
+      return cache.scannedByID[id]
+    }
+    return rowsByID[id]
+  }
+
+  func selectableRowIndex(id: Int64) -> Int? {
+    if sidebarSelection == .orphans, let cache = rebuildOrphanRowCacheIfNeeded() {
+      if !cache.contentIsCandidates { return cache.allIndexByID[id] }
+      if showsNotYetScannedOrphans { return cache.candidatesWithNotYetScannedIndexByID[id] }
+      return cache.scannedIndexByID[id]
+    }
+    return rowIndexByID[id]
   }
 
   /// The rows a selection ranges over, in display order: the orphan grid's
@@ -4361,23 +4763,17 @@ public final class GalleryModel: ObservableObject {
   /// the whole report, as before, while Usage Unknown stands in for the
   /// grid), otherwise the query's.
   var selectableRows: [Row] {
-    if sidebarSelection == .orphans, let report = orphanReport {
-      let notTracked = Set(report.notTrackedProjects)
-      let content = ReportHeaderModel.compose(
-        orphanCandidates: report.assets.count, health: orphanHealth,
-        projects: projects.filter { !notTracked.contains($0.slug) }
-      ).content
-      guard content == .candidates else { return report.assets.map(Row.init) }
-      let split = ReportHeaderModel.splitOrphans(report, health: orphanHealth)
-      return (split.scanned + (showsNotYetScannedOrphans ? split.notYetScanned : []))
-        .map(Row.init)
+    if sidebarSelection == .orphans, let cache = rebuildOrphanRowCacheIfNeeded() {
+      guard cache.contentIsCandidates else { return cache.all }
+      return showsNotYetScannedOrphans ? cache.candidatesWithNotYetScanned : cache.scanned
     }
     return rows
   }
 
   /// The selection in display order, for `.selection` targets.
   var orderedSelection: [Int64] {
-    selectableRows.map(\.id).filter(selectedIDs.contains)
+    guard !selectedIDs.isEmpty else { return [] }
+    return selectableRows.compactMap { selectedIDs.contains($0.id) ? $0.id : nil }
   }
 }
 
@@ -4400,8 +4796,8 @@ extension GalleryModel: QuickLookNavigator {
   /// step, scrolling with it; any other jump selects the row outright.
   func quickLookDidMove(to id: Int64) {
     let rows = selectableRows
-    guard let target = rows.firstIndex(where: { $0.id == id }) else { return }
-    let current = selectedID.flatMap { selected in rows.firstIndex { $0.id == selected } }
+    guard let target = selectableRowIndex(id: id) else { return }
+    let current = selectedID.flatMap { selectableRowIndex(id: $0) }
     if gridKeyboardMove != nil, let current, abs(target - current) == 1 {
       quickLookMove(target > current ? .right : .left)
     } else {

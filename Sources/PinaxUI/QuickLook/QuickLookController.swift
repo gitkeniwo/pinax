@@ -128,6 +128,7 @@ public final class QuickLookController: NSObject, @preconcurrency QLPreviewPanel
   private var transitionSHA256: String?
   private var transitionImage: NSImage?
   private var transitionAnchors: [String: Anchor] = [:]
+  private var anchorRegistrationsSincePrune = 0
   weak var navigator: QuickLookNavigator?
 
   public convenience init(
@@ -152,6 +153,8 @@ public final class QuickLookController: NSObject, @preconcurrency QLPreviewPanel
 
   public var isVisible: Bool { panel?.isVisible == true }
 
+  var transitionAnchorCount: Int { transitionAnchors.count }
+
   /// A permanently deleted image: the original this
   /// panel fetched leaves the cache.
   public func forgetOriginal(sha256: String) async {
@@ -164,8 +167,21 @@ public final class QuickLookController: NSObject, @preconcurrency QLPreviewPanel
   public func registerTransitionAnchor(
     _ view: NSView, for sha256: String, sizing: GridThumbnailSizing
   ) {
-    transitionAnchors = transitionAnchors.filter { $0.value.view != nil }
+    if let existing = transitionAnchors[sha256],
+      existing.view === view, existing.sizing == sizing
+    {
+      return
+    }
+    anchorRegistrationsSincePrune += 1
+    if anchorRegistrationsSincePrune >= 64 {
+      pruneTransitionAnchors()
+    }
     transitionAnchors[sha256] = Anchor(view, sizing: sizing)
+  }
+
+  private func pruneTransitionAnchors() {
+    anchorRegistrationsSincePrune = 0
+    transitionAnchors = transitionAnchors.filter { $0.value.view != nil }
   }
 
   /// Opens the panel on `entries[index]`, or closes it when it is open.
@@ -424,6 +440,7 @@ public final class QuickLookController: NSObject, @preconcurrency QLPreviewPanel
 
   private func showRemote(_ newEntries: [CatalogAssetItem], at index: Int, delay: Duration) {
     guard newEntries.indices.contains(index) else { return }
+    pruneTransitionAnchors()
     let catalogItem = newEntries[index]
     let entriesChanged =
       newEntries.map(\.asset.sha256) != entries.map(\.asset.sha256) || localItem != nil

@@ -179,7 +179,16 @@ public final class ActivityPanelModel: ObservableObject {
   public nonisolated static let runLimit = 200
   public nonisolated static let eventPageSize = 200
 
-  @Published public private(set) var runs: [RunRecord] = []
+  @Published public private(set) var runs: [RunRecord] = [] {
+    didSet {
+      decodedRuns = runs.map(Self.decodeRunMeta)
+      runsRevision &+= 1
+      cachedGroups = nil
+    }
+  }
+  private var runsRevision = 0
+  private var decodedRuns: [DecodedRunMeta] = []
+  private var cachedGroups: (revision: Int, day: Date, groups: [ActivityRunGroup])?
   /// Whether at least one run exists in the database regardless of active run filters.
   @Published public private(set) var hasAnyRuns = false
   @Published public var selectedRunID: Int64? {
@@ -452,42 +461,89 @@ public final class ActivityPanelModel: ObservableObject {
   /// The selected run if it is present in the currently visible (filtered) run list.
   public var selectedRun: RunRecord? { runs.first { $0.id == selectedRunID } }
 
+  private struct DecodedRunMeta {
+    let runID: Int64
+    let action: String
+    let subject: String?
+    let countBadge: Int?
+    let isPreview: Bool
+    let isCancelled: Bool
+    let timestamp: Date?
+    let time: String
+    let state: RunState
+    let hasWarnings: Bool
+  }
+
   /// Today, Yesterday, then "27 Oct".
   public var groups: [ActivityRunGroup] {
-    Self.groups(runs, now: now())
+    let currentNow = now()
+    let calendar = Calendar.current
+    let day = calendar.startOfDay(for: currentNow)
+    if let cached = cachedGroups, cached.revision == runsRevision, cached.day == day {
+      return cached.groups
+    }
+    let built = Self.buildGroups(from: decodedRuns, now: currentNow, calendar: calendar)
+    cachedGroups = (runsRevision, day, built)
+    return built
   }
 
   static func groups(_ runs: [RunRecord], now: Date, calendar: Calendar = .current) -> [ActivityRunGroup] {
+    buildGroups(from: runs.map(decodeRunMeta), now: now, calendar: calendar)
+  }
+
+  private static func decodeRunMeta(_ run: RunRecord) -> DecodedRunMeta {
+    let activityStamp = run.kind == .uploadDaily ? (run.finishedAt ?? run.startedAt) : run.startedAt
+    let timestamp = Self.date(activityStamp)
+    let (action, subject) = actionAndSubject(of: run)
+    let countBadge: Int?
+    let warnings: Bool
+    if run.kind == .uploadDaily {
+      let summary = dailyUploadSummary(of: run)
+      let total = summary?.total ?? 0
+      countBadge = total > 0 ? total : nil
+      warnings = run.state == .finished && (run.hasWarnings || (summary?.failed ?? 0) > 0)
+    } else {
+      countBadge = nil
+      warnings = hasWarnings(run)
+    }
+    return DecodedRunMeta(
+      runID: run.id,
+      action: action,
+      subject: subject,
+      countBadge: countBadge,
+      isPreview: run.dryRun && run.state != .cancelled,
+      isCancelled: run.state == .cancelled,
+      timestamp: timestamp,
+      time: timestamp.map { format($0, "HH:mm") } ?? "",
+      state: run.state,
+      hasWarnings: warnings
+    )
+  }
+
+  private static func buildGroups(
+    from items: [DecodedRunMeta], now: Date, calendar: Calendar
+  ) -> [ActivityRunGroup] {
     var groups: [ActivityRunGroup] = []
     var title: String?
     var rows: [ActivityRunRow] = []
-    for run in runs {
-      let activityStamp = run.kind == .uploadDaily ? (run.finishedAt ?? run.startedAt) : run.startedAt
-      let timestamp = Self.date(activityStamp)
-      let heading = timestamp.map { dayTitle($0, now: now, calendar: calendar) } ?? "Earlier"
+    for meta in items {
+      let heading = meta.timestamp.map { dayTitle($0, now: now, calendar: calendar) } ?? "Earlier"
       if heading != title {
         if let title { groups.append(ActivityRunGroup(title: title, rows: rows)) }
         title = heading
         rows = []
       }
-      let (action, subject) = actionAndSubject(of: run)
-      let countBadge: Int?
-      if run.kind == .uploadDaily, let total = dailyUploadSummary(of: run)?.total, total > 0 {
-        countBadge = total
-      } else {
-        countBadge = nil
-      }
       rows.append(
         ActivityRunRow(
-          id: run.id,
-          action: action,
-          subject: subject,
-          countBadge: countBadge,
-          isPreview: run.dryRun && run.state != .cancelled,
-          isCancelled: run.state == .cancelled,
-          time: timestamp.map { format($0, "HH:mm") } ?? "",
-          state: run.state,
-          hasWarnings: hasWarnings(run)))
+          id: meta.runID,
+          action: meta.action,
+          subject: meta.subject,
+          countBadge: meta.countBadge,
+          isPreview: meta.isPreview,
+          isCancelled: meta.isCancelled,
+          time: meta.time,
+          state: meta.state,
+          hasWarnings: meta.hasWarnings))
     }
     if let title { groups.append(ActivityRunGroup(title: title, rows: rows)) }
     return groups
@@ -513,9 +569,11 @@ public final class ActivityPanelModel: ObservableObject {
     return parts.joined(separator: " ")
   }
 
+  private static let jsonDecoder = JSONDecoder()
+
   /// Returns `(action, subject)` for a run row.
   public static func actionAndSubject(of run: RunRecord) -> (action: String, subject: String?) {
-    let decoder = JSONDecoder()
+    let decoder = Self.jsonDecoder
     let data = Data(run.params.utf8)
     let action: String
     let subjects: [String]
@@ -601,7 +659,7 @@ public final class ActivityPanelModel: ObservableObject {
     of run: RunRecord, now: Date = Date(), calendar: Calendar = .current
   ) -> ActivityHeaderTitle {
     let (action, baseSubject) = actionAndSubject(of: run)
-    let decoder = JSONDecoder()
+    let decoder = Self.jsonDecoder
     let data = Data(run.params.utf8)
 
     switch run.kind {
@@ -653,31 +711,31 @@ public final class ActivityPanelModel: ObservableObject {
   // MARK: Summary decoders & warnings
 
   static func summary(of run: RunRecord) -> RewriteRunSummary? {
-    run.summary.flatMap { try? JSONDecoder().decode(RewriteRunSummary.self, from: Data($0.utf8)) }
+    run.summary.flatMap { try? jsonDecoder.decode(RewriteRunSummary.self, from: Data($0.utf8)) }
   }
 
   static func dailyUploadSummary(of run: RunRecord) -> DailyUploadRunSummary? {
-    run.summary.flatMap { try? JSONDecoder().decode(DailyUploadRunSummary.self, from: Data($0.utf8)) }
+    run.summary.flatMap { try? jsonDecoder.decode(DailyUploadRunSummary.self, from: Data($0.utf8)) }
   }
 
   static func uploadBatchSummary(of run: RunRecord) -> UploadBatchSummary? {
-    run.summary.flatMap { try? JSONDecoder().decode(UploadBatchSummary.self, from: Data($0.utf8)) }
+    run.summary.flatMap { try? jsonDecoder.decode(UploadBatchSummary.self, from: Data($0.utf8)) }
   }
 
   static func missingSummary(of run: RunRecord) -> MissingRunSummary? {
-    run.summary.flatMap { try? JSONDecoder().decode(MissingRunSummary.self, from: Data($0.utf8)) }
+    run.summary.flatMap { try? jsonDecoder.decode(MissingRunSummary.self, from: Data($0.utf8)) }
   }
 
   static func deleteSummary(of run: RunRecord) -> DeleteRunSummary? {
-    run.summary.flatMap { try? JSONDecoder().decode(DeleteRunSummary.self, from: Data($0.utf8)) }
+    run.summary.flatMap { try? jsonDecoder.decode(DeleteRunSummary.self, from: Data($0.utf8)) }
   }
 
   static func scanSummary(of run: RunRecord) -> ScanRunSummary? {
-    run.summary.flatMap { try? JSONDecoder().decode(ScanRunSummary.self, from: Data($0.utf8)) }
+    run.summary.flatMap { try? jsonDecoder.decode(ScanRunSummary.self, from: Data($0.utf8)) }
   }
 
   static func maintenanceSummary(of run: RunRecord) -> MaintenanceRunSummary? {
-    run.summary.flatMap { try? JSONDecoder().decode(MaintenanceRunSummary.self, from: Data($0.utf8)) }
+    run.summary.flatMap { try? jsonDecoder.decode(MaintenanceRunSummary.self, from: Data($0.utf8)) }
   }
 
   static func hasWarnings(_ run: RunRecord) -> Bool {
@@ -1335,22 +1393,10 @@ public final class ActivityPanelModel: ObservableObject {
 
   // MARK: Dates
 
-  private static let isoFractional: ISO8601DateFormatter = {
-    let formatter = ISO8601DateFormatter()
-    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return formatter
-  }()
-
-  private static let isoStandard: ISO8601DateFormatter = {
-    let formatter = ISO8601DateFormatter()
-    formatter.formatOptions = [.withInternetDateTime]
-    return formatter
-  }()
-
   private static var cachedFormatters: [String: DateFormatter] = [:]
 
   static func date(_ stamp: String) -> Date? {
-    isoFractional.date(from: stamp) ?? isoStandard.date(from: stamp)
+    PinaxFormat.parseISO8601(stamp)
   }
 
   static func format(_ date: Date, _ template: String) -> String {

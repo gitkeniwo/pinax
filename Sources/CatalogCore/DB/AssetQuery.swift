@@ -209,6 +209,23 @@ extension CatalogAssets {
     }
   }
 
+  /// Counts assets matching `query` grouped by provenance source in a single query.
+  public static func sourceCounts(
+    _ query: AssetQuery, in database: DatabasePool
+  ) throws -> [AssetSource: Int] {
+    try database.read { db in
+      try fetchSourceCounts(query, in: db)
+    }
+  }
+
+  public static func sourceCounts(
+    _ query: AssetQuery, in database: DatabasePool
+  ) async throws -> [AssetSource: Int] {
+    try await database.read { db in
+      try fetchSourceCounts(query, in: db)
+    }
+  }
+
   static func fetchCount(_ query: AssetQuery, in db: GRDB.Database) throws -> Int {
     let parts = querySQL(query, includeCursor: false)
     return try Int.fetchOne(
@@ -216,6 +233,27 @@ extension CatalogAssets {
       sql: "SELECT COUNT(*) FROM asset a\(parts.joins)\(parts.whereClause)",
       arguments: StatementArguments(parts.arguments)
     ) ?? 0
+  }
+
+  static func fetchSourceCounts(
+    _ query: AssetQuery, in db: GRDB.Database
+  ) throws -> [AssetSource: Int] {
+    let parts = querySQL(query, includeCursor: false)
+    let rows = try Row.fetchAll(
+      db,
+      sql: """
+        SELECT \(AssetSource.sqlExpression()) AS source, COUNT(*) AS asset_count
+        FROM asset a\(parts.joins)\(parts.whereClause)
+        GROUP BY source
+        """,
+      arguments: StatementArguments(parts.arguments)
+    )
+    var counts: [AssetSource: Int] = [:]
+    for row in rows {
+      guard let raw: String = row["source"], let source = AssetSource(rawValue: raw) else { continue }
+      counts[source] = row["asset_count"]
+    }
+    return counts
   }
 
   static func fetchPage(_ query: AssetQuery, in db: GRDB.Database) throws -> AssetPage {

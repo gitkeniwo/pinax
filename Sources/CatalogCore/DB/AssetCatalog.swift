@@ -382,13 +382,14 @@ public enum CatalogAssets {
         memberSlugs: try projectMemberships(assetIDs: [assetID], in: db)[assetID] ?? [])
   }
 
+  /// Adds `name` to one asset in a single write transaction.
   public static func addTag(
     _ name: String,
     to identifier: String,
     in database: DatabasePool
   ) throws {
-    try database.write { db in
-      try addTagInTransaction(name, identifier: identifier, db: db)
+    try forOneAsset {
+      try addTag(name, to: [identifier], in: database)
     }
   }
 
@@ -397,8 +398,29 @@ public enum CatalogAssets {
     to identifier: String,
     in database: DatabasePool
   ) async throws {
+    try await forOneAsset {
+      try await addTag(name, to: [identifier], in: database)
+    }
+  }
+
+  /// Adds `name` to all `identifiers` atomically in a single write transaction.
+  public static func addTag(
+    _ name: String,
+    to identifiers: [String],
+    in database: DatabasePool
+  ) throws {
+    try database.write { db in
+      try addTagInTransaction(name, identifiers: identifiers, db: db)
+    }
+  }
+
+  public static func addTag(
+    _ name: String,
+    to identifiers: [String],
+    in database: DatabasePool
+  ) async throws {
     try await database.write { db in
-      try addTagInTransaction(name, identifier: identifier, db: db)
+      try addTagInTransaction(name, identifiers: identifiers, db: db)
     }
   }
 
@@ -497,8 +519,8 @@ public enum CatalogAssets {
     in database: DatabasePool,
     now: Date = Date()
   ) throws {
-    try database.write { db in
-      try setNoteInTransaction(note, for: identifier, now: now, db: db)
+    try forOneAsset {
+      try setNote(note, for: [identifier], in: database, now: now)
     }
   }
 
@@ -508,9 +530,31 @@ public enum CatalogAssets {
     in database: DatabasePool,
     now: Date = Date()
   ) async throws {
+    try await forOneAsset {
+      try await setNote(note, for: [identifier], in: database, now: now)
+    }
+  }
+
+  /// Sets or clears notes across all `identifiers` atomically in one write transaction.
+  public static func setNote(
+    _ note: String?,
+    for identifiers: [String],
+    in database: DatabasePool,
+    now: Date = Date()
+  ) throws {
+    try database.write { db in
+      try setNoteInTransaction(note, for: identifiers, now: now, db: db)
+    }
+  }
+
+  public static func setNote(
+    _ note: String?,
+    for identifiers: [String],
+    in database: DatabasePool,
+    now: Date = Date()
+  ) async throws {
     try await database.write { db in
-      // The synchronous body re-resolves inside the writer; reuse it directly.
-      try setNoteInTransaction(note, for: identifier, now: now, db: db)
+      try setNoteInTransaction(note, for: identifiers, now: now, db: db)
     }
   }
 
@@ -751,26 +795,29 @@ public enum CatalogAssets {
 
   private static func addTagInTransaction(
     _ name: String,
-    identifier: String,
+    identifiers: [String],
     db: GRDB.Database
   ) throws {
     let normalized = name.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !normalized.isEmpty else { throw AssetCatalogError.invalidTag(name) }
-    guard let asset = try resolveInWrite(identifier, db: db), let assetID = asset.id else {
-      throw AssetCatalogError.assetNotFound(identifier)
-    }
+    let assetIDs = try resolveAll(identifiers, db: db).compactMap(\.id)
+    guard !assetIDs.isEmpty else { return }
     try db.execute(
       sql: "INSERT INTO tag (name) VALUES (?) ON CONFLICT(name) DO NOTHING",
       arguments: [normalized]
     )
-    try db.execute(
-      sql: """
-        INSERT INTO asset_tag (asset_id, tag_id)
-        SELECT ?, id FROM tag WHERE name = ?
-        ON CONFLICT(asset_id, tag_id) DO NOTHING
-        """,
-      arguments: [assetID, normalized]
-    )
+    guard let tagID = try Int64.fetchOne(db, sql: "SELECT id FROM tag WHERE name = ?", arguments: [normalized])
+    else { return }
+    try forEachIDChunk(assetIDs) { chunk, placeholders in
+      try db.execute(
+        sql: """
+          INSERT INTO asset_tag (asset_id, tag_id)
+          SELECT id, ? FROM asset WHERE id IN (\(placeholders))
+          ON CONFLICT(asset_id, tag_id) DO NOTHING
+          """,
+        arguments: StatementArguments([tagID] + chunk)
+      )
+    }
   }
 
   private static func removeTagInTransaction(
@@ -928,17 +975,20 @@ public enum CatalogAssets {
 
   private static func setNoteInTransaction(
     _ note: String?,
-    for identifier: String,
+    for identifiers: [String],
     now: Date,
     db: GRDB.Database
   ) throws {
     let normalized = note?.trimmingCharacters(in: .whitespacesAndNewlines)
     let cleared = (normalized?.isEmpty ?? true) ? nil : normalized
-    guard var asset = try resolveInWrite(identifier, db: db) else {
-      throw AssetCatalogError.assetNotFound(identifier)
+    let assetIDs = try resolveAll(identifiers, db: db).compactMap(\.id)
+    guard !assetIDs.isEmpty else { return }
+    let stamp = Self.timestamp(now)
+    try forEachIDChunk(assetIDs) { chunk, placeholders in
+      try db.execute(
+        sql: "UPDATE asset SET note = ?, updated_at = ? WHERE id IN (\(placeholders))",
+        arguments: StatementArguments([cleared, stamp] + chunk)
+      )
     }
-    asset.note = cleared
-    asset.updatedAt = Self.timestamp(now)
-    try asset.update(db)
   }
 }

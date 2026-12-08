@@ -647,9 +647,11 @@ public final class UsageSyncModel: ObservableObject {
     _ project: String, allowEmpty: Bool, trigger: ScanTrigger
   ) async throws -> UsageScanOutcome {
     scanActivity = .running(project: project, files: 0)
+    let throttle = ScanProgressThrottle()
     return try await synchronizer.scan(
       project: project, allowEmpty: allowEmpty, trigger: trigger,
       progress: { files in
+        guard throttle.shouldEmit(files: files) else { return }
         Task { @MainActor [weak self] in
           guard case .running(project, let shown)? = self?.scanActivity, shown < files
           else { return }
@@ -708,6 +710,23 @@ public final class UsageSyncModel: ObservableObject {
       return description
     }
     return UserFacingErrorMessage.resolve(error)
+  }
+}
+
+private final class ScanProgressThrottle: @unchecked Sendable {
+  private let lock = NSLock()
+  private var lastEmittedAt = ContinuousClock.now
+  private var lastFiles = 0
+
+  func shouldEmit(files: Int) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    guard files > lastFiles else { return false }
+    let now = ContinuousClock.now
+    guard now - lastEmittedAt >= .milliseconds(100) else { return false }
+    lastFiles = files
+    lastEmittedAt = now
+    return true
   }
 }
 
