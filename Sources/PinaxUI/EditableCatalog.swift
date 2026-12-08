@@ -18,8 +18,16 @@ public struct EditableCatalog: Sendable {
     try await CatalogAssets.setNote(note, for: identifier, in: database)
   }
 
+  public func setNote(_ note: String?, for identifiers: [String]) async throws {
+    try await CatalogAssets.setNote(note, for: identifiers, in: database)
+  }
+
   public func addTag(_ name: String, to identifier: String) async throws {
     try await CatalogAssets.addTag(name, to: identifier, in: database)
+  }
+
+  public func addTag(_ name: String, to identifiers: [String]) async throws {
+    try await CatalogAssets.addTag(name, to: identifiers, in: database)
   }
 
   public func removeTag(_ name: String, from identifier: String) async throws {
@@ -42,6 +50,10 @@ public struct EditableCatalog: Sendable {
     try await CatalogAssets.addToProject(slug, identifier: identifier, in: database)
   }
 
+  public func addToProject(_ slug: String, identifiers: [String]) async throws {
+    try await CatalogAssets.addToProject(slug, identifiers: identifiers, in: database)
+  }
+
   /// `confirmed` is required to unlink from a project with live usage — the
   /// view layer asks the user first (the inspector's dialog), and the core
   /// re-checks inside the write transaction.
@@ -50,6 +62,13 @@ public struct EditableCatalog: Sendable {
   ) async throws {
     try await CatalogAssets.removeFromProject(
       slug, identifier: identifier, in: database, confirmed: confirmed)
+  }
+
+  public func removeFromProject(
+    _ slug: String, identifiers: [String], confirmed: Bool = false
+  ) async throws {
+    try await CatalogAssets.removeFromProject(
+      slug, identifiers: identifiers, in: database, confirmed: confirmed)
   }
 
   /// Archive (`.archived`) or Put Back (`.active`): a state change in the

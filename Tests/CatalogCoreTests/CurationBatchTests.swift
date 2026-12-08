@@ -209,4 +209,36 @@ private func curationRows(_ database: DatabasePool) async throws -> [String] {
       #expect(try await curationRows(database) == rows)
     }
   }
+
+  @Test("Batch addTag and setNote update all identifiers atomically or write nothing on failure")
+  func batchAddTagAndSetNoteAtomicity() async throws {
+    try await withCurationCatalog { database in
+      let allIDs = ["blog/0.png", b, "blog/2.png"]
+
+      try await CatalogAssets.addTag("travel", to: allIDs, in: database)
+      // Re-adding in an overlapping batch stays idempotent.
+      try await CatalogAssets.addTag("travel", to: ["blog/0.png", b], in: database)
+      try await CatalogAssets.setNote("Batch note", for: allIDs, in: database)
+
+      for id in allIDs {
+        let details = try await CatalogAssets.details(id, in: database)
+        #expect(details.tags == ["travel"])
+        #expect(details.item.asset.note == "Batch note")
+      }
+
+      // A single bad identifier rejects the entire batch without partial mutation.
+      let beforeFail = ["blog/0.png", "dddddd", "blog/2.png"]
+      await #expect(throws: bad) {
+        try await CatalogAssets.addTag("partial-tag", to: beforeFail, in: database)
+      }
+      await #expect(throws: bad) {
+        try await CatalogAssets.setNote("Should not land", for: beforeFail, in: database)
+      }
+      for id in allIDs {
+        let details = try await CatalogAssets.details(id, in: database)
+        #expect(details.tags == ["travel"])
+        #expect(details.item.asset.note == "Batch note")
+      }
+    }
+  }
 }

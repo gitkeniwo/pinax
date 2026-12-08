@@ -21,6 +21,11 @@ public struct ReadOnlyCatalog: Sendable, ExternalUsageReading {
     try await CatalogAssets.count(query, in: database)
   }
 
+  /// Counts assets matching `query` grouped by provenance source in a single query.
+  public func sourceCounts(_ query: AssetQuery) async throws -> [AssetSource: Int] {
+    try await CatalogAssets.sourceCounts(query, in: database)
+  }
+
   public func details(_ identifier: String) async throws -> CatalogAssetDetails {
     try await CatalogAssets.details(identifier, in: database)
   }
