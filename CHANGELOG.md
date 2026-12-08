@@ -6,8 +6,18 @@ Entries marked **Upgrade note** need action before or after upgrading.
 
 ## Unreleased
 
+## 0.4.2 — 2026-12-08
+
+**Upgrade note:** adds catalog migration `v9_performance_indexes`. Back up the catalog before upgrading (Settings › Maintenance › Backup); older versions cannot restore backups made after the upgrade.
+
 ### Added
 - Settings › Backends › All Backends › Keep all keys in a file stores backend credentials in `credentials.json` (mode `0600`) instead of Keychain, which avoids the keychain password prompt after updates. Other apps running as you can read the file. Switching moves every key, both ways, and the CLI follows. Keychain stays the default.
+
+### Changed
+- Faster library opening, queries, and CLI commands: catalog inspection checks the database and WAL in place without copying when safe, `v9_performance_indexes` speeds up filtering and lookups, and run-log writes are batched.
+- Faster usage scans, rewrites, and network operations: usage scans skip unchanged files using an incremental scan cache, while usage sync, rewrite planning, image compression, and S3/HTTP requests run concurrently.
+- Smoother Library and Gallery responsiveness: debounced search, isolated UI state updates, cached view snapshots, and faster scrolling, selection, and grid/table rendering.
+- Faster launch and media loading: cold startup loads the first view in parallel, Quick Look opens immediately with off-main placeholder generation and neighbor prefetching, thumbnails prioritize visible items and coalesce duplicate requests, and background folder watching and drag tracking avoid main-thread work.
 
 ## 0.4.1 — 2026-12-05
 
