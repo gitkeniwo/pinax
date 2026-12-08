@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import Foundation
 import ImageIO
 
@@ -136,6 +137,119 @@ enum CompressionFixtures {
       y -= 22
       line += 1
     }
+    guard let image = context.makeImage() else {
+      throw FixtureError(description: "could not make an image")
+    }
+    return image
+  }
+
+  /// Something closer to a real app screenshot than `screenshot`: a
+  /// sidebar, a toolbar, rounded buttons and antialiased text, so it has
+  /// thousands of colors but few that matter.
+  static func appScreenshot(width: Int, height: Int) throws -> CGImage {
+    guard
+      let context = CGContext(
+        data: nil, width: width, height: height, bitsPerComponent: 8,
+        bytesPerRow: width * 4, space: sRGB,
+        bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+    else {
+      throw FixtureError(description: "could not create a drawing context")
+    }
+    let w = CGFloat(width)
+    let h = CGFloat(height)
+    func color(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> CGColor {
+      CGColor(srgbRed: r, green: g, blue: b, alpha: 1)
+    }
+    func fill(_ c: CGColor, _ rect: CGRect, radius: CGFloat = 0) {
+      context.setFillColor(c)
+      context.addPath(CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
+      context.fillPath()
+    }
+    func text(_ string: String, _ x: CGFloat, _ y: CGFloat, size: CGFloat, _ c: CGColor) {
+      let font = CTFontCreateWithName("Helvetica" as CFString, size, nil)
+      let attributed = NSAttributedString(
+        string: string,
+        attributes: [
+          NSAttributedString.Key(kCTFontAttributeName as String): font,
+          NSAttributedString.Key(kCTForegroundColorAttributeName as String): c,
+        ])
+      context.textPosition = CGPoint(x: x, y: y)
+      CTLineDraw(CTLineCreateWithAttributedString(attributed), context)
+    }
+    context.setShouldAntialias(true)
+    fill(color(0.98, 0.98, 0.98), CGRect(x: 0, y: 0, width: w, height: h))
+    fill(color(0.93, 0.93, 0.94), CGRect(x: 0, y: 0, width: 260, height: h - 52))
+    fill(color(0.90, 0.90, 0.91), CGRect(x: 0, y: h - 52, width: w, height: 52))
+    for (index, light) in [(0.99, 0.37, 0.34), (0.99, 0.74, 0.18), (0.16, 0.78, 0.25)].enumerated() {
+      context.setFillColor(color(light.0, light.1, light.2))
+      context.fillEllipse(in: CGRect(x: 20 + CGFloat(index) * 22, y: h - 33, width: 13, height: 13))
+    }
+    text("Library", 320, h - 34, size: 15, color(0.15, 0.15, 0.17))
+    let words = [
+      "Uploads", "Projects", "Recent", "Favorites", "Optimize", "Reports", "Settings",
+      "Buckets", "Activity", "Trash",
+    ]
+    var y = h - 90
+    for (index, word) in words.enumerated() {
+      if index == 2 {
+        fill(color(0.20, 0.47, 0.96), CGRect(x: 10, y: y - 7, width: 240, height: 26), radius: 6)
+        text(word, 40, y, size: 13, color(1, 1, 1))
+      } else {
+        text(word, 40, y, size: 13, color(0.2, 0.2, 0.22))
+      }
+      y -= 30
+    }
+    let sentence = "The quick brown fox jumps over the lazy dog 0123456789 — uploads, keys and links"
+    var line = 0
+    y = h - 110
+    while y > 60 {
+      let size: CGFloat = line % 7 == 0 ? 17 : 13
+      let shade: CGFloat = line % 7 == 0 ? 0.1 : 0.32
+      let length = 20 + (line * 37) % sentence.count / 1
+      text(String(sentence.prefix(min(length, sentence.count))), 300, y, size: size, color(shade, shade, shade + 0.02))
+      if line % 9 == 4 {
+        fill(color(0.20, 0.47, 0.96), CGRect(x: w - 220, y: y - 8, width: 150, height: 28), radius: 7)
+        text("Upload", w - 172, y, size: 13, color(1, 1, 1))
+      }
+      y -= line % 7 == 0 ? 34 : 22
+      line += 1
+    }
+    context.setStrokeColor(color(0.82, 0.82, 0.84))
+    context.setLineWidth(1)
+    context.stroke(CGRect(x: 290.5, y: 40.5, width: w - 330, height: h - 160))
+    guard let image = context.makeImage() else {
+      throw FixtureError(description: "could not make an image")
+    }
+    return image
+  }
+
+  /// An app icon: a rounded square with a soft drop shadow and a glyph,
+  /// on a transparent background, so its edges and shadow are translucent.
+  static func icon(size: Int) throws -> CGImage {
+    guard
+      let context = CGContext(
+        data: nil, width: size, height: size, bitsPerComponent: 8,
+        bytesPerRow: size * 4, space: sRGB,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    else {
+      throw FixtureError(description: "could not create a drawing context")
+    }
+    let s = CGFloat(size)
+    let body = CGRect(x: s * 0.1, y: s * 0.12, width: s * 0.8, height: s * 0.8)
+    let path = CGPath(
+      roundedRect: body, cornerWidth: s * 0.18, cornerHeight: s * 0.18, transform: nil)
+    context.saveGState()
+    context.setShadow(
+      offset: CGSize(width: 0, height: -s * 0.02), blur: s * 0.04,
+      color: CGColor(gray: 0, alpha: 0.45))
+    context.setFillColor(CGColor(srgbRed: 0.13, green: 0.55, blue: 0.38, alpha: 1))
+    context.addPath(path)
+    context.fillPath()
+    context.restoreGState()
+    context.setFillColor(CGColor(srgbRed: 0.96, green: 0.95, blue: 0.90, alpha: 1))
+    context.fillEllipse(in: body.insetBy(dx: s * 0.2, dy: s * 0.2))
+    context.setFillColor(CGColor(srgbRed: 0.13, green: 0.55, blue: 0.38, alpha: 0.6))
+    context.fillEllipse(in: body.insetBy(dx: s * 0.3, dy: s * 0.3))
     guard let image = context.makeImage() else {
       throw FixtureError(description: "could not make an image")
     }

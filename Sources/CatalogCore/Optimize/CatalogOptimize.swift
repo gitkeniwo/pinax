@@ -297,25 +297,35 @@ public enum CatalogOptimize {
 
         // 4. Compress using ImageCompressor.compress.
         let compressionResult = autoreleasepool {
-          ImageCompressor.compress(object.data, options: options)
+          // In place: the key and Content-Type stay, so the format must too.
+          ImageCompressor.compress(
+            object.data, options: options, rules: .keepFormat, notSmallerSize: nil)
         }
         let copy: CompressedImage
         switch compressionResult {
         case let .skipped(reason):
           consecutiveRemoteFailures = 0
-          try recordSkip(
-            assetID: candidate.assetID, key: asset.key, bytesBefore: asset.byteSize,
-            reason: OptimizeApplySkipReason(reason))
+          // Bytes in another format than they are served as stay a format
+          // problem, whatever the compressor made of them.
+          if let held = ImageCompressor.sourceMime(of: object.data),
+            OptimizeDryRun.mediaType(of: object) != held
+          {
+            try recordSkip(
+              assetID: candidate.assetID, key: asset.key, bytesBefore: asset.byteSize,
+              reason: .formatWouldChange,
+              detail: "served as \(object.contentType ?? "no Content-Type"), holds \(held)")
+          } else {
+            try recordSkip(
+              assetID: candidate.assetID, key: asset.key, bytesBefore: asset.byteSize,
+              reason: OptimizeApplySkipReason(reason))
+          }
           continue
         case let .compressed(image):
           copy = image
         }
 
         // 5. Same format & Content-Type check.
-        let mediaType = object.contentType?
-          .split(separator: ";").first?
-          .trimmingCharacters(in: .whitespaces).lowercased()
-        guard mediaType == copy.mime, copy.sourceMime == copy.mime else {
+        guard OptimizeDryRun.mediaType(of: object) == copy.mime, copy.sourceMime == copy.mime else {
           consecutiveRemoteFailures = 0
           try recordSkip(
             assetID: candidate.assetID, key: asset.key, bytesBefore: asset.byteSize,

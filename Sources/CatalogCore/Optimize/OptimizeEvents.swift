@@ -111,6 +111,8 @@ public enum OptimizeOutcome: String, Codable, CaseIterable, Sendable {
   case smaller
   case notSmaller = "not_smaller"
   case transparent
+  /// A PNG a 256-color palette cannot hold without visible change.
+  case tooManyColors = "too_many_colors"
   case animated
   case unsupportedFormat = "unsupported_format"
   case unreadable
@@ -141,6 +143,7 @@ public enum OptimizeOutcome: String, Codable, CaseIterable, Sendable {
     case .smaller: return "smaller"
     case .notSmaller: return "not smaller"
     case .transparent: return "transparent"
+    case .tooManyColors: return "too many colors"
     case .animated: return "animated"
     case .unsupportedFormat: return "unsupported format"
     case .unreadable: return "unreadable"
@@ -155,7 +158,7 @@ public enum OptimizeOutcome: String, Codable, CaseIterable, Sendable {
 
   var level: RunLevel {
     switch self {
-    case .smaller, .notSmaller, .transparent, .animated: return .info
+    case .smaller, .notSmaller, .transparent, .tooManyColors, .animated: return .info
     case .unsupportedFormat, .unreadable, .formatWouldChange, .duplicateHash, .unsupportedHeaders,
       .hashMismatch:
       return .warning
@@ -311,6 +314,8 @@ public struct ObjectCommittedEvent: Codable, Equatable, Sendable {
 public enum OptimizeApplySkipReason: String, Codable, CaseIterable, Sendable {
   case notSmaller = "not_smaller"
   case transparent
+  /// A PNG a 256-color palette cannot hold without visible change.
+  case tooManyColors = "too_many_colors"
   case animated
   case unsupportedFormat = "unsupported_format"
   case unreadable
@@ -331,6 +336,7 @@ public enum OptimizeApplySkipReason: String, Codable, CaseIterable, Sendable {
     switch self {
     case .notSmaller: return "not smaller"
     case .transparent: return "transparent"
+    case .tooManyColors: return "too many colors"
     case .animated: return "animated"
     case .unsupportedFormat: return "unsupported format"
     case .unreadable: return "unreadable"
@@ -346,7 +352,7 @@ public enum OptimizeApplySkipReason: String, Codable, CaseIterable, Sendable {
 
   var level: RunLevel {
     switch self {
-    case .notSmaller, .transparent, .animated: return .info
+    case .notSmaller, .transparent, .tooManyColors, .animated: return .info
     case .unsupportedFormat, .unreadable, .formatWouldChange, .duplicateHash, .unsupportedHeaders,
       .changedSinceDryRun, .hashMismatch, .originalsConflict, .changedInBucket:
       return .warning
@@ -357,6 +363,7 @@ public enum OptimizeApplySkipReason: String, Codable, CaseIterable, Sendable {
     switch reason {
     case .notSmaller: self = .notSmaller
     case .transparent: self = .transparent
+    case .tooManyColors: self = .tooManyColors
     case .animated: self = .animated
     case .unsupportedFormat: self = .unsupportedFormat
     case .unreadable: self = .unreadable
