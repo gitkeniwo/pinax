@@ -206,13 +206,35 @@ public enum CatalogAssets {
   public static func projectSlugs(
     sha256: String, backendID: Int64?, in database: DatabasePool
   ) throws -> Set<String> {
-    try database.read { db in
-      guard
-        let id = try Asset
-          .filter(Column("backend_id") == backendID && Column("sha256") == sha256)
-          .fetchOne(db)?.id
-      else { return [] }
-      return try projectMemberships(assetIDs: [id], in: db)[id] ?? []
+    try projectMemberships(sha256s: [sha256], backendID: backendID, in: database)[sha256] ?? []
+  }
+
+  /// Batched project memberships for `sha256s` stored on `backendID`.
+  public static func projectMemberships(
+    sha256s: [String], backendID: Int64?, in database: DatabasePool
+  ) throws -> [String: Set<String>] {
+    guard let backendID, !sha256s.isEmpty else { return [:] }
+    let unique = Array(Set(sha256s))
+    return try database.read { db in
+      var idBySHA: [String: Int64] = [:]
+      try forEachChunk(unique) { chunk, placeholders in
+        let rows = try Row.fetchAll(
+          db,
+          sql: "SELECT id, sha256 FROM asset WHERE backend_id = ? AND sha256 IN (\(placeholders))",
+          arguments: StatementArguments([backendID] + chunk))
+        for row in rows {
+          idBySHA[row["sha256"]] = row["id"]
+        }
+      }
+      guard !idBySHA.isEmpty else { return [:] }
+      let byID = try projectMemberships(assetIDs: Array(idBySHA.values), in: db)
+      var result: [String: Set<String>] = [:]
+      for (sha, id) in idBySHA {
+        if let slugs = byID[id] {
+          result[sha] = slugs
+        }
+      }
+      return result
     }
   }
 
@@ -246,7 +268,15 @@ public enum CatalogAssets {
     chunkSize: Int = 500,
     _ body: (_ chunk: [Int64], _ placeholders: String) throws -> Void
   ) rethrows where C.Element == Int64 {
-    let array = Array(ids)
+    try forEachChunk(ids, chunkSize: chunkSize, body)
+  }
+
+  static func forEachChunk<C: Collection>(
+    _ values: C,
+    chunkSize: Int = 500,
+    _ body: (_ chunk: [C.Element], _ placeholders: String) throws -> Void
+  ) rethrows {
+    let array = Array(values)
     guard !array.isEmpty else { return }
     var index = 0
     while index < array.count {
@@ -317,14 +347,26 @@ public enum CatalogAssets {
       let rows = try Row.fetchAll(
         db,
         sql: """
-          SELECT DISTINCT p.slug, p.name, COALESCE(l.n, 0) AS live_usage_count
+          SELECT p.slug, p.name,
+                 (SELECT COUNT(*)
+                  FROM usage u
+                  WHERE u.project_id = p.id
+                    AND u.asset_id = ?
+                    AND u.last_scan_id IS NOT NULL
+                    AND u.last_scan_id = p.last_scan_id) AS live_usage_count
           FROM project p
-          LEFT JOIN asset_project ap ON ap.project_id = p.id AND ap.asset_id = ?
-          LEFT JOIN asset_live_usage l ON l.project_id = p.id AND l.asset_id = ?
-          WHERE ap.asset_id IS NOT NULL OR l.asset_id IS NOT NULL
+          WHERE EXISTS (
+            SELECT 1 FROM asset_project ap WHERE ap.project_id = p.id AND ap.asset_id = ?
+          ) OR EXISTS (
+            SELECT 1 FROM usage u
+            WHERE u.project_id = p.id
+              AND u.asset_id = ?
+              AND u.last_scan_id IS NOT NULL
+              AND u.last_scan_id = p.last_scan_id
+          )
           ORDER BY p.slug
           """,
-        arguments: [assetID, assetID]
+        arguments: [assetID, assetID, assetID]
       )
       let projects = rows.map { row in
         ProjectUsageCount(
@@ -673,13 +715,30 @@ public enum CatalogAssets {
   private static func requireNoLiveUsage(
     _ assets: [Asset], projectID: Int64, slug: String, in db: GRDB.Database
   ) throws {
-    let blocked = try assets.compactMap { asset -> LiveUsedAsset? in
-      let live = try Int.fetchOne(
+    let ids = assets.compactMap(\.id)
+    var countsByID: [Int64: Int] = [:]
+    try forEachIDChunk(ids) { chunk, placeholders in
+      let rows = try Row.fetchAll(
         db,
-        sql: "SELECT n FROM asset_live_usage WHERE asset_id = ? AND project_id = ?",
-        arguments: [asset.id, projectID]
-      ) ?? 0
-      return live > 0 ? LiveUsedAsset(sha256: asset.sha256, key: asset.key, liveCount: live) : nil
+        sql: """
+          SELECT u.asset_id, COUNT(*) AS n
+          FROM usage u
+          JOIN project p ON p.id = u.project_id
+          WHERE u.project_id = ?
+            AND u.asset_id IN (\(placeholders))
+            AND u.last_scan_id IS NOT NULL
+            AND u.last_scan_id = p.last_scan_id
+          GROUP BY u.asset_id
+          """,
+        arguments: StatementArguments([projectID] + chunk)
+      )
+      for row in rows {
+        countsByID[row["asset_id"]] = row["n"]
+      }
+    }
+    let blocked = assets.compactMap { asset -> LiveUsedAsset? in
+      guard let id = asset.id, let live = countsByID[id], live > 0 else { return nil }
+      return LiveUsedAsset(sha256: asset.sha256, key: asset.key, liveCount: live)
     }
     if !blocked.isEmpty {
       throw AssetCatalogError.unlinkBlockedForAssets(project: slug, assets: blocked)
@@ -687,13 +746,8 @@ public enum CatalogAssets {
   }
 
   static func timestamp(_ date: Date) -> String {
-    Self.iso8601.string(from: date)
+    ThreadLocalFormatters.internetISO8601String(from: date)
   }
-
-  private static let iso8601: ISO8601DateFormatter = {
-    let formatter = ISO8601DateFormatter()
-    return formatter
-  }()
 
   private static func addTagInTransaction(
     _ name: String,

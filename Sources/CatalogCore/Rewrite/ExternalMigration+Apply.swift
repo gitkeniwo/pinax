@@ -70,13 +70,31 @@ extension ExternalMigration {
       }
     }
     var problems: [String] = []
+    let reusedIDs = Array(Set(plannedOrder.compactMap { planned[$0]?.reusedAssetID }))
+    let reusedAssetsByID: [Int64: Asset]
+    if reusedIDs.isEmpty {
+      reusedAssetsByID = [:]
+    } else {
+      reusedAssetsByID = try await database.read { db in
+        var map: [Int64: Asset] = [:]
+        try CatalogAssets.forEachIDChunk(reusedIDs) { chunk, placeholders in
+          let rows = try Asset.fetchAll(
+            db,
+            sql: "SELECT * FROM asset WHERE id IN (\(placeholders))",
+            arguments: StatementArguments(chunk))
+          for asset in rows {
+            if let id = asset.id { map[id] = asset }
+          }
+        }
+        return map
+      }
+    }
     // A copied library's run names downloads in the folder of the original.
     let ownCache = cacheDirectory(ofRun: baseID, in: database, root: cacheRoot).path + "/"
     for url in plannedOrder {
       let plan = planned[url]!
       if let assetID = plan.reusedAssetID {
-        let exists = try await database.read { db in try Asset.fetchOne(db, key: assetID) != nil }
-        if !exists { problems.append("\(url) (asset \(assetID) is gone)") }
+        if reusedAssetsByID[assetID] == nil { problems.append("\(url) (asset \(assetID) is gone)") }
         continue
       }
       guard let download = downloads[url], download.cachePath.hasPrefix(ownCache),
@@ -89,9 +107,12 @@ extension ExternalMigration {
     }
     guard problems.isEmpty else { throw ExternalMigrationError.cacheInvalid(runID: baseID, problems) }
 
+    // Cache `git status` per root across pre-upload checks and post-upload rewrite.
+    let cachedGit = CachedGitStatusProvider(git)
+
     // Step 2: the files and sources, before anything is uploaded.
     let plannedURLs = planned.mapValues(\.newURL)
-    let gatePlans = try plans(baseParams.targets, newURLs: plannedURLs, database: database, git: git)
+    let gatePlans = try plans(baseParams.targets, newURLs: plannedURLs, database: database, git: cachedGit)
     let gateFiles = plannedFiles(gatePlans)
     var differences: [String] = []
     for key in Set(expected.keys).union(gateFiles.keys).sorted() {
@@ -104,7 +125,7 @@ extension ExternalMigration {
       }
     }
     guard differences.isEmpty else { throw RewriteRunError.planChanged(runID: baseID, differences: differences) }
-    let statuses = try RewriteRuns.checkSources(gatePlans, allowedSources: allowedSources, git: git)
+    let statuses = try RewriteRuns.checkSources(gatePlans, allowedSources: allowedSources, git: cachedGit)
 
     var params = baseParams
     params.allowedSources = allowedSources.sorted()
@@ -121,124 +142,231 @@ extension ExternalMigration {
           .sourceStatus(SourceStatusEvent(project: status.project, source: status.source.label, git: status.source.git)))
       }
 
-      // Step 3: reused assets need no upload; the rest go one sha256 at a time.
+      // Step 3: reused assets need no upload; the rest upload & verify concurrently
+      // (one sha256 per task, deterministic event emission).
       var actual: [String: String] = [:]
       var reusedURLs: [String] = []
       for url in plannedOrder {
         guard let assetID = planned[url]!.reusedAssetID else { continue }
-        guard let asset = try await database.read({ db in try Asset.fetchOne(db, key: assetID) }) else { continue }
+        guard let asset = reusedAssetsByID[assetID] else { continue }
         let newURL = URLResolver.url(for: asset, backend: backend)
         preambleEvents.append(.assetReused(AssetReusedEvent(url: url, assetID: assetID, newURL: newURL)))
         actual[url] = newURL
         reusedURLs.append(url)
       }
       try log.write(preambleEvents)
+
       var groups: [(sha256: String, urls: [String])] = []
+      var groupIndexBySHA: [String: Int] = [:]
       for url in plannedOrder where planned[url]!.reusedAssetID == nil {
         let sha = planned[url]!.sha256
-        if let index = groups.firstIndex(where: { $0.sha256 == sha }) {
-          groups[index].urls.append(url)
+        if let existingIdx = groupIndexBySHA[sha] {
+          groups[existingIdx].urls.append(url)
         } else {
+          groupIndexBySHA[sha] = groups.count
           groups.append((sha, [url]))
         }
       }
+
+      var pipelinesBySlug: [String: UploadPipeline] = [:]
+      for (slug, project) in projects {
+        pipelinesBySlug[slug] = UploadPipeline(
+          database: database, uploader: uploader, backend: backend, project: migrationProject(project))
+      }
+      let targetURLSets: [(projectID: Int64?, urls: Set<String>)] = baseParams.targets.map { target in
+        (projects[target.project]?.id, Set(target.urls))
+      }
+      var projectByURL: [String: String] = [:]
+      for target in baseParams.targets {
+        for url in target.urls where projectByURL[url] == nil {
+          projectByURL[url] = target.project
+        }
+      }
+
+      struct WorkItem: Sendable {
+        let index: Int
+        let firstURL: String
+        let urls: [String]
+        let cachePath: String
+        let project: Project
+        let pipeline: UploadPipeline
+        let compressionOptions: CompressionOptions?
+        let otherProjectIDs: [Int64]
+      }
+      enum GroupWorkOutcome: Sendable {
+        case notStarted
+        case uploadFailed(url: String, error: String, fatal: Bool, status: Int?, urls: [String])
+        case reused(assetID: Int64, newURL: String, urls: [String])
+        case verifyFailed(assetID: Int64?, newURL: String, reason: String, urls: [String])
+        case uploaded(assetID: Int64?, key: String, newURL: String, byteSize: Int64, urls: [String])
+      }
+      final class StopSignal: @unchecked Sendable {
+        private let lock = NSLock()
+        private var fatal = false
+        var isFatal: Bool { lock.withLock { fatal } }
+        func markFatal() { lock.withLock { fatal = true } }
+      }
+
+      let workItems: [WorkItem] = groups.enumerated().map { index, group in
+        let first = group.urls[0]
+        let plan = planned[first]!
+        let slug = plan.project ?? projectByURL[first]!
+        let project = projects[slug]!
+        let pipeline = pipelinesBySlug[slug]!
+        let others = Set(
+          targetURLSets.compactMap { entry -> Int64? in
+            guard let id = entry.projectID, group.urls.contains(where: entry.urls.contains) else {
+              return nil
+            }
+            return id
+          }
+        ).sorted()
+        return WorkItem(
+          index: index, firstURL: first, urls: group.urls, cachePath: downloads[first]!.cachePath,
+          project: project, pipeline: pipeline,
+          compressionOptions: compression.options(for: project), otherProjectIDs: others)
+      }
+
+      var outcomes = [GroupWorkOutcome?](repeating: nil, count: workItems.count)
+      var done = 0
+      let stopSignal = StopSignal()
+      let addedAt = ThreadLocalFormatters.internetISO8601String(from: now)
+      let backendID = backend.id
+
+      if !workItems.isEmpty {
+        try await withThrowingTaskGroup(of: (Int, GroupWorkOutcome).self) { taskGroup in
+          var pending = workItems.makeIterator()
+          func startNext() -> Bool {
+            guard !cancellation.isCancelled, !stopSignal.isFatal, let item = pending.next() else {
+              return false
+            }
+            taskGroup.addTask {
+              if cancellation.isCancelled || stopSignal.isFatal {
+                return (item.index, .notStarted)
+              }
+              let outcome: UploadOutcome
+              do {
+                outcome = try await item.pipeline.upload(
+                  fileURL: URL(fileURLWithPath: item.cachePath), date: now,
+                  sourceURL: item.firstURL, compression: item.compressionOptions)
+              } catch {
+                let (isFatal, status) = uploadFailure(error)
+                if isFatal { stopSignal.markFatal() }
+                return (
+                  item.index,
+                  .uploadFailed(
+                    url: item.firstURL, error: String(describing: error), fatal: isFatal,
+                    status: status, urls: item.urls)
+                )
+              }
+
+              let assetID = try await database.read { db in
+                try Int64.fetchOne(
+                  db, sql: "SELECT id FROM asset WHERE backend_id = ? AND sha256 = ?",
+                  arguments: [backendID, outcome.sha256])
+              }
+              if outcome.deduplicated, let assetID {
+                return (item.index, .reused(assetID: assetID, newURL: outcome.url, urls: item.urls))
+              }
+              if let assetID, !item.otherProjectIDs.isEmpty {
+                try await database.write { db in
+                  for projectID in item.otherProjectIDs {
+                    try db.execute(
+                      sql: "INSERT OR IGNORE INTO asset_project (asset_id, project_id, added_at) VALUES (?, ?, ?)",
+                      arguments: [assetID, projectID, addedAt])
+                  }
+                }
+              }
+
+              let verification = await verifier.verify(outcome.url, expectedSHA256: outcome.sha256)
+              guard case .ok = verification else {
+                let reason: String
+                switch verification {
+                case let .unreachable(why): reason = why
+                case .mismatch: reason = "serves a different file"
+                case .ok: reason = "ok"
+                }
+                return (
+                  item.index,
+                  .verifyFailed(assetID: assetID, newURL: outcome.url, reason: reason, urls: item.urls)
+                )
+              }
+              return (
+                item.index,
+                .uploaded(
+                  assetID: assetID, key: outcome.key, newURL: outcome.url,
+                  byteSize: outcome.byteSize, urls: item.urls)
+              )
+            }
+            return true
+          }
+
+          let concurrency = min(maximumConcurrency, workItems.count)
+          for _ in 0..<concurrency where !startNext() { break }
+          while let (index, outcome) = try await taskGroup.next() {
+            if case .notStarted = outcome { continue }
+            outcomes[index] = outcome
+            done += 1
+            if case .uploaded = outcome {
+              progress?(ExternalMigrationProgress(
+                phase: .upload, done: done, total: groups.count, host: host(of: workItems[index].firstURL)))
+            }
+            _ = startNext()
+          }
+        }
+      }
+
       var uploadedURLs: [String] = []
       var failedURLs: [String] = []
       var newAssetIDs: [Int64] = []
-      var done = 0
-      var stopped = false
-      var fatal = false
-      for group in groups {
-        if cancellation.isCancelled {
-          stopped = true
-          break
-        }
-        let first = group.urls[0]
-        let plan = planned[first]!
-        let slug = plan.project ?? baseParams.targets.first { $0.urls.contains(first) }!.project
-        let project = projects[slug]!
-        let pipeline = UploadPipeline(
-          database: database, uploader: uploader, backend: backend, project: migrationProject(project))
-        let outcome: UploadOutcome
-        do {
-          outcome = try await pipeline.upload(
-            fileURL: URL(fileURLWithPath: downloads[first]!.cachePath), date: now, sourceURL: first,
-            compression: compression.options(for: project))
-        } catch {
-          let (isFatal, status) = uploadFailure(error)
-          try log.write(.uploadFailed(UploadFailedEvent(
-            url: first, error: String(describing: error), fatal: isFatal, status: status)))
-          failedURLs += group.urls
-          done += 1
-          if isFatal {
-            fatal = true
-            break
-          }
-          continue
-        }
-        let assetID = try await database.read { db in
-          try Int64.fetchOne(
-            db, sql: "SELECT id FROM asset WHERE backend_id = ? AND sha256 = ?",
-            arguments: [backend.id, outcome.sha256])
-        }
-        if outcome.deduplicated, let assetID {
-          // Uploaded since the preparation: the catalog already has it.
-          var reusedEvents: [RunEvent] = []
-          for url in group.urls {
-            reusedEvents.append(.assetReused(AssetReusedEvent(url: url, assetID: assetID, newURL: outcome.url)))
-            actual[url] = outcome.url
-          }
-          try log.write(reusedEvents)
-          reusedURLs += group.urls
-          done += 1
-          continue
-        }
-        if let assetID {
-          newAssetIDs.append(assetID)
-          // Every project naming one of these URLs gets the asset.
-          let others = Set(baseParams.targets.filter { target in group.urls.contains { target.urls.contains($0) } }
-            .compactMap { projects[$0.project]?.id })
-          try await database.write { db in
-            for projectID in others {
-              try db.execute(
-                sql: "INSERT OR IGNORE INTO asset_project (asset_id, project_id, added_at) VALUES (?, ?, ?)",
-                arguments: [assetID, projectID, ISO8601DateFormatter().string(from: now)])
-            }
-          }
-        }
-        let verification = await verifier.verify(outcome.url, expectedSHA256: outcome.sha256)
-        guard case .ok = verification else {
-          let reason: String
-          switch verification {
-          case let .unreachable(why): reason = why
-          case .mismatch: reason = "serves a different file"
-          case .ok: reason = "ok"
-          }
-          try log.write(group.urls.map {
-            .verifyFailed(VerifyFailedEvent(url: $0, newURL: outcome.url, reason: reason))
-          })
-          failedURLs += group.urls
-          done += 1
-          continue
-        }
-        var uploadEvents: [RunEvent] = []
-        for url in group.urls {
-          uploadEvents.append(.uploadFinished(UploadFinishedEvent(
-            url: url, key: outcome.key, newURL: outcome.url, assetID: assetID ?? 0, bytes: outcome.byteSize)))
-          if outcome.key != planned[url]!.key {
-            uploadEvents.append(.keyChanged(KeyChangedEvent(url: url, plannedKey: planned[url]!.key, key: outcome.key)))
-          }
-          actual[url] = outcome.url
-        }
-        try log.write(uploadEvents)
-        uploadedURLs += group.urls
-        done += 1
-        progress?(ExternalMigrationProgress(phase: .upload, done: done, total: groups.count, host: host(of: first)))
-      }
+      var stepEvents: [RunEvent] = []
+      let fatal = stopSignal.isFatal
+      let stopped = !fatal && cancellation.isCancelled
 
+      for index in 0..<workItems.count {
+        guard let result = outcomes[index] else { continue }
+        switch result {
+        case .notStarted:
+          break
+        case let .uploadFailed(url, error, isFatal, status, urls):
+          stepEvents.append(.uploadFailed(UploadFailedEvent(
+            url: url, error: error, fatal: isFatal, status: status)))
+          failedURLs += urls
+        case let .reused(assetID, newURL, urls):
+          for url in urls {
+            stepEvents.append(.assetReused(AssetReusedEvent(url: url, assetID: assetID, newURL: newURL)))
+            actual[url] = newURL
+          }
+          reusedURLs += urls
+        case let .verifyFailed(assetID, newURL, reason, urls):
+          if let assetID { newAssetIDs.append(assetID) }
+          for url in urls {
+            stepEvents.append(.verifyFailed(VerifyFailedEvent(url: url, newURL: newURL, reason: reason)))
+          }
+          failedURLs += urls
+        case let .uploaded(assetID, key, newURL, byteSize, urls):
+          if let assetID { newAssetIDs.append(assetID) }
+          for url in urls {
+            stepEvents.append(.uploadFinished(UploadFinishedEvent(
+              url: url, key: key, newURL: newURL, assetID: assetID ?? 0, bytes: byteSize)))
+            if key != planned[url]!.key {
+              stepEvents.append(.keyChanged(KeyChangedEvent(url: url, plannedKey: planned[url]!.key, key: key)))
+            }
+            actual[url] = newURL
+          }
+          uploadedURLs += urls
+        }
+      }
+      try log.write(stepEvents)
+
+      var targetURLByProject: [String: Set<String>] = [:]
+      for target in baseParams.targets {
+        targetURLByProject[target.project, default: []].formUnion(target.urls)
+      }
+      let refProject = baseParams.targets.count == 1 ? baseParams.targets[0].project : nil
       var linkCounts: [String: Int] = [:]
-      for reference in try await CatalogUsage.externalReferences(in: database).references
-      where baseParams.targets.contains(where: { $0.project == reference.projectSlug && $0.urls.contains(reference.rawURL) }) {
+      for reference in try await CatalogUsage.externalReferences(project: refProject, in: database).references
+      where targetURLByProject[reference.projectSlug]?.contains(reference.rawURL) == true {
         linkCounts[reference.rawURL, default: 0] += 1
       }
       func count(_ urls: [String]) -> ExternalMigrationSummary.Count {
@@ -271,7 +399,7 @@ extension ExternalMigration {
       let samePlan = actual == plannedURLs
       var changedSincePlan = 0
       var skippedEvents: [RunEvent] = []
-      var plans = try self.plans(baseParams.targets, newURLs: actual, database: database, git: git)
+      var plans = try self.plans(baseParams.targets, newURLs: actual, database: database, git: cachedGit)
       plans = plans.map { plan in
         var kept: [RewriteFilePlan] = []
         for file in plan.files {
@@ -297,7 +425,8 @@ extension ExternalMigration {
       }
       try log.write(skippedEvents)
       let written = try RewriteRuns.write(
-        plans, allowedSources: allowedSources, backupRoot: backupRoot, runID: runID, git: git, log: &log)
+        plans, allowedSources: allowedSources, backupRoot: backupRoot, runID: runID, git: cachedGit,
+        log: &log)
       // Step 5.
       try RewriteRuns.rescan(
         written.rescanned, database: database, commands: commands, runner: runner, log: &log)

@@ -49,27 +49,22 @@ struct GetCommand: AsyncParsableCommand {
 }
 
 enum GetCommandOperations {
-  /// Saves each asset's original into `folder`, one at a time, and returns
-  /// the exit status. Nothing is fetched unless every identifier resolves;
-  /// after that one asset's failure does not stop the rest.
+  /// Saves each asset's original into `folder` concurrently (up to 8 in flight)
+  /// while preserving deterministic naming and output order. Nothing is fetched
+  /// unless every identifier resolves; after that one asset's failure does not
+  /// stop the rest.
   static func download(
     _ identifiers: [String], to folder: URL, in database: CatalogDatabasePool,
     with downloader: OriginalDownloader, saved: (URL) -> Void, failed: (String) -> Void
   ) async throws -> Int32 {
     let items = try CatalogAssets.resolveAll(identifiers, in: database)
+    let outcomes = await fetchAndSaveAll(items, to: folder, with: downloader)
     var failures: [Error] = []
-    for item in items {
-      do {
-        guard let source = URL(string: item.url) else {
-          throw OriginalDownloadError.invalidURL
-        }
-        let name = OriginalDownloader.downloadFilename(
-          CopyFields(item: item, projects: []).filename, key: item.asset.key)
-        saved(
-          try await downloader.download(
-            DownloadRequest(sha256: item.asset.sha256, sourceURL: source, filename: name),
-            to: folder))
-      } catch {
+    for (item, result) in zip(items, outcomes) {
+      switch result {
+      case let .success(url):
+        saved(url)
+      case let .failure(error):
         failures.append(error)
         failed("\(item.asset.key): \(error.localizedDescription)")
       }
@@ -84,18 +79,13 @@ enum GetCommandOperations {
     with downloader: OriginalDownloader
   ) async throws -> (document: GetDocument, status: Int32) {
     let items = try CatalogAssets.resolveAll(identifiers, in: database)
+    let outcomes = await fetchAndSaveAll(items, to: folder, with: downloader)
     var failures: [Error] = []
     var results: [GetItemJSON] = []
-    for item in items {
-      do {
-        guard let source = URL(string: item.url) else {
-          throw OriginalDownloadError.invalidURL
-        }
-        let name = OriginalDownloader.downloadFilename(
-          CopyFields(item: item, projects: []).filename, key: item.asset.key)
-        let savedURL = try await downloader.download(
-          DownloadRequest(sha256: item.asset.sha256, sourceURL: source, filename: name),
-          to: folder)
+    results.reserveCapacity(items.count)
+    for (item, result) in zip(items, outcomes) {
+      switch result {
+      case let .success(savedURL):
         results.append(
           GetItemJSON(
             sha256: item.asset.sha256,
@@ -104,7 +94,7 @@ enum GetCommandOperations {
             bytes: item.asset.byteSize,
             error: nil
           ))
-      } catch {
+      case let .failure(error):
         failures.append(error)
         results.append(
           GetItemJSON(
@@ -118,5 +108,65 @@ enum GetCommandOperations {
     }
     let status: Int32 = failures.isEmpty ? 0 : CLIExit.code(forAll: failures)
     return (GetDocument(outputDir: folder.path, items: results), status)
+  }
+
+  private static func fetchAndSaveAll(
+    _ items: [CatalogAssetItem], to folder: URL, with downloader: OriginalDownloader
+  ) async -> [Result<URL, Error>] {
+    guard !items.isEmpty else { return [] }
+    let requests: [(filename: String, request: Result<DownloadRequest, Error>)] = items.map { item in
+      guard let source = URL(string: item.url) else {
+        return ("", .failure(OriginalDownloadError.invalidURL))
+      }
+      let name = OriginalDownloader.downloadFilename(
+        CopyFields(item: item, projects: []).filename, key: item.asset.key)
+      return (name, .success(DownloadRequest(sha256: item.asset.sha256, sourceURL: source, filename: name)))
+    }
+    var fetched = [Result<Data, Error>?](repeating: nil, count: items.count)
+    let concurrency = min(8, items.count)
+    await withTaskGroup(of: (Int, Result<Data, Error>).self) { group in
+      var nextIndex = 0
+      func submitNext() {
+        while nextIndex < requests.count {
+          let index = nextIndex
+          nextIndex += 1
+          switch requests[index].request {
+          case let .failure(error):
+            fetched[index] = .failure(error)
+          case let .success(req):
+            group.addTask {
+              do {
+                return (index, .success(try await downloader.fetchVerified(req)))
+              } catch {
+                return (index, .failure(error))
+              }
+            }
+            return
+          }
+        }
+      }
+      for _ in 0..<concurrency {
+        submitNext()
+      }
+      while let (index, result) = await group.next() {
+        fetched[index] = result
+        submitNext()
+      }
+    }
+    return fetched.enumerated().map { index, result in
+      switch result {
+      case let .success(data):
+        do {
+          return .success(
+            try downloader.saveVerified(data, filename: requests[index].filename, to: folder))
+        } catch {
+          return .failure(error)
+        }
+      case let .failure(error):
+        return .failure(error)
+      case nil:
+        return .failure(OriginalDownloadError.fetch("download did not complete"))
+      }
+    }
   }
 }

@@ -98,10 +98,14 @@ import Testing
     #expect(results.allSatisfy { $0["error"] is NSNull })
     #expect((try json(report.output)["plan"] as? [Any])?.count == 3)
     #expect(
-      DeleteBucket.trace == [
+      DeleteBucket.trace.filter { $0.hasSuffix(Self.a) } == [
         "HEAD /images/\(Self.a)", "DELETE /images/\(Self.a)", "HEAD /images/\(Self.a)",
+      ])
+    #expect(
+      DeleteBucket.trace.filter { $0.hasSuffix(Self.b) } == [
         "HEAD /images/\(Self.b)", "DELETE /images/\(Self.b)", "HEAD /images/\(Self.b)",
       ])
+    #expect(DeleteBucket.trace.count == 6)
     #expect(DeleteBucket.forbidden.isEmpty)
 
     #expect(try await ReadOnlyCatalog(database: f.database).page(AssetQuery()).items.isEmpty)
@@ -332,7 +336,8 @@ import Testing
     let results = try #require(try json(refused.output)["results"] as? [[String: Any]])
     #expect(results.map { $0["outcome"] as? String } == ["refused_mismatch", "refused_mismatch"])
     #expect((results.first?["error"] as? String)?.contains("x-amz-meta-sha256") == true)
-    #expect(DeleteBucket.trace == ["HEAD /images/\(Self.a)", "HEAD /images/\(Self.b)"])
+    #expect(Set(DeleteBucket.trace) == ["HEAD /images/\(Self.a)", "HEAD /images/\(Self.b)"])
+    #expect(DeleteBucket.trace.count == 2)
     #expect(DeleteBucket.forbidden.isEmpty)
 
     // One refused, one failed by the store.
@@ -340,10 +345,12 @@ import Testing
     DeleteBucket.deleteStatus = 503
     let mixed = try await DeleteCommandOperations.resume(in: f.database, remote: f.remote)
     #expect(mixed.failure?.exitCode == 1)
+    #expect(DeleteBucket.trace.filter { $0.hasSuffix(Self.a) } == ["HEAD /images/\(Self.a)"])
     #expect(
-      DeleteBucket.trace == [
-        "HEAD /images/\(Self.a)", "HEAD /images/\(Self.b)", "DELETE /images/\(Self.b)",
+      DeleteBucket.trace.filter { $0.hasSuffix(Self.b) } == [
+        "HEAD /images/\(Self.b)", "DELETE /images/\(Self.b)",
       ])
+    #expect(DeleteBucket.trace.count == 3)
     #expect(DeleteBucket.forbidden.isEmpty)
   }
 

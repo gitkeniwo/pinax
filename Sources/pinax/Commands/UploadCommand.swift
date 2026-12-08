@@ -188,9 +188,10 @@ struct UploadCommand: AsyncParsableCommand {
     _ template: String, for outcomes: [UploadOutcome], backend: Backend,
     plannedProject: Project?, in database: CatalogDatabasePool
   ) throws -> [String] {
-    try outcomes.map { outcome in
-      var projects = try CatalogAssets.projectSlugs(
-        sha256: outcome.sha256, backendID: backend.id, in: database)
+    let memberships = try CatalogAssets.projectMemberships(
+      sha256s: outcomes.map(\.sha256), backendID: backend.id, in: database)
+    return outcomes.map { outcome in
+      var projects = memberships[outcome.sha256] ?? []
       if let plannedProject {
         projects.insert(plannedProject.slug)
       }

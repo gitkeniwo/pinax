@@ -621,7 +621,7 @@ public enum CatalogBackups {
           sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid"
         )
         return CatalogBackup(
-          generatedAt: ISO8601DateFormatter().string(from: now),
+          generatedAt: ThreadLocalFormatters.internetISO8601String(from: now),
           migrations: migrations,
           tables: CatalogBackupTables(
             backends: try Backend.order(Column("id")).fetchAll(db),

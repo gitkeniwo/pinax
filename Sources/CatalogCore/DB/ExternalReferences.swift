@@ -132,14 +132,37 @@ extension CatalogUsage {
         arguments: StatementArguments(arguments))
       let backends = try Backend.order(Column("id")).fetchAll(db)
       let retired = try CatalogDomains.oldPrefixesByBackend(in: db)
+      var currentItems: [(slug: String, prefix: String)] = []
+      var retiredItems: [(slug: String, prefix: String)] = []
+      for backend in backends {
+        currentItems.append((backend.slug, backend.urlPrefix))
+        for prefix in backend.id.flatMap({ retired[$0] }) ?? [] {
+          retiredItems.append((backend.slug, prefix))
+        }
+      }
+      // matchKeyLength = 0 preserves backend/retired declaration order over prefix length.
+      let currentCompiled = URLResolver.CompiledDomains(
+        prefixes: currentItems.enumerated().map { (Int64($0.offset), $0.element.prefix, 0) })
+      let retiredCompiled = URLResolver.CompiledDomains(
+        prefixes: retiredItems.enumerated().map { (Int64($0.offset), $0.element.prefix, 0) })
       return ExternalReferenceSet(
         references: rows.map { row in
           let rawURL: String = row["raw_url"]
+          let match: ExternalDomainMatch?
+          if let hit = currentCompiled.resolve(rawURL) {
+            let item = currentItems[Int(hit.backendID)]
+            match = ExternalDomainMatch(backendSlug: item.slug, prefix: item.prefix, isCurrent: true)
+          } else if let hit = retiredCompiled.resolve(rawURL) {
+            let item = retiredItems[Int(hit.backendID)]
+            match = ExternalDomainMatch(backendSlug: item.slug, prefix: item.prefix, isCurrent: false)
+          } else {
+            match = nil
+          }
           return ExternalReference(
             projectSlug: row["slug"], sourceReference: row["source_ref"], rawURL: rawURL,
             kind: row["kind"],
-            domain: externalDomain(rawURL, backends: backends, retiredPrefixes: retired),
-            match: externalDomainMatch(rawURL, backends: backends, retiredPrefixes: retired))
+            domain: match != nil ? .yours : .other,
+            match: match)
         },
         projectSources: Dictionary(
           uniqueKeysWithValues: projects.map { ($0.slug, ProjectSettings(meta: $0.meta).sources) }))

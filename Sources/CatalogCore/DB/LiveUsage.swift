@@ -111,12 +111,31 @@ extension CatalogUsage {
         """,
       arguments: StatementArguments(arguments))
     let assetIDs = Set(rows.map { $0["asset_id"] as Int64 })
-    let assets = try Asset.filter(assetIDs.contains(Column("id"))).fetchAll(db)
+    var assets: [Asset] = []
+    if !assetIDs.isEmpty {
+      try CatalogAssets.forEachIDChunk(assetIDs) { chunk, placeholders in
+        let fetched = try Asset.fetchAll(
+          db,
+          sql: "SELECT * FROM asset WHERE id IN (\(placeholders))",
+          arguments: StatementArguments(chunk))
+        assets.append(contentsOf: fetched)
+      }
+    }
     let backendIDs = Set(assets.map(\.backendID))
     let backends = try Backend.filter(backendIDs.contains(Column("id"))).fetchAll(db)
     let backendByID = Dictionary(
       uniqueKeysWithValues: backends.compactMap { backend in backend.id.map { ($0, backend) } })
     let retired = try CatalogDomains.oldPrefixesByBackend(in: db)
+    var perBackend: [Int64: (current: URLResolver.CompiledDomains, retired: URLResolver.CompiledDomains)] =
+      [:]
+    for backend in backends {
+      guard let backendID = backend.id else { continue }
+      let retiredList = retired[backendID] ?? []
+      perBackend[backendID] = (
+        URLResolver.CompiledDomains(prefixes: [(backendID, backend.urlPrefix, 0)]),
+        URLResolver.CompiledDomains(prefixes: retiredList.map { (backendID, $0, 0) })
+      )
+    }
     var items: [Int64: CatalogAssetItem] = [:]
     for asset in assets {
       guard let id = asset.id, let backend = backendByID[asset.backendID] else { continue }
@@ -126,11 +145,16 @@ extension CatalogUsage {
       let id: Int64 = row["asset_id"]
       guard let item = items[id] else { return nil }
       let rawURL: String = row["raw_url"]
+      let isOld: Bool
+      if let matchers = perBackend[item.asset.backendID] {
+        isOld = !matchers.current.contains(rawURL) && matchers.retired.contains(rawURL)
+      } else {
+        isOld = false
+      }
       return LiveUsageReference(
         assetID: id, projectSlug: row["slug"], sourceReference: row["source_ref"],
         rawURL: rawURL, kind: row["kind"],
-        isOldDomain: isOldDomain(
-          rawURL, backend: item.backend, retiredPrefixes: retired[item.asset.backendID] ?? []))
+        isOldDomain: isOld)
     }
     return LiveUsageSet(
       references: references, assets: items,

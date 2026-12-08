@@ -89,8 +89,13 @@ public struct DeletingCatalog: Sendable {
         let live = try Row.fetchAll(
           db,
           sql: """
-            SELECT p.slug, l.n FROM asset_live_usage l JOIN project p ON p.id = l.project_id
-            WHERE l.asset_id = ?
+            SELECT p.slug, COUNT(*) AS n
+            FROM usage u
+            JOIN project p ON p.id = u.project_id
+            WHERE u.asset_id = ?
+              AND u.last_scan_id IS NOT NULL
+              AND u.last_scan_id = p.last_scan_id
+            GROUP BY p.id, p.slug
             """, arguments: [assetID])
         let references = try String.fetchAll(
           db,

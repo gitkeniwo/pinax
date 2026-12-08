@@ -200,36 +200,80 @@ public enum CatalogDeletion {
     } else {
       runID = nil
     }
+    let superseded = try await database.read { db in
+      var flags = [Bool](repeating: false, count: rows.count)
+      for (index, row) in rows.enumerated() {
+        flags[index] = try isNamedByRow(row, db: db)
+      }
+      return flags
+    }
     var deleters: [Int64: Result<any ObjectDeleting, Error>] = [:]
-    var results: [PurgeResult] = []
-    var loggedItems: [DeletionRunLog.ItemOutcome] = []
-    for row in rows {
-      let outcome: PurgeOutcome
-      if try await database.read({ try isNamedByRow(row, db: $0) }) {
-        outcome = .superseded
-      } else {
-        do {
-          if deleters[row.backendID] == nil {
-            guard let backend = backends[row.backendID] else {
-              throw CatalogDeletionError.noSuchPendingDeletion(row.id)
-            }
-            deleters[row.backendID] = Result { try remote(backend) }
-          }
-          let deleter = try deleters[row.backendID]!.get()
-          outcome = try await purgeOne(row, deleter: deleter, database: database, now: now)
-        } catch {
-          outcome = .failed(String(describing: error))
+    var precomputedOutcomes = [PurgeOutcome?](repeating: nil, count: rows.count)
+    var workItems: [(index: Int, row: PendingDeletion, deleter: any ObjectDeleting)] = []
+    workItems.reserveCapacity(rows.count)
+    for (index, row) in rows.enumerated() {
+      if superseded[index] {
+        precomputedOutcomes[index] = .superseded
+        continue
+      }
+      if deleters[row.backendID] == nil {
+        if let backend = backends[row.backendID] {
+          deleters[row.backendID] = Result { try remote(backend) }
+        } else {
+          deleters[row.backendID] = .failure(CatalogDeletionError.noSuchPendingDeletion(row.id))
         }
       }
-      try await record(outcome, for: row, in: database, now: now)
-      let item = DeletionRunLog.ItemOutcome(key: row.key, outcome: outcome, byteSize: row.byteSize)
-      loggedItems.append(item)
-      if let runID {
-        DeletionRunLog.recordRemoteOutcome(runID: runID, item: item, in: database, now: now)
+      switch deleters[row.backendID]! {
+      case let .success(deleter):
+        workItems.append((index, row, deleter))
+      case let .failure(error):
+        precomputedOutcomes[index] = .failed(String(describing: error))
       }
-      results.append(PurgeResult(id: row.id, backendSlug: row.backendSlug, key: row.key, outcome: outcome))
+    }
+
+    if !workItems.isEmpty {
+      let concurrency = min(8, workItems.count)
+      await withTaskGroup(of: (Int, PurgeOutcome).self) { group in
+        var nextPos = 0
+        func submitNext() {
+          guard nextPos < workItems.count else { return }
+          let item = workItems[nextPos]
+          nextPos += 1
+          group.addTask {
+            do {
+              let outcome = try await purgeOne(
+                item.row, deleter: item.deleter, database: database, now: now)
+              return (item.index, outcome)
+            } catch {
+              return (item.index, .failed(String(describing: error)))
+            }
+          }
+        }
+        for _ in 0..<concurrency {
+          submitNext()
+        }
+        while let (index, outcome) = await group.next() {
+          precomputedOutcomes[index] = outcome
+          submitNext()
+        }
+      }
+    }
+
+    let outcomes = precomputedOutcomes.map { $0 ?? .failed("unknown") }
+    try await recordBatch(zip(rows, outcomes), in: database, now: now)
+
+    var results: [PurgeResult] = []
+    var loggedItems: [DeletionRunLog.ItemOutcome] = []
+    results.reserveCapacity(rows.count)
+    loggedItems.reserveCapacity(rows.count)
+    for (row, outcome) in zip(rows, outcomes) {
+      loggedItems.append(
+        DeletionRunLog.ItemOutcome(key: row.key, outcome: outcome, byteSize: row.byteSize))
+      results.append(
+        PurgeResult(id: row.id, backendSlug: row.backendSlug, key: row.key, outcome: outcome))
     }
     if let runID {
+      DeletionRunLog.recordRemoteOutcomes(runID: runID, items: loggedItems, in: database, now: now)
       DeletionRunLog.finish(runID: runID, purgedItems: loggedItems, in: database)
     }
     return results
@@ -359,7 +403,15 @@ public enum CatalogDeletion {
       }
       let live =
         try Int.fetchOne(
-          db, sql: "SELECT IFNULL(SUM(n), 0) FROM asset_live_usage WHERE asset_id = ?",
+          db,
+          sql: """
+            SELECT COUNT(*)
+            FROM usage u
+            JOIN project p ON p.id = u.project_id
+            WHERE u.asset_id = ?
+              AND u.last_scan_id IS NOT NULL
+              AND u.last_scan_id = p.last_scan_id
+            """,
           arguments: [assetID]) ?? 0
       if live > 0 { used[asset.key] = live }
       let projects = try String.fetchAll(
@@ -429,31 +481,33 @@ public enum CatalogDeletion {
     }
   }
 
-  private static func record(
-    _ outcome: PurgeOutcome, for row: PendingDeletion, in database: DatabasePool, now: Date
+  private static func recordBatch<S: Sequence<(PendingDeletion, PurgeOutcome)>>(
+    _ items: S, in database: DatabasePool, now: Date
   ) async throws {
     let stamp = CatalogAssets.timestamp(now)
     try await database.write { db in
-      switch outcome {
-      case .deleted, .alreadyGone, .superseded:
-        try db.execute(sql: "DELETE FROM pending_deletion WHERE id = ?", arguments: [row.id])
-      case let .refusedMismatch(found):
-        let message =
-          "Not deleted: the object's x-amz-meta-sha256 is \(found.map { "'\($0)'" } ?? "missing"), "
-          + "so Pinax did not write it. Restore it to the library, or delete it in the console."
-        try db.execute(
-          sql: """
-            UPDATE pending_deletion
-            SET phase = CASE phase WHEN 'staged' THEN 'refused' ELSE phase END,
-                attempts = attempts + 1, last_error = ?, updated_at = ?
-            WHERE id = ?
-            """, arguments: [message, stamp, row.id])
-      case let .failed(message):
-        try db.execute(
-          sql: """
-            UPDATE pending_deletion SET attempts = attempts + 1, last_error = ?, updated_at = ?
-            WHERE id = ?
-            """, arguments: [message, stamp, row.id])
+      for (row, outcome) in items {
+        switch outcome {
+        case .deleted, .alreadyGone, .superseded:
+          try db.execute(sql: "DELETE FROM pending_deletion WHERE id = ?", arguments: [row.id])
+        case let .refusedMismatch(found):
+          let message =
+            "Not deleted: the object's x-amz-meta-sha256 is \(found.map { "'\($0)'" } ?? "missing"), "
+            + "so Pinax did not write it. Restore it to the library, or delete it in the console."
+          try db.execute(
+            sql: """
+              UPDATE pending_deletion
+              SET phase = CASE phase WHEN 'staged' THEN 'refused' ELSE phase END,
+                  attempts = attempts + 1, last_error = ?, updated_at = ?
+              WHERE id = ?
+              """, arguments: [message, stamp, row.id])
+        case let .failed(message):
+          try db.execute(
+            sql: """
+              UPDATE pending_deletion SET attempts = attempts + 1, last_error = ?, updated_at = ?
+              WHERE id = ?
+              """, arguments: [message, stamp, row.id])
+        }
       }
     }
   }

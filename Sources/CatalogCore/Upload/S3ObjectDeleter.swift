@@ -72,6 +72,48 @@ public protocol ObjectHeadChecking: Sendable {
   func head(key: String) async throws -> ObjectPresence
 }
 
+/// Optional `ListObjectsV2`-capable extension of `ObjectHeadChecking` used by
+/// `CatalogMissingObjects` to avoid issuing `HEAD` for keys confirmed present
+/// in the bucket listing. Return `nil` if listing is unsupported or denied.
+public protocol ObjectListChecking: ObjectHeadChecking {
+  func listKeys() async throws -> Set<String>?
+}
+
+/// Presence checker combining `S3ObjectInventory` (`ListObjectsV2`) with
+/// `S3ObjectDeleter` (`HEAD` confirmation and error mapping), never sending
+/// `DELETE` requests from `CatalogMissingObjects`.
+public struct S3MissingObjectChecker: ObjectListChecking {
+  private let deleter: S3ObjectDeleter
+  private let inventory: S3ObjectInventory
+
+  public init(
+    backend: Backend,
+    credentials: BackendCredentials,
+    session: URLSession = PinaxHTTP.session,
+    requestTimeout: TimeInterval = 60
+  ) {
+    self.deleter = S3ObjectDeleter(
+      backend: backend, credentials: credentials, session: session, requestTimeout: requestTimeout)
+    self.inventory = S3ObjectInventory(
+      backend: backend, credentials: credentials, session: session, requestTimeout: requestTimeout)
+  }
+
+  public func head(key: String) async throws -> ObjectPresence {
+    try await deleter.head(key: key)
+  }
+
+  public func listKeys() async throws -> Set<String>? {
+    do {
+      return try await inventory.listKeys()
+    } catch {
+      if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+        throw error
+      }
+      return nil
+    }
+  }
+}
+
 public protocol ObjectDeleting: ObjectHeadChecking {
   func delete(key: String) async throws -> ObjectDeleteReceipt
 }
@@ -88,7 +130,7 @@ public struct S3ObjectDeleter: ObjectDeleting {
   public init(
     backend: Backend,
     credentials: BackendCredentials,
-    session: URLSession = .shared,
+    session: URLSession = PinaxHTTP.session,
     requestTimeout: TimeInterval = 60
   ) {
     self.backend = backend

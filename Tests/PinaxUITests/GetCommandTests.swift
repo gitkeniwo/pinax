@@ -105,10 +105,11 @@ import Testing
       #expect(try Data(contentsOf: folder.appendingPathComponent("asset-0.png")) == bytes(0))
       #expect(try Data(contentsOf: folder.appendingPathComponent("asset-1.png")) == bytes(1))
       #expect(
-        StoreStub.captured.map { $0.url?.absoluteString } == [
+        Set(StoreStub.captured.compactMap { $0.url?.absoluteString }) == [
           "https://img.example.invalid/blog/asset-1.png",
           "https://img.example.invalid/blog/asset-0.png",
         ])
+      #expect(StoreStub.captured.count == 2)
       #expect(
         StoreStub.captured.allSatisfy {
           $0.value(forHTTPHeaderField: "User-Agent") == URLSessionPublicObjectFetcher.userAgent

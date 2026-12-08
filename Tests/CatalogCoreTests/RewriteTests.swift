@@ -335,6 +335,22 @@ private func plan(
     #expect(
       RewriteDiff.unified(label: "s", path: "p", old: ten, new: changed, context: 0)
         == "--- a/s/p\n+++ b/s/p\n@@ -1 +1 @@\n-1\n+one\n@@ -10 +10 @@\n-10\n+ten\n")
+
+    // Large file with common prefix, middle, suffix, and no-trailing-newline changes.
+    let oldLines = (1...1_500).map { "line \($0)" }
+    var newLines = oldLines
+    newLines[10] = "line 11 edited"
+    newLines[750] = "line 751 edited"
+    newLines.insert("inserted line", at: 1_200)
+    newLines[newLines.count - 1] = "line 1500 edited"
+    let largeOld = oldLines.joined(separator: "\n")
+    let largeNew = newLines.joined(separator: "\n")
+    let largeDiff = RewriteDiff.unified(label: "site", path: "big.md", old: largeOld, new: largeNew)
+    #expect(largeDiff.contains("@@ -8,7 +8,7 @@"))
+    #expect(largeDiff.contains("-line 11\n+line 11 edited\n"))
+    #expect(largeDiff.contains("-line 751\n+line 751 edited\n"))
+    #expect(largeDiff.contains("+inserted line\n"))
+    #expect(largeDiff.contains("-line 1500\n\\ No newline at end of file\n+line 1500 edited\n\\ No newline at end of file\n"))
   }
 }
 

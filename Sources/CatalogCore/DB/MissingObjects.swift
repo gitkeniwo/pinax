@@ -823,24 +823,70 @@ public enum CatalogMissingObjects {
     progress: (@Sendable (MissingObjectsProgress) -> Void)?
   ) async -> ProbeBatchResult {
     let total = keys.count
-    let concurrency = max(1, min(maxConcurrency, total))
+    var keysToHead = keys.enumerated().map { ($0.offset, $0.element) }
+    var completed = 0
+
+    if keys.count > 4,
+      let listChecker = checker as? any ObjectListChecking,
+      let presentKeys = try? await listChecker.listKeys()
+    {
+      if Task.isCancelled {
+        return ProbeBatchResult(
+          completed: 0,
+          absentIndices: [],
+          unverified: [],
+          cancelled: true
+        )
+      }
+      var remaining: [(Int, String)] = []
+      remaining.reserveCapacity(keys.count)
+      for (index, key) in keys.enumerated() {
+        if presentKeys.contains(key) {
+          completed += 1
+        } else {
+          remaining.append((index, key))
+        }
+      }
+      if completed > 0 {
+        progress?(MissingObjectsProgress(completed: completed, total: total))
+      }
+      if remaining.isEmpty {
+        return ProbeBatchResult(
+          completed: total,
+          absentIndices: [],
+          unverified: [],
+          cancelled: false
+        )
+      }
+      keysToHead = remaining
+    }
+
+    if Task.isCancelled {
+      return ProbeBatchResult(
+        completed: completed,
+        absentIndices: [],
+        unverified: [],
+        cancelled: true
+      )
+    }
+
+    let headCount = keysToHead.count
+    let concurrency = max(1, min(maxConcurrency, headCount))
     var absentIndices: [Int] = []
     var unverified: [(index: Int, summary: String)] = []
-    var completed = 0
     var wasCancelled = false
 
     await withTaskGroup(of: IndexedCheckOutcome.self) { group in
-      var nextIndex = 0
+      var nextPosition = 0
 
       func dispatchNext() -> Bool {
         if Task.isCancelled {
           wasCancelled = true
           return false
         }
-        guard nextIndex < total else { return false }
-        let index = nextIndex
-        let key = keys[index]
-        nextIndex += 1
+        guard nextPosition < headCount else { return false }
+        let (index, key) = keysToHead[nextPosition]
+        nextPosition += 1
         group.addTask {
           if Task.isCancelled {
             return .cancelled
@@ -1040,6 +1086,7 @@ public enum CatalogMissingObjects {
   private struct MissingCheckRunEntry: Sendable {
     let id: Int64
     let startedAt: String
+    let startedDate: Date?
     let finishedAt: String?
   }
 
@@ -1072,10 +1119,12 @@ public enum CatalogMissingObjects {
         let summary = try? decoder.decode(MissingRunSummary.self, from: Data(summaryRaw.utf8)),
         summary.checked > 0
       else { continue }
+      let startedAt: String = row["started_at"]
       checkRuns.append(
         MissingCheckRunEntry(
           id: row["id"],
-          startedAt: row["started_at"],
+          startedAt: startedAt,
+          startedDate: parseISOTimestamp(startedAt),
           finishedAt: row["finished_at"]
         ))
     }
@@ -1085,30 +1134,31 @@ public enum CatalogMissingObjects {
 
     var nonPresentByRun: [Int64: Set<String>] = [:]
     let runIDs = checkRuns.map(\.id)
-    let placeholders = Array(repeating: "?", count: runIDs.count).joined(separator: ", ")
-    let eventRows = try Row.fetchAll(
-      db,
-      sql: """
-        SELECT run_id, type, data
-        FROM run_event
-        WHERE run_id IN (\(placeholders))
-          AND type IN ('missing_found', 'missing_unverified')
-        """,
-      arguments: StatementArguments(runIDs)
-    )
-    for row in eventRows {
-      let runID: Int64 = row["run_id"]
-      let type: String = row["type"]
-      let dataRaw: String = row["data"]
-      let data = Data(dataRaw.utf8)
-      if type == "missing_found",
-        let event = try? decoder.decode(MissingFoundEvent.self, from: data)
-      {
-        nonPresentByRun[runID, default: []].insert(event.key)
-      } else if type == "missing_unverified",
-        let event = try? decoder.decode(MissingUnverifiedEvent.self, from: data)
-      {
-        nonPresentByRun[runID, default: []].insert(event.key)
+    try CatalogAssets.forEachIDChunk(runIDs) { chunk, placeholders in
+      let eventRows = try Row.fetchAll(
+        db,
+        sql: """
+          SELECT run_id, type, data
+          FROM run_event
+          WHERE run_id IN (\(placeholders))
+            AND type IN ('missing_found', 'missing_unverified')
+          """,
+        arguments: StatementArguments(chunk)
+      )
+      for row in eventRows {
+        let runID: Int64 = row["run_id"]
+        let type: String = row["type"]
+        let dataRaw: String = row["data"]
+        let data = Data(dataRaw.utf8)
+        if type == "missing_found",
+          let event = try? decoder.decode(MissingFoundEvent.self, from: data)
+        {
+          nonPresentByRun[runID, default: []].insert(event.key)
+        } else if type == "missing_unverified",
+          let event = try? decoder.decode(MissingUnverifiedEvent.self, from: data)
+        {
+          nonPresentByRun[runID, default: []].insert(event.key)
+        }
       }
     }
     return MissingCheckHistory(runs: checkRuns, nonPresentKeysByRunID: nonPresentByRun)
@@ -1121,8 +1171,7 @@ public enum CatalogMissingObjects {
   ) -> String? {
     let createdDate = parseISOTimestamp(createdAt)
     for run in history.runs {
-      let startedDate = parseISOTimestamp(run.startedAt)
-      if let createdDate, let startedDate {
+      if let createdDate, let startedDate = run.startedDate {
         if startedDate < createdDate { continue }
       } else if run.startedAt < createdAt {
         continue
@@ -1135,20 +1184,9 @@ public enum CatalogMissingObjects {
     return createdAt.isEmpty ? nil : createdAt
   }
 
-  private static let iso8601Basic: ISO8601DateFormatter = {
-    let formatter = ISO8601DateFormatter()
-    formatter.formatOptions = [.withInternetDateTime]
-    return formatter
-  }()
-
-  private static let iso8601Fraction: ISO8601DateFormatter = {
-    let formatter = ISO8601DateFormatter()
-    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return formatter
-  }()
-
   private static func parseISOTimestamp(_ value: String) -> Date? {
-    iso8601Basic.date(from: value) ?? iso8601Fraction.date(from: value)
+    ThreadLocalFormatters.internetISO8601.date(from: value)
+      ?? ThreadLocalFormatters.fractionalISO8601.date(from: value)
   }
 
   /// Removes confirmed-missing records from the local database in a single
@@ -1190,7 +1228,14 @@ public enum CatalogMissingObjects {
           let liveUsage =
             try Int.fetchOne(
               db,
-              sql: "SELECT IFNULL(SUM(n), 0) FROM asset_live_usage WHERE asset_id = ?",
+              sql: """
+                SELECT COUNT(*)
+                FROM usage u
+                JOIN project p ON p.id = u.project_id
+                WHERE u.asset_id = ?
+                  AND u.last_scan_id IS NOT NULL
+                  AND u.last_scan_id = p.last_scan_id
+                """,
               arguments: [id]
             ) ?? 0
           if liveUsage > 0 {

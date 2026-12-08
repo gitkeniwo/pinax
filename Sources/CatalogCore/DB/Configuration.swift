@@ -696,7 +696,7 @@ public enum CatalogConfiguration {
   }
 
   private static func timestamp(_ date: Date) -> String {
-    ISO8601DateFormatter().string(from: date)
+    ThreadLocalFormatters.internetISO8601String(from: date)
   }
 
   // MARK: - Project settings in `project.meta`

@@ -190,9 +190,16 @@ import Testing
     let freshID = try #require(fresh.stdout.split(separator: " ").dropFirst(2).first.flatMap { Int($0) })
     let racing = StubRewriteGit()
     let post = site.appendingPathComponent("post.md")
-    // Re-plan (1), allowed check (2), the applier's own (3): right before writing.
-    racing.onStatus = { call in if call == 3 { try? Data("changed\n".utf8).write(to: post) } }
-    #expect(await code { try await parse(["rewrite", "--apply", "--from-run", "\(freshID)"], as: RewriteCommand.self).perform(in: database, git: racing, backupRoot: backups) } == 1)
+    #expect(
+      await code {
+        try await parse(["rewrite", "--apply", "--from-run", "\(freshID)"], as: RewriteCommand.self)
+          .perform(
+            in: database, git: racing, backupRoot: backups,
+            beforeWriting: {
+              try? Data("changed\n".utf8).write(to: post)
+              return []
+            })
+      } == 1)
   }
 
   @Test("Failed checks: grouped by cause, 5 URLs then “and N more”, the first line says apply is refused; JSON and runs show stay per URL")

@@ -469,10 +469,14 @@ public enum UsageScanner {
       onSourceFailed?(source.label)
       throw CommandSourceError.commandNotAllowed(label: source.label)
     }
+
+    let compiledDomains = URLResolver.CompiledDomains(backends: backends)
     var references = Set<UsageReference.Identity>()
     var files = 0
     var skipped = 0
     var revisions: [String] = []
+    let progressCounter = progress.map { ProgressCounter($0) }
+
     for source in sources {
       if source.kind == .command {
         let output: CommandSourceOutput
@@ -486,7 +490,7 @@ public enum UsageScanner {
         }
         let prefix = source.label + "/"
         var sourceRefs = Set<UsageReference.Identity>()
-        for item in output.references where keeps(item.rawURL, backends: backends) {
+        for item in output.references where keeps(item.rawURL, compiledDomains: compiledDomains) {
           let identity = UsageReference.Identity(
             sourceReference: prefix + item.sourceReference.precomposedStringWithCanonicalMapping,
             rawURL: item.rawURL, kind: item.kind)
@@ -507,28 +511,91 @@ public enum UsageScanner {
         onSourceFailed?(source.label)
         throw UsageScanError.sourceNotFound(label: source.label, path: source.path)
       }
+
       var sourceFiles = 0
       var sourceRefs = Set<UsageReference.Identity>()
       do {
-        for relativePath in try walk(root, source: source) {
-          let fileURL = root.appendingPathComponent(relativePath)
-          guard let text = try readText(fileURL) else {
-            skipped += 1
-            continue
-          }
-          files += 1
-          sourceFiles += 1
-          progress?(files)
-          let kind = kind(forPath: relativePath)
-          let reference =
-            "\(source.label)/\(relativePath.precomposedStringWithCanonicalMapping)#L"
-          for (index, line) in lines(of: text).enumerated() {
-            for url in urls(in: line) where keeps(url, backends: backends) {
-              let identity = UsageReference.Identity(
-                sourceReference: reference + String(index + 1), rawURL: url, kind: kind)
-              references.insert(identity)
-              sourceRefs.insert(identity)
+        let walked = try walkFiles(root, source: source)
+        let cacheURL = UsageScanCache.cacheFileURL(
+          sourceRootPath: root.path,
+          include: source.effectiveInclude,
+          exclude: source.exclude)
+        var cache = cacheURL.map(UsageScanCache.load(from:)) ?? UsageScanCache()
+        let existingEntries = cache.entries
+
+        let workerCount: Int
+        if walked.count >= 16 {
+          workerCount = min(
+            min(8, max(2, ProcessInfo.processInfo.activeProcessorCount)),
+            walked.count)
+        } else {
+          workerCount = 1
+        }
+
+        let resultsLock = NSLock()
+        var workerResults = [WorkerScanResult?](repeating: nil, count: workerCount)
+
+        if workerCount == 1 {
+          workerResults[0] = scanChunk(
+            walked[...],
+            sourceLabel: source.label,
+            compiledDomains: compiledDomains,
+            existingCache: existingEntries,
+            progressCounter: progressCounter)
+        } else {
+          let chunkSize = (walked.count + workerCount - 1) / workerCount
+          DispatchQueue.concurrentPerform(iterations: workerCount) { workerIndex in
+            let start = workerIndex * chunkSize
+            guard start < walked.count else { return }
+            let end = min(start + chunkSize, walked.count)
+            let chunkResult = scanChunk(
+              walked[start..<end],
+              sourceLabel: source.label,
+              compiledDomains: compiledDomains,
+              existingCache: existingEntries,
+              progressCounter: progressCounter)
+            resultsLock.withLock {
+              workerResults[workerIndex] = chunkResult
             }
+          }
+        }
+
+        for result in workerResults {
+          if let error = result?.error {
+            throw error
+          }
+        }
+
+        var cacheDirty = false
+        var newCacheEntries: [String: UsageScanCache.CachedFileEntry]? =
+          cacheURL != nil ? Dictionary(minimumCapacity: walked.count) : nil
+
+        for case let result? in workerResults {
+          files += result.files
+          sourceFiles += result.files
+          skipped += result.skipped
+          for identity in result.identities {
+            references.insert(identity)
+            sourceRefs.insert(identity)
+          }
+          if result.hadMiss {
+            cacheDirty = true
+          }
+          if var dict = newCacheEntries {
+            for (path, entry) in result.cacheEntries {
+              dict[path] = entry
+            }
+            newCacheEntries = dict
+          }
+        }
+
+        if let cacheURL, let newCacheEntries {
+          if !cacheDirty && newCacheEntries.count != existingEntries.count {
+            cacheDirty = true
+          }
+          if cacheDirty {
+            cache.entries = newCacheEntries
+            cache.save(to: cacheURL)
           }
         }
       } catch {
@@ -555,6 +622,193 @@ public enum UsageScanner {
         refs: refs),
       files: files,
       skipped: skipped)
+  }
+
+  private final class ProgressCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    private let callback: @Sendable (Int) -> Void
+
+    init(_ callback: @escaping @Sendable (Int) -> Void) {
+      self.callback = callback
+    }
+
+    func increment() {
+      let current = lock.withLock {
+        count += 1
+        return count
+      }
+      callback(current)
+    }
+  }
+
+  private struct WorkerScanResult: Sendable {
+    var files: Int = 0
+    var skipped: Int = 0
+    var identities: [UsageReference.Identity] = []
+    var cacheEntries: [(String, UsageScanCache.CachedFileEntry)] = []
+    var hadMiss: Bool = false
+    var error: Error?
+  }
+
+  private static func scanChunk(
+    _ filesSlice: ArraySlice<WalkedFile>,
+    sourceLabel: String,
+    compiledDomains: URLResolver.CompiledDomains,
+    existingCache: [String: UsageScanCache.CachedFileEntry],
+    progressCounter: ProgressCounter?
+  ) -> WorkerScanResult {
+    var result = WorkerScanResult()
+    result.cacheEntries.reserveCapacity(filesSlice.count)
+
+    for file in filesSlice {
+      var st = stat()
+      guard lstat(file.url.path, &st) == 0 else {
+        let code = Int(errno)
+        let posixError = NSError(domain: NSPOSIXErrorDomain, code: code)
+        result.error = UsageScanError.unreadable(
+          path: file.url.path, reason: posixError.localizedDescription)
+        return result
+      }
+      let mtimeSec = Int64(st.st_mtimespec.tv_sec)
+      let mtimeNsec = Int64(st.st_mtimespec.tv_nsec)
+      let byteSize = Int64(st.st_size)
+      let inode = UInt64(st.st_ino)
+
+      let entry: UsageScanCache.CachedFileEntry
+      if let cached = existingCache[file.relativePath],
+        cached.matches(mtimeSec: mtimeSec, mtimeNsec: mtimeNsec, byteSize: byteSize, inode: inode)
+      {
+        entry = cached
+      } else {
+        result.hadMiss = true
+        if byteSize > Int64(maximumFileSize) {
+          entry = UsageScanCache.CachedFileEntry(
+            mtimeSec: mtimeSec, mtimeNsec: mtimeNsec, byteSize: byteSize, inode: inode,
+            skipped: true, urls: [])
+        } else {
+          let data: Data
+          do {
+            data = try Data(contentsOf: file.url)
+          } catch {
+            result.error = UsageScanError.unreadable(
+              path: file.url.path, reason: error.localizedDescription)
+            return result
+          }
+          let isBinary = data.withUnsafeBytes { raw -> Bool in
+            guard let base = raw.baseAddress else { return false }
+            let probe = min(raw.count, binaryProbeLength)
+            return probe > 0 && memchr(base, 0, probe) != nil
+          }
+          if isBinary {
+            entry = UsageScanCache.CachedFileEntry(
+              mtimeSec: mtimeSec, mtimeNsec: mtimeNsec, byteSize: byteSize, inode: inode,
+              skipped: true, urls: [])
+          } else {
+            let extracted = extractURLsFromUTF8Bytes(data)
+            entry = UsageScanCache.CachedFileEntry(
+              mtimeSec: mtimeSec, mtimeNsec: mtimeNsec, byteSize: byteSize, inode: inode,
+              skipped: false, urls: extracted)
+          }
+        }
+      }
+
+      result.cacheEntries.append((file.relativePath, entry))
+      if entry.skipped {
+        result.skipped += 1
+        continue
+      }
+      result.files += 1
+      progressCounter?.increment()
+      if !entry.urls.isEmpty {
+        let kind = kind(forPath: file.relativePath)
+        let prefix = "\(sourceLabel)/\(file.relativePath.precomposedStringWithCanonicalMapping)#L"
+        for item in entry.urls where keeps(item.rawURL, compiledDomains: compiledDomains) {
+          result.identities.append(
+            UsageReference.Identity(
+              sourceReference: prefix + String(item.line),
+              rawURL: item.rawURL,
+              kind: kind))
+        }
+      }
+    }
+    return result
+  }
+
+  /// Extracts `(1-based line, rawURL)` pairs directly from raw UTF-8 bytes,
+  /// skipping decoding and line splitting entirely on files/lines without `//`.
+  static func extractURLsFromUTF8Bytes(_ data: Data) -> [UsageScanCache.CachedURL] {
+    guard data.count >= 2 else { return [] }
+    return data.withUnsafeBytes { raw -> [UsageScanCache.CachedURL] in
+      guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return [] }
+      let count = raw.count
+      guard let firstHit = findDoubleSlash(in: base, count: count, from: 0) else {
+        return []
+      }
+      var results: [UsageScanCache.CachedURL] = []
+      var pos = 0
+      var lineNumber = 1
+      var hit = firstHit
+      while true {
+        var lineStart = pos
+        var scan = pos
+        while scan < hit {
+          let remaining = hit - scan
+          guard let nlPtr = memchr(base.advanced(by: scan), 0x0A, remaining) else { break }
+          let nlOffset = base.distance(to: nlPtr.assumingMemoryBound(to: UInt8.self))
+          lineNumber += 1
+          lineStart = nlOffset + 1
+          scan = lineStart
+        }
+        let rawLineEnd: Int
+        if let nlPtr = memchr(base.advanced(by: hit), 0x0A, count - hit) {
+          rawLineEnd = base.distance(to: nlPtr.assumingMemoryBound(to: UInt8.self))
+        } else {
+          rawLineEnd = count
+        }
+        let contentEnd =
+          (rawLineEnd > lineStart && base[rawLineEnd - 1] == 0x0D) ? rawLineEnd - 1 : rawLineEnd
+        let slice = UnsafeBufferPointer(
+          start: base.advanced(by: lineStart), count: contentEnd - lineStart)
+        let lineString = String(decoding: slice, as: UTF8.self)
+        for url in urls(in: lineString[...]) {
+          results.append(UsageScanCache.CachedURL(line: lineNumber, rawURL: url))
+        }
+        guard rawLineEnd < count else { break }
+        pos = rawLineEnd + 1
+        lineNumber += 1
+        guard pos < count - 1, let nextHit = findDoubleSlash(in: base, count: count, from: pos)
+        else {
+          break
+        }
+        hit = nextHit
+      }
+      return results
+    }
+  }
+
+  static func containsDoubleSlash(_ data: Data) -> Bool {
+    guard data.count >= 2 else { return false }
+    return data.withUnsafeBytes { raw in
+      guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return false }
+      return findDoubleSlash(in: base, count: raw.count, from: 0) != nil
+    }
+  }
+
+  static func findDoubleSlash(
+    in base: UnsafePointer<UInt8>, count: Int, from start: Int
+  ) -> Int? {
+    var idx = start
+    while idx < count - 1 {
+      let remaining = (count - 1) - idx
+      guard let ptr = memchr(base.advanced(by: idx), 0x2F, remaining) else { return nil }
+      let found = base.distance(to: ptr.assumingMemoryBound(to: UInt8.self))
+      if base[found + 1] == 0x2F {
+        return found
+      }
+      idx = found + 1
+    }
+    return nil
   }
 
   // MARK: - Commands
@@ -587,38 +841,62 @@ public enum UsageScanner {
 
   // MARK: - Walking
 
+  struct WalkedFile: Sendable {
+    let relativePath: String
+    let url: URL
+    let fileSize: Int?
+  }
+
   /// The relative paths of the regular files under `root` that the source
   /// includes, sorted. Symbolic links are never followed, to files or to
   /// folders; a segment starting with `.`, `node_modules`, `dist` and
   /// `build` are always left out.
   static func walk(_ root: URL, source: ProjectSource) throws -> [String] {
-    let include = source.effectiveInclude
-    var result: [String] = []
+    try walkFiles(root, source: source).map(\.relativePath)
+  }
+
+  static func walkFiles(_ root: URL, source: ProjectSource) throws -> [WalkedFile] {
+    let includeSet = PathGlobSet(patterns: source.effectiveInclude)
+    let excludeSet = PathGlobSet(patterns: source.exclude)
+    var result: [WalkedFile] = []
     var pending: [String] = [""]
-    let keys: [URLResourceKey] = [.isSymbolicLinkKey, .isDirectoryKey, .isRegularFileKey]
+    let keys: [URLResourceKey] = [
+      .isSymbolicLinkKey, .isDirectoryKey, .isRegularFileKey, .fileSizeKey,
+    ]
+    let keySet = Set(keys)
     while let relative = pending.popLast() {
       let directory = relative.isEmpty ? root : root.appendingPathComponent(relative)
-      let names: [String]
+      let children: [URL]
       do {
-        names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        children = try FileManager.default.contentsOfDirectory(
+          at: directory, includingPropertiesForKeys: keys, options: [])
       } catch {
         throw UsageScanError.unreadable(path: directory.path, reason: error.localizedDescription)
       }
-      for name in names.sorted() where !isBuiltInExclusion(name) {
-        let path = relative.isEmpty ? name : relative + "/" + name
-        let values = try? root.appendingPathComponent(path).resourceValues(forKeys: Set(keys))
+      var subdirs: [String] = []
+      for child in children {
+        let name = child.lastPathComponent
+        if isBuiltInExclusion(name) { continue }
+        let values = try? child.resourceValues(forKeys: keySet)
         if values?.isSymbolicLink == true { continue }
+        let path = relative.isEmpty ? name : relative + "/" + name
         if values?.isDirectory == true {
-          pending.append(path)
+          if !excludeSet.definitelyExcludesDirectory(path) {
+            subdirs.append(path)
+          }
         } else if values?.isRegularFile == true,
-          PathGlob.matchesAny(include, path),
-          !PathGlob.matchesAny(source.exclude, path)
+          includeSet.matches(path),
+          !excludeSet.matches(path)
         {
-          result.append(path)
+          result.append(WalkedFile(relativePath: path, url: child, fileSize: values?.fileSize))
         }
       }
+      if !subdirs.isEmpty {
+        subdirs.sort()
+        pending.append(contentsOf: subdirs.reversed())
+      }
     }
-    return result.sorted()
+    return result.sorted { $0.relativePath < $1.relativePath }
   }
 
   /// A file or folder name a source never includes, whatever its patterns.
@@ -633,12 +911,17 @@ public enum UsageScanner {
   }
 
   /// The file's bytes, or nil when it is too large or looks binary.
-  static func readData(_ url: URL) throws -> Data? {
+  static func readData(_ url: URL, knownSize: Int? = nil) throws -> Data? {
     do {
-      let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+      let size = try knownSize ?? (url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
       if size > maximumFileSize { return nil }
       let data = try Data(contentsOf: url)
-      if data.prefix(binaryProbeLength).contains(0) { return nil }
+      if data.count > maximumFileSize { return nil }
+      let hasNul = data.withUnsafeBytes { raw in
+        guard let base = raw.baseAddress else { return false }
+        return memchr(base, 0, min(raw.count, binaryProbeLength)) != nil
+      }
+      if hasNul { return nil }
       return data
     } catch {
       throw UsageScanError.unreadable(path: url.path, reason: error.localizedDescription)
@@ -724,17 +1007,24 @@ public enum UsageScanner {
   private static func nextProtocolRelative(
     in text: Substring, of line: Substring
   ) -> Substring.Index? {
-    var rest = text
-    while let found = rest.range(of: "//", options: .literal) {
-      let start = found.lowerBound
-      var opens = start == line.startIndex
-      if !opens {
-        let before = line[line.index(before: start)]
-        opens = before.isWhitespace || openers.contains(before)
+    let utf8 = text.utf8
+    var idx = utf8.startIndex
+    let end = utf8.endIndex
+    while idx < end {
+      let next = utf8.index(after: idx)
+      guard next < end else { break }
+      if utf8[idx] == 0x2F, utf8[next] == 0x2F {
+        let start = idx
+        let afterSlashes = utf8.index(after: next)
+        var opens = start == line.startIndex
+        if !opens {
+          let before = line[line.index(before: start)]
+          opens = before.isWhitespace || openers.contains(before)
+        }
+        // The host may run past `text`, but never past the line.
+        if opens, startsWithHost(line[afterSlashes...]) { return start }
       }
-      // The host may run past `text`, but never past the line.
-      if opens, startsWithHost(line[found.upperBound...]) { return start }
-      rest = rest[rest.index(after: start)...]
+      idx = next
     }
     return nil
   }
@@ -761,26 +1051,131 @@ public enum UsageScanner {
   }
 
   private static func nextScheme(in text: Substring) -> Substring.Index? {
-    // The scheme ignores case (`HTTPS://…`), so a
-    // scan counts and a rewrite finds the same links.
-    let http = text.range(of: "http://", options: .caseInsensitive)?.lowerBound
-    let https = text.range(of: "https://", options: .caseInsensitive)?.lowerBound
-    switch (http, https) {
-    case let (a?, b?): return min(a, b)
-    case let (a?, nil): return a
-    case let (nil, b?): return b
-    case (nil, nil): return nil
+    // Pure UTF-8 ASCII scan for `://` checking preceding `http`/`https`
+    // case-insensitively (`HTTPS://…`) without Foundation/ICU bridging.
+    let utf8 = text.utf8
+    var idx = utf8.startIndex
+    let end = utf8.endIndex
+    var countFromStart = 0
+    while idx < end {
+      if utf8[idx] == 0x3A {  // ':'
+        let slash1 = utf8.index(after: idx)
+        if slash1 < end, utf8[slash1] == 0x2F {
+          let slash2 = utf8.index(after: slash1)
+          if slash2 < end, utf8[slash2] == 0x2F {
+            if countFromStart >= 5 {
+              let i4 = utf8.index(before: idx)
+              let i3 = utf8.index(before: i4)
+              let i2 = utf8.index(before: i3)
+              let i1 = utf8.index(before: i2)
+              let i0 = utf8.index(before: i1)
+              if (utf8[i0] | 0x20) == 0x68,
+                (utf8[i1] | 0x20) == 0x74,
+                (utf8[i2] | 0x20) == 0x74,
+                (utf8[i3] | 0x20) == 0x70,
+                (utf8[i4] | 0x20) == 0x73
+              {
+                return i0
+              }
+            }
+            if countFromStart >= 4 {
+              let i3 = utf8.index(before: idx)
+              let i2 = utf8.index(before: i3)
+              let i1 = utf8.index(before: i2)
+              let i0 = utf8.index(before: i1)
+              if (utf8[i0] | 0x20) == 0x68,
+                (utf8[i1] | 0x20) == 0x74,
+                (utf8[i2] | 0x20) == 0x74,
+                (utf8[i3] | 0x20) == 0x70
+              {
+                return i0
+              }
+            }
+          }
+        }
+      }
+      idx = utf8.index(after: idx)
+      countFromStart += 1
     }
+    return nil
   }
 
   /// The keep rule: the URL resolves under a backend's current or
   /// retired prefix, or its path ends in an image extension.
   public static func keeps(_ url: String, backends: [UsageScanBackend]) -> Bool {
-    if backends.contains(where: {
-      URLResolver.key(from: url, backend: $0.backend, retiredPrefixes: $0.retiredPrefixes) != nil
-    }) {
+    keeps(url, compiledDomains: URLResolver.CompiledDomains(backends: backends))
+  }
+
+  static func keeps(_ url: String, compiledDomains: URLResolver.CompiledDomains) -> Bool {
+    if compiledDomains.contains(url) {
       return true
     }
+    return hasImageExtension(url)
+  }
+
+  private static func hasImageExtension(_ url: String) -> Bool {
+    let utf8 = url.utf8
+    return utf8.withContiguousStorageIfAvailable { buf -> Bool in
+      let count = buf.count
+      guard count >= 5 else { return false }
+      var afterScheme: Int?
+      if buf[0] == 0x2F, buf[1] == 0x2F {
+        afterScheme = 2
+      } else {
+        var i = 0
+        while i + 2 < count {
+          if buf[i] == 0x3A, buf[i + 1] == 0x2F, buf[i + 2] == 0x2F {
+            afterScheme = i + 3
+            break
+          }
+          i += 1
+        }
+      }
+      guard let bodyStart = afterScheme else { return false }
+      var end = count
+      var firstSlash: Int?
+      for idx in bodyStart..<count {
+        let b = buf[idx]
+        if b == 0x3F || b == 0x23 {  // '?' or '#'
+          end = idx
+          break
+        }
+        if firstSlash == nil, b == 0x2F {
+          firstSlash = idx
+        }
+      }
+      guard let slash = firstSlash, slash + 1 < end else { return false }
+      var last = end
+      while last > slash + 1, buf[last - 1] == 0x2F {
+        last -= 1
+      }
+      guard last > slash + 1 || buf[last - 1] != 0x2F else { return false }
+      var dot: Int?
+      var scan = last - 1
+      while scan > slash {
+        let b = buf[scan]
+        if b == 0x2F { break }
+        if b == 0x2E {
+          dot = scan
+          break
+        }
+        scan -= 1
+      }
+      guard let dotIdx = dot else { return false }
+      let extStart = dotIdx + 1
+      let extLen = last - extStart
+      guard extLen > 0, extLen <= 8 else { return false }
+      var lowered = [UInt8]()
+      lowered.reserveCapacity(extLen)
+      for i in extStart..<last {
+        let b = buf[i]
+        lowered.append((b >= 0x41 && b <= 0x5A) ? (b + 32) : b)
+      }
+      return imageExtensions.contains(String(decoding: lowered, as: UTF8.self))
+    } ?? hasImageExtensionFallback(url)
+  }
+
+  private static func hasImageExtensionFallback(_ url: String) -> Bool {
     let separator = URLResolver.isProtocolRelative(url) ? "//" : "://"
     guard let scheme = url.range(of: separator) else { return false }
     let afterScheme = url[scheme.upperBound...]
@@ -837,8 +1232,13 @@ public struct URLSpan: Equatable, Sendable {
 
   init(range: Range<Substring.Index>, literal: Substring, angled: Bool) {
     self.range = range
-    self.literal = String(literal)
-    self.url = literal.replacingOccurrences(of: "&amp;", with: "&")
+    let raw = String(literal)
+    self.literal = raw
+    if raw.utf8.contains(UInt8(ascii: "&")) {
+      self.url = raw.replacingOccurrences(of: "&amp;", with: "&")
+    } else {
+      self.url = raw
+    }
     self.angled = angled
   }
 }

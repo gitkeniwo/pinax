@@ -167,16 +167,29 @@ public struct CatalogStats: Equatable, Sendable {
       projects.filter { ProjectSettings(meta: $0.meta).usageTracking == .notTracked }
         .compactMap(\.id))
     let backends = try Backend.order(Column("id")).fetchAll(db)
-    let backendByID = Dictionary(
-      uniqueKeysWithValues: backends.compactMap { backend in backend.id.map { ($0, backend) } })
     let retired = try CatalogDomains.oldPrefixesByBackend(in: db)
+    var perBackend: [Int64: (current: URLResolver.CompiledDomains, retired: URLResolver.CompiledDomains)] =
+      [:]
+    var scanBackends: [UsageScanBackend] = []
+    scanBackends.reserveCapacity(backends.count)
+    for backend in backends {
+      guard let backendID = backend.id else { continue }
+      let retiredList = retired[backendID] ?? []
+      let currentCompiled = URLResolver.CompiledDomains(
+        prefixes: [(backendID, backend.urlPrefix, 0)])
+      let retiredCompiled = URLResolver.CompiledDomains(
+        prefixes: retiredList.map { (backendID, $0, 0) })
+      perBackend[backendID] = (currentCompiled, retiredCompiled)
+      scanBackends.append(UsageScanBackend(backend: backend, retiredPrefixes: retiredList))
+    }
+    let allExternalPrefixes = URLResolver.CompiledDomains(backends: scanBackends)
     var counts = ReportCounts()
 
     // Live references: matched (Usage) and unmatched (Externals).
     var usedBy: [Int64: Set<Int64>] = [:]
     var usedInScope = Set<Int64>()
     var usedAnywhere = Set<Int64>()
-    for row in try Row.fetchAll(
+    let usageCursor = try Row.fetchCursor(
       db,
       sql: """
         SELECT u.project_id, u.asset_id, u.raw_url, a.backend_id
@@ -185,7 +198,7 @@ public struct CatalogStats: Equatable, Sendable {
         LEFT JOIN asset a ON a.id = u.asset_id
         WHERE u.last_scan_id = p.last_scan_id
         """)
-    {
+    while let row = try usageCursor.next() {
       let projectID: Int64 = row["project_id"]
       let rawURL: String = row["raw_url"]
       let inScope = scoped.contains(projectID)
@@ -194,15 +207,16 @@ public struct CatalogStats: Equatable, Sendable {
         usedBy[projectID, default: []].insert(assetID)
         guard inScope else { continue }
         usedInScope.insert(assetID)
-        if let backendID: Int64 = row["backend_id"], let backend = backendByID[backendID],
-          CatalogUsage.isOldDomain(rawURL, backend: backend, retiredPrefixes: retired[backendID] ?? [])
+        if let backendID: Int64 = row["backend_id"], let matchers = perBackend[backendID],
+          !matchers.current.contains(rawURL), matchers.retired.contains(rawURL)
         {
           counts.oldDomains += 1
         }
       } else if inScope {
-        switch CatalogUsage.externalDomain(rawURL, backends: backends, retiredPrefixes: retired) {
-        case .yours: counts.yours[projectID, default: 0] += 1
-        case .other: counts.other[projectID, default: 0] += 1
+        if allExternalPrefixes.contains(rawURL) {
+          counts.yours[projectID, default: 0] += 1
+        } else {
+          counts.other[projectID, default: 0] += 1
         }
       }
     }
@@ -213,13 +227,15 @@ public struct CatalogStats: Equatable, Sendable {
     // project itself when one is current — less the assets whose every
     // project is not tracked.
     var memberships: [Int64: [Int64]] = [:]
-    for row in try Row.fetchAll(db, sql: "SELECT asset_id, project_id FROM asset_project") {
+    let membershipCursor = try Row.fetchCursor(
+      db, sql: "SELECT asset_id, project_id FROM asset_project")
+    while let row = try membershipCursor.next() {
       memberships[row["asset_id"], default: []].append(row["project_id"])
     }
-    for row in try Row.fetchAll(
+    let assetCursor = try Row.fetchCursor(
       db,
       sql: "SELECT id, byte_size FROM asset WHERE state = 'active' AND pinned = 0 AND favorite = 0")
-    {
+    while let row = try assetCursor.next() {
       let assetID: Int64 = row["id"]
       let bytes: Int64 = row["byte_size"]
       let homes = memberships[assetID] ?? []
@@ -276,24 +292,29 @@ public struct CatalogStats: Equatable, Sendable {
     if let row = try Row.fetchOne(
       db,
       sql: """
-        SELECT COUNT(*) AS n, IFNULL(SUM(byte_size), 0) AS bytes,
-               IFNULL(SUM(favorite = 1), 0) AS favorites
-        FROM asset a WHERE \(active)
+        SELECT
+          IFNULL(SUM(CASE WHEN a.state = 'active' THEN 1 ELSE 0 END), 0) AS n,
+          IFNULL(SUM(CASE WHEN a.state = 'active' THEN a.byte_size ELSE 0 END), 0) AS bytes,
+          IFNULL(SUM(CASE WHEN a.state = 'active' AND a.favorite = 1 THEN 1 ELSE 0 END), 0) AS favorites,
+          IFNULL(SUM(CASE WHEN a.state = 'archived' THEN 1 ELSE 0 END), 0) AS archived,
+          IFNULL(SUM(CASE WHEN a.state = 'active'
+                          AND EXISTS (SELECT 1 FROM asset_tag at WHERE at.asset_id = a.id)
+                     THEN 1 ELSE 0 END), 0) AS tagged
+        FROM asset a
+        WHERE a.state IN ('active', 'archived')\(scope)
         """, arguments: arguments)
     {
       totals.assets = Total(count: row["n"], bytes: row["bytes"])
       totals.favorites = row["favorites"]
+      totals.archived = row["archived"]
+      totals.tagged = row["tagged"]
     }
-    totals.archived =
-      try Int.fetchOne(
-        db, sql: "SELECT COUNT(*) FROM asset a WHERE a.state = 'archived'" + scope,
-        arguments: arguments) ?? 0
 
     // Quarter hours, not days, so any time zone's day boundary falls on a
     // bucket edge; the calendar puts each quarter in its day. In order, so
     // the calendar is asked once per day rather than once per quarter.
     var day: DateInterval?
-    for row in try Row.fetchAll(
+    let quarterCursor = try Row.fetchCursor(
       db,
       sql: """
         SELECT CAST(strftime('%s', a.uploaded_at) AS INTEGER) / 900 AS quarter,
@@ -302,7 +323,7 @@ public struct CatalogStats: Equatable, Sendable {
         GROUP BY quarter
         ORDER BY quarter
         """, arguments: arguments)
-    {
+    while let row = try quarterCursor.next() {
       let quarter: Int64 = row["quarter"]
       let moment = Date(timeIntervalSince1970: TimeInterval(quarter * 900))
       if day.map({ moment < $0.start || moment >= $0.end }) ?? true {
@@ -325,13 +346,6 @@ public struct CatalogStats: Equatable, Sendable {
         ORDER BY n DESC, t.name
         """, arguments: arguments
     ).map { Share(name: $0["name"], total: Total(count: $0["n"])) }
-    totals.tagged =
-      try Int.fetchOne(
-        db,
-        sql: """
-          SELECT COUNT(*) FROM asset a
-          WHERE \(active) AND EXISTS (SELECT 1 FROM asset_tag at WHERE at.asset_id = a.id)
-          """, arguments: arguments) ?? 0
 
     func shares(_ column: String, join: String = "") throws -> [Share] {
       try Row.fetchAll(
@@ -360,15 +374,24 @@ public struct CatalogStats: Equatable, Sendable {
         """, arguments: slug.map { [$0, $0] } ?? []
     ).map { Share(name: $0["name"], total: Total(count: $0["n"], bytes: $0["bytes"])) }
 
-    var projects = Project.order(Column("slug"))
-    if let slug { projects = projects.filter(Column("slug") == slug) }
-    let summaries = Dictionary(
-      try CatalogConfiguration.fetchProjectSummaries(in: db).map { ($0.slug, $0) },
-      uniquingKeysWith: { first, _ in first })
-    totals.projects = try projects.fetchAll(db).map { project in
+    var projectSQL = """
+      SELECT p.id, p.slug, p.name, p.meta, s.started_at AS last_scan_at
+      FROM project p
+      LEFT JOIN scan s ON s.id = p.last_scan_id
+      """
+    var projectArgs: StatementArguments = []
+    if let slug {
+      projectSQL += " WHERE p.slug = ?"
+      projectArgs = [slug]
+    }
+    projectSQL += " ORDER BY p.slug"
+    totals.projects = try Row.fetchAll(db, sql: projectSQL, arguments: projectArgs).map { row in
       (
-        project.id ?? 0, project.slug, project.name, summaries[project.slug]?.lastScanAt,
-        ProjectSettings(meta: project.meta).usageTracking
+        row["id"] as Int64,
+        row["slug"] as String,
+        row["name"] as String,
+        row["last_scan_at"] as String?,
+        ProjectSettings(meta: row["meta"]).usageTracking
       )
     }
     return totals

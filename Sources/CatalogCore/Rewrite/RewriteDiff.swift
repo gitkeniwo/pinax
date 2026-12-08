@@ -96,63 +96,112 @@ public enum RewriteDiff {
   }
 
   /// Myers' O(ND) shortest edit script, deletions before insertions within
-  /// a change.
+  /// a change. Strips matching prefix and suffix lines first and stores only
+  /// the active diagonals in the trace (`O(D^2)` trace memory).
   static func editScript(_ a: [Line], _ b: [Line]) -> [Step] {
-    let n = a.count
-    let m = b.count
-    let maximum = n + m
-    let offset = maximum + 1
-    var v = Array(repeating: 0, count: 2 * maximum + 3)
-    var trace: [[Int]] = []
-    search: for d in 0...maximum {
-      trace.append(v)
-      for k in stride(from: -d, through: d, by: 2) {
-        var x: Int
-        if k == -d || (k != d && v[offset + k - 1] < v[offset + k + 1]) {
-          x = v[offset + k + 1]
-        } else {
-          x = v[offset + k - 1] + 1
-        }
-        var y = x - k
-        while x < n, y < m, a[x] == b[y] {
-          x += 1
-          y += 1
-        }
-        v[offset + k] = x
-        if x >= n, y >= m { break search }
-      }
+    var prefix = 0
+    while prefix < a.count, prefix < b.count, a[prefix] == b[prefix] {
+      prefix += 1
     }
+    var suffix = 0
+    while (prefix + suffix) < a.count, (prefix + suffix) < b.count,
+      a[a.count - 1 - suffix] == b[b.count - 1 - suffix]
+    {
+      suffix += 1
+    }
+
+    let n = a.count - prefix - suffix
+    let m = b.count - prefix - suffix
+
     var steps: [Step] = []
-    var x = n
-    var y = m
-    for d in stride(from: trace.count - 1, through: 0, by: -1) {
-      let v = trace[d]
-      let k = x - y
-      let previousK: Int
-      if k == -d || (k != d && v[offset + k - 1] < v[offset + k + 1]) {
-        previousK = k + 1
-      } else {
-        previousK = k - 1
+    steps.reserveCapacity(a.count + b.count)
+    for i in 0..<prefix {
+      steps.append(Step(kind: .equal, oldIndex: i, newIndex: i))
+    }
+
+    if n > 0 || m > 0 {
+      let maximum = n + m
+      let offset = maximum + 1
+      var v = Array(repeating: 0, count: 2 * maximum + 3)
+      // trace[d] stores the `d` active diagonals from step `d - 1`:
+      // `-(d - 1), -(d - 1) + 2, ..., (d - 1)` mapped to `0..<d` via `(diag + d - 1) >> 1`.
+      var trace: [[Int]] = []
+      search: for d in 0...maximum {
+        if d == 0 {
+          trace.append([])
+        } else {
+          var snapshot: [Int] = []
+          snapshot.reserveCapacity(d)
+          for diag in stride(from: -(d - 1), through: d - 1, by: 2) {
+            snapshot.append(v[offset + diag])
+          }
+          trace.append(snapshot)
+        }
+        for k in stride(from: -d, through: d, by: 2) {
+          var x: Int
+          if k == -d || (k != d && v[offset + k - 1] < v[offset + k + 1]) {
+            x = v[offset + k + 1]
+          } else {
+            x = v[offset + k - 1] + 1
+          }
+          var y = x - k
+          while x < n, y < m, a[prefix + x] == b[prefix + y] {
+            x += 1
+            y += 1
+          }
+          v[offset + k] = x
+          if x >= n, y >= m { break search }
+        }
       }
-      let previousX = v[offset + previousK]
-      let previousY = previousX - previousK
-      while x > previousX, y > previousY {
-        x -= 1
-        y -= 1
-        steps.append(Step(kind: .equal, oldIndex: x, newIndex: y))
-      }
-      if d > 0 {
+
+      var middle: [Step] = []
+      middle.reserveCapacity(trace.count + min(n, m))
+      var x = n
+      var y = m
+      for d in stride(from: trace.count - 1, through: 0, by: -1) {
+        if d == 0 {
+          while x > 0, y > 0 {
+            x -= 1
+            y -= 1
+            middle.append(Step(kind: .equal, oldIndex: prefix + x, newIndex: prefix + y))
+          }
+          break
+        }
+        let prev = trace[d]
+        let k = x - y
+        let previousK: Int
+        if k == -d
+          || (k != d && prev[(k - 1 + d - 1) >> 1] < prev[(k + 1 + d - 1) >> 1])
+        {
+          previousK = k + 1
+        } else {
+          previousK = k - 1
+        }
+        let previousX = prev[(previousK + d - 1) >> 1]
+        let previousY = previousX - previousK
+        while x > previousX, y > previousY {
+          x -= 1
+          y -= 1
+          middle.append(Step(kind: .equal, oldIndex: prefix + x, newIndex: prefix + y))
+        }
         if x == previousX {
           y -= 1
-          steps.append(Step(kind: .insert, oldIndex: x, newIndex: y))
+          middle.append(Step(kind: .insert, oldIndex: prefix + x, newIndex: prefix + y))
         } else {
           x -= 1
-          steps.append(Step(kind: .delete, oldIndex: x, newIndex: y))
+          middle.append(Step(kind: .delete, oldIndex: prefix + x, newIndex: prefix + y))
         }
+        x = previousX
+        y = previousY
       }
-      x = previousX
-      y = previousY
+      steps.append(contentsOf: middle.reversed())
     }
-    return steps.reversed()
+
+    let suffixOldStart = a.count - suffix
+    let suffixNewStart = b.count - suffix
+    for i in 0..<suffix {
+      steps.append(Step(kind: .equal, oldIndex: suffixOldStart + i, newIndex: suffixNewStart + i))
+    }
+    return steps
   }
 }

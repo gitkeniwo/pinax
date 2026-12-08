@@ -97,38 +97,108 @@ public enum CatalogReindex {
 
     do {
       let summaries = try await inventory.listObjects()
-      var candidates: [ReindexCandidate] = []
-      candidates.reserveCapacity(summaries.count)
-      var missingMetadata: [ReindexMissingMetadata] = []
       // A tombstoned key was deleted from the catalog on purpose:
       // bringing it back would undo the deletion.
-      let tombstoned = try await database.read { db in
-        try Set(
-          String.fetchAll(
+      struct ExistingKeyRow: Sendable {
+        let byteSize: Int64
+        let hasSourceSHA256: Bool
+      }
+      let (tombstoned, existingByKey) = try await database.read {
+        db -> (Set<String>, [String: ExistingKeyRow]) in
+        let tombstoned = Set(
+          try String.fetchAll(
             db,
             sql: """
               SELECT d.key FROM pending_deletion d JOIN backend b ON b.id = d.backend_id
               WHERE rtrim(lower(b.endpoint), '/') = rtrim(lower(?), '/') AND b.bucket = ?
               """, arguments: [backend.endpoint, backend.bucket]))
+        let rows = try Row.fetchAll(
+          db,
+          sql: "SELECT key, byte_size, source_sha256 FROM asset WHERE backend_id = ?",
+          arguments: [backendID])
+        var byKey: [String: ExistingKeyRow] = [:]
+        byKey.reserveCapacity(rows.count)
+        for row in rows {
+          let key: String = row["key"]
+          let byteSize: Int64 = row["byte_size"]
+          let sourceSHA: String? = row["source_sha256"]
+          byKey[key] = ExistingKeyRow(byteSize: byteSize, hasSourceSHA256: sourceSHA != nil)
+        }
+        return (tombstoned, byKey)
       }
-      var skipped = 0
 
+      var skipped = 0
+      var skippedExisting = 0
+      var toHead: [S3ObjectSummary] = []
+      toHead.reserveCapacity(summaries.count)
       for summary in summaries {
         if tombstoned.contains(summary.key) {
           skipped += 1
           continue
         }
-        let head = try await inventory.headObject(key: summary.key)
-        switch try candidate(from: head, summary: summary) {
-        case let .valid(candidate):
-          candidates.append(candidate)
-        case let .missing(fields):
-          missingMetadata.append(ReindexMissingMetadata(key: summary.key, missing: fields))
+        if let existing = existingByKey[summary.key],
+          existing.hasSourceSHA256,
+          existing.byteSize == summary.byteSize
+        {
+          skippedExisting += 1
+          continue
+        }
+        toHead.append(summary)
+      }
+
+      enum IndexedCandidateResult: Sendable {
+        case valid(Int, ReindexCandidate)
+        case missing(Int, ReindexMissingMetadata)
+      }
+
+      var candidates: [ReindexCandidate] = []
+      var missingMetadata: [ReindexMissingMetadata] = []
+      if !toHead.isEmpty {
+        let headConcurrency = min(16, toHead.count)
+        var slots = [IndexedCandidateResult?](repeating: nil, count: toHead.count)
+        try await withThrowingTaskGroup(of: IndexedCandidateResult.self) { group in
+          var nextIndex = 0
+          func submitNext() {
+            guard nextIndex < toHead.count else { return }
+            let index = nextIndex
+            let summary = toHead[index]
+            nextIndex += 1
+            group.addTask {
+              let head = try await inventory.headObject(key: summary.key)
+              switch try candidate(from: head, summary: summary) {
+              case let .valid(candidate):
+                return .valid(index, candidate)
+              case let .missing(fields):
+                return .missing(index, ReindexMissingMetadata(key: summary.key, missing: fields))
+              }
+            }
+          }
+          for _ in 0..<headConcurrency {
+            submitNext()
+          }
+          while let outcome = try await group.next() {
+            switch outcome {
+            case let .valid(index, _), let .missing(index, _):
+              slots[index] = outcome
+            }
+            submitNext()
+          }
+        }
+        for slot in slots {
+          switch slot {
+          case let .valid(_, candidate):
+            candidates.append(candidate)
+          case let .missing(_, item):
+            missingMetadata.append(item)
+          case nil:
+            break
+          }
         }
       }
 
-      let timestamp = ISO8601DateFormatter().string(from: now)
+      let timestamp = ThreadLocalFormatters.internetISO8601String(from: now)
       let validCandidates = candidates
+      let preExistingCount = skippedExisting
       let counts = try await database.write { db -> (reconstructed: Int, existing: Int) in
         let rows = try Row.fetchAll(
           db,
@@ -142,7 +212,7 @@ public enum CatalogReindex {
           }
         )
         var reconstructed = 0
-        var existing = 0
+        var existing = preExistingCount
         for candidate in validCandidates {
           if knownHashes.contains(candidate.sha256) {
             existing += 1
@@ -342,29 +412,11 @@ public enum CatalogReindex {
   public static func normalizedTimestamp(_ value: String?) -> String? {
     guard let value else { return nil }
     let date =
-      fractionalISO8601.date(from: value)
-      ?? internetISO8601.date(from: value)
-      ?? rfc1123.date(from: value)
-    return date.map(internetISO8601.string(from:))
+      ThreadLocalFormatters.fractionalISO8601.date(from: value)
+      ?? ThreadLocalFormatters.internetISO8601.date(from: value)
+      ?? ThreadLocalFormatters.rfc1123.date(from: value)
+    return date.map { ThreadLocalFormatters.internetISO8601String(from: $0) }
   }
-
-  private static let fractionalISO8601: ISO8601DateFormatter = {
-    let formatter = ISO8601DateFormatter()
-    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return formatter
-  }()
-
-  private static let internetISO8601 = ISO8601DateFormatter()
-
-  private static let rfc1123: DateFormatter = {
-    let formatter = DateFormatter()
-    formatter.calendar = Calendar(identifier: .gregorian)
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = TimeZone(secondsFromGMT: 0)
-    formatter.dateFormat = "EEE',' dd MMM yyyy HH':'mm':'ss z"
-    formatter.isLenient = false
-    return formatter
-  }()
 }
 
 private enum CandidateResult {

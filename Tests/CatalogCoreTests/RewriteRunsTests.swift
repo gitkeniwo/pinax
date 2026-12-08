@@ -437,15 +437,14 @@ private func types(_ events: [RunEventRecord]) -> [String] { events.map(\.event.
     let preview = try await RewriteRuns.preview(
       targets: [RewriteRunTarget(project: "blog", rules: [move])], database: fixture.database,
       git: fixture.git)
-    // Status calls: the preview's 2, then the apply's re-plan (2), allowed
-    // check (1) and the applier's own (6th): right before it writes.
     let path = fixture.path("site", "a.md")
-    fixture.git.onStatus = { call in
-      if call == 6 { try? Data("changed\n".utf8).write(to: URL(fileURLWithPath: path)) }
-    }
     let result = try RewriteRuns.apply(
       fromRun: preview.runID, allowedSources: [], database: fixture.database, git: fixture.git,
-      backupRoot: fixture.directory.appendingPathComponent("b"))
+      backupRoot: fixture.directory.appendingPathComponent("b"),
+      beforeWriting: {
+        try? Data("changed\n".utf8).write(to: URL(fileURLWithPath: path))
+        return []
+      })
     #expect(try fixture.read("site", "a.md") == "changed\n")
     #expect(try fixture.read("site", "b.md") == "\(new)/2024/b.png\n")
     #expect(result.summary.skippedFiles == ["changed_since_plan": 1])

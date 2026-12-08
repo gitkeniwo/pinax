@@ -134,12 +134,14 @@ struct RewriteCommand: AsyncParsableCommand {
     in database: CatalogDatabasePool,
     git: GitStatusProviding = GitStatusProvider(),
     verifier: RewriteTargetVerifying = PublicTargetVerifier(),
-    backupRoot: URL = RewriteApplier.defaultBackupRoot()
+    backupRoot: URL = RewriteApplier.defaultBackupRoot(),
+    beforeWriting: (() throws -> [RunEvent])? = nil
   ) async throws -> RewriteCommandOutput {
     if apply, let fromRun {
       let result = try RewriteRuns.apply(
         fromRun: fromRun, allowedSources: Set(allowSource), database: database, git: git,
-        backupRoot: backupRoot, commands: runCommands ? .allow : .deny)
+        backupRoot: backupRoot, commands: runCommands ? .allow : .deny,
+        beforeWriting: beforeWriting)
       return try Self.applyOutput(
         result, events: try RunLog.events(of: result.runID, in: database), format: format)
     }

@@ -246,6 +246,10 @@ public enum RewriteRuns {
     let failed = try failedChecks(of: baseID, in: database)
     guard failed.isEmpty else { throw RewriteRunError.targetsNotVerified(runID: baseID, failed) }
 
+    // Cache `git status` per root across re-plan, allowed check, and write so
+    // a single apply invokes git at most once per source root.
+    let cachedGit = CachedGitStatusProvider(git)
+
     // Step 2: the same files with the same bytes and the same edits.
     var expected: [String: FilePlannedEvent] = [:]
     for record in try RunLog.events(of: baseID, in: database) {
@@ -254,7 +258,7 @@ public enum RewriteRuns {
       }
     }
     let plans = try baseParams.targets.map {
-      try RewritePlanner.plan(project: $0.project, rules: $0.rules, database: database, git: git)
+      try RewritePlanner.plan(project: $0.project, rules: $0.rules, database: database, git: cachedGit)
     }
     var actual: [String: (sha256: String, digest: String)] = [:]
     for plan in plans {
@@ -279,7 +283,7 @@ public enum RewriteRuns {
       throw RewriteRunError.planChanged(runID: baseID, differences: differences)
     }
 
-    let statuses = try checkSources(plans, allowedSources: allowedSources, git: git)
+    let statuses = try checkSources(plans, allowedSources: allowedSources, git: cachedGit)
 
     let params = RewriteRunParams(
       targets: baseParams.targets, allowedSources: allowedSources.sorted(), domain: baseParams.domain)
@@ -299,7 +303,8 @@ public enum RewriteRuns {
       try log.write(preWriteEvents)
       phase?(.rewriting(files: plans.reduce(0) { $0 + $1.files.count { $0.newContent != nil } }))
       let written = try write(
-        plans, allowedSources: allowedSources, backupRoot: backupRoot, runID: runID, git: git, log: &log)
+        plans, allowedSources: allowedSources, backupRoot: backupRoot, runID: runID, git: cachedGit,
+        log: &log)
       try rescan(
         written.rescanned, database: database, commands: commands, runner: runner, log: &log,
         phase: phase)

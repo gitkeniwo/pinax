@@ -18,6 +18,32 @@ public protocol GitStatusProviding: Sendable {
   func status(of root: URL) -> SourceGitStatus
 }
 
+/// Caches `status(of:)` per canonical root path for the duration of a single
+/// workflow run, eliminating redundant `git status` subprocess invocations.
+final class CachedGitStatusProvider: GitStatusProviding, @unchecked Sendable {
+  private let base: any GitStatusProviding
+  private let lock = NSLock()
+  private var cache: [String: SourceGitStatus] = [:]
+
+  init(_ base: any GitStatusProviding) {
+    self.base = base
+  }
+
+  func status(of root: URL) -> SourceGitStatus {
+    let key = root.standardizedFileURL.path
+    if let existing = lock.withLock({ cache[key] }) {
+      return existing
+    }
+    let computed = base.status(of: root)
+    lock.withLock {
+      if cache[key] == nil {
+        cache[key] = computed
+      }
+    }
+    return lock.withLock { cache[key] ?? computed }
+  }
+}
+
 /// Looks for `.git` (a folder, or a worktree's file) from the source folder
 /// upward and only then runs `/usr/bin/git status`, limited to the source
 /// folder. Without `.git` no process starts: on a Mac without the command

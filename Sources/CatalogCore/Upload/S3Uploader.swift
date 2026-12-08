@@ -70,7 +70,7 @@ public struct S3Uploader: Uploader {
   public init(
     backend: Backend,
     credentials: BackendCredentials,
-    session: URLSession = .shared,
+    session: URLSession = PinaxHTTP.session,
     requestTimeout: TimeInterval = 60,
     maxRetries: Int = 3,
     baseRetryDelay: TimeInterval = 0.25

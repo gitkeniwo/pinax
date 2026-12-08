@@ -54,13 +54,13 @@ public struct BackendCheckReport: Equatable, Sendable {
 /// Checks a connection that need not be saved. Only reads: one signed page of
 /// the bucket's list, then one object's public URL.
 public struct BackendConnectionCheck: Sendable {
-  private let session: URLSession
+  private let injectedSession: URLSession?
   private let prober: any PublicLinkProbing
 
   /// - Parameter session: sends the signed request. By default one that keeps
   ///   no cache and no cookies.
   public init(session: URLSession? = nil, prober: any PublicLinkProbing = URLSessionPublicLinkProber()) {
-    self.session = session ?? URLSession(configuration: .ephemeral)
+    self.injectedSession = session
     self.prober = prober
   }
 
@@ -79,8 +79,19 @@ public struct BackendConnectionCheck: Sendable {
     case let .failure(problem):
       outcomes[problem.item] = problem.outcome
     case let .success(backend):
+      let ownedSession: URLSession?
+      let activeSession: URLSession
+      if let injectedSession {
+        ownedSession = nil
+        activeSession = injectedSession
+      } else {
+        let ephemeral = PinaxHTTP.makeSession(ephemeral: true, timeout: Self.timeout)
+        ownedSession = ephemeral
+        activeSession = ephemeral
+      }
+      defer { ownedSession?.finishTasksAndInvalidate() }
       let inventory = S3ObjectInventory(
-        backend: backend, credentials: credentials, session: session,
+        backend: backend, credentials: credentials, session: activeSession,
         requestTimeout: Self.timeout)
       do {
         page = try await inventory.firstPage()

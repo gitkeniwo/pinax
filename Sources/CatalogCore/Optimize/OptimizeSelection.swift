@@ -65,17 +65,24 @@ public struct OptimizeSelection: Sendable {
   public static func prefixCompletions(
     backendID: Int64, prefix: String, in database: CatalogDatabasePool
   ) throws -> [OptimizePrefixCompletion] {
+    let prefixUpper = prefix.isEmpty ? nil : utf8PrefixUpperBound(prefix)
     let keys: [String] = try database.read { db in
-      try String.fetchAll(
-        db,
-        sql: """
-          SELECT key FROM asset
-          WHERE backend_id = ?
-            AND state = ?
-            AND mime IN ('image/jpeg', 'image/png')
-          """,
-        arguments: [backendID, AssetState.active.rawValue]
-      )
+      var sql = """
+        SELECT key FROM asset
+        WHERE backend_id = ?
+          AND state = ?
+          AND mime IN ('image/jpeg', 'image/png')
+        """
+      var arguments: [DatabaseValueConvertible] = [backendID, AssetState.active.rawValue]
+      if !prefix.isEmpty {
+        sql += "\n          AND key >= ?"
+        arguments.append(prefix)
+        if let prefixUpper {
+          sql += " AND key < ?"
+          arguments.append(prefixUpper)
+        }
+      }
+      return try String.fetchAll(db, sql: sql, arguments: StatementArguments(arguments))
     }
     let base: String
     if let lastSlash = prefix.lastIndex(of: "/") {
@@ -114,20 +121,58 @@ public struct OptimizeSelection: Sendable {
     assetIDs: [Int64] = [], in database: CatalogDatabasePool
   ) throws -> OptimizeSelection {
     let globs = try matches.map(KeyGlob.init)
-    let rows = try database.read { db in
-      try Asset
-        .filter(Column("backend_id") == backendID && Column("state") == AssetState.active.rawValue)
-        .order(Column("id"))
-        .fetchAll(db)
+    let prefixUpper = prefix.isEmpty ? nil : utf8PrefixUpperBound(prefix)
+    let rows: [Asset] = try database.read { db in
+      var prefixClause = ""
+      var prefixArgs: [DatabaseValueConvertible] = []
+      if !prefix.isEmpty {
+        prefixClause = " AND key >= ?"
+        prefixArgs.append(prefix)
+        if let prefixUpper {
+          prefixClause += " AND key < ?"
+          prefixArgs.append(prefixUpper)
+        }
+      }
+      if assetIDs.isEmpty {
+        return try Asset.fetchAll(
+          db,
+          sql: """
+            SELECT * FROM asset
+            WHERE backend_id = ?
+              AND state = ?\(prefixClause)
+            ORDER BY id
+            """,
+          arguments: StatementArguments([backendID, AssetState.active.rawValue] + prefixArgs))
+      } else {
+        let uniqueIDs = Array(Set(assetIDs)).sorted()
+        var collected: [Asset] = []
+        collected.reserveCapacity(uniqueIDs.count)
+        try CatalogAssets.forEachIDChunk(uniqueIDs) { chunk, placeholders in
+          var args: [DatabaseValueConvertible] = [backendID, AssetState.active.rawValue]
+          args.append(contentsOf: chunk)
+          args.append(contentsOf: prefixArgs)
+          let chunkRows = try Asset.fetchAll(
+            db,
+            sql: """
+              SELECT * FROM asset
+              WHERE backend_id = ?
+                AND state = ?
+                AND id IN (\(placeholders))\(prefixClause)
+              ORDER BY id
+              """,
+            arguments: StatementArguments(args))
+          collected.append(contentsOf: chunkRows)
+        }
+        return collected
+      }
     }
-    let wanted = Set(names.map { Data($0.utf8) })
-    let wantedIDs = Set(assetIDs)
+    let wantedNames = Set(names.map { Array($0.utf8) })
+    let prefixBytes = Array(prefix.utf8)
     var images: [Asset] = []
     var png = OptimizeTotals()
     var other = OptimizeTotals()
-    for asset in rows where asset.key.utf8.starts(with: prefix.utf8) {
-      if !wantedIDs.isEmpty, !(asset.id.map(wantedIDs.contains) ?? false) { continue }
-      if !wanted.isEmpty, !wanted.contains(Data(name(of: asset.key).utf8)) { continue }
+    for asset in rows where asset.key.utf8.starts(with: prefixBytes) {
+      if !wantedNames.isEmpty, !wantedNames.contains(nameUTF8Bytes(of: asset.key)) { continue }
       if !globs.isEmpty, !globs.contains(where: { $0.matches(asset.key) }) { continue }
       switch asset.mime {
       case "image/jpeg": images.append(asset)
@@ -136,6 +181,37 @@ public struct OptimizeSelection: Sendable {
       }
     }
     return OptimizeSelection(images: images, png: png, other: other)
+  }
+
+  private static func nameUTF8Bytes(of key: String) -> [UInt8] {
+    let bytes = Array(key.utf8)
+    if let lastSlash = bytes.lastIndex(of: UInt8(ascii: "/")) {
+      return Array(bytes[(lastSlash + 1)...])
+    }
+    return bytes
+  }
+
+  /// Computes the tightest valid UTF-8 exclusive upper bound for `prefix` so
+  /// `key >= prefix AND key < upper` filters strictly in SQLite's BINARY index.
+  private static func utf8PrefixUpperBound(_ prefix: String) -> String? {
+    var scalars = Array(prefix.unicodeScalars)
+    while let last = scalars.popLast() {
+      let nextValue: UInt32
+      if last.value == 0xD7FF {
+        nextValue = 0xE000
+      } else if last.value < 0x10FFFF {
+        nextValue = last.value + 1
+      } else {
+        continue
+      }
+      if let nextScalar = UnicodeScalar(nextValue) {
+        scalars.append(nextScalar)
+        var view = String.UnicodeScalarView()
+        view.append(contentsOf: scalars)
+        return String(view)
+      }
+    }
+    return nil
   }
 
   /// `count` of the images in an order that depends only on `seed` and the

@@ -1,3 +1,4 @@
+import CatalogCore
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -189,7 +190,7 @@ public actor ThumbnailCache {
   }
 
   public static let defaultFetcher: ThumbnailFetcher = { url in
-    let (data, response) = try await URLSession.shared.data(from: url)
+    let (data, response) = try await PinaxHTTP.session.data(from: url)
     return try RemoteImageStatusError.check(data, response)
   }
 

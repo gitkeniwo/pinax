@@ -129,7 +129,7 @@ public struct S3ObjectInventory: ObjectInventory, ObjectReading {
   public init(
     backend: Backend,
     credentials: BackendCredentials,
-    session: URLSession = .shared,
+    session: URLSession = PinaxHTTP.session,
     requestTimeout: TimeInterval = 60,
     maxRetries: Int = 3,
     baseRetryDelay: TimeInterval = 0.25
@@ -154,6 +154,23 @@ public struct S3ObjectInventory: ObjectInventory, ObjectReading {
       }
     } while continuationToken != nil
     return objects
+  }
+
+  public func listKeys() async throws -> Set<String> {
+    var keys = Set<String>()
+    var continuationToken: String?
+    repeat {
+      let page = try await listPage(continuationToken: continuationToken)
+      keys.reserveCapacity(keys.count + page.objects.count)
+      for obj in page.objects {
+        keys.insert(obj.key)
+      }
+      continuationToken = page.isTruncated ? page.nextContinuationToken : nil
+      if page.isTruncated, continuationToken == nil {
+        throw S3UploaderError.invalidResponse
+      }
+    } while continuationToken != nil
+    return keys
   }
 
   /// The start of the list, and whether there is more. Unlike `listObjects`,
