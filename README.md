@@ -6,7 +6,11 @@
 
 Pinax is a native macOS app and CLI for managing a local-first image catalog. It organizes assets, tags, and live project references while uploading directly to your own S3-compatible object storage.
 
-<img width="1250" height="775" alt="image" src="https://github.com/user-attachments/assets/86e6c587-b33a-4d0e-96da-844d2a694c0f" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/2bcc9d9f-274c-46dc-b514-b8e1d5cfae3c">
+  <source media="(prefers-color-scheme: light)" srcset="https://github.com/user-attachments/assets/34b7ced4-8bb1-48d5-8d63-76553265e476">
+  <img alt="Pinax macOS app screenshot" src="https://github.com/user-attachments/assets/34b7ced4-8bb1-48d5-8d63-76553265e476" />
+</picture>
 
 ## Features
 
