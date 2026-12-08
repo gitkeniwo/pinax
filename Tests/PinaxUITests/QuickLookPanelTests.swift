@@ -98,24 +98,53 @@ final class OriginalFetchProbe: @unchecked Sendable {
   private let lock = NSLock()
   private var startedURLs: [URL] = []
   private var cancelledURLs: [URL] = []
+  private var gateOpen = true
+  private var gateWaiters: [CheckedContinuation<Void, Never>] = []
   let fails: Bool
   let succeeds: Bool
   let payload: Data
 
-  init(fails: Bool = false, succeeds: Bool = false, payload: Data = Data([1])) {
+  init(fails: Bool = false, succeeds: Bool = false, payload: Data = Data([1]), gated: Bool = false) {
     self.fails = fails
     self.succeeds = succeeds
     self.payload = payload
+    self.gateOpen = !gated
   }
 
   var started: [URL] { lock.withLock { startedURLs } }
   var cancelled: [URL] { lock.withLock { cancelledURLs } }
 
+  func release() {
+    let waiters = lock.withLock {
+      gateOpen = true
+      let list = gateWaiters
+      gateWaiters.removeAll()
+      return list
+    }
+    for waiter in waiters { waiter.resume() }
+  }
+
+  private func waitGate() async {
+    if lock.withLock({ gateOpen }) { return }
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      let resumeImmediately = lock.withLock { () -> Bool in
+        if gateOpen { return true }
+        gateWaiters.append(continuation)
+        return false
+      }
+      if resumeImmediately { continuation.resume() }
+    }
+  }
+
   func cache(in directory: URL) -> OriginalImageCache {
     OriginalImageCache(cacheDirectory: directory, fetcher: { [self] url in
       lock.withLock { startedURLs.append(url) }
       if fails { throw URLError(.notConnectedToInternet) }
-      if succeeds { return payload }
+      if succeeds {
+        await waitGate()
+        try Task.checkCancellation()
+        return payload
+      }
       return try await withTaskCancellationHandler {
         try await Task.sleep(for: .seconds(60))
         return Data([1])
@@ -317,14 +346,24 @@ func quickLookKey(_ characters: String, _ keyCode: UInt16) -> NSEvent {
   /// the original that lands keeps it; the placeholders go on close.
   @Test("Rows without their original show a placeholder the library's size, gone on close")
   func placeholderHasLibrarySize() async throws {
-    let fixture = try await makeFixture(
-      OriginalFetchProbe(succeeds: true, payload: pngData(width: 800, height: 600)))
-    defer { try? FileManager.default.removeItem(at: fixture.directory) }
+    let probe = OriginalFetchProbe(
+      succeeds: true, payload: pngData(width: 800, height: 600), gated: true)
+    let fixture = try await makeFixture(probe)
+    defer {
+      probe.release()
+      try? FileManager.default.removeItem(at: fixture.directory)
+    }
     let (model, panel) = (fixture.model, fixture.panel)
     let library = CGSize(width: 800, height: 600)
 
     model.select(model.rows[0])
     model.toggleQuickLookFromCommand()
+    // Frame 0 opens synchronously on the cached thumbnail without blocking @MainActor.
+    #expect(panel.currentItem?.previewItemURL != nil)
+    for _ in 0..<200
+    where panel.currentItem?.previewItemURL?.deletingLastPathComponent() != fixture.placeholders {
+      try await Task.sleep(for: .milliseconds(10))
+    }
     let cold = try #require(panel.currentItem?.previewItemURL)
     #expect(panel.shownPixelSize == library, "cold open: the thumbnail is 512 × 384")
     #expect(cold.deletingLastPathComponent() == fixture.placeholders)
@@ -333,10 +372,15 @@ func quickLookKey(_ characters: String, _ keyCode: UInt16) -> NSEvent {
     // The panel's own →, onto a row whose original has not landed.
     panel.press(quickLookKey(String(UnicodeScalar(UInt16(NSRightArrowFunctionKey))!), 124))
     #expect(model.selectedIDs == [model.rows[1].id])
+    for _ in 0..<200
+    where panel.currentItem?.previewItemURL?.deletingLastPathComponent() != fixture.placeholders {
+      try await Task.sleep(for: .milliseconds(10))
+    }
     #expect(panel.currentItem?.previewItemURL != originalURL(fixture, 1))
     #expect(panel.shownPixelSize == library, "paging: a placeholder, not the thumbnail")
 
-    for _ in 0..<100 where panel.currentItem?.previewItemURL != originalURL(fixture, 1) {
+    probe.release()
+    for _ in 0..<200 where panel.currentItem?.previewItemURL != originalURL(fixture, 1) {
       try await Task.sleep(for: .milliseconds(10))
     }
     #expect(panel.currentItem?.previewItemURL == originalURL(fixture, 1))
@@ -361,6 +405,10 @@ func quickLookKey(_ characters: String, _ keyCode: UInt16) -> NSEvent {
 
     fixture.model.select(fixture.model.rows[0])
     fixture.model.toggleQuickLookFromCommand()
+    for _ in 0..<100
+    where fixture.panel.currentItem?.previewItemURL?.deletingLastPathComponent() != fixture.placeholders {
+      try await Task.sleep(for: .milliseconds(10))
+    }
     let size = try #require(fixture.panel.shownPixelSize)
     #expect(fixture.panel.currentItem?.previewItemURL?.deletingLastPathComponent() == fixture.placeholders)
     #expect(size.width == limit.rounded(), "capped: \(size) on a \(limit) pt screen")
