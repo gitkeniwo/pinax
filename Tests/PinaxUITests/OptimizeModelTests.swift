@@ -399,15 +399,6 @@ import Testing
     let fallback = OptimizeModel(operator: ops, defaults: badDefaults)
     #expect(fallback.quality == .default)
 
-    // Report condition line displays quality directly as a percentage
-    let report75 = try Self.makeDryRunResult(options: CompressionOptions(quality: 75)).report
-    #expect(
-      OptimizeModel.conditionLine(report75, measuredAt: nil)
-        == "pipeline · media/ · 2048 px, 75%, strip metadata")
-    let report60 = try Self.makeDryRunResult(options: CompressionOptions(quality: 60)).report
-    #expect(
-      OptimizeModel.conditionLine(report60, measuredAt: nil)
-        == "pipeline · media/ · 2048 px, 60%, strip metadata")
   }
 
   @Test @MainActor func measureExcludesNotSmallerFromRemainingCountAndButtonTitle() async throws {
@@ -438,7 +429,7 @@ import Testing
     await model.measure()
     #expect(model.remainingCount == 3)
     #expect(model.optimizeButtonTitle == "Optimize 3 Images…")
-    #expect(model.statusBarText == "24 JPEGs · 3 will shrink · saves about \(PinaxFormat.fileSize(2_300_000))")
+    #expect(model.statusBarText == "24 images · 3 will shrink · saves about \(PinaxFormat.fileSize(2_300_000))")
 
     // All 24 not_smaller -> remainingCount 0, optimizeButtonTitle nil.
     let noneSmallerJSON = """
@@ -461,7 +452,7 @@ import Testing
     await model.measure()
     #expect(model.remainingCount == 0)
     #expect(model.optimizeButtonTitle == nil)
-    #expect(model.statusBarText == "24 JPEGs · none will shrink")
+    #expect(model.statusBarText == "24 images · none will shrink")
   }
 
   @Test @MainActor func assetIDScopeMeasureAndReset() async throws {
@@ -479,8 +470,8 @@ import Testing
     await model.refreshSelectionSummary()
     #expect(model.prefix == "media/")
     #expect(model.sourceHint == "Filled in from Storage · pipeline · media.")
-    #expect(model.idleMeasureButtonTitle == "Measure 31 JPEGs")
-    #expect(model.idleMeasurePrompt == "Measures every JPEG first. Nothing changes until you confirm.")
+    #expect(model.idleMeasureButtonTitle == "Measure 39 Images")
+    #expect(model.idleMeasurePrompt == "Measures every image first. Nothing changes until you confirm.")
 
     // Quality change resets measurement but preserves Storage source hint until prefix/backend changes
     await model.measure()
@@ -501,23 +492,154 @@ import Testing
     await model.refreshSelectionSummary()
     #expect(model.assetIDs == [10, 20])
     #expect(model.effectivePrefix == "")
-    #expect(model.idleMeasureButtonTitle == "Measure 2 JPEGs")
+    #expect(model.idleMeasureButtonTitle == "Measure 2 Images")
 
     await model.measure()
     #expect(ops.lastMeasurePrefix == "")
     #expect(ops.lastMeasureAssetIDs == [10, 20])
     #expect(ops.lastMeasureSample == nil)
     #expect(
-      OptimizeModel.conditionLine(model.measurement!.report, measuredAt: nil)
-        == "pipeline · 2 selected · 2048 px, 75%, strip metadata")
-    #expect(
-      model.measuredConditionLine?.hasPrefix("pipeline · 2 selected · 2048 px, 75%, strip metadata · ")
-        == true)
+      model.headerLine == "pipeline · 2 selected · 2 JPEG · \(PinaxFormat.fileSize(3_000_000))")
+    #expect(model.measuredPrompt == "Measured just now.")
 
     // Clearing asset selection returns to Prefix scope and resets measurement
     model.clearAssetSelection()
     #expect(model.assetIDs.isEmpty)
     #expect(model.measurement == nil)
+  }
+
+  @Test @MainActor func pageKeepsOneLayoutBeforeAndAfterMeasuring() async throws {
+    let ops = StubOptimizeOperator()
+    let selected = [
+      OptimizeSelectedImage(assetID: 1, key: "202512/a.jpeg", sha256: "s1", bytes: 1_800_000),
+      OptimizeSelectedImage(assetID: 2, key: "202512/shot.png", sha256: "s2", bytes: 1_200_000),
+      OptimizeSelectedImage(assetID: 3, key: "202512/photo.png", sha256: "s3", bytes: 420_000),
+      OptimizeSelectedImage(assetID: 4, key: "202512/b.jpeg", sha256: "s4", bytes: 1_300_000),
+    ]
+    ops.summaryByScope["pipeline:202512/"] = OptimizeSelectionSummary(
+      jpegCount: 2, jpegBytes: 3_100_000, pngCount: 2, pngBytes: 1_620_000, otherCount: 3,
+      notIncluded: [
+        "gif": OptimizeTotals(images: 2, bytes: 90_000), "webp": OptimizeTotals(images: 1, bytes: 40_000),
+      ],
+      selected: selected)
+    let defaults = Self.makeIsolatedDefaults()
+    let model = OptimizeModel(operator: ops, defaults: defaults, now: { Date() })
+    await model.loadBackends()
+    model.prefix = "202512/"
+    await model.refreshSelectionSummary()
+
+    // Before measuring: the selection, dashes and "not measured".
+    let total = PinaxFormat.fileSize(4_720_000)
+    #expect(model.headerLine == "pipeline · 202512/ · 2 JPEG · 2 PNG · \(total)")
+    #expect(model.statusBarText == "2 JPEG · 2 PNG · \(total)")
+    #expect(model.idleMeasureButtonTitle == "Measure 4 Images")
+    #expect(model.measuredPrompt == nil)
+    let before = try #require(model.summaryTable)
+    #expect(before.rows.map(\.label) == ["JPEG", "PNG", "All"])
+    #expect(before.rows.map(\.selectedText) == [
+      "2 · \(PinaxFormat.fileSize(3_100_000))", "2 · \(PinaxFormat.fileSize(1_620_000))", "4 · \(total)",
+    ])
+    #expect(before.rows.allSatisfy {
+      $0.measuredText == "—" && $0.willShrinkText == "—" && $0.estimateText == "—" && $0.savedPercent == nil
+    })
+    #expect(before.leftAloneText == "—")
+    #expect(before.notIncludedText == "2 GIF · 1 WebP")
+    let pending = model.reportDisplayRows(byFolder: false)
+    #expect(pending.totalGroups == 4)
+    #expect(pending.rows.map(\.label) == ["a.jpeg", "b.jpeg", "shot.png", "photo.png"])
+    #expect(pending.rows.allSatisfy {
+      $0.isPending && $0.measuredText == "not measured" && $0.estSavingsText == "—" && $0.sampledText == "—"
+    })
+    #expect(model.reportDisplayRows(byFolder: true).rows.map(\.label) == ["202512/"])
+
+    // After: per-format numbers, left-alone reasons, rows by savings.
+    let params = OptimizeRunParams(
+      backend: "pipeline", prefix: "202512/", names: [], options: .default, sample: 50, seed: 1)
+    let part = { (images: Int, bytes: Int64, after: Int64, outcomes: String) in
+      """
+      {"selection": {"images": \(images), "bytes": \(bytes)}, "sampled": \(images),
+       "savings": {"measured": \(images), "bytes_before": \(bytes), "bytes_after": \(after)},
+       "outcomes": \(outcomes)}
+      """
+    }
+    let json = """
+      {
+        "params": \(String(decoding: try JSONEncoder().encode(params), as: UTF8.self)),
+        "seed": 1,
+        "selection": {"images": 4, "bytes": 4720000},
+        "sampled": 4,
+        "savings": {"measured": 4, "bytes_before": 4720000, "bytes_after": 4110000},
+        "outcomes": {"smaller": 2, "not_smaller": 1, "too_many_colors": 1},
+        "png": {"images": 0, "bytes": 0},
+        "other": {"images": 3, "bytes": 130000},
+        "formats": {
+          "jpeg": \(part(2, 3_100_000, 2_900_000, #"{"smaller": 1, "not_smaller": 1}"#)),
+          "png": \(part(2, 1_620_000, 1_210_000, #"{"smaller": 1, "too_many_colors": 1}"#))
+        },
+        "not_included": {"gif": {"images": 2, "bytes": 90000}, "webp": {"images": 1, "bytes": 40000}},
+        "by_name": [],
+        "by_folder": []
+      }
+      """
+    ops.measureResult = OptimizeDryRunResult(
+      runID: 12, report: try JSONDecoder().decode(OptimizeReport.self, from: Data(json.utf8)))
+    ops.measureDetails = OptimizeMeasurementDetails(
+      selected: selected,
+      measured: [
+        ObjectMeasuredEvent(
+          assetID: 1, key: "202512/a.jpeg", outcome: .smaller, bytesBefore: 1_800_000,
+          bytesAfter: 1_600_000),
+        ObjectMeasuredEvent(
+          assetID: 2, key: "202512/shot.png", outcome: .smaller, bytesBefore: 1_200_000,
+          bytesAfter: 790_000),
+        ObjectMeasuredEvent(
+          assetID: 3, key: "202512/photo.png", outcome: .tooManyColors, bytesBefore: 420_000),
+        ObjectMeasuredEvent(
+          assetID: 4, key: "202512/b.jpeg", outcome: .notSmaller, bytesBefore: 1_300_000,
+          bytesAfter: 1_290_000),
+      ])
+    await model.measure()
+
+    #expect(model.headerLine == "pipeline · 202512/ · 2 JPEG · 2 PNG · \(total)")
+    #expect(model.measuredPrompt == "Measured just now.")
+    #expect(model.remainingCount == 2)
+    #expect(model.optimizeButtonTitle == "Optimize 2 Images…")
+    #expect(
+      model.statusBarText == "4 images · 2 will shrink · saves about \(PinaxFormat.fileSize(610_000))")
+    let after = try #require(model.summaryTable)
+    #expect(after.rows.map(\.label) == ["JPEG", "PNG", "All"])
+    #expect(after.rows.map(\.selectedText) == before.rows.map(\.selectedText))
+    #expect(after.rows.map(\.measuredText) == ["2 of 2", "2 of 2", "4 of 4"])
+    #expect(after.rows.map(\.willShrinkText) == ["1", "1", "2"])
+    #expect(
+      after.rows[1].estimateText
+        == "\(PinaxFormat.fileSize(1_620_000)) → about \(PinaxFormat.fileSize(1_210_000))")
+    #expect(after.rows.map(\.savedPercent) == [6, 25, 13])
+    #expect(after.leftAloneText == "1 not smaller · 1 too many colors")
+    #expect(after.notIncludedText == "2 GIF · 1 WebP")
+
+    let rows = model.reportDisplayRows(byFolder: false).rows
+    #expect(rows.map(\.label) == ["shot.png", "a.jpeg", "b.jpeg", "photo.png"])
+    #expect(rows.allSatisfy { !$0.isPending })
+    let photo = try #require(rows.first { $0.label == "photo.png" })
+    #expect(photo.isDimmed && photo.measuredText == "too many colors" && photo.estSavingsText == "—")
+    let notSmaller = try #require(rows.first { $0.label == "b.jpeg" })
+    #expect(notSmaller.isDimmed && notSmaller.measuredText == "not smaller")
+    #expect(rows.first?.measuredText == "\(PinaxFormat.fileSize(1_200_000)) → \(PinaxFormat.fileSize(790_000))")
+  }
+
+  @Test("Format names read as the app writes them; nothing left out reads None")
+  @MainActor func notIncludedText() {
+    #expect(OptimizeModel.notIncludedText([:]) == "None")
+    #expect(
+      OptimizeModel.notIncludedText([
+        "avif": OptimizeTotals(images: 1, bytes: 1), "webp": OptimizeTotals(images: 1, bytes: 1),
+        "gif": OptimizeTotals(images: 3, bytes: 1), "png": OptimizeTotals(images: 0, bytes: 0),
+      ]) == "3 GIF · 1 AVIF · 1 WebP")
+    #expect(
+      OptimizeModel.countsText(jpeg: OptimizeTotals(), png: OptimizeTotals(images: 9, bytes: 4_200_000))
+        == "9 PNG · \(PinaxFormat.fileSize(4_200_000))")
+    #expect(OptimizeModel.countsText(jpeg: OptimizeTotals(), png: OptimizeTotals()) == "0 images")
   }
 
   @Test @MainActor func lazyEachImageFetchWhenDetailsAbsent() async throws {

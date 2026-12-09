@@ -2,10 +2,10 @@ import Foundation
 import GRDB
 
 public enum OptimizeError: Error, Equatable, CustomStringConvertible {
-  /// No active JPEG on the backend matches.
+  /// No active image of the selected formats on the backend matches.
   case noImages(
     backend: String, prefix: String, names: [String], matches: [String] = [],
-    assetIDs: [Int64] = [])
+    assetIDs: [Int64] = [], formats: [OptimizeFormat] = OptimizeFormat.allCases)
   /// Not one sampled object could be read. The run is recorded as failed.
   case nothingRead(runID: Int64, sampled: Int, firstFailure: String)
   /// The `--from-run` identifier does not exist.
@@ -25,8 +25,9 @@ public enum OptimizeError: Error, Equatable, CustomStringConvertible {
 
   public var description: String {
     switch self {
-    case let .noImages(backend, prefix, names, matches, assetIDs):
-      var what = "No active JPEG assets on backend \(backend)"
+    case let .noImages(backend, prefix, names, matches, assetIDs, formats):
+      let kinds = formats.sorted().map(\.label).joined(separator: " or ")
+      var what = "No active \(kinds) assets on backend \(backend)"
       if !prefix.isEmpty { what += " under \"\(prefix)\"" }
       if !names.isEmpty {
         what += " named " + names.map { "\"\($0)\"" }.joined(separator: " or ")
@@ -68,7 +69,7 @@ public struct OptimizeDryRunResult: Sendable {
   }
 }
 
-/// Measures what recompressing a backend's JPEGs in place would save. It reads
+/// Measures what recompressing a backend's JPEGs and PNGs in place would save. It reads
 /// a sample from the bucket, compresses each copy in memory, and records a
 /// dry-run `optimize` run. It can only read: no object and no asset row
 /// changes, and no image bytes are written to disk.
@@ -88,6 +89,7 @@ public enum OptimizeDryRun {
   ///   - matches: `KeyGlob` patterns over the whole key, any of them; empty
   ///     keeps all.
   ///   - assetIDs: catalog asset IDs to keep, any of them; empty keeps all.
+  ///   - formats: the formats to select; the others are only counted.
   ///   - sample: how many to measure; nil measures every selected image.
   ///   - seed: which sample to draw; nil takes the run's number.
   public static func run(
@@ -96,6 +98,7 @@ public enum OptimizeDryRun {
     names: [String] = [],
     matches: [String] = [],
     assetIDs: [Int64] = [],
+    formats: Set<OptimizeFormat> = Set(OptimizeFormat.allCases),
     options: CompressionOptions = .default,
     sample sampleCount: Int?,
     seed requestedSeed: UInt64? = nil,
@@ -110,16 +113,16 @@ public enum OptimizeDryRun {
     }
     let selection = try OptimizeSelection.read(
       backendID: backendID, prefix: prefix, names: names, matches: matches, assetIDs: assetIDs,
-      in: database)
+      formats: formats, in: database)
     guard !selection.images.isEmpty else {
       throw OptimizeError.noImages(
         backend: backend.slug, prefix: prefix, names: names, matches: matches,
-        assetIDs: assetIDs)
+        assetIDs: assetIDs, formats: formats.sorted())
     }
 
     let params = OptimizeRunParams(
       backend: backend.slug, prefix: prefix, names: names, matches: matches, assetIDs: assetIDs,
-      options: options, sample: sampleCount, seed: requestedSeed)
+      formats: formats, options: options, sample: sampleCount, seed: requestedSeed)
     let runID = try RunLog.start(
       kind: .optimize, backendID: backendID, dryRun: true, params: params, in: database, now: now)
     do {

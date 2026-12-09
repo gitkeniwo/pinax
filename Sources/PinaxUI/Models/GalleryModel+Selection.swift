@@ -33,7 +33,7 @@ public struct LibrarySelectionSummary: Equatable, Sendable {
   public let folders: [Folder]
   /// Most first.
   public let formats: [Format]
-  /// The JPEGs Optimize can measure; nil when there are none.
+  /// The images Optimize can measure; nil when there are none.
   public let optimize: OptimizeScope?
 
   /// The thumbnail grid's cells: three columns, two rows.
@@ -91,7 +91,7 @@ public struct LibrarySelectionSummary: Equatable, Sendable {
   }
 }
 
-/// The JPEGs of a selection that Optimize can measure, on one backend.
+/// The JPEGs and PNGs of a selection that Optimize can measure, on one backend.
 public struct OptimizeScope: Equatable, Sendable {
   public let backendSlug: String
   /// In display order.
@@ -104,10 +104,10 @@ public struct OptimizeScope: Equatable, Sendable {
     self.assetIDs = assetIDs
   }
 
-  /// An image Optimize can work on: a JPEG in the Library (not archived)
-  /// stored on an S3-compatible backend.
+  /// An image Optimize can work on: a JPEG or PNG in the Library (not
+  /// archived) stored on an S3-compatible backend.
   public static func isEligible(_ item: CatalogAssetItem) -> Bool {
-    item.asset.mime == "image/jpeg" && item.asset.state == AssetState.active.rawValue
+    OptimizeFormat(mime: item.asset.mime) != nil && item.asset.state == AssetState.active.rawValue
       && item.backend.kind == "s3"
   }
 
@@ -117,7 +117,7 @@ public struct OptimizeScope: Equatable, Sendable {
     self.init(backendSlug: item.backend.slug, assetIDs: [id])
   }
 
-  /// The eligible JPEGs among `rows`. A run covers one backend, so a
+  /// The eligible images among `rows`. A run covers one backend, so a
   /// selection spread over several takes the one holding the most (the
   /// first seen on a tie). Nil when there is none.
   public init?(rows: [GalleryModel.Row]) {
@@ -217,13 +217,13 @@ extension GalleryModel {
     selectableRows.filter { selectedIDs.contains($0.id) }
   }
 
-  /// The eligible JPEGs among `ids`, if any.
+  /// The eligible images among `ids`, if any.
   func optimizeScope(ids: [Int64]) -> OptimizeScope? {
     OptimizeScope(rows: ids.compactMap(selectableRow(id:)))
   }
 
   /// The menu's Optimize N Images…: a selection only, and only while it
-  /// holds a JPEG Optimize can measure.
+  /// holds an image Optimize can measure.
   func optimizeMenuItems(for target: ContextMenuTarget) -> [ContextMenuItem] {
     guard optimize != nil, case let .selection(ids) = target,
       let scope = optimizeScope(ids: ids), scope.count > 0
@@ -232,7 +232,7 @@ extension GalleryModel {
   }
 
   /// The one selected image, when the inspector offers to optimize it:
-  /// an active JPEG on an S3-compatible backend, and an Optimize model.
+  /// an active JPEG or PNG on an S3-compatible backend, and an Optimize model.
   public var singleOptimizeScope: OptimizeScope? {
     guard optimize != nil, selectedIDs.count <= 1, showsAssetSelection,
       shownSelection != .externals, let details = selectedDetails,
@@ -260,14 +260,14 @@ extension GalleryModel {
   }
 
   /// Open in Reports and the menu's Optimize N Images…: Reports ▸
-  /// Optimize with the selection's JPEGs as its scope.
+  /// Optimize with the selection's images as its scope.
   public func openInOptimize(_ scope: OptimizeScope) {
     guard let key = optimizeSelectionKey(scope) else { return }
     optimize?.openForSelection(key)
     select(.optimize, in: .reports)
   }
 
-  /// The menu's item: the target's JPEGs, as the item counted them.
+  /// The menu's item: the target's images, as the item counted them.
   public func openInOptimize(_ target: ContextMenuTarget) {
     guard case let .selection(ids) = target, let scope = optimizeScope(ids: ids) else { return }
     openInOptimize(scope)

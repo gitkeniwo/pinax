@@ -18,7 +18,7 @@ Pinax is a native macOS app and CLI for managing a local-first image catalog. It
 - **Organize.** Projects, tags, color labels, favorites, notes and archive, kept in a local SQLite catalog.
 - **See where images are used.** Point a project at your site's folder, and Pinax scans it for image links: each image shows where it is used, and Unused Images lists the ones nothing links to (favorites excluded; trust it once every site is a project with two or more scans).
 - **Compare bucket and catalog.** The Bucket section lists objects not in the library yet and catalog records whose object is gone; you choose what to import or remove.
-- **Shrink JPEGs in place.** Optimize measures the savings first, keeps the originals in a folder you choose, and replaces only what you confirm.
+- **Shrink JPEGs and PNGs in place.** Optimize measures the savings first, keeps the originals in a folder you choose, and replaces only what you confirm.
 - **Move domains.** Change a bucket's public URL and rewrite the links in your sources.
 - **Script it.** The `pinax` CLI works on the same catalog, with JSON output and an [agent skill](skills/pinax/SKILL.md).
 

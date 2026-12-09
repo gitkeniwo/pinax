@@ -15,7 +15,7 @@ struct OptimizePageView: View {
       ContentUnavailableView(
         "Optimize Unavailable",
         systemImage: "arrow.down.right.and.arrow.up.left",
-        description: Text("Open a library to optimize JPEGs.")
+        description: Text("Open a library to optimize images.")
       )
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .background(OverviewPalette.page)
@@ -37,25 +37,20 @@ private struct OptimizePageContent: View {
   @State private var groupMode: GroupMode = .byFilename
   @State private var sortOrder: OptimizeGroupSortOrder = .descending
 
-  private static let controlsWrapBreakpoint: CGFloat = 760
-  private static let summaryTwoColumnBreakpoint: CGFloat = 500
-  private static let compactTableBreakpoint: CGFloat = 560
+  private static let compactBreakpoint: CGFloat = 560
 
   var body: some View {
     GeometryReader { proxy in
       let contentWidth = max(0, proxy.size.width - DesignMetrics.spacing.l * 2)
+      let compact = contentWidth < Self.compactBreakpoint
       ScrollView {
+        // One layout before and after measuring: only the contents change.
         VStack(alignment: .leading, spacing: DesignMetrics.spacing.m) {
+          header
           if model.backends.isEmpty {
-            header(subtitle: nil, showsMeasuredActions: false, compact: contentWidth < Self.summaryTwoColumnBreakpoint)
             emptyBackendsCard
-          } else if let measurement = model.measurement {
-            let report = measurement.report
-            header(
-              subtitle: model.measuredConditionLine,
-              showsMeasuredActions: true,
-              compact: contentWidth < Self.summaryTwoColumnBreakpoint)
-            controlsBar(contentWidth: contentWidth)
+          } else {
+            settingsCard
               .zIndex(10)
             if let lastApply = model.lastApply {
               lastApplyCard(lastApply.result.report, finishedAt: lastApply.finishedAt)
@@ -63,18 +58,12 @@ private struct OptimizePageContent: View {
             if let error = model.errorMessage {
               errorCard(error)
             }
-            summaryGrid(report, columnsCount: contentWidth >= Self.summaryTwoColumnBreakpoint ? 2 : 1)
-            groupedReportSection(report, contentWidth: contentWidth)
-            eachImageSection(report)
-          } else {
-            header(
-              subtitle: model.preMeasureHeaderSummary,
-              showsMeasuredActions: false,
-              compact: contentWidth < Self.summaryTwoColumnBreakpoint)
-            preMeasureCard
-              .zIndex(10)
-            if let error = model.errorMessage {
-              errorCard(error)
+            if let table = model.summaryTable {
+              summaryCard(table, compact: compact)
+            }
+            groupedReportSection(compact: compact)
+            if let report = model.measurement?.report {
+              eachImageSection(report)
             }
           }
         }
@@ -129,71 +118,18 @@ private struct OptimizePageContent: View {
 
   // MARK: - Header
 
-  @ViewBuilder
-  private func header(subtitle: String?, showsMeasuredActions: Bool, compact: Bool) -> some View {
-    if compact && showsMeasuredActions {
-      VStack(alignment: .leading, spacing: DesignMetrics.spacing.s) {
-        headerTitleAndSubtitle(subtitle: subtitle)
-        measuredHeaderActions
-      }
-    } else {
-      HStack(alignment: .center, spacing: DesignMetrics.spacing.m) {
-        headerTitleAndSubtitle(subtitle: subtitle)
-          .frame(maxWidth: .infinity, alignment: .leading)
-        if showsMeasuredActions {
-          measuredHeaderActions
-        }
-      }
-    }
-  }
-
-  private func headerTitleAndSubtitle(subtitle: String?) -> some View {
+  /// The title and the selection: "r2 · 202512/ · 39 JPEG · 9 PNG · 31,7 MB".
+  private var header: some View {
     HStack(alignment: .firstTextBaseline, spacing: DesignMetrics.spacing.s) {
       Text("Optimize")
         .pinaxTitle()
         .lineLimit(1)
-      if let subtitle {
-        Text(subtitle)
+      if let line = model.headerLine {
+        Text(line)
           .pinaxSecondary()
           .monospacedDigit()
           .lineLimit(1)
           .truncationMode(.middle)
-      }
-    }
-  }
-
-  @ViewBuilder
-  private var measuredHeaderActions: some View {
-    HStack(spacing: DesignMetrics.spacing.s) {
-      if model.isMeasuring {
-        ProgressView().controlSize(.small)
-        Text(model.measuringText)
-          .pinaxSecondary()
-          .monospacedDigit()
-          .lineLimit(1)
-        Button("Cancel") { model.cancelActiveRun() }
-      } else if model.isApplying {
-        ProgressView().controlSize(.small)
-        Text(applyStatusText)
-          .pinaxSecondary()
-          .monospacedDigit()
-          .lineLimit(1)
-        Button("Stop") { model.cancelActiveRun() }
-      } else {
-        Button("Measure Again") {
-          Task { await model.measure() }
-        }
-        .disabled(!model.canMeasure)
-
-        if let title = model.optimizeButtonTitle {
-          Button(title) {
-            Task { await model.openConfirmSheet() }
-          }
-          .buttonStyle(.borderedProminent)
-          .tint(PinaxPalette.accentFill)
-          .disabled(model.migrationLock.isBusy || model.isApplying)
-          .help(model.migrationLock.isBusy ? MigrationLock.busyHelp : "")
-        }
       }
     }
   }
@@ -212,9 +148,9 @@ private struct OptimizePageContent: View {
       .optimizeSurfaceCard()
   }
 
-  // MARK: - Pre-Measure Card
+  // MARK: - Settings Card
 
-  private var preMeasureCard: some View {
+  private var settingsCard: some View {
     VStack(alignment: .leading, spacing: 0) {
       SettingsRow("Backend") {
         backendPicker
@@ -231,16 +167,18 @@ private struct OptimizePageContent: View {
         }
       }
       SettingsRowDivider()
-      SettingsRow("Quality") {
+      SettingsRow("Quality", subtitle: model.compressionSummaryText) {
         qualitySlider
       }
       SettingsRowDivider()
-      preMeasureActionRow
+      actionRow
     }
     .optimizeSurfaceCard()
   }
 
-  private var preMeasureActionRow: some View {
+  /// The card's last row: what measuring does, or when it was measured,
+  /// and the buttons.
+  private var actionRow: some View {
     HStack(spacing: DesignMetrics.spacing.m) {
       if model.isMeasuring {
         ProgressView()
@@ -250,6 +188,35 @@ private struct OptimizePageContent: View {
           .frame(maxWidth: .infinity, alignment: .leading)
         Button("Cancel") {
           model.cancelActiveRun()
+        }
+      } else if model.isApplying {
+        ProgressView()
+          .controlSize(.small)
+        Text(applyStatusText)
+          .monospacedDigit()
+          .frame(maxWidth: .infinity, alignment: .leading)
+        Button("Stop") {
+          model.cancelActiveRun()
+        }
+      } else if let measured = model.measuredPrompt {
+        Text(measured)
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+          .frame(maxWidth: .infinity, alignment: .leading)
+        Button("Measure Again") {
+          Task { await model.measure() }
+        }
+        .disabled(!model.canMeasure)
+        .fixedSize()
+        if let title = model.optimizeButtonTitle {
+          Button(title) {
+            Task { await model.openConfirmSheet() }
+          }
+          .buttonStyle(.borderedProminent)
+          .tint(PinaxPalette.accentFill)
+          .disabled(model.migrationLock.isBusy || model.isApplying)
+          .help(model.migrationLock.isBusy ? MigrationLock.busyHelp : "")
+          .fixedSize()
         }
       } else {
         Text(model.idleMeasurePrompt)
@@ -270,86 +237,8 @@ private struct OptimizePageContent: View {
     .frame(maxWidth: .infinity, minHeight: DesignMetrics.settings.rowMinHeight)
   }
 
-  // MARK: - Measured Controls Bar
-
-  @ViewBuilder
-  private func controlsBar(contentWidth: CGFloat) -> some View {
-    let busy = model.isMeasuring || model.isApplying
-    VStack(alignment: .leading, spacing: DesignMetrics.spacing.s) {
-      if contentWidth >= Self.controlsWrapBreakpoint {
-        HStack(spacing: DesignMetrics.spacing.l) {
-          labeledBackendControl
-          labeledScopeControl
-          labeledQualityControl
-          Spacer(minLength: DesignMetrics.spacing.s)
-          paramsLabel
-        }
-        .frame(minHeight: 44)
-      } else {
-        VStack(alignment: .leading, spacing: DesignMetrics.spacing.s) {
-          HStack(spacing: DesignMetrics.spacing.m) {
-            labeledBackendControl
-            labeledScopeControl
-            Spacer(minLength: 0)
-          }
-          .zIndex(5)
-          HStack(spacing: DesignMetrics.spacing.m) {
-            labeledQualityControl
-            Spacer(minLength: DesignMetrics.spacing.s)
-            paramsLabel
-          }
-        }
-        .padding(.vertical, DesignMetrics.spacing.s)
-      }
-    }
-    .padding(.horizontal, DesignMetrics.spacing.m)
-    .opacity(busy ? DesignMetrics.settings.disabledOpacity : 1)
-    .optimizeSurfaceCard()
-  }
-
-  private var labeledBackendControl: some View {
-    HStack(spacing: DesignMetrics.spacing.s) {
-      Text("Backend")
-        .foregroundStyle(.secondary)
-      backendPicker
-    }
-  }
-
-  @ViewBuilder
-  private var labeledScopeControl: some View {
-    if model.assetIDs.isEmpty {
-      HStack(spacing: DesignMetrics.spacing.s) {
-        Text("Prefix")
-          .foregroundStyle(.secondary)
-        prefixField(width: 150)
-      }
-      .zIndex(5)
-    } else {
-      HStack(spacing: DesignMetrics.spacing.s) {
-        Text("Scope")
-          .foregroundStyle(.secondary)
-        selectionScopeCapsule
-      }
-    }
-  }
-
-  private var labeledQualityControl: some View {
-    HStack(spacing: DesignMetrics.spacing.s) {
-      Text("Quality")
-        .foregroundStyle(.secondary)
-      qualitySlider
-    }
-  }
-
-  private var paramsLabel: some View {
-    Text(model.compressionSummaryText)
-      .pinaxCaption()
-      .foregroundStyle(.secondary)
-      .monospacedDigit()
-      .lineLimit(1)
-  }
-
   // MARK: - Shared Controls
+
 
   private var backendPicker: some View {
     SettingsMenuPicker("Backend", selection: $model.selectedBackendSlug) {
@@ -512,87 +401,74 @@ private struct OptimizePageContent: View {
       .optimizeSurfaceCard()
   }
 
-  // MARK: - 6-Cell Summary Grid
+  // MARK: - Summary Card
 
-  private func summaryGrid(_ report: OptimizeReport, columnsCount: Int) -> some View {
-    let columns = Array(
-      repeating: GridItem(.flexible(), spacing: columnsCount > 1 ? 28 : 0),
-      count: columnsCount)
-    let skipped = OptimizeModel.skippedSummaryItems(from: report)
-    let skippedText =
-      skipped.isEmpty
-      ? "None"
-      : skipped.map { "\($0.count.formatted()) \($0.label)" }.joined(separator: " · ")
+  private enum SummaryColumn {
+    static let selected: CGFloat = 104
+    static let measured: CGFloat = 84
+    static let willShrink: CGFloat = 76
+  }
 
-    return LazyVGrid(columns: columns, spacing: 0) {
-      summaryCell(
-        label: "Selected",
-        value: "\(report.selection.images.formatted()) JPEGs · \(PinaxFormat.fileSize(report.selection.bytes))",
-        hasBottomDivider: true)
-      summaryCell(
-        label: "Sample",
-        value: "\(report.sampled.formatted()) of \(report.selection.images.formatted())",
-        hasBottomDivider: true)
-      summaryMeasuredCell(report, hasBottomDivider: true)
-      summaryCell(
-        label: "Estimate for all",
-        value: report.estimatedBytesAfter.map {
-          "\(PinaxFormat.fileSize(report.selection.bytes)) → about \(PinaxFormat.fileSize($0))"
-        } ?? "—",
-        hasBottomDivider: true)
-      summaryCell(
-        label: "Skipped",
-        value: skippedText,
-        hasBottomDivider: columnsCount == 1)
-      summaryCell(
-        label: "PNG",
-        value: report.png.images > 0
-          ? "\(report.png.images.formatted()) · \(PinaxFormat.fileSize(report.png.bytes)) not touched"
-          : "None",
-        hasBottomDivider: false)
+  /// JPEG, PNG and All by Selected, Measured, Will shrink and Estimate,
+  /// then what was left alone and what was not included.
+  private func summaryCard(_ table: OptimizeSummaryTable, compact: Bool) -> some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 8) {
+        Text("")
+          .frame(maxWidth: .infinity, alignment: .leading)
+        Text("Selected").frame(width: SummaryColumn.selected, alignment: .trailing)
+        if !compact {
+          Text("Measured").frame(width: SummaryColumn.measured, alignment: .trailing)
+          Text("Will shrink").frame(width: SummaryColumn.willShrink, alignment: .trailing)
+        }
+        Text("Estimate").frame(minWidth: 120, alignment: .trailing)
+      }
+      .font(.caption.weight(.semibold))
+      .foregroundStyle(.secondary)
+      .frame(height: 26)
+      ForEach(table.rows) { row in
+        summaryDivider
+        summaryRow(row, compact: compact)
+      }
+      summaryDivider
+      HStack(spacing: DesignMetrics.spacing.s) {
+        summaryFooterItem("Left alone", table.leftAloneText)
+        Spacer(minLength: DesignMetrics.spacing.m)
+        summaryFooterItem("Not included", table.notIncludedText)
+      }
+      .frame(minHeight: 30)
     }
-    .padding(.horizontal, DesignMetrics.spacing.l)
-    .padding(.vertical, DesignMetrics.spacing.xs)
+    .padding(.horizontal, DesignMetrics.spacing.m)
     .optimizeSurfaceCard()
   }
 
-  private func summaryCell(label: String, value: String, hasBottomDivider: Bool) -> some View {
-    HStack(spacing: DesignMetrics.spacing.s) {
-      Text(label)
-        .fontWeight(.semibold)
-        .lineLimit(1)
-      Spacer(minLength: 8)
-      Text(value)
-        .monospacedDigit()
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
-        .truncationMode(.tail)
-    }
-    .frame(height: 30)
-    .overlay(alignment: .bottom) {
-      if hasBottomDivider {
-        Rectangle()
-          .fill(PinaxPalette.Settings.rowDivider)
-          .frame(height: 0.5)
-      }
-    }
+  private var summaryDivider: some View {
+    Rectangle()
+      .fill(PinaxPalette.Settings.rowDivider)
+      .frame(height: 0.5)
   }
 
-  private func summaryMeasuredCell(_ report: OptimizeReport, hasBottomDivider: Bool) -> some View {
-    HStack(spacing: DesignMetrics.spacing.s) {
-      Text("Measured")
+  private func summaryRow(_ row: OptimizeSummaryRow, compact: Bool) -> some View {
+    HStack(spacing: 8) {
+      Text(row.label)
         .fontWeight(.semibold)
         .lineLimit(1)
-      Spacer(minLength: 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      Text(row.selectedText)
+        .frame(width: SummaryColumn.selected, alignment: .trailing)
+      if !compact {
+        Text(row.measuredText)
+          .foregroundStyle(row.measuredText == "—" ? .secondary : .primary)
+          .frame(width: SummaryColumn.measured, alignment: .trailing)
+        Text(row.willShrinkText)
+          .foregroundStyle(row.willShrinkText == "—" ? .secondary : .primary)
+          .frame(width: SummaryColumn.willShrink, alignment: .trailing)
+      }
       HStack(spacing: 5) {
-        Text(
-          "\(PinaxFormat.fileSize(report.savings.bytesBefore)) → \(PinaxFormat.fileSize(report.savings.bytesAfter))"
-        )
-        .monospacedDigit()
-        .lineLimit(1)
-        if let ratio = report.savings.savedRatio, ratio > 0 {
-          let pct = Int((ratio * 100.0).rounded())
-          Text("−\(pct)%")
+        Text(row.estimateText)
+          .foregroundStyle(row.estimateText == "—" ? .secondary : .primary)
+        if let percent = row.savedPercent {
+          Text("−\(percent)%")
             .font(.caption2.weight(.semibold))
             .monospacedDigit()
             .foregroundStyle(Color.green)
@@ -601,23 +477,30 @@ private struct OptimizePageContent: View {
             .background(Capsule().fill(Color.green.opacity(0.16)))
         }
       }
+      .frame(minWidth: 120, alignment: .trailing)
     }
+    .monospacedDigit()
+    .lineLimit(1)
     .frame(height: 30)
-    .overlay(alignment: .bottom) {
-      if hasBottomDivider {
-        Rectangle()
-          .fill(PinaxPalette.Settings.rowDivider)
-          .frame(height: 0.5)
-      }
+  }
+
+  private func summaryFooterItem(_ label: String, _ value: String) -> some View {
+    HStack(spacing: 6) {
+      Text(label)
+        .fontWeight(.semibold)
+      Text(value)
+        .foregroundStyle(.secondary)
+        .monospacedDigit()
+        .truncationMode(.tail)
     }
+    .lineLimit(1)
   }
 
   // MARK: - Grouped Report Table
 
-  private func groupedReportSection(_ report: OptimizeReport, contentWidth: CGFloat) -> some View {
+  private func groupedReportSection(compact: Bool) -> some View {
     let isFolder = groupMode == .byFolder
     let display = model.reportDisplayRows(byFolder: isFolder, sortOrder: sortOrder)
-    let compact = contentWidth < Self.compactTableBreakpoint
 
     return VStack(alignment: .leading, spacing: DesignMetrics.spacing.xs) {
       groupHeader(totalGroups: display.totalGroups, isFolder: isFolder)
@@ -710,6 +593,7 @@ private struct OptimizePageContent: View {
   ) -> some View {
     let nameStyle: Color = row.isDimmed ? .secondary : (row.isOther ? .secondary : .primary)
     let numberStyle: Color = (row.isDimmed || row.isOther || row.isEstimatedGrey) ? .secondary : .primary
+    let resultStyle: Color = row.isPending ? .secondary : numberStyle
 
     return HStack(spacing: 8) {
       Text(row.label)
@@ -722,13 +606,13 @@ private struct OptimizePageContent: View {
         Text(row.selectedText)
           .font(.callout)
           .monospacedDigit()
-          .foregroundStyle(numberStyle)
+          .foregroundStyle(resultStyle)
           .lineLimit(1)
           .frame(width: 96, alignment: .trailing)
         Text(row.sampledText)
           .font(.callout)
           .monospacedDigit()
-          .foregroundStyle(numberStyle)
+          .foregroundStyle(resultStyle)
           .lineLimit(1)
           .frame(width: 56, alignment: .trailing)
       }
@@ -739,9 +623,9 @@ private struct OptimizePageContent: View {
         .lineLimit(1)
         .frame(width: compact ? 104 : 144, alignment: .trailing)
       Text(row.estSavingsText)
-        .font(.callout.weight(!row.isNotSmaller && !row.isDimmed && !row.isOther && !row.isEstimatedGrey ? .semibold : .regular))
+        .font(.callout.weight(!row.isNotSmaller && !row.isDimmed && !row.isOther && !row.isEstimatedGrey && !row.isPending ? .semibold : .regular))
         .monospacedDigit()
-        .foregroundStyle(numberStyle)
+        .foregroundStyle(resultStyle)
         .lineLimit(1)
         .frame(width: compact ? 76 : 92, alignment: .trailing)
     }

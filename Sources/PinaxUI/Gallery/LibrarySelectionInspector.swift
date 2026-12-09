@@ -140,7 +140,7 @@ struct LibrarySelectionHero: View {
 }
 
 /// The selection's own cards below the hero: Folders, Used In, and an
-/// Optimize row when the selection holds JPEGs Optimize can measure.
+/// Optimize row when the selection holds images Optimize can measure.
 struct LibrarySelectionBands: View {
   @ObservedObject var model: GalleryModel
   let summary: LibrarySelectionSummary
@@ -258,7 +258,7 @@ struct LibrarySelectionBands: View {
   }
 
   private func optimizeRow(_ scope: OptimizeScope) -> some View {
-    OptimizeInspectorRow(title: "Measure \(PinaxFormat.count(scope.count, singular: "JPEG"))…") {
+    OptimizeInspectorRow(title: "Measure \(PinaxFormat.count(scope.count, singular: "image"))…") {
       showsOptimize = true
     }
   }
@@ -308,7 +308,7 @@ extension View {
   }
 }
 
-/// Optimize for a selection's JPEGs, or for one image: the backend and
+/// Optimize for a selection's images, or for one image: the backend and
 /// settings, the quality, the measurement and Replace. Everything it shows
 /// lives in the Optimize model, so closing it loses nothing.
 struct OptimizeSelectionPopover: View {
@@ -332,7 +332,7 @@ struct OptimizeSelectionPopover: View {
       VStack(alignment: .leading, spacing: DesignMetrics.spacing.xs / 2) {
         Text(
           image.map { "Optimize \($0.fileName)" }
-            ?? "Optimize \(PinaxFormat.count(scope.count, singular: "JPEG"))"
+            ?? "Optimize \(PinaxFormat.count(scope.count, singular: "image"))"
         )
         .font(.headline)
         .lineLimit(1)
@@ -400,7 +400,8 @@ struct OptimizeSelectionPopover: View {
       replacement: scope.assetIDs.first.flatMap { optimize.imageReplacements[$0] },
       busy: optimize.imageBusy(for: key))
     qualityRow(locked: state.locksQuality)
-    if let box = Self.imageBox(state, quality: optimize.quality, pages: image.pages, now: Date()) {
+    if let box = Self.imageBox(
+      state, quality: optimize.quality, pages: image.pages, isPNG: image.isPNG, now: Date()) {
       resultBox(box, working: state == .measuring)
     }
     let buttons = Self.imageButtons(state)

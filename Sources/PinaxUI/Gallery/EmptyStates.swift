@@ -77,7 +77,7 @@ public enum EmptyStates {
     case .nothingToInspect:
       return ("Nothing to Inspect", "Overview summarizes the whole project.")
     case .nothingToInspectOptimize:
-      return ("Nothing to Inspect", "Optimize measures and compresses JPEGs across a backend or prefix.")
+      return ("Nothing to Inspect", "Optimize measures and compresses images across a backend or prefix.")
     case .noReferenceSelected:
       return ("No Selection", "Pick a reference to see its link and where it's used.")
     case .noBucketObjectSelected:

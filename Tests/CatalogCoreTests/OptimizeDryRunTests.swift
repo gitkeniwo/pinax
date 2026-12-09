@@ -22,7 +22,7 @@ import Testing
     ImageCompressor.compress(data, options: .default).compressedImage!
   }
 
-  @Test("Only the backend's active JPEGs are selected; other types are only counted")
+  @Test("The backend's active JPEGs and PNGs are selected; other types are only counted")
   func selection() throws {
     let catalog = try Catalog()
     defer { catalog.remove() }
@@ -35,11 +35,45 @@ import Testing
     try catalog.add("p/elsewhere.jpg", bytes: 70, backendID: 2)
 
     let under = try catalog.select(prefix: "p/")
-    #expect(under.images.map(\.key) == ["p/a.jpg"])
-    #expect(under.totals == OptimizeTotals(images: 1, bytes: 10))
-    #expect(under.png == OptimizeTotals(images: 1, bytes: 20))
+    #expect(under.images.map(\.key) == ["p/a.jpg", "p/b.png"])
+    #expect(under.totals == OptimizeTotals(images: 2, bytes: 30))
+    #expect(under.totals(of: .jpeg) == OptimizeTotals(images: 1, bytes: 10))
+    #expect(under.totals(of: .png) == OptimizeTotals(images: 1, bytes: 20))
+    #expect(under.png == OptimizeTotals())
     #expect(under.other == OptimizeTotals(images: 1, bytes: 30))
-    #expect(try catalog.select().images.map(\.key) == ["p/a.jpg", "q/d.jpg", "P/e.jpg"])
+    #expect(under.notIncluded == ["gif": OptimizeTotals(images: 1, bytes: 30)])
+    #expect(
+      try catalog.select().images.map(\.key) == ["p/a.jpg", "p/b.png", "q/d.jpg", "P/e.jpg"])
+  }
+
+  @Test("Formats left out are counted per format with the other types")
+  func onlyOneFormat() throws {
+    let catalog = try Catalog()
+    defer { catalog.remove() }
+    try catalog.add("a.jpg", bytes: 10)
+    try catalog.add("b.png", bytes: 20, mime: "image/png")
+    try catalog.add("c.png", bytes: 25, mime: "image/png")
+    try catalog.add("d.gif", bytes: 30, mime: "image/gif")
+    try catalog.add("e.webp", bytes: 40, mime: "image/webp")
+    try catalog.add("f.svg", bytes: 50, mime: "image/svg+xml")
+
+    let jpegOnly = try catalog.select(formats: [.jpeg])
+    #expect(jpegOnly.images.map(\.key) == ["a.jpg"])
+    #expect(jpegOnly.png == OptimizeTotals(images: 2, bytes: 45))
+    #expect(jpegOnly.other == OptimizeTotals(images: 3, bytes: 120))
+    #expect(
+      jpegOnly.notIncluded == [
+        "png": OptimizeTotals(images: 2, bytes: 45), "gif": OptimizeTotals(images: 1, bytes: 30),
+        "webp": OptimizeTotals(images: 1, bytes: 40), "svg": OptimizeTotals(images: 1, bytes: 50),
+      ])
+
+    let pngOnly = try catalog.select(formats: [.png])
+    #expect(pngOnly.images.map(\.key) == ["b.png", "c.png"])
+    #expect(pngOnly.png == OptimizeTotals())
+    #expect(pngOnly.other == OptimizeTotals(images: 4, bytes: 130))
+    #expect(pngOnly.notIncluded["jpeg"] == OptimizeTotals(images: 1, bytes: 10))
+    #expect(OptimizeSelection.formatName(mime: "image/x-ms-bmp") == "ms-bmp")
+    #expect(OptimizeSelection.formatName(mime: "") == "other")
   }
 
   @Test("Names match the whole last component, case included, alone, together and with a prefix")
@@ -64,8 +98,8 @@ import Testing
       try catalog.select(prefix: "p/", names: ["full.jpg", "sq.jpg"]).images.map(\.key)
         == ["p/1/full.jpg", "p/1/sq.jpg"])
     #expect(try catalog.select(names: ["FULL.JPG"]).images.isEmpty)
-    #expect(try catalog.select(names: ["full.jpg"]).png.images == 0)
-    #expect(try catalog.select(names: ["sq-mask.png"]).png.images == 1)
+    #expect(try catalog.select(names: ["full.jpg"]).totals(of: .png).images == 0)
+    #expect(try catalog.select(names: ["sq-mask.png"]).images.map(\.key) == ["p/1/sq-mask.png"])
   }
 
   @Test("Globs cover the whole key; any one is enough, and the prefix and names still apply")
@@ -89,9 +123,9 @@ import Testing
     #expect(
       everything.images.map(\.key) == [
         "status/originals/a.jpg", "status/originals/2024/03/b.jpg",
-        "status/originals/2024/03/sq.jpg",
+        "status/originals/2024/03/sq.jpg", "status/originals/2024/g.png",
       ])
-    #expect(everything.png == OptimizeTotals(images: 1, bytes: 20))
+    #expect(everything.totals(of: .png) == OptimizeTotals(images: 1, bytes: 20))
     #expect(everything.other == OptimizeTotals(images: 1, bytes: 30))
     #expect(
       try catalog.select(matches: ["status/originals/*"]).images.map(\.key)
@@ -100,7 +134,7 @@ import Testing
     #expect(
       try catalog.select(
         matches: ["status/originals/*", "pix/**", "status/originals/a.*"]
-      ).images.map(\.key) == ["status/originals/a.jpg", "pix/originals/d.jpg"])
+      ).images.map(\.key) == ["status/originals/a.jpg", "pix/originals/d.jpg", "pix/originals/h.png"])
     // A glob is over the whole key, not over what follows the prefix.
     #expect(try catalog.select(prefix: "status/", matches: ["originals/**"]).images.isEmpty)
     #expect(
@@ -153,7 +187,7 @@ import Testing
     #expect(
       OptimizeError.noImages(backend: "r2", prefix: "p/", names: [], matches: ["a/*", "b/*"])
         .description
-        == "No active JPEG assets on backend r2 under \"p/\" matching \"a/*\" or \"b/*\".")
+        == "No active JPEG or PNG assets on backend r2 under \"p/\" matching \"a/*\" or \"b/*\".")
   }
 
   @Test("Parameters recorded without globs or asset_ids still decode, as none")
@@ -173,7 +207,34 @@ import Testing
     #expect(old == expected)
   }
 
-  @Test("Asset IDs select active JPEGs on the backend and combine with prefix, names and globs")
+  @Test("The recorded fingerprint leaves out the upload convert set; old ones still decode")
+  func fingerprintWithoutConvertSet() throws {
+    let all = CompressionOptions(longestEdge: nil, quality: 60, removesMetadata: false)
+    var none = all
+    none.convertsToJPEG = []
+    var some = all
+    some.convertsToJPEG = [.webp]
+    for options in [all, none, some] {
+      let params = OptimizeRunParams(
+        backend: "r2", prefix: "", names: [], options: options, sample: nil, seed: nil)
+      #expect(params.fingerprint == "enone-q60-m0")
+      #expect(params.formats == [.jpeg, .png])
+    }
+    // A run recorded before: the convert set in the fingerprint, no formats.
+    let params = OptimizeRunParams(
+      backend: "r2", prefix: "", names: [], options: all, sample: nil, seed: nil)
+    var object = try #require(
+      try JSONSerialization.jsonObject(with: JSONEncoder().encode(params)) as? [String: Any])
+    object["fingerprint"] = "enone-q60-m0-cheic.jxl.bmp.tiff.png"
+    #expect(object.removeValue(forKey: "formats") as? [String] == ["jpeg", "png"])
+    let old = try JSONDecoder().decode(
+      OptimizeRunParams.self, from: JSONSerialization.data(withJSONObject: object))
+    #expect(old.fingerprint == "enone-q60-m0-cheic.jxl.bmp.tiff.png")
+    #expect(old.formats == [.jpeg])
+    #expect(old.compressionOptions.quality == 60)
+  }
+
+  @Test("Asset IDs select active JPEGs and PNGs on the backend and combine with prefix, names and globs")
   func assetIDsSelection() throws {
     let catalog = try Catalog()
     defer { catalog.remove() }
@@ -185,17 +246,19 @@ import Testing
     let elsewhereID = try catalog.add("p/elsewhere.jpg", bytes: 60, backendID: 2)
 
     // Empty keeps all active assets on the backend.
-    #expect(try catalog.select(assetIDs: []).images.map(\.key) == ["p/a.jpg", "p/b.jpg", "q/a.jpg"])
+    #expect(
+      try catalog.select(assetIDs: []).images.map(\.key)
+        == ["p/a.jpg", "p/b.jpg", "q/a.jpg", "p/c.png"])
     // Single, multiple, and duplicate IDs preserve asset-id order without duplicates.
     #expect(try catalog.select(assetIDs: [id2]).images.map(\.key) == ["p/b.jpg"])
     #expect(
       try catalog.select(assetIDs: [id3, id1, id3]).images.map(\.key) == ["p/a.jpg", "q/a.jpg"])
-    // Unknown, archived, other-backend, and non-JPEG IDs.
+    // Unknown, archived and other-backend IDs; a PNG is selected.
     #expect(try catalog.select(assetIDs: [999_999]).images.isEmpty)
     #expect(try catalog.select(assetIDs: [id1, 999_999]).images.map(\.key) == ["p/a.jpg"])
     let pngSelection = try catalog.select(assetIDs: [pngID])
-    #expect(pngSelection.images.isEmpty)
-    #expect(pngSelection.png == OptimizeTotals(images: 1, bytes: 40))
+    #expect(pngSelection.images.map(\.key) == ["p/c.png"])
+    #expect(pngSelection.png == OptimizeTotals())
     let ignored = try catalog.select(assetIDs: [archivedID, elsewhereID])
     #expect(ignored.images.isEmpty && ignored.png.images == 0 && ignored.other.images == 0)
 
@@ -219,6 +282,7 @@ import Testing
     _ = try catalog.add("p/b.jpg", data: Data("b".utf8))
     let id3 = try catalog.add("q/c.jpg", data: Data("c".utf8))
     let pngID = try catalog.add("p/d.png", data: Data("d".utf8), mime: "image/png")
+    let gifID = try catalog.add("p/e.gif", data: Data("e".utf8), mime: "image/gif")
     for key in ["p/a.jpg", "p/b.jpg", "q/c.jpg", "p/d.png"] {
       bucket.put(key, Data(key.suffix(1).utf8))
     }
@@ -239,14 +303,23 @@ import Testing
 
     await #expect(
       throws: OptimizeError.noImages(
-        backend: "r2", prefix: "", names: [], matches: [], assetIDs: [pngID, 999_999])
+        backend: "r2", prefix: "", names: [], matches: [], assetIDs: [gifID, 999_999])
     ) {
-      _ = try await catalog.run(bucket, assetIDs: [pngID, 999_999], sample: nil)
+      _ = try await catalog.run(bucket, assetIDs: [gifID, 999_999], sample: nil)
+    }
+    await #expect(
+      throws: OptimizeError.noImages(
+        backend: "r2", prefix: "", names: [], matches: [], assetIDs: [pngID], formats: [.jpeg])
+    ) {
+      _ = try await catalog.run(bucket, assetIDs: [pngID], formats: [.jpeg], sample: nil)
     }
     #expect(
       OptimizeError.noImages(backend: "r2", prefix: "p/", names: [], matches: [], assetIDs: [10, 20])
         .description
-        == "No active JPEG assets on backend r2 under \"p/\" with asset ID 10 or 20.")
+        == "No active JPEG or PNG assets on backend r2 under \"p/\" with asset ID 10 or 20.")
+    #expect(
+      OptimizeError.noImages(backend: "r2", prefix: "", names: [], formats: [.png]).description
+        == "No active PNG assets on backend r2.")
   }
 
   @Test("A seed names one sample; a different seed names another; nil takes everything")
@@ -286,13 +359,15 @@ import Testing
     try add("untyped/full.jpg", Self.jpeg(seed: 6, quality: 1.0), contentType: nil)
     // Another row already holds the copy's hash, as an original's.
     try add("taken/full.jpg", Self.otherBig)
+    // Archived, so only their hashes count.
     try catalog.add(
-      "holder.png", mime: "image/png", sourceSHA256: Hashing.sha256(of: Self.copy(of: Self.otherBig).data))
+      "holder.png", mime: "image/png", state: "archived", sourceSHA256: Hashing.sha256(of: Self.copy(of: Self.otherBig).data))
     // ...and as its own.
     let third = Self.jpeg(seed: 7, quality: 1.0)
     try add("taken-too/full.jpg", third)
     try catalog.add(
-      "holder-too.png", sha: Hashing.sha256(of: Self.copy(of: third).data), mime: "image/png")
+      "holder-too.png", sha: Hashing.sha256(of: Self.copy(of: third).data), mime: "image/png",
+      state: "archived")
     try add("disposition/sq.jpg", Self.jpeg(seed: 8, quality: 1.0),
       headers: ["Content-Disposition": "inline"])
     try add("foreign-meta/sq.jpg", Self.jpeg(seed: 9, quality: 1.0), metadata: ["camera": "z"])
@@ -357,7 +432,7 @@ import Testing
     #expect(report.sampled == 14 && report.savings.measured == 11)
     #expect(report.savings.bytesBefore == before)
     #expect(report.savings.bytesAfter == before - Int64(Self.big.count - expected.byteSize))
-    #expect(report.png.images == 2)
+    #expect(report.format(.jpeg).selection.images == 14 && report.format(.png).sampled == 0)
 
     #expect(report.byName.map(\.name).sorted() == ["full.jpg", "sq.jpg"])
     let full = try #require(report.byName.first { $0.name == "full.jpg" })
@@ -369,6 +444,79 @@ import Testing
     #expect(square.sampled == 7 && square.savings.measured == 4)
     #expect(square.savings.savedRatio == 0)
     #expect(report.byName.first?.name == "full.jpg")
+  }
+
+  @Test("A PNG is measured as a PNG; one a palette can't hold is left as too many colors")
+  func pngOutcomes() async throws {
+    let catalog = try Catalog()
+    defer { catalog.remove() }
+    let bucket = FakeBucket()
+    let screenshot = try CompressionFixtures.png(
+      CompressionFixtures.appScreenshot(width: 1440, height: 900))
+    let photo = try CompressionFixtures.png(
+      CompressionFixtures.photo(width: 800, height: 600, noise: 10))
+    for (key, data, mime) in [
+      ("shot.png", screenshot, "image/png"), ("photo.png", photo, "image/png"),
+      ("a.jpg", Self.big, "image/jpeg"),
+    ] {
+      try catalog.add(key, data: data, mime: mime)
+      bucket.put(key, data, contentType: mime)
+    }
+    try catalog.add("anim.gif", bytes: 70, mime: "image/gif")
+
+    let result = try await catalog.run(bucket, sample: nil)
+    let report = result.report
+    let measured = try catalog.measured(result.runID)
+    #expect(measured["shot.png"]?.outcome == .smaller)
+    #expect(measured["photo.png"]?.outcome == .tooManyColors)
+    #expect(measured["a.jpg"]?.outcome == .smaller)
+    let shot = try #require(measured["shot.png"])
+    #expect(try #require(shot.bytesAfter) < Int64(screenshot.count))
+    #expect(shot.widthAfter == 1440 && shot.heightAfter == 900)
+
+    let png = report.format(.png)
+    #expect(png.selection == OptimizeTotals(images: 2, bytes: Int64(screenshot.count + photo.count)))
+    #expect(png.sampled == 2 && png.savings.measured == 2)
+    #expect(png.count(.smaller) == 1 && png.count(.tooManyColors) == 1)
+    #expect(report.format(.jpeg).count(.smaller) == 1)
+    #expect(report.count(.tooManyColors) == 1)
+    #expect(OptimizeOutcome.skipReasons.contains(.tooManyColors))
+    #expect(report.notIncluded == ["gif": OptimizeTotals(images: 1, bytes: 70)])
+    #expect(report.estimatedBytesAfter == report.savings.bytesAfter)
+
+    // The stored summary carries the new fields and reads back the same.
+    let record = try #require(try RunLog.run(result.runID, in: catalog.database))
+    let summaryJSON = try #require(record.summary)
+    #expect(summaryJSON.contains("\"too_many_colors\":1"))
+    #expect(summaryJSON.contains("\"not_included\""))
+    let summary = try JSONDecoder().decode(RewriteRunSummary.self, from: Data(summaryJSON.utf8))
+    #expect(summary.optimize == report)
+
+    let jpegOnly = try await catalog.run(bucket, formats: [.jpeg], sample: nil).report
+    #expect(jpegOnly.selection.images == 1 && jpegOnly.params.formats == [.jpeg])
+    #expect(jpegOnly.png.images == 2 && jpegOnly.notIncluded["png"]?.images == 2)
+  }
+
+  @Test("A report stored before formats were split reads as JPEG alone")
+  func oldReportDecodes() async throws {
+    let catalog = try Catalog()
+    defer { catalog.remove() }
+    let bucket = FakeBucket()
+    try catalog.add("a.jpg", data: Self.big)
+    bucket.put("a.jpg", Self.big)
+    try catalog.add("b.png", bytes: 9, mime: "image/png")
+    let report = try await catalog.run(bucket, formats: [.jpeg], sample: nil).report
+    var object = try #require(
+      try JSONSerialization.jsonObject(with: JSONEncoder().encode(report)) as? [String: Any])
+    #expect(object.removeValue(forKey: "formats") != nil)
+    #expect(object.removeValue(forKey: "not_included") != nil)
+    let old = try JSONDecoder().decode(
+      OptimizeReport.self, from: JSONSerialization.data(withJSONObject: object))
+    #expect(old.format(.jpeg).selection == report.selection)
+    #expect(old.format(.jpeg).savings == report.savings)
+    #expect(old.format(.png) == OptimizeFormatReport())
+    #expect(old.notIncluded == ["png": OptimizeTotals(images: 1, bytes: 9)])
+    #expect(old.estimatedBytesAfter == report.estimatedBytesAfter)
   }
 
   @Test("The estimate scales the sample's ratio to the whole selection")
@@ -411,7 +559,7 @@ import Testing
     #expect(record.backendID == 1 && record.fromRunID == nil)
     let params = try JSONDecoder().decode(OptimizeRunParams.self, from: Data(record.params.utf8))
     #expect(params.backend == "r2" && params.prefix == "p/" && params.names == ["full.jpg"])
-    #expect(params.fingerprint == "enone-q60-m0-cheic.jxl.bmp.tiff.png" && params.keepMetadata)
+    #expect(params.fingerprint == "enone-q60-m0" && params.keepMetadata)
     #expect(params.sample == 3 && params.seed == nil)
     // With no seed given, the run's number is the seed.
     #expect(result.report.seed == UInt64(result.runID))
@@ -426,6 +574,7 @@ import Testing
       return
     }
     #expect(selected.images.count == 6 && selected.sample == 3)
+    #expect(events.first?.summaryParts.detail == "6 images, measuring 3")
     let first = try #require(try catalog.select().images.first)
     #expect(
       selected.images.first
@@ -462,7 +611,7 @@ import Testing
     let catalog = try Catalog()
     defer { catalog.remove() }
     try catalog.add("a.jpg", bytes: 5)
-    try catalog.add("b.png", bytes: 5, mime: "image/png")
+    try catalog.add("b.gif", bytes: 5, mime: "image/gif")
     await #expect(throws: OptimizeError.self) {
       _ = try await catalog.run(FakeBucket(), sample: nil)
     }
@@ -645,21 +794,23 @@ private struct Catalog {
   }
 
   func select(
-    prefix: String = "", names: [String] = [], matches: [String] = [], assetIDs: [Int64] = []
+    prefix: String = "", names: [String] = [], matches: [String] = [], assetIDs: [Int64] = [],
+    formats: Set<OptimizeFormat> = Set(OptimizeFormat.allCases)
   ) throws -> OptimizeSelection {
     try OptimizeSelection.read(
       backendID: 1, prefix: prefix, names: names, matches: matches, assetIDs: assetIDs,
-      in: database)
+      formats: formats, in: database)
   }
 
   func run(
     _ bucket: FakeBucket, prefix: String = "", names: [String] = [], matches: [String] = [],
-    assetIDs: [Int64] = [], options: CompressionOptions = .default, sample: Int?,
-    seed: UInt64? = nil
+    assetIDs: [Int64] = [], formats: Set<OptimizeFormat> = Set(OptimizeFormat.allCases),
+    options: CompressionOptions = .default, sample: Int?, seed: UInt64? = nil
   ) async throws -> OptimizeDryRunResult {
     try await OptimizeDryRun.run(
       backend: try CatalogConfiguration.backend(slug: "r2", in: database), prefix: prefix,
-      names: names, matches: matches, assetIDs: assetIDs, options: options, sample: sample,
+      names: names, matches: matches, assetIDs: assetIDs, formats: formats, options: options,
+      sample: sample,
       seed: seed, reader: bucket, database: database)
   }
 

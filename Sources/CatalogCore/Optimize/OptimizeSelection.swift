@@ -29,19 +29,76 @@ public struct OptimizePrefixCompletion: Equatable, Sendable {
   }
 }
 
+/// A format Optimize can rewrite in place. An object keeps its format: a
+/// JPEG stays a JPEG and a PNG stays a PNG, at the same key.
+public enum OptimizeFormat: String, Codable, CaseIterable, Comparable, Sendable {
+  case jpeg
+  case png
+
+  public var mime: String {
+    switch self {
+    case .jpeg: return "image/jpeg"
+    case .png: return "image/png"
+    }
+  }
+
+  /// "JPEG", "PNG".
+  public var label: String { rawValue.uppercased() }
+
+  public init?(mime: String) {
+    guard let format = Self.allCases.first(where: { $0.mime == mime }) else { return nil }
+    self = format
+  }
+
+  public static func < (lhs: Self, rhs: Self) -> Bool {
+    allCases.firstIndex(of: lhs)! < allCases.firstIndex(of: rhs)!
+  }
+}
+
 /// A backend's active assets under a key prefix and, optionally, with one of a
 /// set of file names, a key that matches one of a set of globs, and one of a
 /// set of asset IDs.
 public struct OptimizeSelection: Sendable {
-  /// The JPEG rows, in asset-id order.
+  /// The JPEG and PNG rows of the chosen formats, in asset-id order.
   public let images: [Asset]
-  /// PNG rows that match, which are left alone.
+  /// PNG rows that match but are left out by the chosen formats.
   public let png: OptimizeTotals
-  /// Matching rows of every other type, also left alone.
+  /// Matching rows of every other type, a JPEG left out by the chosen
+  /// formats included.
   public let other: OptimizeTotals
+  /// Matching rows that are left alone, by `formatName(mime:)`: "gif",
+  /// "webp", and "png" or "jpeg" when that format is left out.
+  public let notIncluded: [String: OptimizeTotals]
+
+  public init(
+    images: [Asset], png: OptimizeTotals = OptimizeTotals(),
+    other: OptimizeTotals = OptimizeTotals(), notIncluded: [String: OptimizeTotals] = [:]
+  ) {
+    self.images = images
+    self.png = png
+    self.other = other
+    self.notIncluded = notIncluded
+  }
 
   public var totals: OptimizeTotals {
     OptimizeTotals(images: images.count, bytes: images.reduce(0) { $0 + $1.byteSize })
+  }
+
+  /// The selected images of one format.
+  public func totals(of format: OptimizeFormat) -> OptimizeTotals {
+    var totals = OptimizeTotals()
+    for asset in images where asset.mime == format.mime { totals.add(asset.byteSize) }
+    return totals
+  }
+
+  /// A short, lowercased name for a media type: "gif", "webp", "svg".
+  public static func formatName(mime: String) -> String {
+    let lowered = mime.lowercased()
+    guard let slash = lowered.firstIndex(of: "/") else { return lowered.isEmpty ? "other" : lowered }
+    var subtype = String(lowered[lowered.index(after: slash)...])
+    if let plus = subtype.firstIndex(of: "+") { subtype = String(subtype[..<plus]) }
+    if subtype.hasPrefix("x-") { subtype.removeFirst(2) }
+    return subtype.isEmpty ? "other" : subtype
   }
 
   /// The part of a key after its last `/`.
@@ -113,12 +170,13 @@ public struct OptimizeSelection: Sendable {
   /// names, the globs and the asset IDs: an empty `names` keeps every name, an
   /// empty `matches` every key, an empty `assetIDs` every ID, and any one entry
   /// of a list is enough. A glob covers the whole key, not what follows the
-  /// prefix.
+  /// prefix. Only `formats` are selected; the rest are counted.
   ///
   /// - Throws: `KeyGlobError` for a bad pattern in `matches`.
   public static func read(
     backendID: Int64, prefix: String, names: [String], matches: [String] = [],
-    assetIDs: [Int64] = [], in database: CatalogDatabasePool
+    assetIDs: [Int64] = [], formats: Set<OptimizeFormat> = Set(OptimizeFormat.allCases),
+    in database: CatalogDatabasePool
   ) throws -> OptimizeSelection {
     let globs = try matches.map(KeyGlob.init)
     let prefixUpper = prefix.isEmpty ? nil : utf8PrefixUpperBound(prefix)
@@ -171,16 +229,23 @@ public struct OptimizeSelection: Sendable {
     var images: [Asset] = []
     var png = OptimizeTotals()
     var other = OptimizeTotals()
+    var notIncluded: [String: OptimizeTotals] = [:]
     for asset in rows where asset.key.utf8.starts(with: prefixBytes) {
       if !wantedNames.isEmpty, !wantedNames.contains(nameUTF8Bytes(of: asset.key)) { continue }
       if !globs.isEmpty, !globs.contains(where: { $0.matches(asset.key) }) { continue }
-      switch asset.mime {
-      case "image/jpeg": images.append(asset)
-      case "image/png": png.add(asset.byteSize)
-      default: other.add(asset.byteSize)
+      let format = OptimizeFormat(mime: asset.mime)
+      if let format, formats.contains(format) {
+        images.append(asset)
+        continue
+      }
+      notIncluded[formatName(mime: asset.mime), default: OptimizeTotals()].add(asset.byteSize)
+      if format == .png {
+        png.add(asset.byteSize)
+      } else {
+        other.add(asset.byteSize)
       }
     }
-    return OptimizeSelection(images: images, png: png, other: other)
+    return OptimizeSelection(images: images, png: png, other: other, notIncluded: notIncluded)
   }
 
   private static func nameUTF8Bytes(of key: String) -> [UInt8] {

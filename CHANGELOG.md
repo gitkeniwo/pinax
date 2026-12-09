@@ -9,10 +9,13 @@ Entries marked **Upgrade note** need action before or after upgrading.
 ### Added
 - Convert to JPEG: each project picks which formats a compressed upload converts, from HEIC, WebP, AVIF, JPEG XL, BMP, TIFF and PNG, in Settings › Projects › Compression or with `pinax project set --convert-to-jpeg`. All but WebP and AVIF are on by default. Transparent images become PNG instead.
 - The Drop Zone review can change that choice for one image before it is uploaded.
+- Optimize shrinks PNGs in place too. A PNG stays a PNG at the same URL; one a 256-color palette can't hold without visible change is left alone as "too many colors". `pinax optimize --only jpeg|png` picks one format, and the JSON report adds `formats`, `selected_formats`, `untouched.by_format` and the `too_many_colors` skip reason.
 
 ### Changed
 - With compression on, JPEG XL, BMP and TIFF uploads are now converted, and a transparent HEIC becomes PNG instead of a JPEG on white.
 - AVIF, JPEG XL and BMP files can be uploaded as they are.
+- Reports › Optimize keeps one layout before and after measuring: the settings card holds the buttons, and the summary by format and the table show from the start.
+- An Optimize run's recorded options no longer include the upload convert set.
 
 ## 0.4.2 — 2026-12-08
 

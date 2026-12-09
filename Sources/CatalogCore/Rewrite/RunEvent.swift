@@ -268,7 +268,7 @@ public enum RunEvent: Equatable, Sendable {
         verb: "Stopped", detail: "after \(event.done) of \(plural(event.total, noun))\(tail)", detailSeparator: " ")
     case let .optimizeSelected(event):
       return Parts(
-        verb: "Selected", detail: "\(plural(event.images.count, "JPEG")), measuring \(event.sample)",
+        verb: "Selected", detail: "\(plural(event.images.count, "image")), measuring \(event.sample)",
         detailSeparator: " ")
     case let .objectMeasured(event):
       if event.outcome == .smaller, let after = event.bytesAfter {
@@ -315,7 +315,7 @@ public enum RunEvent: Equatable, Sendable {
       } else if let report = summary.optimize {
         parts = Parts(
           verb: "Finished",
-          detail: "measured \(report.savings.measured) of \(plural(report.selection.images, "JPEG"))")
+          detail: "measured \(report.savings.measured) of \(plural(report.selection.images, "image"))")
       } else if let migration = summary.migration {
         if let stopped = migration.stoppedAfter {
           parts = Parts(verb: "Stopped", detail: "after \(plural(stopped, "image"))", detailSeparator: " ")

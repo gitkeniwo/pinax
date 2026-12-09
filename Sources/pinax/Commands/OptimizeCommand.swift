@@ -3,12 +3,13 @@ import CatalogCore
 import Foundation
 
 /// `pinax optimize`: measures (`--dry-run`) or applies (`--apply`) in-place
-/// JPEG recompression for a backend's assets. `perform` and `performApply`
+/// JPEG and PNG recompression for a backend's assets. `perform` and `performApply`
 /// produce what `run()` prints, so tests drive the parsed command with stubs.
 struct OptimizeCommand: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     commandName: "optimize",
-    abstract: "Measure or apply in-place JPEG recompression for a backend."
+    abstract: "Measure or apply in-place JPEG and PNG recompression for a backend.",
+    discussion: "A JPEG stays a JPEG and a PNG stays a PNG, at the same key."
   )
 
   @Option(help: "Backend whose images to measure (required for --dry-run).")
@@ -35,6 +36,11 @@ struct OptimizeCommand: AsyncParsableCommand {
         + "--prefix, --name and --match still apply.",
       valueName: "id"))
   var asset: [Int64] = []
+
+  @Option(
+    help: ArgumentHelp(
+      "Only this format: jpeg or png. Both by default.", valueName: "format"))
+  var only: OptimizeFormat?
 
   @Flag(help: "Measure only; nothing in the bucket or on an asset changes.")
   var dryRun = false
@@ -83,6 +89,7 @@ struct OptimizeCommand: AsyncParsableCommand {
   }
   var quality: CompressionQuality { qualityOption ?? CompressionOptions.default.quality }
   var effectiveLimit: Int { limit ?? CatalogOptimize.maxPerConfirmation }
+  var formats: Set<OptimizeFormat> { only.map { [$0] } ?? Set(OptimizeFormat.allCases) }
 
   func validate() throws {
     if dryRun && apply {
@@ -126,7 +133,7 @@ struct OptimizeCommand: AsyncParsableCommand {
       }
       if backend != nil || prefixOption != nil || !name.isEmpty || !match.isEmpty || !asset.isEmpty
         || longestEdgeOption != nil || qualityOption != nil || keepMetadata
-        || sampleOption != nil || seed != nil
+        || sampleOption != nil || seed != nil || only != nil
       {
         throw ValidationError(
           "--apply inherits backend, selection filters and compression options from --from-run.")
@@ -202,7 +209,8 @@ struct OptimizeCommand: AsyncParsableCommand {
   ) async throws -> (stdout: String, warnings: [String]) {
     let result = try await OptimizeDryRun.run(
       backend: backend, prefix: prefix, names: name, matches: match, assetIDs: asset,
-      options: options, sample: sample.count, seed: seed, reader: reader, database: database)
+      formats: formats, options: options, sample: sample.count, seed: seed, reader: reader,
+      database: database)
     let report = result.report
     var warnings: [String] = []
     if report.hasManyHashMismatches {
@@ -253,6 +261,18 @@ struct OptimizeCommand: AsyncParsableCommand {
     let stderrNotes = ["Cloudflare keeps serving the old copies until you purge its cache."]
     return (stdout, stderrNotes)
   }
+}
+
+extension OptimizeFormat: ExpressibleByArgument {
+  public init?(argument: String) {
+    switch argument.lowercased() {
+    case "jpeg", "jpg": self = .jpeg
+    case "png": self = .png
+    default: return nil
+    }
+  }
+
+  public static var allValueStrings: [String] { allCases.map(\.rawValue) }
 }
 
 /// `--sample`: a count, or nil for `all`.
@@ -318,10 +338,18 @@ enum OptimizeTable {
     var lines = ["Run \(result.runID) · dry run · nothing was changed"]
       + parameterLines(params)
       + [
-        "selected: \(images(report.selection.images, "JPEG")), \(size(report.selection.bytes))",
-        "sample: \(report.sampled) (seed \(report.seed)), \(report.savings.measured) read",
-        "measured: \(change(report.savings))",
+        "selected: \(images(report.selection.images, "image")), \(size(report.selection.bytes))",
       ]
+    for format in OptimizeFormat.allCases {
+      guard let part = report.formats[format.rawValue], part.selection.images > 0 else { continue }
+      lines.append(
+        "  \(format.label): \(part.selection.images), \(size(part.selection.bytes)) · "
+          + "\(part.savings.measured) measured, \(part.count(.smaller)) will shrink")
+    }
+    lines += [
+      "sample: \(report.sampled) (seed \(report.seed)), \(report.savings.measured) read",
+      "measured: \(change(report.savings))",
+    ]
     if let after = report.estimatedBytesAfter, let saved = report.estimatedSavedBytes {
       lines.append(
         "estimate for all: \(size(report.selection.bytes)) → about \(size(after)), "
@@ -334,9 +362,9 @@ enum OptimizeTable {
     lines.append(
       "not read: \(report.count(.notFound)) not in the bucket, "
         + "\(report.count(.readFailed)) failed")
-    lines.append(
-      "not touched: PNG \(report.png.images), \(size(report.png.bytes)); "
-        + "other types \(report.other.images), \(size(report.other.bytes))")
+    let left = report.notIncluded.sorted { $0.key < $1.key }
+      .map { "\($0.key) \($0.value.images), \(size($0.value.bytes))" }
+    lines.append("not included: \(left.isEmpty ? "none" : left.joined(separator: "; "))")
     lines.append("")
     lines.append("NAME\tSELECTED\tSIZE\tSAMPLE\tBEFORE\tAFTER\tSAVED")
     for row in report.byName {
@@ -445,6 +473,10 @@ struct OptimizeDocument: Encodable {
   let readFailures: [String: Int]
   let estimate: Estimate
   let untouched: Untouched
+  /// The formats selected, "jpeg" and "png" unless `--only`.
+  let selectedFormats: [String]
+  /// Each selected format's numbers.
+  let formats: [String: Format]
   let byName: [Name]
 
   struct Options: Encodable {
@@ -491,8 +523,31 @@ struct OptimizeDocument: Encodable {
   }
 
   struct Untouched: Encodable {
+    /// PNGs left out by `--only jpeg`.
     let png: OptimizeTotals
+    /// Every other type, and JPEGs left out by `--only png`.
     let other: OptimizeTotals
+    /// What was left alone by format name: "gif", "webp", "png", ….
+    let byFormat: [String: OptimizeTotals]
+
+    enum CodingKeys: String, CodingKey {
+      case png, other
+      case byFormat = "by_format"
+    }
+  }
+
+  struct Format: Encodable {
+    let selection: OptimizeTotals
+    let sample: Sample
+    let willShrink: Int
+    /// Every reason, zeros included.
+    let skipped: [String: Int]
+    let estimate: Estimate
+
+    enum CodingKeys: String, CodingKey {
+      case selection, sample, skipped, estimate
+      case willShrink = "will_shrink"
+    }
   }
 
   struct Name: Encodable {
@@ -543,7 +598,28 @@ struct OptimizeDocument: Encodable {
       })
     estimate = Estimate(
       bytesAfter: report.estimatedBytesAfter, savedBytes: report.estimatedSavedBytes)
-    untouched = Untouched(png: report.png, other: report.other)
+    untouched = Untouched(png: report.png, other: report.other, byFormat: report.notIncluded)
+    selectedFormats = params.formats.map(\.rawValue)
+    formats = Dictionary(
+      uniqueKeysWithValues: report.formats.map { name, part in
+        let after = part.estimatedBytesAfter
+        return (
+          name,
+          Format(
+            selection: part.selection,
+            sample: Sample(
+              requested: nil, images: part.sampled, measured: part.savings.measured,
+              bytesBefore: part.savings.bytesBefore, bytesAfter: part.savings.bytesAfter,
+              savedRatio: part.savings.savedRatio),
+            willShrink: part.count(.smaller),
+            skipped: Dictionary(
+              uniqueKeysWithValues: OptimizeOutcome.skipReasons.map {
+                ($0.rawValue, part.count($0))
+              }),
+            estimate: Estimate(
+              bytesAfter: after, savedBytes: after.map { part.selection.bytes - $0 }))
+        )
+      })
     byName = report.byName.map { row in
       Name(
         name: row.name, mergedNames: row.mergedNames, images: row.selection.images,
@@ -555,7 +631,8 @@ struct OptimizeDocument: Encodable {
 
   enum CodingKeys: String, CodingKey {
     case schema, mode, backend, prefix, names, matches, options, seed, selection, sample, skipped
-    case estimate, untouched
+    case estimate, untouched, formats
+    case selectedFormats = "selected_formats"
     case runID = "run_id"
     case assetIDs = "asset_ids"
     case hashMismatch = "hash_mismatch"
