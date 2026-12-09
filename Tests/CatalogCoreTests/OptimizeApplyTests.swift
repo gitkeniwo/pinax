@@ -4,7 +4,7 @@ import Testing
 
 @testable import CatalogCore
 
-/// Tests in-place JPEG optimization apply behavior against an in-memory stub
+/// Tests in-place JPEG and PNG optimization apply behavior against an in-memory stub
 /// bucket and temporary catalog / originals directories.
 @Suite(.serialized) struct OptimizeApplyTests {
   private static let big = jpeg(seed: 11, quality: 1.0)
@@ -471,6 +471,82 @@ import Testing
       Set(partialPlan.candidates.map(\.key)) == ["p/a-smaller.jpg", "p/c-unmeasured.jpg"])
   }
 
+  @Test("A PNG is replaced by a PNG at the same key; one with too many colors is left alone")
+  func pngApply() async throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let screenshot = try CompressionFixtures.png(
+      CompressionFixtures.appScreenshot(width: 1440, height: 900))
+    let photo = try CompressionFixtures.png(
+      CompressionFixtures.photo(width: 800, height: 600, noise: 10))
+    let shotID = try fixture.add(
+      "p/shot.png", data: screenshot, contentType: "image/png", mime: "image/png")
+    let photoID = try fixture.add(
+      "p/photo.png", data: photo, contentType: "image/png", mime: "image/png")
+
+    // A measured PNG that a palette can't hold is not planned again.
+    let measuredRunID = try await fixture.dryRun()
+    let measuredPlan = try CatalogOptimize.plan(fromRunID: measuredRunID, in: fixture.database)
+    #expect(measuredPlan.candidates.map(\.key) == ["p/shot.png"])
+    #expect(measuredPlan.totalRemaining == 1)
+
+    // A sample that missed both: the apply checks each one itself.
+    let dryRunID = try RunLog.start(
+      kind: .optimize, backendID: fixture.backend.id, dryRun: true,
+      params: OptimizeRunParams(
+        backend: "r2", prefix: "", names: [], options: .default, sample: 0, seed: 1),
+      in: fixture.database)
+    try RunLog.append(
+      .optimizeSelected(
+        OptimizeSelectedEvent(
+          seed: 1, sample: 0,
+          images: [
+            OptimizeSelectedImage(
+              assetID: shotID, key: "p/shot.png", sha256: Hashing.sha256(of: screenshot),
+              bytes: Int64(screenshot.count)),
+            OptimizeSelectedImage(
+              assetID: photoID, key: "p/photo.png", sha256: Hashing.sha256(of: photo),
+              bytes: Int64(photo.count)),
+          ])),
+      to: dryRunID, in: fixture.database)
+    try RunLog.finish(dryRunID, state: .finished, summary: RewriteRunSummary(), in: fixture.database)
+
+    let reader = StubStore(objects: fixture.objects)
+    let uploader = ApplyRecordingUploader()
+    let result = try await CatalogOptimize.apply(
+      fromRunID: dryRunID, originalsDir: fixture.originalsDir, reader: reader,
+      uploader: uploader, header: reader, database: fixture.database,
+      gate: ExternalMigration.MigrationGate(), afterUpload: nil)
+
+    #expect(result.report.optimized == 1)
+    #expect(result.report.skipped[OptimizeApplySkipReason.tooManyColors.rawValue] == 1)
+    let request = try #require(uploader.requests.first)
+    #expect(uploader.requests.count == 1)
+    #expect(request.key == "p/shot.png" && request.mime == "image/png")
+    #expect(request.ifMatch == "\"etag-1\"" && !request.createOnly)
+    #expect(ImageCompressor.sourceMime(of: request.data) == "image/png")
+    #expect(request.data.count < screenshot.count)
+    let saved = try Data(
+      contentsOf: fixture.originalsDir.appendingPathComponent("r2/p/shot.png"))
+    #expect(saved == screenshot)
+    #expect(
+      !FileManager.default.fileExists(
+        atPath: fixture.originalsDir.appendingPathComponent("r2/p/photo.png").path))
+
+    let shot = try #require(
+      try await fixture.database.read { db in try Asset.fetchOne(db, key: shotID) })
+    #expect(shot.mime == "image/png" && shot.key == "p/shot.png")
+    #expect(shot.sha256 == Hashing.sha256(of: request.data))
+    #expect(shot.sourceSHA256 == Hashing.sha256(of: screenshot))
+    #expect(try fixture.sha(of: photoID) == Hashing.sha256(of: photo))
+    let skipped = try RunLog.events(of: result.runID, in: fixture.database).compactMap {
+      record -> ObjectSkippedEvent? in
+      if case let .objectSkipped(event) = record.event { return event }
+      return nil
+    }
+    #expect(skipped.map(\.key) == ["p/photo.png"] && skipped.first?.reason == .tooManyColors)
+  }
+
   @Test("Blocks when another live optimize or migration run is active")
   func crossProcessLock() async throws {
     let fixture = try Fixture()
@@ -720,7 +796,8 @@ private final class Fixture {
     byteSizeOverride: Int64? = nil,
     shaOverride: String? = nil,
     sourceSHA256: String? = nil,
-    meta: String = "{}"
+    meta: String = "{}",
+    mime: String = "image/jpeg"
   ) throws -> Int64 {
     let sha = shaOverride ?? Hashing.sha256(of: data)
     var metaHeaders = metadata
@@ -734,7 +811,7 @@ private final class Fixture {
       try Asset(
         sha256: sha, backendID: backend.id!, key: key,
         byteSize: byteSizeOverride ?? Int64(data.count), width: 900, height: 600,
-        mime: "image/jpeg", meta: meta, uploadedAt: ts, createdAt: ts, updatedAt: ts,
+        mime: mime, meta: meta, uploadedAt: ts, createdAt: ts, updatedAt: ts,
         sourceSHA256: sourceSHA256
       ).insertAndFetch(db)
     }

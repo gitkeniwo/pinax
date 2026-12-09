@@ -53,6 +53,7 @@ import Testing
         && command.match == [] && command.asset == [])
     #expect(command.sample.count == 50 && command.seed == nil && command.format == .table)
     #expect(command.options == .default)
+    #expect(command.only == nil && command.formats == [.jpeg, .png])
   }
 
   @Test("Every option parses, and --name repeats")
@@ -130,7 +131,7 @@ import Testing
 
     let table = try await output(["--asset", "\(sqID)", "--asset", "999"])
     #expect(table.contains("assets: \(sqID), 999\n"))
-    #expect(table.contains("selected: 1 JPEG, "))
+    #expect(table.contains("selected: 1 image, "))
     #expect(table.contains("\nsq.jpg\t1\t"))
     #expect(!table.contains("\nfull.jpg\t"))
     #expect(try await !output([]).contains("assets:"))
@@ -157,7 +158,7 @@ import Testing
 
     let table = try await output(["--match", "p/f*", "--match", "q/**"])
     #expect(table.contains("match: p/f*, q/**\n"))
-    #expect(table.contains("selected: 1 JPEG, "))
+    #expect(table.contains("selected: 1 image, "))
     #expect(try await !output([]).contains("match:"))
 
     let narrowed = try await json(["--match", "**/sq.jpg"])
@@ -191,6 +192,8 @@ import Testing
       ["--backend", "r2", "--dry-run", "--seed", "-1"],
       ["--backend", "r2", "--dry-run", "--name", "a/full.jpg"],
       ["--backend", "r2", "--dry-run", "--name", ""],
+      ["--backend", "r2", "--dry-run", "--only", "gif"],
+      ["--backend", "r2", "--dry-run", "--only"],
     ] {
       do {
         _ = try Pinax.parseAsRoot(["optimize"] + arguments)
@@ -217,13 +220,13 @@ import Testing
       Set(document.keys) == [
         "schema", "mode", "run_id", "backend", "prefix", "names", "matches", "asset_ids",
         "options", "seed", "selection", "sample", "skipped", "hash_mismatch", "read_failures",
-        "estimate", "untouched", "by_name",
+        "estimate", "untouched", "by_name", "selected_formats", "formats",
       ])
     #expect(document["schema"] as? String == "pinax.optimize.v1")
     #expect(document["mode"] as? String == "dry_run")
     let options = try #require(document["options"] as? [String: Any])
     #expect(options["longest_edge"] is NSNull)
-    #expect(options["fingerprint"] as? String == "enone-q85-m1-cheic.jxl.bmp.tiff.png")
+    #expect(options["fingerprint"] as? String == "enone-q85-m1")
     #expect(options["quality"] as? Int == 85)
     let sample = try #require(document["sample"] as? [String: Any])
     #expect(
@@ -231,20 +234,33 @@ import Testing
         "requested", "images", "measured", "bytes_before", "bytes_after", "saved_ratio",
       ])
     #expect(sample["requested"] is NSNull)
-    #expect(sample["images"] as? Int == 2)
+    #expect(sample["images"] as? Int == 3)
     #expect(
       Set(try #require(document["skipped"] as? [String: Int]).keys) == [
-        "not_smaller", "transparent", "animated", "unsupported_format", "unreadable",
+        "not_smaller", "too_many_colors", "transparent", "animated", "unsupported_format", "unreadable",
         "format_would_change", "duplicate_hash", "unsupported_headers",
       ])
     #expect(document["read_failures"] as? [String: Int] == ["not_found": 0, "read_failed": 0])
     let estimate = try #require(document["estimate"] as? [String: Any])
     #expect(estimate["estimate"] as? Bool == true)
     #expect(Set(estimate.keys) == ["estimate", "bytes_after", "saved_bytes"])
-    let untouched = try #require(document["untouched"] as? [String: [String: Int]])
-    #expect(untouched["png"]?["images"] == 1 && untouched["other"]?["images"] == 0)
+    let untouched = try #require(document["untouched"] as? [String: Any])
+    #expect(Set(untouched.keys) == ["png", "other", "by_format"])
+    #expect((untouched["png"] as? [String: Int])?["images"] == 0)
+    #expect((untouched["other"] as? [String: Int])?["images"] == 0)
+    #expect((untouched["by_format"] as? [String: Any])?.isEmpty == true)
+    #expect(document["selected_formats"] as? [String] == ["jpeg", "png"])
+    let formats = try #require(document["formats"] as? [String: [String: Any]])
+    #expect(Set(formats.keys) == ["jpeg", "png"])
+    let png = try #require(formats["png"])
+    #expect(Set(png.keys) == ["selection", "sample", "will_shrink", "skipped", "estimate"])
+    #expect((png["selection"] as? [String: Int])?["images"] == 1)
+    #expect((formats["jpeg"]?["selection"] as? [String: Int])?["images"] == 2)
+    #expect(png["will_shrink"] as? Int == 0)
+    let pngSkipped = try #require(png["skipped"] as? [String: Int])
+    #expect(pngSkipped["unreadable"] == 1 && pngSkipped["too_many_colors"] == 0)
     let names = try #require(document["by_name"] as? [[String: Any]])
-    #expect(Set(names.compactMap { $0["name"] as? String }) == ["full.jpg", "sq.jpg"])
+    #expect(Set(names.compactMap { $0["name"] as? String }) == ["full.jpg", "sq.jpg", "mask.png"])
     for row in names {
       #expect(
         Set(row.keys) == [
@@ -253,6 +269,34 @@ import Testing
         ])
       #expect(row["merged_names"] is NSNull)
     }
+  }
+
+  @Test("--only picks one format and counts the other as not included")
+  func only() async throws {
+    let (database, directory, backend, store) = try catalog()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let help = OptimizeCommand.helpMessage(for: OptimizeCommand.self)
+    #expect(help.contains("--only <format>"))
+    #expect(try parse(["--backend", "r2", "--dry-run", "--only", "JPG"]).formats == [.jpeg])
+
+    let pngOnly = try await parse(["--backend", "r2", "--dry-run", "--only", "png", "--format", "json"])
+      .perform(backend: backend, reader: store, database: database).stdout
+    let document = try #require(
+      try JSONSerialization.jsonObject(with: Data(pngOnly.utf8)) as? [String: Any])
+    #expect(document["selected_formats"] as? [String] == ["png"])
+    #expect((document["selection"] as? [String: Int])?["images"] == 1)
+    #expect(Set(try #require(document["formats"] as? [String: Any]).keys) == ["png"])
+    let untouched = try #require(document["untouched"] as? [String: Any])
+    #expect((untouched["other"] as? [String: Int])?["images"] == 2)
+    #expect(
+      ((untouched["by_format"] as? [String: Any])?["jpeg"] as? [String: Int])?["images"] == 2)
+
+    let jpegTable = try await parse(["--backend", "r2", "--dry-run", "--only", "jpeg"])
+      .perform(backend: backend, reader: store, database: database).stdout
+    #expect(jpegTable.contains("selected: 2 images, "))
+    #expect(jpegTable.contains("  JPEG: 2, "))
+    #expect(!jpegTable.contains("  PNG: "))
+    #expect(jpegTable.contains("not included: png 1, "))
   }
 
   @Test("The table says it is a dry run and lists each name; unread and changed objects warn")
@@ -323,7 +367,7 @@ import Testing
       try CLIProcess.run(["optimize", "--backend", "r2", "--dry-run"], in: directory).status == 78)
     // The shared catalog holds only PNG rows.
     let empty = try CLIProcess.run(
-      ["optimize", "--backend", "r2", "--dry-run"], in: directory,
+      ["optimize", "--backend", "r2", "--dry-run", "--only", "jpeg"], in: directory,
       environment: ["PINAX_ACCESS_KEY_ID": "test", "PINAX_SECRET_ACCESS_KEY": "test"])
     #expect(empty.status == 66)
     #expect(empty.stderr == "Error: No active JPEG assets on backend r2.\n")
@@ -333,7 +377,9 @@ import Testing
       ["optimize", "--backend", "r2", "--dry-run", "--asset", "999"], in: directory,
       environment: ["PINAX_ACCESS_KEY_ID": "test", "PINAX_SECRET_ACCESS_KEY": "test"])
     #expect(unknownAsset.status == 66)
-    #expect(unknownAsset.stderr == "Error: No active JPEG assets on backend r2 with asset ID 999.\n")
+    #expect(
+      unknownAsset.stderr
+        == "Error: No active JPEG or PNG assets on backend r2 with asset ID 999.\n")
     #expect(unknownAsset.stdout.isEmpty)
   }
 
@@ -356,6 +402,7 @@ import Testing
       ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--keep-metadata"],
       ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--sample", "10"],
       ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--seed", "7"],
+      ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--only", "png"],
     ] {
       do {
         _ = try Pinax.parseAsRoot(["optimize"] + arguments)

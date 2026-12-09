@@ -212,27 +212,36 @@ import Testing
 
   // MARK: - Eligibility
 
-  @Test("Only an active JPEG on an S3-compatible backend gets the Optimize row")
+  @Test("Only an active JPEG or PNG on an S3-compatible backend gets the Optimize row")
   func eligibility() {
     #expect(OptimizeScope(item: Self.item()) == OptimizeScope(backendSlug: "r2", assetIDs: [7]))
-    #expect(OptimizeScope(item: Self.item(mime: "image/png")) == nil)
+    #expect(
+      OptimizeScope(item: Self.item(mime: "image/png")) == OptimizeScope(backendSlug: "r2", assetIDs: [7]))
+    for mime in ["image/gif", "image/webp", "image/avif"] {
+      #expect(OptimizeScope(item: Self.item(mime: mime)) == nil)
+    }
     #expect(OptimizeScope(item: Self.item(state: AssetState.archived.rawValue)) == nil)
     #expect(OptimizeScope(item: Self.item(kind: "local")) == nil)
   }
 
-  @Test("The inspector offers Optimize for a selected JPEG, not a PNG or without a model")
+  @Test("The inspector offers Optimize for a selected JPEG or PNG, not a GIF or without a model")
   func galleryEligibility() async throws {
     try await withGallery(optimize: Self.optimizeModel(StubOperator())) { model, database in
       try seedAsset(database, index: 0, uploadedAt: "2026-08-20T12:00:00Z")
       try seedAsset(database, index: 1, uploadedAt: "2026-08-20T12:01:00Z")
+      try seedAsset(database, index: 2, uploadedAt: "2026-08-20T12:02:00Z")
       try await database.write { db in
         try db.execute(
           sql: "UPDATE asset SET mime = 'image/jpeg' WHERE sha256 = ?",
           arguments: [String(format: "%064x", 1)])
+        try db.execute(
+          sql: "UPDATE asset SET mime = 'image/gif' WHERE sha256 = ?",
+          arguments: [String(format: "%064x", 2)])
       }
       await model.loadInitialData()
       let jpeg = try #require(model.rows.first { $0.item.asset.mime == "image/jpeg" })
       let png = try #require(model.rows.first { $0.item.asset.mime == "image/png" })
+      let gif = try #require(model.rows.first { $0.item.asset.mime == "image/gif" })
 
       model.select(jpeg, mode: .replace)
       await waitUntil { model.selectedDetails?.item.asset.id == jpeg.id }
@@ -240,6 +249,10 @@ import Testing
 
       model.select(png, mode: .replace)
       await waitUntil { model.selectedDetails?.item.asset.id == png.id }
+      #expect(model.singleOptimizeScope == OptimizeScope(backendSlug: "r2", assetIDs: [png.id]))
+
+      model.select(gif, mode: .replace)
+      await waitUntil { model.selectedDetails?.item.asset.id == gif.id }
       #expect(model.singleOptimizeScope == nil)
 
       // Two selected: the selection's own Optimize row, not this one.
@@ -321,6 +334,38 @@ import Testing
         .init(action: .measureAgain, isPrimary: false, isEnabled: true),
         .init(action: .replace, isPrimary: true, isEnabled: true),
       ])
+    let png = try #require(Popover.imageBox(state, quality: 85, pages: 1, isPNG: true, now: now))
+    #expect(png.title == "682 kB → 512 kB")
+    #expect(png.detail == "Measured just now. Stays a PNG at the same URL.")
+  }
+
+  @Test("A PNG with too many colors can't be optimized: one line, no buttons")
+  func tooManyColors() throws {
+    let json = """
+      {
+        "params": \(String(decoding: try JSONEncoder().encode(StubOperator.params), as: UTF8.self)),
+        "seed": 1,
+        "selection": {"images": 1, "bytes": 420000},
+        "sampled": 1,
+        "savings": {"measured": 1, "bytes_before": 420000, "bytes_after": 420000},
+        "outcomes": {"too_many_colors": 1},
+        "png": {"images": 0, "bytes": 0},
+        "other": {"images": 0, "bytes": 0},
+        "by_name": []
+      }
+      """
+    let report = try JSONDecoder().decode(OptimizeReport.self, from: Data(json.utf8))
+    let state = Popover.imageState(
+      run: .measured(OptimizeSelectionOutcome(runID: 42, report: report)),
+      measurement: OptimizeImageMeasurement(
+        outcome: .tooManyColors, bytesBefore: 420_000, bytesAfter: nil, measuredAt: Date()),
+      replacement: nil, busy: nil)
+    #expect(state == .skipped(.tooManyColors))
+    let box = try #require(
+      Popover.imageBox(state, quality: 85, pages: nil, isPNG: true, now: Date()))
+    #expect(box.title == "Can’t optimize this image.")
+    #expect(box.detail == "Skipped: too many colors.")
+    #expect(Popover.imageButtons(state).isEmpty)
   }
 
   @Test("Not smaller: one reason line, no buttons")

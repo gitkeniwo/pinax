@@ -33,6 +33,36 @@ public struct OptimizeSavings: Codable, Equatable, Sendable {
   }
 }
 
+/// One format's part of a dry run: what was selected, drawn and measured.
+public struct OptimizeFormatReport: Codable, Equatable, Sendable {
+  public var selection: OptimizeTotals
+  public var sampled: Int
+  public var savings: OptimizeSavings
+  /// How many sampled objects had each outcome.
+  public var outcomes: [String: Int]
+
+  public init(
+    selection: OptimizeTotals = OptimizeTotals(), sampled: Int = 0,
+    savings: OptimizeSavings = OptimizeSavings(), outcomes: [String: Int] = [:]
+  ) {
+    self.selection = selection
+    self.sampled = sampled
+    self.savings = savings
+    self.outcomes = outcomes
+  }
+
+  public func count(_ outcome: OptimizeOutcome) -> Int { outcomes[outcome.rawValue] ?? 0 }
+
+  /// The format's whole selection if it shrinks as its sample did.
+  public var estimatedBytesAfter: Int64? {
+    savings.bytesBefore > 0
+      ? Int64(
+        (Double(selection.bytes) * Double(savings.bytesAfter) / Double(savings.bytesBefore))
+          .rounded())
+      : nil
+  }
+}
+
 /// The selected and sampled images with one file name.
 public struct OptimizeNameRow: Codable, Equatable, Sendable {
   public var name: String
@@ -65,8 +95,15 @@ public struct OptimizeReport: Codable, Equatable, Sendable {
   public var savings: OptimizeSavings
   /// How many sampled objects had each outcome.
   public var outcomes: [String: Int]
+  /// PNGs that match but were left out (`--only jpeg`).
   public var png: OptimizeTotals
+  /// Other matching types, and JPEGs left out (`--only png`).
   public var other: OptimizeTotals
+  /// Each selected format's numbers, by `OptimizeFormat.rawValue`. A run
+  /// recorded before PNG was optimized has JPEG alone.
+  public var formats: [String: OptimizeFormatReport]
+  /// What matched but was left alone, by `OptimizeSelection.formatName`.
+  public var notIncluded: [String: OptimizeTotals]
   /// Most selected bytes first.
   public var byName: [OptimizeNameRow]
   /// First two directory levels, most selected bytes first.
@@ -74,13 +111,26 @@ public struct OptimizeReport: Codable, Equatable, Sendable {
 
   public func count(_ outcome: OptimizeOutcome) -> Int { outcomes[outcome.rawValue] ?? 0 }
 
+  /// One format's numbers; empty when none of it was selected.
+  public func format(_ format: OptimizeFormat) -> OptimizeFormatReport {
+    formats[format.rawValue] ?? OptimizeFormatReport()
+  }
+
   /// The whole selection's size if it shrinks as the sample did: an estimate.
+  /// Each format is scaled by its own sample, and a format with nothing
+  /// measured by the whole sample's.
   public var estimatedBytesAfter: Int64? {
-    savings.bytesBefore > 0
-      ? Int64(
-        (Double(selection.bytes) * Double(savings.bytesAfter) / Double(savings.bytesBefore))
-          .rounded())
-      : nil
+    guard savings.bytesBefore > 0 else { return nil }
+    var after: Int64 = 0
+    var covered: Int64 = 0
+    for part in formats.values {
+      guard let partAfter = part.estimatedBytesAfter else { continue }
+      after += partAfter
+      covered += part.selection.bytes
+    }
+    let rest = max(0, selection.bytes - covered)
+    return after
+      + Int64((Double(rest) * Double(savings.bytesAfter) / Double(savings.bytesBefore)).rounded())
   }
 
   public var estimatedSavedBytes: Int64? { estimatedBytesAfter.map { selection.bytes - $0 } }
@@ -98,6 +148,22 @@ public struct OptimizeReport: Codable, Equatable, Sendable {
     outcomes = try values.decode([String: Int].self, forKey: .outcomes)
     png = try values.decode(OptimizeTotals.self, forKey: .png)
     other = try values.decode(OptimizeTotals.self, forKey: .other)
+    formats =
+      try values.decodeIfPresent([String: OptimizeFormatReport].self, forKey: .formats)
+      ?? [
+        OptimizeFormat.jpeg.rawValue: OptimizeFormatReport(
+          selection: selection, sampled: sampled, savings: savings, outcomes: outcomes)
+      ]
+    if let stored = try values.decodeIfPresent(
+      [String: OptimizeTotals].self, forKey: .notIncluded)
+    {
+      notIncluded = stored
+    } else {
+      var derived: [String: OptimizeTotals] = [:]
+      if png.images > 0 { derived[OptimizeFormat.png.rawValue] = png }
+      if other.images > 0 { derived["other"] = other }
+      notIncluded = derived
+    }
     byName = try values.decode([OptimizeNameRow].self, forKey: .byName)
     byFolder = try values.decodeIfPresent([OptimizeNameRow].self, forKey: .byFolder) ?? []
   }
@@ -112,6 +178,25 @@ public struct OptimizeReport: Codable, Equatable, Sendable {
     sampled = sample.count
     png = selection.png
     other = selection.other
+    notIncluded = selection.notIncluded
+    var formatOf: [Int64: OptimizeFormat] = [:]
+    var formats: [String: OptimizeFormatReport] = [:]
+    for asset in selection.images {
+      guard let format = OptimizeFormat(mime: asset.mime) else { continue }
+      if let id = asset.id { formatOf[id] = format }
+      formats[format.rawValue, default: OptimizeFormatReport()].selection.add(asset.byteSize)
+    }
+    for asset in sample {
+      guard let format = OptimizeFormat(mime: asset.mime) else { continue }
+      formats[format.rawValue, default: OptimizeFormatReport()].sampled += 1
+    }
+    for event in results {
+      guard let format = formatOf[event.assetID] else { continue }
+      formats[format.rawValue, default: OptimizeFormatReport()].savings.add(event)
+      formats[format.rawValue, default: OptimizeFormatReport()]
+        .outcomes[event.outcome.rawValue, default: 0] += 1
+    }
+    self.formats = formats
     var savings = OptimizeSavings()
     var outcomes: [String: Int] = [:]
     var nameRows: [Data: OptimizeNameRow] = [:]
@@ -238,7 +323,8 @@ public struct OptimizeReport: Codable, Equatable, Sendable {
   }
 
   enum CodingKeys: String, CodingKey {
-    case params, seed, selection, sampled, savings, outcomes, png, other
+    case params, seed, selection, sampled, savings, outcomes, png, other, formats
+    case notIncluded = "not_included"
     case byName = "by_name"
     case byFolder = "by_folder"
   }

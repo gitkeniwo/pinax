@@ -4,7 +4,7 @@ import Combine
 import Foundation
 import GRDB
 
-/// A backend with credentials available for in-place JPEG optimization.
+/// A backend with credentials available for in-place optimization.
 public struct OptimizeBackendOption: Identifiable, Equatable, Sendable {
   public let id: Int64
   public let slug: String
@@ -22,16 +22,62 @@ public struct OptimizeSelectionSummary: Equatable, Sendable {
   public let jpegCount: Int
   public let jpegBytes: Int64
   public let pngCount: Int
+  public let pngBytes: Int64
+  /// Matching images of other formats, which are left alone.
   public let otherCount: Int
+  /// The images left alone, by `OptimizeSelection.formatName`.
+  public let notIncluded: [String: OptimizeTotals]
+  /// The selected images, for the table before anything is measured.
+  public let selected: [OptimizeSelectedImage]
 
-  public init(jpegCount: Int, jpegBytes: Int64, pngCount: Int = 0, otherCount: Int = 0) {
+  public init(
+    jpegCount: Int, jpegBytes: Int64, pngCount: Int = 0, pngBytes: Int64 = 0,
+    otherCount: Int = 0, notIncluded: [String: OptimizeTotals] = [:],
+    selected: [OptimizeSelectedImage] = []
+  ) {
     self.jpegCount = jpegCount
     self.jpegBytes = jpegBytes
     self.pngCount = pngCount
+    self.pngBytes = pngBytes
     self.otherCount = otherCount
+    self.notIncluded = notIncluded
+    self.selected = selected
   }
 
-  public var totalAssetCount: Int { jpegCount + pngCount + otherCount }
+  /// The JPEGs and PNGs Optimize works on.
+  public var imageCount: Int { jpegCount + pngCount }
+  public var imageBytes: Int64 { jpegBytes + pngBytes }
+  public var totalAssetCount: Int { imageCount + otherCount }
+
+  public func totals(of format: OptimizeFormat) -> OptimizeTotals {
+    switch format {
+    case .jpeg: return OptimizeTotals(images: jpegCount, bytes: jpegBytes)
+    case .png: return OptimizeTotals(images: pngCount, bytes: pngBytes)
+    }
+  }
+}
+
+/// One row of the Optimize page's summary card: a format, or all of them.
+public struct OptimizeSummaryRow: Identifiable, Equatable, Sendable {
+  public let id: String
+  public let label: String
+  public let selectedText: String
+  /// "—" until measured.
+  public let measuredText: String
+  public let willShrinkText: String
+  public let estimateText: String
+  /// The estimate's saving, for the green pill; nil when there is none.
+  public let savedPercent: Int?
+}
+
+/// The Optimize page's summary card, the same shape before and after
+/// measuring.
+public struct OptimizeSummaryTable: Equatable, Sendable {
+  public let rows: [OptimizeSummaryRow]
+  /// "36 not smaller · 3 too many colors"; "—" until measured.
+  public let leftAloneText: String
+  /// "2 GIF · 1 WebP".
+  public let notIncludedText: String
 }
 
 /// Sort direction for the grouped Optimize report table.
@@ -53,6 +99,8 @@ public struct OptimizeGroupedRowDisplay: Identifiable, Equatable, Sendable {
   public let measuredText: String
   public let estSavingsText: String
   public let estSavingsBytes: Int64
+  /// Nothing measured yet: the figures are placeholders.
+  public var isPending: Bool = false
 }
 
 /// Raw dry-run events loaded lazily for the Measurement Report sheet.
@@ -247,11 +295,21 @@ public final class CatalogOptimizeOperator: OptimizeOperating, @unchecked Sendab
         names: [],
         assetIDs: assetIDs,
         in: database)
+      let jpeg = selection.totals(of: .jpeg)
+      let png = selection.totals(of: .png)
       return OptimizeSelectionSummary(
-        jpegCount: selection.images.count,
-        jpegBytes: selection.totals.bytes,
-        pngCount: selection.png.images,
-        otherCount: selection.other.images)
+        jpegCount: jpeg.images,
+        jpegBytes: jpeg.bytes,
+        pngCount: png.images,
+        pngBytes: png.bytes,
+        otherCount: selection.other.images + selection.png.images,
+        notIncluded: selection.notIncluded,
+        selected: selection.images.compactMap { asset in
+          asset.id.map {
+            OptimizeSelectedImage(
+              assetID: $0, key: asset.key, sha256: asset.sha256, bytes: asset.byteSize)
+          }
+        })
     }.value
   }
 
@@ -583,9 +641,9 @@ public final class OptimizeModel: ObservableObject {
     assetIDs.isEmpty ? prefix : ""
   }
 
-  /// The scope capsule in place of the prefix: "11 selected JPEGs".
+  /// The scope capsule in place of the prefix: "11 selected images".
   public var selectionScopeTitle: String {
-    PinaxFormat.count(assetIDs.count, singular: "selected JPEG")
+    PinaxFormat.count(assetIDs.count, singular: "selected image")
   }
 
   public var effectiveSampleSize: Int? {
@@ -609,27 +667,35 @@ public final class OptimizeModel: ObservableObject {
 
   public var idleMeasureButtonTitle: String {
     guard let summary = selectionSummary else { return "Measure…" }
-    guard summary.jpegCount > 0 else { return "Measure 0 JPEGs" }
-    if !assetIDs.isEmpty || summary.jpegCount <= Self.defaultSampleSize {
-      return "Measure \(PinaxFormat.count(summary.jpegCount, singular: "JPEG"))"
+    let count = summary.imageCount
+    if !assetIDs.isEmpty || count <= Self.defaultSampleSize {
+      return "Measure \(count.formatted()) \(count == 1 ? "Image" : "Images")"
     }
-    return "Measure \(Self.defaultSampleSize) of \(summary.jpegCount.formatted()) JPEGs"
+    return "Measure \(Self.defaultSampleSize) of \(count.formatted()) Images"
   }
 
   public var idleMeasurePrompt: String {
-    if let summary = selectionSummary, assetIDs.isEmpty, summary.jpegCount > Self.defaultSampleSize {
-      return "Measures a \(Self.defaultSampleSize)-JPEG sample first. Nothing changes until you confirm."
+    if let summary = selectionSummary, assetIDs.isEmpty, summary.imageCount > Self.defaultSampleSize {
+      return "Measures a \(Self.defaultSampleSize)-image sample first. Nothing changes until you confirm."
     }
-    return "Measures every JPEG first. Nothing changes until you confirm."
+    return "Measures every image first. Nothing changes until you confirm."
+  }
+
+  /// The settings card's last row once measured: "Measured today at 21:51."
+  public var measuredPrompt: String? {
+    guard measurement != nil, let measuredAt else { return nil }
+    return "Measured \(OptimizeSelectionPopover.measuredText(measuredAt, now: now()))."
   }
 
   public var canMeasure: Bool {
     guard selectedBackendSlug != nil, !isMeasuring, !isApplying, !isMeasuringSelection else { return false }
-    if let summary = selectionSummary, summary.jpegCount == 0 { return false }
+    if let summary = selectionSummary, summary.imageCount == 0 { return false }
     return true
   }
 
-  public var preMeasureHeaderSummary: String? {
+  /// The title line, the same before and after measuring: the selection
+  /// alone, "r2 · 202512/ · 39 JPEG · 9 PNG · 31,7 MB".
+  public var headerLine: String? {
     guard let slug = selectedBackendSlug else { return nil }
     var parts: [String] = [slug]
     if !assetIDs.isEmpty {
@@ -637,30 +703,32 @@ public final class OptimizeModel: ObservableObject {
     } else if !prefix.isEmpty {
       parts.append(prefix)
     }
-    if let summary = selectionSummary {
-      if summary.totalAssetCount > summary.jpegCount {
-        parts.append(
-          "\(PinaxFormat.count(summary.totalAssetCount, singular: "image")), \(PinaxFormat.count(summary.jpegCount, singular: "JPEG")) · \(PinaxFormat.fileSize(summary.jpegBytes))"
-        )
-      } else if summary.jpegCount > 0 {
-        parts.append(
-          "\(PinaxFormat.count(summary.jpegCount, singular: "JPEG")) · \(PinaxFormat.fileSize(summary.jpegBytes))"
-        )
-      } else {
-        parts.append("0 JPEGs")
-      }
-    }
+    if let counts = selectionCountsText { parts.append(counts) }
     return parts.joined(separator: " · ")
   }
 
-  public var measuredConditionLine: String? {
+  /// "39 JPEG · 9 PNG · 31,7 MB", from the catalog or else the measurement.
+  var selectionCountsText: String? {
+    if let summary = selectionSummary {
+      return Self.countsText(jpeg: summary.totals(of: .jpeg), png: summary.totals(of: .png))
+    }
     guard let report = measurement?.report else { return nil }
-    return Self.conditionLine(report, measuredAt: measuredAt)
+    return Self.countsText(
+      jpeg: report.format(.jpeg).selection, png: report.format(.png).selection)
+  }
+
+  static func countsText(jpeg: OptimizeTotals, png: OptimizeTotals) -> String {
+    var parts: [String] = []
+    if jpeg.images > 0 { parts.append("\(jpeg.images.formatted()) JPEG") }
+    if png.images > 0 { parts.append("\(png.images.formatted()) PNG") }
+    guard !parts.isEmpty else { return "0 images" }
+    parts.append(PinaxFormat.fileSize(jpeg.bytes + png.bytes))
+    return parts.joined(separator: " · ")
   }
 
   public var statusBarText: String? {
     if let report = measurement?.report {
-      let totalText = PinaxFormat.count(report.selection.images, singular: "JPEG")
+      let totalText = PinaxFormat.count(report.selection.images, singular: "image")
       guard remainingCount > 0 else {
         if let lastApply {
           return "\(totalText) · \(PinaxFormat.count(lastApply.result.report.optimized, singular: "image")) optimized"
@@ -673,11 +741,92 @@ public final class OptimizeModel: ObservableObject {
       }
       return parts.joined(separator: " · ")
     }
-    guard let summary = selectionSummary else { return nil }
-    guard summary.jpegCount > 0 else {
-      return PinaxFormat.count(0, singular: "JPEG")
+    return selectionCountsText
+  }
+
+  /// The summary card: JPEG, PNG and All, with "—" until measured.
+  public var summaryTable: OptimizeSummaryTable? {
+    let report = measurement?.report
+    guard selectionSummary != nil || report != nil else { return nil }
+    func selected(_ format: OptimizeFormat) -> OptimizeTotals {
+      selectionSummary?.totals(of: format) ?? report?.format(format).selection ?? OptimizeTotals()
     }
-    return "\(PinaxFormat.count(summary.jpegCount, singular: "JPEG")) · \(PinaxFormat.fileSize(summary.jpegBytes))"
+    func selectedText(_ totals: OptimizeTotals) -> String {
+      "\(totals.images.formatted()) · \(PinaxFormat.fileSize(totals.bytes))"
+    }
+    func estimate(before: Int64, after: Int64?) -> (text: String, percent: Int?) {
+      guard let after, before > 0 else { return ("—", nil) }
+      let percent = Int((Double(before - after) / Double(before) * 100).rounded())
+      return ("\(PinaxFormat.fileSize(before)) → about \(PinaxFormat.fileSize(after))", percent > 0 ? percent : nil)
+    }
+    func row(
+      id: String, label: String, selection: OptimizeTotals, measured: (
+        selection: OptimizeTotals, read: Int, smaller: Int, after: Int64?
+      )?
+    ) -> OptimizeSummaryRow {
+      guard let measured, measured.selection.images > 0 else {
+        return OptimizeSummaryRow(
+          id: id, label: label, selectedText: selectedText(selection), measuredText: "—",
+          willShrinkText: "—", estimateText: "—", savedPercent: nil)
+      }
+      let est = estimate(before: measured.selection.bytes, after: measured.after)
+      return OptimizeSummaryRow(
+        id: id, label: label, selectedText: selectedText(selection),
+        measuredText: "\(measured.read.formatted()) of \(measured.selection.images.formatted())",
+        willShrinkText: measured.smaller.formatted(), estimateText: est.text,
+        savedPercent: est.percent)
+    }
+
+    var rows: [OptimizeSummaryRow] = OptimizeFormat.allCases.map { format in
+      let part = report?.format(format)
+      return row(
+        id: format.rawValue, label: format.label, selection: selected(format),
+        measured: part.map {
+          ($0.selection, $0.savings.measured, $0.count(.smaller), $0.estimatedBytesAfter)
+        })
+    }
+    let all = OptimizeFormat.allCases.map(selected).reduce(into: OptimizeTotals()) {
+      $0.images += $1.images
+      $0.bytes += $1.bytes
+    }
+    rows.append(
+      row(
+        id: "all", label: "All", selection: all,
+        measured: report.map {
+          ($0.selection, $0.savings.measured, $0.count(.smaller), $0.estimatedBytesAfter)
+        }))
+
+    let leftAlone: String
+    if let report {
+      let items = Self.skippedSummaryItems(from: report)
+      leftAlone =
+        items.isEmpty
+        ? "None" : items.map { "\($0.count.formatted()) \($0.label)" }.joined(separator: " · ")
+    } else {
+      leftAlone = "—"
+    }
+    let notIncluded = selectionSummary?.notIncluded ?? report?.notIncluded ?? [:]
+    return OptimizeSummaryTable(
+      rows: rows, leftAloneText: leftAlone, notIncludedText: Self.notIncludedText(notIncluded))
+  }
+
+  /// "2 GIF · 1 WebP", most first; "None" when nothing was left out.
+  static func notIncludedText(_ formats: [String: OptimizeTotals]) -> String {
+    let items = formats.filter { $0.value.images > 0 }.sorted {
+      ($1.value.images, $0.key) < ($0.value.images, $1.key)
+    }
+    guard !items.isEmpty else { return "None" }
+    return items.map { "\($0.value.images.formatted()) \(formatLabel($0.key))" }
+      .joined(separator: " · ")
+  }
+
+  /// How a format name reads: "GIF", "WebP".
+  static func formatLabel(_ name: String) -> String {
+    switch name {
+    case "webp": return "WebP"
+    case "other": return "other"
+    default: return name.uppercased()
+    }
   }
 
   public var compressionSummaryText: String {
@@ -687,26 +836,6 @@ public final class OptimizeModel: ObservableObject {
       parts.append("\(edge) px")
     }
     parts.append(options.removesMetadata ? "strip metadata" : "keep metadata")
-    return parts.joined(separator: " · ")
-  }
-
-  public static func conditionLine(_ report: OptimizeReport, measuredAt: Date?) -> String {
-    var parts: [String] = [report.params.backend]
-    if !report.params.assetIDs.isEmpty {
-      parts.append("\(report.params.assetIDs.count.formatted()) selected")
-    } else if !report.params.prefix.isEmpty {
-      parts.append(report.params.prefix)
-    }
-    var compressionParts: [String] = []
-    if let edge = report.params.longestEdge {
-      compressionParts.append("\(edge) px")
-    }
-    compressionParts.append(report.params.quality.description)
-    compressionParts.append(report.params.keepMetadata ? "keep metadata" : "strip metadata")
-    parts.append(compressionParts.joined(separator: ", "))
-    if let measuredAt {
-      parts.append(lastRunTimeText(measuredAt))
-    }
     return parts.joined(separator: " · ")
   }
 
@@ -775,7 +904,13 @@ public final class OptimizeModel: ObservableObject {
         keyFor: byFolder ? OptimizeSelection.folder(of:) : OptimizeSelection.name(of:)
       )
     }
-    guard let report = measurement?.report else { return ([], 0) }
+    guard let report = measurement?.report else {
+      // Before measuring: the catalog's selection, largest first.
+      guard let selected = selectionSummary?.selected, !selected.isEmpty else { return ([], 0) }
+      return OptimizeReport.groupedByEstimatedSavings(
+        selected: selected, measured: [], overallSavedRatio: nil,
+        keyFor: byFolder ? OptimizeSelection.folder(of:) : OptimizeSelection.name(of:))
+    }
     let fallback = byFolder ? report.byFolder : report.byName
     let total = fallback.reduce(0) { sum, row in
       sum + (row.mergedNames ?? 1)
@@ -783,15 +918,47 @@ public final class OptimizeModel: ObservableObject {
     return (fallback, total)
   }
 
+  private func pendingRows(
+    _ rows: [OptimizeNameRow], byFolder: Bool, sortOrder: OptimizeGroupSortOrder
+  ) -> [OptimizeGroupedRowDisplay] {
+    var display = rows.enumerated().map { index, row in
+      let isOther = row.mergedNames != nil
+      let unit = byFolder
+        ? ((row.mergedNames ?? 0) == 1 ? "folder" : "folders")
+        : ((row.mergedNames ?? 0) == 1 ? "name" : "names")
+      return OptimizeGroupedRowDisplay(
+        id: isOther ? "other:\(index)" : "group:\(row.name):\(index)",
+        label: row.mergedNames.map { "Other · \($0.formatted()) \(unit)" } ?? row.name,
+        isOther: isOther, isNotSmaller: false, isDimmed: false, isEstimatedGrey: false,
+        selectedText: "\(row.selection.images.formatted()) · \(PinaxFormat.fileSize(row.selection.bytes))",
+        sampledText: "—", measuredText: "not measured", estSavingsText: "—", estSavingsBytes: 0,
+        isPending: true)
+    }
+    if sortOrder == .ascending {
+      let other = display.filter(\.isOther)
+      display = display.filter { !$0.isOther }.reversed() + other
+    }
+    return display
+  }
+
   /// Formatted display rows for the grouped table, capping at 20 individual rows + `Other`,
-  /// dimming non-shrinking (`not smaller`) rows with `"—"`, and keeping `Other` pinned last.
+  /// dimming rows left alone with their reason and `"—"`, and keeping `Other` pinned last.
+  /// Before measuring, every row reads "not measured".
   public func reportDisplayRows(
     byFolder: Bool,
     sortOrder: OptimizeGroupSortOrder = .descending
   ) -> (rows: [OptimizeGroupedRowDisplay], totalGroups: Int) {
-    guard let report = measurement?.report else { return ([], 0) }
     let grouped = reportGroups(byFolder: byFolder)
+    guard let report = measurement?.report else {
+      return (pendingRows(grouped.rows, byFolder: byFolder, sortOrder: sortOrder), grouped.totalGroups)
+    }
     let overallRatio = report.savings.savedRatio
+    // Why a group was left alone, when all its measured images agree.
+    var reasons: [String: Set<OptimizeOutcome>] = [:]
+    for event in reportDetails?.measured ?? [] where event.outcome.wasRead {
+      let label = byFolder ? OptimizeSelection.folder(of: event.key) : OptimizeSelection.name(of: event.key)
+      reasons[label, default: []].insert(event.outcome)
+    }
 
     var regular: [(selectionBytes: Int64, row: OptimizeGroupedRowDisplay)] = []
     var other: [OptimizeGroupedRowDisplay] = []
@@ -817,7 +984,8 @@ public final class OptimizeModel: ObservableObject {
       let estSavingsText: String
       let estSavingsBytes: Int64
       if isNotSmaller {
-        measuredText = "not smaller"
+        let outcomes = isOther ? [] : reasons[row.name] ?? []
+        measuredText = outcomes.count == 1 ? outcomes.first!.label : OptimizeOutcome.notSmaller.label
         estSavingsText = "—"
         estSavingsBytes = 0
       } else if hadUnreadSample {
@@ -1009,7 +1177,10 @@ public final class OptimizeModel: ObservableObject {
       )
       measurement = result
       measuredAt = now()
-      remainingCount = max(0, result.report.selection.images - result.report.count(.notSmaller))
+      remainingCount = max(
+        0,
+        result.report.selection.images - result.report.count(.notSmaller)
+          - result.report.count(.tooManyColors))
       lastApply = nil
       allImagesRows = []
       isAllImagesExpanded = false
@@ -1021,7 +1192,7 @@ public final class OptimizeModel: ObservableObject {
           "Measured \(result.report.sampled) of \(result.report.selection.images.formatted()) · est. \(PinaxFormat.fileSize(saved)) saved"
       } else {
         summaryText =
-          "Measured \(result.report.sampled) of \(result.report.selection.images.formatted()) JPEGs"
+          "Measured \(result.report.sampled) of \(result.report.selection.images.formatted()) images"
       }
       activityCenter?.report(
         ActivityItem(text: summaryText, phase: .finished, runID: result.runID),
@@ -1320,7 +1491,7 @@ public final class OptimizeModel: ObservableObject {
     selectionRuns[key]
   }
 
-  /// Dry-runs every JPEG in `key` — the core's measure, scoped by asset ID.
+  /// Dry-runs every image in `key` — the core's measure, scoped by asset ID.
   /// Nothing in the bucket changes.
   public func measureSelection(_ key: OptimizeSelectionKey) async {
     guard !key.assetIDs.isEmpty, !isMeasuring, !isApplying, !isMeasuringSelection else { return }
@@ -1357,7 +1528,7 @@ public final class OptimizeModel: ObservableObject {
       selectionRuns[key] = .measured(outcome)
       activityCenter?.report(
         ActivityItem(
-          text: "Measured \(PinaxFormat.count(result.report.selection.images, singular: "JPEG"))",
+          text: "Measured \(PinaxFormat.count(result.report.selection.images, singular: "image"))",
           phase: .finished, runID: result.runID),
         from: .optimize)
       await onActivityRefresh?()
@@ -1426,7 +1597,7 @@ public final class OptimizeModel: ObservableObject {
     }
   }
 
-  /// Reports ▸ Optimize scoped to the selection's JPEGs, in place of the
+  /// Reports ▸ Optimize scoped to the selection's images, in place of the
   /// prefix. A measurement the popover made at this quality comes along.
   public func openForSelection(_ key: OptimizeSelectionKey) {
     openForSelection(backendSlug: key.backendSlug, assetIDs: key.assetIDs)
@@ -1581,7 +1752,7 @@ public struct OptimizeImageBusy: Equatable, Sendable {
 
 // MARK: - Library selection scope
 
-/// What the inspector's Optimize popover measures: one backend's JPEGs in a
+/// What the inspector's Optimize popover measures: one backend's images in a
 /// Library selection, at one quality. A new quality is a new key, so an old
 /// result never stands for it.
 public struct OptimizeSelectionKey: Hashable, Sendable {
@@ -1603,7 +1774,7 @@ public struct OptimizeSelectionOutcome: Equatable, Sendable {
   public let willShrink: Int
   public let savedBytes: Int64
   public let alreadySmall: Int
-  /// Measured JPEGs left alone for another reason (unreadable, missing, …).
+  /// Measured images left alone for another reason (unreadable, missing, …).
   public let skipped: Int
 
   public init(runID: Int64, report: OptimizeReport) {

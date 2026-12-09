@@ -29,7 +29,7 @@ Local SQLite catalog of objects in the user's own bucket. Flags: `pinax <cmd> --
 | Run history | `runs ls` · `runs show ID --format table\|json\|jsonl` |
 | Raw object | `object head --backend B KEY` · `object get --backend B KEY -o FILE` |
 | PicGo | `backend import-picgo` · `import picgo-gallery --backend B --dry-run` |
-| Optimize JPEGs | `optimize --backend B --dry-run` · `--apply --from-run ID --originals-dir DIR` (preview, 77) → add `--confirm` |
+| Optimize JPEGs and PNGs | `optimize --backend B --dry-run` · `--apply --from-run ID --originals-dir DIR` (preview, 77) → add `--confirm` |
 | Bucket vs catalog | `import bucket --backend B --dry-run` (objects not in the catalog) · `missing [--backend B]` (records whose object is gone; `--apply` removes the unused ones) |
 | Maintenance | `doctor` · `backup -o FILE` · `restore FILE` (empty catalog only) · `migrate` · `reindex --backend B` |
 | Delete for good | `delete` (below) |
@@ -46,7 +46,7 @@ App names: Unused Images = `orphans`; Bucket › Not in Library = `import bucket
 4. `externals import --all --dry-run --format json` → show user → `externals import --all` (attaches assets to projects).
 5. If Pinax uploaded these objects before: `reindex --backend NEW --dry-run` → `reindex --backend NEW`.
 6. `import bucket --backend NEW --dry-run --format json` → show `claimed_count`, `skipped_counts`, `referenced`, `cdn_check` → `import bucket --backend NEW --format json`.
-7. `optimize --backend NEW --dry-run --format json [--prefix P] [--name N]... [--match GLOB]... [--asset N]... [--sample N|all] [--quality 40..100|high|medium|small] [--longest-edge PX|none] [--keep-metadata] [--seed N]`. Read `run_id`, `selection`, `sample.saved_ratio`, `estimate`, `by_name`, `skipped.not_smaller`, `hash_mismatch`, `read_failures`. `--asset` takes the numeric catalog ID (`asset.id` from `show ID --format json`), not a SHA-256 or key. Apply only after explicit user confirmation: `optimize --apply --from-run ID --originals-dir DIR [--limit N] --confirm`.
+7. `optimize --backend NEW --dry-run --format json [--only jpeg|png] [--prefix P] [--name N]... [--match GLOB]... [--asset N]... [--sample N|all] [--quality 40..100|high|medium|small] [--longest-edge PX|none] [--keep-metadata] [--seed N]`. Read `run_id`, `selection`, `sample.saved_ratio`, `estimate`, `by_name`, `formats.jpeg`/`formats.png`, `skipped.not_smaller`, `skipped.too_many_colors`, `hash_mismatch`, `read_failures`. `--asset` takes the numeric catalog ID (`asset.id` from `show ID --format json`), not a SHA-256 or key. Apply only after explicit user confirmation: `optimize --apply --from-run ID --originals-dir DIR [--limit N] --confirm`.
 8. `doctor --format json`; `backup -o FILE` (imported rows can't be rebuilt by `reindex`).
 
 ## Rules
@@ -64,7 +64,7 @@ App names: Unused Images = `orphans`; Bucket › Not in Library = `import bucket
 - `project rm`, `backend rm`, and `tag delete` refuse (77) unless `--confirm` is passed (`--dry-run` previews with exit 0). `backend set` with `--bucket` on a non-empty backend also requires `--confirm` (77).
 - `import bucket` joins no project, so right after it everything is an orphan. Orphan ≠ unused until every site is a project with ≥2 scans. Never archive or delete on that basis.
 - `import bucket --dry-run` still GETs every candidate, so running `--dry-run` followed by `import bucket` GETs every object twice (bandwidth, time). It claims non-images too. No prefix or limit flag.
-- `optimize` reads active JPEGs already in the catalog (import first, else 66); defaults (`--longest-edge 2048 --quality 85`, strips metadata) ignore project settings. `--dry-run` only measures. `--apply --from-run ID --originals-dir DIR [--limit 1..100]` previews the batch and exits 77; adding `--confirm` overwrites remote bucket objects in place (saves originals to `--originals-dir` first, conditional `If-Match`, ≤100 per call, largest first; CDN/Cloudflare cache still needs purging). Never pass `--confirm` without explicit user approval.
+- `optimize` reads active JPEGs and PNGs already in the catalog (a PNG stays a PNG at the same key) (import first, else 66); defaults (`--longest-edge 2048 --quality 85`, strips metadata) ignore project settings. `--dry-run` only measures. `--apply --from-run ID --originals-dir DIR [--limit 1..100]` previews the batch and exits 77; adding `--confirm` overwrites remote bucket objects in place (saves originals to `--originals-dir` first, conditional `If-Match`, ≤100 per call, largest first; CDN/Cloudflare cache still needs purging). Never pass `--confirm` without explicit user approval.
 
 ## `ls`
 
@@ -100,7 +100,7 @@ Named `pinax.<name>.v1` (e.g. `asset`, `curation`, `delete`, `optimize`, `doctor
 |---|---|---|
 | 1 | Other failure; also `import bucket` with any failed GET or CDN-altered bytes (JSON still printed) | Read stderr / JSON |
 | 64 | Bad argument, ambiguous or malformed ID | Fix command; use full `sha256` |
-| 66 | Not found (catalog, asset, backend, project, source, file, run); any bad ID in a batch; `optimize` with no JPEGs | Check names; import first |
+| 66 | Not found (catalog, asset, backend, project, source, file, run); any bad ID in a batch; `optimize` with no JPEGs or PNGs | Check names; import first |
 | 69 | Store or public URL failed; `import bucket` list 401/403 = no list permission | Check endpoint/permissions, then retry |
 | 77 | Safeguard refused | Read stderr; ask user before overriding |
 | 78 | Credentials missing | User runs `[PINAX_DB=...] pinax backend set-credentials --slug B` in their terminal |

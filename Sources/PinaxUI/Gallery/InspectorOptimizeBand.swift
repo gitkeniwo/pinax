@@ -11,6 +11,8 @@ struct InspectorOptimizeBand: View {
   let fileName: String
   /// The pages using the image, for the Replaced line; nil when unknown.
   let pages: Int?
+  /// A PNG stays a PNG, and the result says so.
+  var isPNG = false
   @State private var showsPopover = false
 
   static let storageKey = "pinax.inspector.band.optimize"
@@ -28,7 +30,7 @@ struct InspectorOptimizeBand: View {
       .popover(isPresented: $showsPopover, arrowEdge: .leading) {
         OptimizeSelectionPopover(
           gallery: model, optimize: optimize, scope: scope,
-          image: OptimizeImageSubject(fileName: fileName, pages: pages)
+          image: OptimizeImageSubject(fileName: fileName, pages: pages, isPNG: isPNG)
         ) {
           showsPopover = false
         }
@@ -62,6 +64,7 @@ struct InspectorOptimizeBand: View {
 struct OptimizeImageSubject: Equatable {
   let fileName: String
   let pages: Int?
+  var isPNG = false
 }
 
 // MARK: - One image's states
@@ -165,8 +168,8 @@ extension OptimizeSelectionPopover {
 
   /// The result box for `state`; nil while nothing is measured.
   static func imageBox(
-    _ state: ImageState, quality: CompressionQuality, pages: Int?, now: Date,
-    calendar: Calendar = .current
+    _ state: ImageState, quality: CompressionQuality, pages: Int?, isPNG: Bool = false,
+    now: Date, calendar: Calendar = .current
   ) -> ResultBox? {
     switch state {
     case .notMeasured:
@@ -178,7 +181,7 @@ extension OptimizeSelectionPopover {
         title: sizes(figures), saved: "−\(figures.percent)%",
         detail:
           "Measured \(measuredText(figures.measuredAt, now: now, calendar: calendar)). "
-          + "Replaces the file at the same URL.")
+          + (isPNG ? "Stays a PNG at the same URL." : "Replaces the file at the same URL."))
     case let .notSmaller(before, after):
       return ResultBox(
         title: "Already small enough.",

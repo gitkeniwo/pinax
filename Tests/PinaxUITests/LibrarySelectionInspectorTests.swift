@@ -160,11 +160,11 @@ import Testing
     #expect(LibrarySelectionSummary.thumbnailLayout(count: 15) == (5, 10))
   }
 
-  @Test("Optimize counts the selection's JPEGs in the Library on one backend")
+  @Test("Optimize counts the selection's JPEGs and PNGs in the Library on one backend")
   func optimizeEligibility() throws {
     let mixed = [
       Self.row(1, key: "a.jpg"),
-      Self.row(2, key: "b.png", mime: "image/png"),
+      Self.row(2, key: "b.gif", mime: "image/gif"),
       Self.row(3, key: "c.jpg", state: AssetState.archived.rawValue),
       Self.row(4, key: "d.jpg", backend: Self.s3),
       Self.row(5, key: "e.jpg", backend: Self.s3),
@@ -180,8 +180,10 @@ import Testing
     #expect(OptimizeScope(rows: mostlyS3)?.count == 3)
 
     let pngs = [Self.row(1, key: "a.png", mime: "image/png"), Self.row(2, key: "b.png", mime: "image/png")]
-    #expect(OptimizeScope(rows: pngs) == nil)
-    #expect(LibrarySelectionSummary(rows: pngs).optimize == nil)
+    #expect(OptimizeScope(rows: pngs)?.assetIDs == [1, 2])
+    let others = [Self.row(1, key: "a.gif", mime: "image/gif"), Self.row(2, key: "b.webp", mime: "image/webp")]
+    #expect(OptimizeScope(rows: others) == nil)
+    #expect(LibrarySelectionSummary(rows: others).optimize == nil)
   }
 
   @Test("Used In lists each referencing file once and counts unused images")
@@ -214,17 +216,18 @@ import Testing
 
   // MARK: - Model
 
-  @Test("Optimize N Images… sits right above Archive, for selections with JPEGs")
+  @Test("Optimize N Images… sits right above Archive, for selections with JPEGs or PNGs")
   func contextMenuVisibility() async throws {
     try await withGallery(optimize: Self.optimizeModel(StubOperator())) { model, database in
       try seedAsset(database, index: 0, uploadedAt: "2026-08-20T12:00:00Z")
       try seedAsset(database, index: 1, uploadedAt: "2026-08-20T12:01:00Z")
       try seedAsset(database, index: 2, uploadedAt: "2026-08-20T12:02:00Z")
+      try markGIF(database)
       await model.loadInitialData()
       let rows = model.rows
       #expect(rows.count == 3)
 
-      // All PNG: no item.
+      // All GIF: no item.
       model.select(rows[0], mode: .replace)
       model.select(rows[1], mode: .toggle)
       #expect(!model.contextMenuItems(for: rows[0]).contains { $0.id == "optimize" })
@@ -263,13 +266,14 @@ import Testing
     }
   }
 
-  @Test("Open in Reports scopes Optimize to the selected JPEGs; × goes back to the prefix")
+  @Test("Open in Reports scopes Optimize to the selected images; × goes back to the prefix")
   func scopeHandOff() async throws {
     let optimize = Self.optimizeModel(StubOperator())
     try await withGallery(optimize: optimize) { model, database in
       for index in 0..<3 {
         try seedAsset(database, index: index, uploadedAt: "2026-08-20T12:0\(index):00Z")
       }
+      try markGIF(database)
       try markJPEG(database, indexes: [0, 1])
       await model.loadInitialData()
       for (index, row) in model.rows.enumerated() {
@@ -284,7 +288,7 @@ import Testing
       model.openInOptimize(target)
       #expect(model.sidebarSelection == .optimize)
       #expect(optimize.assetIDs == scope.assetIDs.sorted())
-      #expect(optimize.selectionScopeTitle == "2 selected JPEGs")
+      #expect(optimize.selectionScopeTitle == "2 selected images")
       #expect(optimize.effectivePrefix == "")
 
       optimize.clearAssetSelection()
@@ -455,6 +459,11 @@ import Testing
         fetcher: { _ in throw URLError(.unsupportedURL) }),
       optimize: optimize)
     try await body(model, database)
+  }
+
+  /// Every seeded row becomes a GIF, which Optimize leaves alone.
+  private func markGIF(_ database: DatabasePool) throws {
+    try database.write { db in try db.execute(sql: "UPDATE asset SET mime = 'image/gif'") }
   }
 
   private func markJPEG(_ database: DatabasePool, indexes: [Int]) throws {

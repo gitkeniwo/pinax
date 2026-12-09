@@ -41,7 +41,7 @@ public struct OptimizeApplyResult: Sendable {
   }
 }
 
-/// Replaces existing JPEG objects in place with smaller recompressed copies.
+/// Replaces existing JPEG and PNG objects in place with smaller recompressed copies.
 /// This is the only module in Pinax that sends a conditional overwrite
 /// (`If-Match`) to an existing object key.
 public enum CatalogOptimize {
@@ -77,9 +77,13 @@ public enum CatalogOptimize {
       throw OptimizeError.missingSelection(fromRunID)
     }
 
+    // A copy that saved too little, or a PNG a palette can't hold, comes
+    // out the same at the same quality.
     let notSmallerIDs = Set(
       dryRunEvents.compactMap { record -> Int64? in
-        if case let .objectMeasured(event) = record.event, event.outcome == .notSmaller {
+        if case let .objectMeasured(event) = record.event,
+          event.outcome == .notSmaller || event.outcome == .tooManyColors
+        {
           return event.assetID
         }
         return nil

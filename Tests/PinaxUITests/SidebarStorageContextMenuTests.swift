@@ -170,7 +170,7 @@ import Testing
     await gallery.reload()
     #expect(gallery.shownSelection == .optimize)
     #expect(optimize.selectionSummary?.jpegCount == 2)
-    #expect(optimize.idleMeasureButtonTitle == "Measure 2 JPEGs")
+    #expect(optimize.idleMeasureButtonTitle == "Measure 2 Images")
 
     // Backend row clears prefix and hints backend only
     gallery.optimizeFromStorage(backend: "r2", prefix: "")
@@ -237,8 +237,8 @@ import Testing
     #expect(pageHost.fittingSize.width <= GalleryWidthBudget.detailMin + 1)
 
     // Pre-measure status bar text
-    #expect(GalleryStatusBar(model: gallery).leadingText == "2 JPEGs · 300 kB")
-    #expect(optimize.statusBarText == "2 JPEGs · 300 kB")
+    #expect(GalleryStatusBar(model: gallery).leadingText == "2 JPEG · 300 kB")
+    #expect(optimize.statusBarText == "2 JPEG · 300 kB")
 
     // Measured state at both wide and detailMin widths
     let params = OptimizeRunParams(
@@ -283,7 +283,7 @@ import Testing
 
     #expect(
       GalleryStatusBar(model: gallery).leadingText
-        == "24 JPEGs · 3 will shrink · saves about \(PinaxFormat.fileSize(2_300_000))")
+        == "24 images · 3 will shrink · saves about \(PinaxFormat.fileSize(2_300_000))")
     let narrowMeasuredHost = NSHostingView(rootView: OptimizePageView(model: gallery))
     narrowMeasuredHost.frame = NSRect(x: 0, y: 0, width: GalleryWidthBudget.detailMin, height: 800)
     narrowMeasuredHost.layoutSubtreeIfNeeded()

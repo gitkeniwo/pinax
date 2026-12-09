@@ -232,7 +232,8 @@ struct AssetInspectorView: View {
         InspectorOptimizeBand(
           model: model, optimize: optimize, scope: scope,
           fileName: details.map(InspectorOptimizeBand.fileName) ?? "",
-          pages: InspectorOptimizeBand.pages(model.usedIn))
+          pages: InspectorOptimizeBand.pages(model.usedIn),
+          isPNG: details?.item.asset.mime == OptimizeFormat.png.mime)
       }
       band(.projects) { projectsRows }
       identityGroup

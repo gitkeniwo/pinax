@@ -14,7 +14,13 @@ public struct OptimizeRunParams: Codable, Equatable, Sendable {
   public var longestEdge: Int?
   public var quality: CompressionQuality
   public var keepMetadata: Bool
+  /// The options' fingerprint without the upload's convert set, which
+  /// Optimize never uses: it keeps every object's format. Runs recorded
+  /// before carry the set at the end.
   public var fingerprint: String
+  /// The formats selected; a run recorded before PNG was optimized selected
+  /// JPEG alone.
+  public var formats: [OptimizeFormat]
   /// Nil measures every selected image.
   public var sample: Int?
   /// Nil seeds the sample with the run's number.
@@ -22,7 +28,8 @@ public struct OptimizeRunParams: Codable, Equatable, Sendable {
 
   public init(
     backend: String, prefix: String, names: [String], matches: [String] = [],
-    assetIDs: [Int64] = [], options: CompressionOptions, sample: Int?, seed: UInt64?
+    assetIDs: [Int64] = [], formats: Set<OptimizeFormat> = Set(OptimizeFormat.allCases),
+    options: CompressionOptions, sample: Int?, seed: UInt64?
   ) {
     self.backend = backend
     self.prefix = prefix
@@ -32,16 +39,24 @@ public struct OptimizeRunParams: Codable, Equatable, Sendable {
     longestEdge = options.longestEdge
     quality = options.quality
     keepMetadata = !options.removesMetadata
-    fingerprint = options.fingerprint
+    fingerprint = Self.fingerprint(of: options)
+    self.formats = formats.sorted()
     self.sample = sample
     self.seed = seed
   }
 
   enum CodingKeys: String, CodingKey {
-    case backend, prefix, names, matches, quality, fingerprint, sample, seed
+    case backend, prefix, names, matches, quality, fingerprint, formats, sample, seed
     case assetIDs = "asset_ids"
     case longestEdge = "longest_edge"
     case keepMetadata = "keep_metadata"
+  }
+
+  /// `options.fingerprint` without its convert set: "e2048-q85-m1".
+  public static func fingerprint(of options: CompressionOptions) -> String {
+    options.fingerprint.split(separator: "-", omittingEmptySubsequences: false)
+      .filter { !$0.hasPrefix("c") }
+      .joined(separator: "-")
   }
 
   /// Compression options reconstructed from the stored run parameters.
@@ -65,6 +80,7 @@ public struct OptimizeRunParams: Codable, Equatable, Sendable {
     quality = try values.decode(CompressionQuality.self, forKey: .quality)
     keepMetadata = try values.decode(Bool.self, forKey: .keepMetadata)
     fingerprint = try values.decode(String.self, forKey: .fingerprint)
+    formats = try values.decodeIfPresent([OptimizeFormat].self, forKey: .formats) ?? [.jpeg]
     sample = try values.decodeIfPresent(Int.self, forKey: .sample)
     seed = try values.decodeIfPresent(UInt64.self, forKey: .seed)
   }
@@ -130,7 +146,7 @@ public enum OptimizeOutcome: String, Codable, CaseIterable, Sendable {
 
   /// Why an object that was read would be left as it is.
   public static let skipReasons: [OptimizeOutcome] = [
-    .notSmaller, .transparent, .animated, .unsupportedFormat, .unreadable, .formatWouldChange,
+    .notSmaller, .tooManyColors, .transparent, .animated, .unsupportedFormat, .unreadable, .formatWouldChange,
     .duplicateHash, .unsupportedHeaders,
   ]
 
