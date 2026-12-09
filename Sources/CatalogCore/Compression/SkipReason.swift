@@ -8,7 +8,8 @@ public enum SkipReason: String, Codable, Hashable, Sendable {
   case transparent
   /// More than one frame: animated GIF, PNG, WebP or HEIC sequences.
   case animated
-  /// A format the compressor does not rewrite, such as GIF, WebP or SVG.
+  /// A format the compressor does not rewrite, such as GIF or SVG, or one
+  /// the options do not convert.
   case unsupportedFormat
   /// The recompressed copy did not save enough to be worth it.
   case notSmaller

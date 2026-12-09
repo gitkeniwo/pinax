@@ -6,6 +6,14 @@ Entries marked **Upgrade note** need action before or after upgrading.
 
 ## Unreleased
 
+### Added
+- Convert to JPEG: each project picks which formats a compressed upload converts, from HEIC, WebP, AVIF, JPEG XL, BMP, TIFF and PNG, in Settings › Projects › Compression or with `pinax project set --convert-to-jpeg`. All but WebP and AVIF are on by default. Transparent images become PNG instead.
+- The Drop Zone review can change that choice for one image before it is uploaded.
+
+### Changed
+- With compression on, JPEG XL, BMP and TIFF uploads are now converted, and a transparent HEIC becomes PNG instead of a JPEG on white.
+- AVIF, JPEG XL and BMP files can be uploaded as they are.
+
 ## 0.4.2 — 2026-12-08
 
 **Upgrade note:** adds catalog migration `v9_performance_indexes`. Back up the catalog before upgrading (Settings › Maintenance › Backup); older versions cannot restore backups made after the upgrade.

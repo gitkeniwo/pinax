@@ -107,6 +107,7 @@ import Testing
           [
             "slug": "blog", "name": "Blog", "key_prefix": "blog", "key_template": NSNull(),
             "backend": "r2", "usage_tracking": "tracked", "auto_scan": off,
+            "convert_to_jpeg": ["heic", "jxl", "bmp", "tiff", "png"],
             "sources": [
               ["label": "site", "path": site, "include": [String](), "exclude": [String]()]
                 as [String: Any]
@@ -117,6 +118,7 @@ import Testing
             "slug": "notes", "name": "Notes", "key_prefix": "notes",
             "key_template": "{sha256}.{ext}", "backend": NSNull(),
             "usage_tracking": "not-tracked", "auto_scan": off, "sources": [[String: Any]](),
+            "convert_to_jpeg": ["heic", "jxl", "bmp", "tiff", "png"],
             "last_scan_at": NSNull(), "live_references": 0, "assets": 1,
           ] as [String: Any],
         ] as NSArray)

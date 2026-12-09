@@ -58,6 +58,13 @@ extension DesignMetrics.settings {
   public static let popUpIndicatorHeight: CGFloat = 18
   public static let popUpIndicatorRadius: CGFloat = 5
 
+  /// Compression ▸ Convert to JPEG: each format in a 16-tall pill (radius
+  /// 3.5), 3 apart, 5 in at the sides.
+  public static let formatPillHeight: CGFloat = 16
+  public static let formatPillRadius: CGFloat = 3.5
+  public static let formatPillSpacing: CGFloat = 3
+  public static let formatPillPadding: CGFloat = 5
+
   /// Projects ▸ Compression and Maintenance ▸ Optimize Images: the 220 × 18
   /// quality capsule (centered in a 220 × 24 hit area) with full-width fill,
   /// an inner 2 × 12 edge handle inset 4 pt from the fill edge (hidden when

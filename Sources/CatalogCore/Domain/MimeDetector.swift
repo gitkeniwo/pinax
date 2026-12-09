@@ -22,6 +22,9 @@ public enum MimeDetector {
     case "gif": return "image/gif"
     case "webp": return "image/webp"
     case "heic", "heif": return "image/heic"
+    case "avif": return "image/avif"
+    case "jxl": return "image/jxl"
+    case "bmp": return "image/bmp"
     case "tif", "tiff": return "image/tiff"
     case "svg": return "image/svg+xml"
     case "pdf": return "application/pdf"
@@ -49,6 +52,21 @@ public enum MimeDetector {
       bytes[8..<12].elementsEqual("WEBP".utf8)
     {
       return "image/webp"
+    }
+    // Before HEIC: an AVIF file may list HEIC-family brands too.
+    if bytes.count >= 12, bytes.dropFirst(4).starts(with: Array("ftypavi".utf8)) {
+      return "image/avif"
+    }
+    if bytes.starts(with: [0xff, 0x0a])
+      || bytes.starts(with: [0, 0, 0, 0x0c, 0x4a, 0x58, 0x4c, 0x20, 0x0d, 0x0a, 0x87, 0x0a])
+    {
+      return "image/jxl"
+    }
+    // "BM", then four reserved zero bytes after the file size.
+    if bytes.count >= 10, bytes.starts(with: Array("BM".utf8)),
+      bytes.dropFirst(6).prefix(4).allSatisfy({ $0 == 0 })
+    {
+      return "image/bmp"
     }
     if isHEIC(bytes) {
       return "image/heic"

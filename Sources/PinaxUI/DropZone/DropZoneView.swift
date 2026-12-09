@@ -492,7 +492,7 @@ struct DropZoneLayoutKey: PreferenceKey {
   enum Role: Hashable {
     case card, thumbnail, text, buttons, filename, statusLayer, statusText, meta, error, retry
     case moveError, emptyState, dropOverlay, panel, preview, projectPicker, projectToken, shelfBar
-    case viewfinder, scroll, reviewBar, reviewSwitch
+    case viewfinder, scroll, reviewBar, reviewSwitch, convertPill
     case action(String)
   }
 

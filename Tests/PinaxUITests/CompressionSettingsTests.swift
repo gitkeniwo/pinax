@@ -70,6 +70,7 @@ import Testing
     let name = String(describing: type(of: view))
     if let row = view as? SettingsRowSwitch { return ["switch " + row.title: enabled] }
     if let slider = view as? SettingsQualitySlider { return ["slider " + slider.title: enabled] }
+    if let formats = view as? SettingsFormatsRow { return ["formats " + formats.title: enabled] }
     if name.hasPrefix("SettingsMenuPicker") {
       let title = Mirror(reflecting: view).children.first { $0.label == "title" }?.value as? String
       return ["menu " + (title ?? "?"): enabled]
@@ -114,7 +115,7 @@ import Testing
     #expect(ProjectCompressionSection.metadataNote == "Includes location.")
   }
 
-  @Test("With the switch off the three rows below it are disabled; on, all four are enabled")
+  @Test("With the switch off the four rows below it are disabled; on, all five are enabled")
   func disabling() throws {
     let store = MemoryStore()
     let (_, make) = try section(store)
@@ -122,12 +123,12 @@ import Testing
     #expect(
       off == [
         "switch Compress on upload": true, "menu Longest edge": false, "slider Quality": false,
-        "switch Remove metadata": false,
+        "switch Remove metadata": false, "formats Convert to JPEG": false,
       ], "\(off)")
 
     try make().isEnabled.wrappedValue = true
     let on = controlStates(in: try make().body)
-    #expect(on.count == 4 && on.values.allSatisfy { $0 }, "\(on)")
+    #expect(on.count == 5 && on.values.allSatisfy { $0 }, "\(on)")
   }
 
   @Test("Each control writes at once, keeping the other stored values")
@@ -147,6 +148,33 @@ import Testing
     // Off keeps the values for next time.
     try make().isEnabled.wrappedValue = false
     #expect(store.writes.last?.options == expected.options)
+  }
+
+  @Test("Convert to JPEG: each format toggles and writes; Restore Defaults puts the set back")
+  func convertFormats() throws {
+    let store = MemoryStore(compression: ProjectCompression(isEnabled: true))
+    let (_, make) = try section(store)
+    func row() throws -> SettingsFormatsRow {
+      SettingsFormatsRow("Convert to JPEG", subtitle: "", formats: try make().convertsToJPEG)
+    }
+    #expect(try row().isOn(.heic).wrappedValue)
+    #expect(try !row().isOn(.webp).wrappedValue)
+    try row().isOn(.webp).wrappedValue = true
+    try row().isOn(.heic).wrappedValue = false
+    #expect(store.writes.last?.options.convertsToJPEG == [.webp, .jxl, .bmp, .tiff, .png])
+    try row().restore()
+    #expect(store.writes.last?.options.convertsToJPEG == ConvertibleFormat.defaults)
+    #expect(store.writes.last?.isEnabled == true)
+  }
+
+  @Test("The pop-up says All Formats or None, and its tooltip names the formats")
+  func convertLabels() {
+    #expect(ProjectCompressionSection.convertTitle == "Convert to JPEG")
+    #expect(ProjectCompressionSection.convertNote == "Transparent images become PNG.")
+    #expect(SettingsFormatsRow.summary(Set(ConvertibleFormat.allCases)) == "All Formats")
+    #expect(SettingsFormatsRow.summary([]) == "None")
+    #expect(SettingsFormatsRow.summary(ConvertibleFormat.defaults) == nil)
+    #expect(SettingsFormatsRow.help(ConvertibleFormat.defaults) == "HEIC, JPEG XL, BMP, TIFF, PNG")
   }
 
   @Test("The quality capsule maps percentages and x coordinates without snapping")

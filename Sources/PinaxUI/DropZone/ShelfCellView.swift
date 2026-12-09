@@ -43,6 +43,13 @@ struct ShelfCellView: View {
       .overlay(alignment: .topTrailing) {
         if model.reviewBatch.contains(card.id) { reviewSwitch }
       }
+      .overlay(alignment: .topLeading) {
+        if model.reviewBatch.contains(card.id),
+          let choice = card.prepared.flatMap(DropZoneConvertChoice.init(prepared:))
+        {
+          DropZoneShelfConvertPill(card: card, choice: choice, model: model)
+        }
+      }
       .dropZoneLayout(.thumbnail, card: card.id)
       Text(card.filename)
         .fontWeight(.semibold)

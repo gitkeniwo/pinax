@@ -259,6 +259,9 @@ struct ProjectJSON: Encodable {
   @ExplicitNull var backend: String?
   /// `tracked` or `not-tracked`, as `--usage-tracking` takes it.
   let usageTracking: String
+  /// The formats a compressed upload converts, as `--convert-to-jpeg` takes
+  /// them. Empty for none.
+  let convertToJPEG: [String]
   let autoScan: AutoScanJSON
   /// Each as `project source ls --format json` prints it.
   let sources: [ProjectSource]
@@ -274,6 +277,8 @@ struct ProjectJSON: Encodable {
     keyTemplate = project.keyTemplate
     self.backend = backend
     usageTracking = UsageTrackingArgument(settings.usageTracking).rawValue
+    convertToJPEG = ConvertibleFormat.ordered(settings.compression.options.convertsToJPEG)
+      .map(\.rawValue)
     autoScan = AutoScanJSON(
       watch: settings.autoScan.watch, schedule: settings.autoScan.schedule.rawValue)
     sources = settings.sources
@@ -287,6 +292,7 @@ struct ProjectJSON: Encodable {
     case keyPrefix = "key_prefix"
     case keyTemplate = "key_template"
     case usageTracking = "usage_tracking"
+    case convertToJPEG = "convert_to_jpeg"
     case autoScan = "auto_scan"
     case lastScanAt = "last_scan_at"
     case liveReferences = "live_references"

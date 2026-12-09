@@ -142,12 +142,7 @@ struct SettingsMenuPicker<Value: Hashable, Choices: View, Label: View>: View {
     } label: {
       HStack(spacing: Metrics.popUpSpacing) {
         label
-        Image(systemName: "chevron.up.chevron.down")
-          .pinaxSettingsPopUpChevron()
-          .frame(width: Metrics.popUpIndicatorWidth, height: Metrics.popUpIndicatorHeight)
-          .background(
-            PinaxPalette.Settings.popUpIndicator,
-            in: RoundedRectangle(cornerRadius: Metrics.popUpIndicatorRadius, style: .continuous))
+        SettingsPopUpIndicator()
       }
       .contentShape(Rectangle())
     }
@@ -156,6 +151,18 @@ struct SettingsMenuPicker<Value: Hashable, Choices: View, Label: View>: View {
     .menuIndicator(.hidden)
     .fixedSize()
     .accessibilityLabel(title)
+  }
+}
+
+/// The ⌃⌄ box after a pop-up's value.
+struct SettingsPopUpIndicator: View {
+  var body: some View {
+    Image(systemName: "chevron.up.chevron.down")
+      .pinaxSettingsPopUpChevron()
+      .frame(width: Metrics.popUpIndicatorWidth, height: Metrics.popUpIndicatorHeight)
+      .background(
+        PinaxPalette.Settings.popUpIndicator,
+        in: RoundedRectangle(cornerRadius: Metrics.popUpIndicatorRadius, style: .continuous))
   }
 }
 

@@ -261,6 +261,9 @@ public enum DesignMetrics {
     /// image's top-right corner.
     public static let reviewSwitchInset: CGFloat = 6
     public static let reviewSwitchPadding: CGFloat = 3
+    /// The Shelf's convert pill: as tall as the switch's capsule.
+    public static let shelfPillHeight: CGFloat = 21
+    public static let shelfPillPadding: CGFloat = 8
     /// Review's bottom bar: a hairline, 10 pt, the total, 8 pt, a 24 pt
     /// row of buttons, then the panel's own inset.
     public static let reviewBarTop: CGFloat = 10

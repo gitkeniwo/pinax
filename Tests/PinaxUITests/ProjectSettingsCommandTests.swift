@@ -225,6 +225,7 @@ import Testing
     [
       "slug": "blog", "name": "Blog", "key_prefix": "blog", "key_template": NSNull(),
       "backend": "r2", "usage_tracking": "tracked",
+      "convert_to_jpeg": ["heic", "jxl", "bmp", "tiff", "png"],
       "auto_scan": ["watch": true, "schedule": "daily"] as [String: Any],
       "sources": try JSONSerialization.jsonObject(with: Data(sourceList.utf8)),
       "last_scan_at": lastScanAt, "live_references": 1, "assets": 2,
@@ -272,6 +273,7 @@ import Testing
           key-template: default
           backend: r2
           usage-tracking: tracked
+          convert-to-jpeg: heic,jxl,bmp,tiff,png
           watch: on
           schedule: daily
           assets: 2

@@ -20,10 +20,13 @@ import ImageIO
 ///   is also tried as JPEG, and the smaller copy that saves enough wins.
 ///   With nothing left, the result is `.skipped(.tooManyColors)` or
 ///   `.skipped(.notSmaller)`.
-/// - HEIC always becomes JPEG, whatever the size, because browsers cannot
-///   show HEIC.
-/// - Anything with more than one frame, and other formats (GIF, WebP, SVG,
-///   TIFF…), are skipped.
+/// - HEIC, WebP, AVIF, JPEG XL, BMP and TIFF are converted when
+///   `convertsToJPEG` has their format: to JPEG whatever the size, or, with
+///   transparent pixels, to a quantized PNG. When that PNG would visibly
+///   change the image, the result is `.skipped(.tooManyColors)`.
+/// - A PNG is also left a PNG when `convertsToJPEG` does not have `.png`.
+/// - Anything with more than one frame, formats not converted, and other
+///   formats (GIF, SVG…) are skipped.
 public enum ImageCompressor {
   /// The least a copy must save, as a fraction of the source.
   static let minimumSavedPercent = 10
@@ -38,7 +41,7 @@ public enum ImageCompressor {
   /// different copies of the same source.
   struct FormatRules: Equatable {
     /// The copy must be in the source's format: a PNG stays PNG and a HEIC
-    /// is skipped as `.unsupportedFormat` rather than becoming JPEG. For
+    /// (or WebP, TIFF…) is skipped as `.unsupportedFormat` rather than becoming JPEG. For
     /// rewriting an object in place, where the key and Content-Type stay.
     var keepsFormat = false
     /// Whether an opaque PNG may also be tried as JPEG.
@@ -78,8 +81,12 @@ public enum ImageCompressor {
       return .skipped(.animated)
     }
 
+    // JPEG and PNG are always read. The rest are read only to convert them,
+    // which a rewrite in place never does.
     guard let format = SourceFormat(typeIdentifier: typeIdentifier),
-      !(rules.keepsFormat && !format.canStayInFormat)
+      format.canStayInFormat
+        || !rules.keepsFormat
+          && ConvertibleFormat(mime: format.mime).map(options.convertsToJPEG.contains) == true
     else {
       return .skipped(.unsupportedFormat)
     }
@@ -96,12 +103,12 @@ public enum ImageCompressor {
 
     var decodedPNG: CGImage?
     var isTransparent = false
-    if format == .png {
+    if format != .jpeg {
       guard let fullImage = CGImageSourceCreateImageAtIndex(source, 0, sourceOptions) else {
         return .skipped(.unreadable)
       }
       isTransparent = hasTransparentPixels(fullImage)
-      decodedPNG = fullImage
+      if format == .png { decodedPNG = fullImage }
     }
 
     let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
@@ -152,10 +159,11 @@ public enum ImageCompressor {
 
     var candidates: [CompressedImage] = []
     var tooManyColors = false
-    if format == .png {
+    // A PNG, or a source whose transparency JPEG would lose.
+    if format == .png || isTransparent {
       switch encodeQuantizedPNG(decoded, quality: options.quality, sourceProperties: metadata) {
       case .encoded(let png):
-        candidates.append(compressed(png, mime: format.mime, fileExtension: "png", image: decoded))
+        candidates.append(compressed(png, mime: "image/png", fileExtension: "png", image: decoded))
       case .tooManyColors:
         tooManyColors = true
       case .failed:
@@ -165,8 +173,12 @@ public enum ImageCompressor {
 
     let triesJPEG: Bool
     switch format {
-    case .png: triesJPEG = !isTransparent && !rules.keepsFormat && rules.pngMayBecomeJPEG
-    case .jpeg, .heic, .heif: triesJPEG = true
+    case .png:
+      triesJPEG =
+        !isTransparent && !rules.keepsFormat && rules.pngMayBecomeJPEG
+        && options.convertsToJPEG.contains(.png)
+    case .jpeg: triesJPEG = true
+    case .heic, .heif, .webp, .avif, .jxl, .bmp, .tiff: triesJPEG = !isTransparent
     }
     if triesJPEG {
       guard
@@ -191,13 +203,49 @@ public enum ImageCompressor {
     return .compressed(smallest)
   }
 
-  /// The MIME type of image bytes the compressor reads (JPEG, PNG, HEIC,
-  /// HEIF), or nil for anything else.
-  static func sourceMime(of data: Data) -> String? {
-    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+  /// What image bytes are, as far as converting them goes.
+  public struct SourceTraits: Hashable, Sendable {
+    /// The format, when it is one that can be converted.
+    public var format: ConvertibleFormat?
+    public var isAnimated: Bool
+    /// Whether any pixel is less than fully opaque.
+    public var isTransparent: Bool
+
+    public init(format: ConvertibleFormat?, isAnimated: Bool = false, isTransparent: Bool = false) {
+      self.format = format
+      self.isAnimated = isAnimated
+      self.isTransparent = isTransparent
+    }
+  }
+
+  /// Nil for bytes that are not a readable image.
+  public static func traits(of data: Data) -> SourceTraits? {
+    let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+    guard !looksLikeMarkup(data),
+      let source = CGImageSourceCreateWithData(data as CFData, sourceOptions),
       let typeIdentifier = CGImageSourceGetType(source) as String?
     else { return nil }
-    return SourceFormat(typeIdentifier: typeIdentifier)?.mime
+    let frameCount = CGImageSourceGetCount(source)
+    guard frameCount > 0 else { return nil }
+    let format = SourceFormat(typeIdentifier: typeIdentifier)
+      .flatMap { ConvertibleFormat(mime: $0.mime) }
+    if frameCount > 1 { return SourceTraits(format: format, isAnimated: true) }
+    guard format != nil else { return SourceTraits(format: nil) }
+    guard let image = CGImageSourceCreateImageAtIndex(source, 0, sourceOptions) else { return nil }
+    return SourceTraits(format: format, isTransparent: hasTransparentPixels(image))
+  }
+
+  /// The MIME type of JPEG, PNG, HEIC or HEIF bytes, or nil for anything
+  /// else. For checking a stored object against its record.
+  static func sourceMime(of data: Data) -> String? {
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+      let typeIdentifier = CGImageSourceGetType(source) as String?,
+      let format = SourceFormat(typeIdentifier: typeIdentifier)
+    else { return nil }
+    switch format {
+    case .jpeg, .png, .heic, .heif: return format.mime
+    case .webp, .avif, .jxl, .bmp, .tiff: return nil
+    }
   }
 
   /// Whether a copy of `outputByteSize` saves enough over the source: at
@@ -214,6 +262,11 @@ public enum ImageCompressor {
     case heic
     case heif
     case png
+    case webp
+    case avif
+    case jxl
+    case bmp
+    case tiff
 
     init?(typeIdentifier: String) {
       switch typeIdentifier {
@@ -221,6 +274,11 @@ public enum ImageCompressor {
       case "public.heic": self = .heic
       case "public.heif": self = .heif
       case "public.png": self = .png
+      case "org.webmproject.webp": self = .webp
+      case "public.avif", "public.avis": self = .avif
+      case "public.jpeg-xl": self = .jxl
+      case "com.microsoft.bmp": self = .bmp
+      case "public.tiff": self = .tiff
       default: return nil
       }
     }
@@ -231,24 +289,20 @@ public enum ImageCompressor {
       case .heic: return "image/heic"
       case .heif: return "image/heif"
       case .png: return "image/png"
+      case .webp: return "image/webp"
+      case .avif: return "image/avif"
+      case .jxl: return "image/jxl"
+      case .bmp: return "image/bmp"
+      case .tiff: return "image/tiff"
       }
     }
 
     /// Whether the compressor can write a copy in this same format.
-    var canStayInFormat: Bool {
-      switch self {
-      case .jpeg, .png: return true
-      case .heic, .heif: return false
-      }
-    }
+    var canStayInFormat: Bool { self == .jpeg || self == .png }
 
-    /// HEIC is converted whatever the size; the others only when it pays.
-    var compressesOnlyWhenSmaller: Bool {
-      switch self {
-      case .jpeg, .png: return true
-      case .heic, .heif: return false
-      }
-    }
+    /// A converted format is converted whatever the size; JPEG and PNG are
+    /// copied only when it pays.
+    var compressesOnlyWhenSmaller: Bool { self == .jpeg || self == .png }
   }
 
   /// SVG and other XML: ImageIO cannot decode them, but they are a known

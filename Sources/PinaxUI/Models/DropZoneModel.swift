@@ -28,6 +28,15 @@ public func boundedForEach<Item: Sendable>(
 
 @MainActor
 public final class DropZoneModel: ObservableObject {
+  /// A reviewed card's copy being made again.
+  struct Reconversion {
+    /// Tells a later choice's result from an earlier one's.
+    let token = UUID()
+    let converts: Bool
+    /// The card's switch was off when Upload sent it on.
+    var keepsOriginal = false
+  }
+
   public struct UploadCard: Identifiable {
     public enum Phase: Equatable {
       case waiting
@@ -73,6 +82,9 @@ public final class DropZoneModel: ObservableObject {
     public var compression: CardCompression?
     /// A reviewed card's prepared file, held until Upload sends it.
     public var prepared: PreparedDrop?
+    /// Set while a reviewed card's copy is made again for another choice of
+    /// format; `prepared` is the old one until then.
+    var reconversion: Reconversion?
     /// The catalog row behind a card that Show Drop Zone brought up from the
     /// catalog; nil for a card dropped in this run.
     public let catalogItem: CatalogAssetItem?
@@ -548,6 +560,63 @@ public final class DropZoneModel: ObservableObject {
     }
   }
 
+  /// One card's convert pill: its format joins or leaves the set this card
+  /// alone is compressed with, and its copy is made again.
+  public func setConverts(_ id: UUID, _ converts: Bool) {
+    guard !isPreview else { return }
+    guard let index = cards.firstIndex(where: { $0.id == id }) else { return }
+    let card = cards[index]
+    guard DropZoneConvertChoice.isEnabled(card), let prepared = card.prepared,
+      let choice = DropZoneConvertChoice(prepared: prepared),
+      converts != (card.reconversion?.converts ?? choice.converts)
+    else { return }
+    // Back to what the card already holds.
+    guard converts != choice.converts else {
+      cards[index].reconversion = nil
+      return
+    }
+    var formats = prepared.convertsToJPEG
+    if converts { formats.insert(choice.format) } else { formats.remove(choice.format) }
+    let reconversion = Reconversion(converts: converts)
+    cards[index].reconversion = reconversion
+    let service = self.service
+    let (fileURL, projectSlug) = (card.fileURL, card.projectSlug)
+    Task { [weak self] in
+      do {
+        let prepared = try await service.prepareForReview(
+          fileURL, projectSlug: projectSlug, convertsToJPEG: formats)
+        self?.holdReconverted(prepared, for: id, token: reconversion.token)
+      } catch {
+        guard let self, let index = self.cards.firstIndex(where: { $0.id == id }),
+          self.cards[index].reconversion?.token == reconversion.token
+        else { return }
+        self.cards[index].reconversion = nil
+        self.recordPreparedReviewFailure(
+          for: id, fileURL: fileURL, projectSlug: projectSlug, error: error)
+        self.settle(.failed(Self.failureMessage(error)), for: id)
+      }
+    }
+  }
+
+  private func holdReconverted(_ prepared: PreparedDrop, for id: UUID, token: UUID) {
+    guard let index = cards.firstIndex(where: { $0.id == id }),
+      let reconversion = cards[index].reconversion, reconversion.token == token
+    else { return }
+    var card = cards[index]
+    var keepsOriginal = reconversion.keepsOriginal
+    if case .review(let useOriginal) = card.phase {
+      keepsOriginal = card.canCompress && useOriginal
+    }
+    card.reconversion = nil
+    card.prepared = prepared
+    card.compression = prepared.compression
+    // A card that had no copy had no switch: choosing to convert it turns
+    // compression on.
+    card.phase = .review(useOriginal: keepsOriginal || !card.canCompress)
+    cards[index] = card
+    if sendsWhenPrepared.remove(id) != nil { send([card]) }
+  }
+
   /// Cancel: the batch goes, nothing sent. A card still preparing is
   /// dropped when it is ready.
   public func cancelReview() {
@@ -565,8 +634,17 @@ public final class DropZoneModel: ObservableObject {
   /// once it is ready. Links are copied when the last of them lands.
   public func uploadReviewed() {
     guard !isPreview, !reviewBatch.isEmpty else { return }
-    let batch = reviewCards
+    let ids = reviewBatch
     reviewBatch = []
+    // A card whose copy is being made again waits for it, as one still
+    // preparing does.
+    for index in cards.indices where ids.contains(cards[index].id) {
+      guard case .review(let useOriginal) = cards[index].phase, cards[index].reconversion != nil
+      else { continue }
+      cards[index].reconversion?.keepsOriginal = cards[index].canCompress && useOriginal
+      cards[index].phase = .compressing
+    }
+    let batch = cards.filter { ids.contains($0.id) }
     let compressing = batch.filter { $0.phase == .compressing }
     let ready = batch.filter(\.phase.isReview)
     sendsWhenPrepared.formUnion(compressing.map(\.id))
@@ -603,6 +681,7 @@ public final class DropZoneModel: ObservableObject {
     else { return }
     cards[index].compression = nil
     cards[index].prepared = nil
+    cards[index].reconversion = nil
     cards[index].phase = .waiting
     restartCountdown()
     if reviewBatch.contains(id) {
