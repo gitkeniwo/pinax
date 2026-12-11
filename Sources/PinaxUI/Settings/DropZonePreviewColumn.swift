@@ -13,12 +13,27 @@ struct DropZonePreviewColumn: View {
   @ObservedObject var preferences: PreferencesStore
   var projects: [Project]
   var libraryName: String?
+  /// Upload or Compress: which zone is drawn.
+  @Binding var zone: DropZonePreviewZone
+  @ObservedObject private var compress: LocalCompressPreferences
   @StateObject private var preview = DropZonePreviewController()
+  @StateObject private var compressPreview: CompressZonePreviewController
   @Environment(\.colorScheme) private var windowScheme
-  /// The segments' own height; Replay matches it.
   @State private var segmentHeight: CGFloat = Metrics.previewReplayFallbackSide
 
-  /// Upload into as the panel would start.
+  init(
+    preferences: PreferencesStore, projects: [Project], libraryName: String?,
+    zone: Binding<DropZonePreviewZone> = .constant(.upload)
+  ) {
+    self.preferences = preferences
+    self.projects = projects
+    self.libraryName = libraryName
+    self._zone = zone
+    self.compress = preferences.localCompress
+    self._compressPreview = StateObject(
+      wrappedValue: CompressZonePreviewController(preferences: preferences.localCompress))
+  }
+
   private var projectSlug: String? {
     DropZonePreviewSamples.projectSlug(
       uploadInto: preferences.dropZoneUploadInto,
@@ -37,13 +52,16 @@ struct DropZonePreviewColumn: View {
     }
   }
 
-  private var isEnabled: Bool { preferences.isDropZoneEnabled }
+  private var isEnabled: Bool {
+    zone == .upload ? preferences.isDropZoneEnabled : compress.isEnabled
+  }
 
   var body: some View {
     VStack(spacing: DesignMetrics.spacing.none) {
       DropZonePreviewDesktop(
-        preview: preview, size: preferences.dropZoneSize, corner: preferences.dropZoneCorner,
-        resize: { preferences.setDropZoneSize($0) }
+        preview: preview, size: preferences.dropZoneSize,
+        corner: zone == .upload ? preferences.dropZoneCorner : compress.corner,
+        resize: { preferences.setDropZoneSize($0) }, compress: zone == .compress ? compressPreview : nil
       )
       .environment(\.colorScheme, scheme)
       .overlay {
@@ -59,7 +77,7 @@ struct DropZonePreviewColumn: View {
         .padding(.top, Metrics.previewLabelGap)
       HStack(spacing: Metrics.previewReplayGap) {
         Picker("Preview", selection: stageBinding) {
-          ForEach(DropZonePreviewStage.allCases, id: \.self) { stage in
+          ForEach(zone.stages, id: \.self) { stage in
             Text(stage.label).tag(stage)
           }
         }
@@ -67,10 +85,21 @@ struct DropZonePreviewColumn: View {
         .pickerStyle(.segmented)
         .fixedSize()
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { segmentHeight = $0 }
-        DropZoneReplayButton(side: segmentHeight, isEnabled: preview.canReplay) {
-          preview.replay(projects: projects, projectSlug: projectSlug)
+        if zone == .upload {
+          DropZoneReplayButton(side: segmentHeight, isEnabled: preview.canReplay) {
+            preview.replay(projects: projects, projectSlug: projectSlug)
+          }
         }
       }
+      .padding(.top, Metrics.previewSegmentGap)
+      Picker("Zone", selection: $zone) {
+        ForEach(DropZonePreviewZone.allCases, id: \.self) { zone in
+          Text(zone.label).tag(zone)
+        }
+      }
+      .labelsHidden()
+      .pickerStyle(.segmented)
+      .fixedSize()
       .padding(.top, Metrics.previewSegmentGap)
       Text("Preview only")
         .pinaxSettingsPreviewNote()
@@ -81,7 +110,10 @@ struct DropZonePreviewColumn: View {
     .saturation(isEnabled ? 1 : 0)
     .opacity(isEnabled ? 1 : Metrics.disabledOpacity)
     .disabled(!isEnabled)
-    .onAppear { show(preview.stage) }
+    .onAppear {
+      show(preview.stage)
+      compressPreview.show(compressPreview.stage)
+    }
     .onChange(of: projectSlug) { _, slug in
       preview.retarget(projects: projects, projectSlug: slug)
     }
@@ -93,15 +125,21 @@ struct DropZonePreviewColumn: View {
     }
     .onChange(of: preferences.dropZoneLayout, initial: true) { _, layout in
       preview.state.layout = layout
+      compressPreview.state.layout = layout
     }
     .onChange(of: preferences.dropZoneSize, initial: true) { _, size in
       preview.state.panelSize = size
+      compressPreview.state.panelSize = size
     }
   }
 
   /// Choosing a state, the current one included, shows it from the start.
   private var stageBinding: Binding<DropZonePreviewStage> {
-    Binding(get: { preview.stage }, set: { show($0) })
+    Binding(
+      get: { zone == .upload ? preview.stage : compressPreview.stage },
+      set: { stage in
+        if zone == .upload { show(stage) } else { compressPreview.show(stage) }
+      })
   }
 
   private func show(_ stage: DropZonePreviewStage) {
@@ -149,6 +187,8 @@ struct DropZonePreviewDesktop: View {
   let size: CGSize
   let corner: DropZoneCorner
   let resize: (CGSize) -> Void
+  /// Set, the compress zone is drawn instead.
+  var compress: CompressZonePreviewController?
   @Environment(\.colorScheme) private var scheme
 
   var body: some View {
@@ -203,7 +243,13 @@ struct DropZonePreviewDesktop: View {
   private func panel(scale: CGFloat, frame: CGRect) -> some View {
     let shape = RoundedRectangle(
       cornerRadius: DesignMetrics.dropZone.panelRadius * scale, style: .continuous)
-    return DropZoneView(model: preview.model, state: preview.state, isPreview: true)
+    return Group {
+      if let compress {
+        CompressZoneView(model: compress.model, state: compress.state, isPreview: true)
+      } else {
+        DropZoneView(model: preview.model, state: preview.state, isPreview: true)
+      }
+    }
       .frame(width: size.width, height: size.height)
       .scaleEffect(scale, anchor: .topLeading)
       .frame(width: frame.width, height: frame.height, alignment: .topLeading)

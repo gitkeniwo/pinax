@@ -90,7 +90,8 @@ public struct PinaxSettingsView: View {
     case .appearance: AppearanceSettingsPane(preferences: preferences)
     case .dropZone:
       DropZoneSettingsPane(
-        preferences: preferences, projects: app.projects, libraryName: app.panelLibraryName)
+        preferences: preferences, projects: app.projects, libraryName: app.panelLibraryName,
+        showBackups: app.onShowCompressBackups)
     case .gallery: GallerySettingsPane(preferences: preferences)
     case .libraries: LibrariesSettingsPane(app: app)
     case .projects: ProjectsSettingsPane(app: app)

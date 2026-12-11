@@ -16,6 +16,24 @@ struct DropZoneSettingsPane: View {
   var projects: [Project] = []
   /// For the preview, as in the app's panel.
   var libraryName: String?
+  /// Show Backups… in the compress group.
+  var showBackups: (() -> Void)?
+  @ObservedObject private var compress: LocalCompressPreferences
+  /// Which zone the preview shows; scrolling to the compress group turns
+  /// it to Compress, and back up to Upload.
+  @State private var previewZone: DropZonePreviewZone = .upload
+  @State private var paneMidY: CGFloat = 0
+
+  init(
+    preferences: PreferencesStore, projects: [Project] = [], libraryName: String? = nil,
+    showBackups: (() -> Void)? = nil
+  ) {
+    self.preferences = preferences
+    self.projects = projects
+    self.libraryName = libraryName
+    self.showBackups = showBackups
+    self.compress = preferences.localCompress
+  }
 
   /// A fixed project that is gone shows as Current Project, which is what
   /// it means.
@@ -61,10 +79,12 @@ struct DropZoneSettingsPane: View {
         .frame(width: Metrics.contentWidth)
       // Beside the form and still while it scrolls; level with the switch.
       DropZonePreviewColumn(
-        preferences: preferences, projects: projects, libraryName: libraryName)
+        preferences: preferences, projects: projects, libraryName: libraryName,
+        zone: $previewZone)
         .padding(.top, Metrics.pageTopInset)
         .padding(.trailing, Metrics.previewTrailingInset)
     }
+    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).midY } action: { paneMidY = $0 }
   }
 
   private var form: some View {
@@ -81,14 +101,34 @@ struct DropZoneSettingsPane: View {
         .padding(.horizontal, Metrics.rowHorizontalPadding)
       }
 
+      uploads
+        .disabled(!preferences.isDropZoneEnabled)
+        .opacity(preferences.isDropZoneEnabled ? 1 : Metrics.disabledOpacity)
+      // The key, the pointer and the look are both zones'.
       Group {
-        uploads
         showing
         look
       }
-      .disabled(!preferences.isDropZoneEnabled)
-      .opacity(preferences.isDropZoneEnabled ? 1 : Metrics.disabledOpacity)
+      .disabled(!sharedRowsEnabled)
+      .opacity(sharedRowsEnabled ? 1 : Metrics.disabledOpacity)
+
+      VStack(alignment: .leading, spacing: Metrics.sectionSpacing) {
+        CompressZoneSettings(
+          preferences: compress,
+          uploadCorner: preferences.isDropZoneEnabled ? preferences.dropZoneCorner : nil,
+          showBackups: showBackups)
+      }
+      .onGeometryChange(for: Bool.self) { proxy in
+        proxy.frame(in: .global).minY < paneMidY
+      } action: { reached in
+        previewZone = reached ? .compress : .upload
+      }
     }
+  }
+
+  /// Showing and Look serve whichever zone is on.
+  private var sharedRowsEnabled: Bool {
+    preferences.isDropZoneEnabled || compress.isEnabled
   }
 
   private var uploads: some View {
@@ -240,6 +280,9 @@ extension DropZoneAppearance {
 /// button in each corner, the chosen one in the accent.
 struct DropZoneCornerPicker: View {
   @Binding var selection: DropZoneCorner
+  /// The other zone's corner, drawn as an empty grey frame. It can still
+  /// be chosen: the two zones then stack.
+  var taken: DropZoneCorner?
 
   var body: some View {
     let screen = RoundedRectangle(cornerRadius: Metrics.cornerScreenRadius, style: .continuous)
@@ -279,9 +322,14 @@ struct DropZoneCornerPicker: View {
       selection = corner
     } label: {
       shape
-        .fill(isSelected ? PinaxPalette.Settings.systemAccent : PinaxPalette.Settings.corner)
+        .fill(
+          isSelected
+            ? PinaxPalette.Settings.systemAccent
+            : corner == taken ? Color.clear : PinaxPalette.Settings.corner)
         .overlay {
-          if !isSelected {
+          if corner == taken && !isSelected {
+            shape.strokeBorder(Color.secondary, lineWidth: Metrics.groupRingWidth * 2)
+          } else if !isSelected {
             shape.strokeBorder(PinaxPalette.Settings.cornerEdge, lineWidth: Metrics.groupRingWidth)
           }
         }
