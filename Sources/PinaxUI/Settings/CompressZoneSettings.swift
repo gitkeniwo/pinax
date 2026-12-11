@@ -52,6 +52,9 @@ struct CompressZoneSettings: View {
     .disabled(!preferences.isEnabled)
     .opacity(preferences.isEnabled ? 1 : Metrics.disabledOpacity)
     .task(id: preferences.retentionDays) { await loadBackups() }
+    .onReceive(NotificationCenter.default.publisher(for: .pinaxCompressBackupsChanged)) { _ in
+      Task { await loadBackups() }
+    }
   }
 
   private var compress: some View {

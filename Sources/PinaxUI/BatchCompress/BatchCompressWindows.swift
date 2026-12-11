@@ -34,12 +34,15 @@ public final class BatchCompressWindows: NSObject, NSWindowDelegate {
   }
 
   /// Opens a window with `urls` (files or folders, searched recursively)
-  /// in its list: a window still preparing takes them, otherwise a new
-  /// one opens. With `start`, compressing begins once they are listed.
+  /// in its list: an empty window takes them, otherwise a new one opens,
+  /// so the window holds just these files. With `start`, compressing
+  /// begins once they are listed.
   @discardableResult
   public func open(urls: [URL], start: Bool = false) -> BatchCompressModel {
     let model =
-      windows.first(where: { $0.model.phase == .preparing && !$0.model.isAdding })
+      windows.first(where: {
+        $0.model.phase == .preparing && $0.model.rows.isEmpty && !$0.model.isAdding
+      })
       .map { entry -> BatchCompressModel in
         bringToFront(entry.window)
         return entry.model
@@ -51,10 +54,13 @@ public final class BatchCompressWindows: NSObject, NSWindowDelegate {
     return model
   }
 
-  /// The window showing `model`, brought to the front.
-  public func reveal(_ model: BatchCompressModel) {
-    guard let entry = windows.first(where: { $0.model === model }) else { return }
+  /// The window showing `model`, brought to the front; false once that
+  /// window has closed.
+  @discardableResult
+  public func reveal(_ model: BatchCompressModel) -> Bool {
+    guard let entry = windows.first(where: { $0.model === model }) else { return false }
     bringToFront(entry.window)
+    return true
   }
 
   private func makeWindow() -> BatchCompressModel {

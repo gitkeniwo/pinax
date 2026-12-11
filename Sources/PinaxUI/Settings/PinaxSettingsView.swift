@@ -57,6 +57,9 @@ public struct PinaxSettingsView: View {
     .frame(width: Metrics.windowWidth(for: app.settingsTab, sidebar: sidebarWidth))
     .frame(minHeight: Metrics.minHeight, idealHeight: Metrics.idealHeight, maxHeight: .infinity)
     .background(SettingsWindowChrome())
+    .sheet(item: $app.compressBackups) { backups in
+      CompressBackupsSheet(model: backups) { app.compressBackups = nil }
+    }
     // On the window, not a page: a Scan Now from Backends asks here too, and
     // empty-scan confirmations from Projects or Maintenance's doctor check land here.
     .commandApprovalSheet(app.usageSync, presenter: .settings)
