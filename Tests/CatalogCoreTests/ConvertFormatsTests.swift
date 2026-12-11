@@ -43,13 +43,13 @@ private enum Encoded {
   @Test("A format in the set becomes JPEG whatever the size; one left out is skipped")
   func eachFormatOnAndOff() throws {
     for (format, data) in try Self.sources() {
-      let on = ImageCompressor.compress(data, options: Self.options([format]))
+      let on = CompressionFixtures.compressBuiltIn(data, options: Self.options([format]))
       let image = try #require(on.compressedImage, "\(format): \(on)")
       #expect(image.mime == "image/jpeg", "\(format)")
       #expect(ConvertibleFormat(mime: image.sourceMime) == format, "\(format)")
       let others = Set(ConvertibleFormat.allCases).subtracting([format])
       #expect(
-        ImageCompressor.compress(data, options: Self.options(others))
+        CompressionFixtures.compressBuiltIn(data, options: Self.options(others))
           == .skipped(.unsupportedFormat), "\(format)")
     }
   }
@@ -58,7 +58,7 @@ private enum Encoded {
   func keepingTheFormat() throws {
     for (format, data) in try Self.sources() {
       #expect(
-        ImageCompressor.compress(
+        CompressionFixtures.compressBuiltIn(
           data, options: Self.options([format]), rules: .keepFormat, notSmallerSize: nil)
           == .skipped(.unsupportedFormat), "\(format)")
     }
@@ -68,7 +68,7 @@ private enum Encoded {
   func transparentBecomesPNG() throws {
     let tiff = try F.encode([try F.icon(size: 96)], type: "public.tiff")
     for (format, data) in [(ConvertibleFormat.webp, Encoded.clearWebP), (.tiff, tiff)] {
-      let result = ImageCompressor.compress(data, options: Self.options([format]))
+      let result = CompressionFixtures.compressBuiltIn(data, options: Self.options([format]))
       let image = try #require(result.compressedImage, "\(format): \(result)")
       #expect(image.mime == "image/png", "\(format)")
       #expect(image.fileExtension == "png", "\(format)")
@@ -84,17 +84,17 @@ private enum Encoded {
       alpha: { x, _ in x })
     let tiff = try F.encode([photo], type: "public.tiff")
     #expect(
-      ImageCompressor.compress(tiff, options: Self.options([.tiff])) == .skipped(.tooManyColors))
+      CompressionFixtures.compressBuiltIn(tiff, options: Self.options([.tiff])) == .skipped(.tooManyColors))
   }
 
   @Test("With PNG out of the set a PNG stays PNG")
   func pngOnAndOff() throws {
     let source = try F.png(try F.photo(width: 800, height: 600))
     let on = try #require(
-      ImageCompressor.compress(source, options: .default).compressedImage)
+      CompressionFixtures.compressBuiltIn(source, options: .default).compressedImage)
     #expect(on.mime == "image/jpeg")
     #expect(
-      ImageCompressor.compress(source, options: Self.options([])) == .skipped(.tooManyColors))
+      CompressionFixtures.compressBuiltIn(source, options: Self.options([])) == .skipped(.tooManyColors))
   }
 
   @Test func traits() throws {
