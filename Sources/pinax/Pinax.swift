@@ -24,6 +24,7 @@ struct Pinax: AsyncParsableCommand {
       AssetURLCommand.self,
       ObjectCommand.self,
       OptimizeCommand.self,
+      CompressCommand.self,
       GetCommand.self,
       NoteCommand.self,
       ArchiveCommand.self,

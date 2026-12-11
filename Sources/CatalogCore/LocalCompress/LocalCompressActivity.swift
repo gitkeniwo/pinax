@@ -211,13 +211,19 @@ extension RunLog {
   }
 }
 
-/// Sizes and percentages as the app writes them: `1.4 MB`, `250 kB`, `−88%`.
+/// Sizes and percentages for the activity log and the command line:
+/// `1.4 MB`, `250.0 kB`, `−88%`.
 public enum LocalCompressFormat {
+  /// Decimal units, one decimal place, the same in every locale, as the
+  /// command line writes them.
   public static func bytes(_ count: Int64) -> String {
-    let formatter = ByteCountFormatter()
-    formatter.countStyle = .file
-    formatter.allowedUnits = [.useBytes, .useKB, .useMB, .useGB]
-    return formatter.string(fromByteCount: count)
+    if count < 1000 { return "\(count) B" }
+    var value = Double(count) / 1000
+    for unit in ["kB", "MB", "GB"] {
+      if value < 999.95 { return String(format: "%.1f %@", value, unit) }
+      value /= 1000
+    }
+    return String(format: "%.1f TB", value)
   }
 
   /// `−88%`, `+4%`; nil when `before` is zero.
