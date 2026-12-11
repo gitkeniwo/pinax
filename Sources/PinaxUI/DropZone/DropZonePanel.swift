@@ -84,12 +84,14 @@ public final class DropZoneController: ObservableObject {
     let compress = preferences.localCompress
     self.host = DropZonePanelHost(
       preferences: preferences,
+      look: .upload(preferences),
       corner: { preferences.dropZoneCorner },
       frame: { visibleFrame in
         DropZoneStacking.frames(
           upload: preferences.dropZoneCorner,
           compress: compress.isEnabled ? compress.corner : nil,
-          size: preferences.dropZoneSize, visibleFrame: visibleFrame
+          uploadSize: preferences.dropZoneSize, compressSize: compress.size,
+          visibleFrame: visibleFrame
         ).upload
       },
       content: { state in
@@ -135,6 +137,36 @@ public final class DropZoneController: ObservableObject {
   }
 }
 
+/// One zone's look and size, as Settings ▸ Drop Zone ▸ Look keeps them:
+/// the upload zone's in `PreferencesStore`, the compress zone's in
+/// `LocalCompressPreferences`.
+@MainActor
+struct DropZoneLookSource {
+  let layout: @MainActor () -> DropZoneLayout
+  let appearance: @MainActor () -> DropZoneAppearance
+  let size: @MainActor () -> CGSize
+  let setSize: @MainActor (CGSize) -> Void
+  let observe: @MainActor (@escaping @MainActor () -> Void) -> AnyCancellable
+
+  static func upload(_ preferences: PreferencesStore) -> DropZoneLookSource {
+    DropZoneLookSource(
+      layout: { preferences.dropZoneLayout },
+      appearance: { preferences.dropZoneAppearance },
+      size: { preferences.dropZoneSize },
+      setSize: { preferences.setDropZoneSize($0) },
+      observe: { preferences.observeDropZoneLook($0) })
+  }
+
+  static func compress(_ preferences: LocalCompressPreferences) -> DropZoneLookSource {
+    DropZoneLookSource(
+      layout: { preferences.layout },
+      appearance: { preferences.appearance },
+      size: { preferences.size },
+      setSize: { preferences.setSize($0) },
+      observe: { preferences.observeLook($0) })
+  }
+}
+
 /// One zone's floating panel: made on first show, slid in from its corner,
 /// faded out, re-placed on every screen or setting change, and given the
 /// look Settings ▸ Drop Zone sets. The zones differ only in what they host
@@ -143,6 +175,7 @@ public final class DropZoneController: ObservableObject {
 final class DropZonePanelHost {
   let viewState = DropZoneViewState()
   private let preferences: PreferencesStore
+  private let look: DropZoneLookSource
   private let corner: @MainActor () -> DropZoneCorner
   /// The zone's frame inside a screen's visible frame.
   private let frame: @MainActor (NSRect) -> NSRect
@@ -174,6 +207,7 @@ final class DropZonePanelHost {
 
   init(
     preferences: PreferencesStore,
+    look: DropZoneLookSource,
     corner: @escaping @MainActor () -> DropZoneCorner,
     frame: @escaping @MainActor (NSRect) -> NSRect,
     content: @escaping @MainActor (DropZoneViewState) -> NSView,
@@ -182,12 +216,13 @@ final class DropZonePanelHost {
     extraPlacementEvents: [(@escaping @MainActor () -> Void) -> AnyCancellable] = []
   ) {
     self.preferences = preferences
+    self.look = look
     self.corner = corner
     self.frame = frame
     self.content = content
     self.onPointerEnter = onPointerEnter
     self.onPointerExit = onPointerExit
-    lookCancellable = preferences.observeDropZoneLook { [weak self] in
+    lookCancellable = look.observe { [weak self] in
       self?.applyLook()
     }
     placementCancellables.append(
@@ -337,7 +372,7 @@ final class DropZonePanelHost {
 
   private func ensurePanel() -> DropZonePanel {
     if let panel { return panel }
-    let size = preferences.dropZoneSize
+    let size = look.size()
     let hosting = content(viewState)
     let panel = DropZonePanel(
       contentView: PointerTrackingView(
@@ -357,11 +392,12 @@ final class DropZonePanelHost {
     return panel
   }
 
-  /// The size the user left the panel at, clamped, becomes Settings ▸ Size;
+  /// The size the user left the panel at, clamped, becomes this zone's
+  /// Settings ▸ Size;
   /// the panel then takes the clamped size and is placed at its corner again.
   private func panelDidEndResize() {
     guard let panel else { return }
-    preferences.setDropZoneSize(panel.contentLayoutRect.size)
+    look.setSize(panel.contentLayoutRect.size)
     applyLook()
     replaceIfVisible()
   }
@@ -372,8 +408,8 @@ final class DropZonePanelHost {
   /// Only this panel's appearance is touched, never the app's.
   private func applyLook() {
     applyLookCount += 1
-    viewState.layout = preferences.dropZoneLayout
-    panel?.appearance = preferences.dropZoneAppearance.nsAppearance
+    viewState.layout = look.layout()
+    panel?.appearance = look.appearance().nsAppearance
     // Settings ▸ Size; a live resize in progress is left alone.
     let size = effectiveSize()
     if let panel, !panel.inLiveResize, panel.contentLayoutRect.size != size {
@@ -386,7 +422,7 @@ final class DropZonePanelHost {
   /// the screen the panel is on.
   private func effectiveSize() -> CGSize {
     guard let visibleFrame = (panel?.screen ?? targetScreen())?.visibleFrame else {
-      return preferences.dropZoneSize
+      return look.size()
     }
     return frame(visibleFrame).size
   }

@@ -43,9 +43,12 @@ struct DropZonePreviewColumn: View {
   /// What the header can name: the projects' slugs and names.
   private var projectNames: [String] { projects.map { "\($0.slug)/\($0.name)" } }
 
-  /// The panel's Appearance; Auto is the settings window's own.
+  /// The shown zone's size.
+  private var size: CGSize { zone == .upload ? preferences.dropZoneSize : compress.size }
+
+  /// The shown panel's Appearance; Auto is the settings window's own.
   private var scheme: ColorScheme {
-    switch preferences.dropZoneAppearance {
+    switch zone == .upload ? preferences.dropZoneAppearance : compress.appearance {
     case .light: .light
     case .dark: .dark
     case .system: windowScheme
@@ -59,9 +62,10 @@ struct DropZonePreviewColumn: View {
   var body: some View {
     VStack(spacing: DesignMetrics.spacing.none) {
       DropZonePreviewDesktop(
-        preview: preview, size: preferences.dropZoneSize,
+        preview: preview, size: size,
         corner: zone == .upload ? preferences.dropZoneCorner : compress.corner,
-        resize: { preferences.setDropZoneSize($0) }, compress: zone == .compress ? compressPreview : nil
+        resize: { zone == .upload ? preferences.setDropZoneSize($0) : compress.setSize($0) },
+        compress: zone == .compress ? compressPreview : nil
       )
       .environment(\.colorScheme, scheme)
       .overlay {
@@ -72,7 +76,7 @@ struct DropZonePreviewColumn: View {
       .shadow(
         color: .black.opacity(Metrics.previewDesktopShadowOpacity),
         radius: Metrics.previewDesktopShadowRadius, y: Metrics.previewDesktopShadowOffset)
-      Text(Geometry.sizeLabel(for: preferences.dropZoneSize))
+      Text(Geometry.sizeLabel(for: size))
         .pinaxSettingsPreviewLabel()
         .padding(.top, Metrics.previewLabelGap)
       HStack(spacing: Metrics.previewReplayGap) {
@@ -125,10 +129,14 @@ struct DropZonePreviewColumn: View {
     }
     .onChange(of: preferences.dropZoneLayout, initial: true) { _, layout in
       preview.state.layout = layout
-      compressPreview.state.layout = layout
     }
     .onChange(of: preferences.dropZoneSize, initial: true) { _, size in
       preview.state.panelSize = size
+    }
+    .onChange(of: compress.layout, initial: true) { _, layout in
+      compressPreview.state.layout = layout
+    }
+    .onChange(of: compress.size, initial: true) { _, size in
       compressPreview.state.panelSize = size
     }
   }

@@ -4,8 +4,9 @@ import SwiftUI
 
 /// Owns the compress zone's panel: the same floating, non-activating panel
 /// as the upload zone, its own model, the drags of the one `DragHub` both
-/// share. Look, size, the key that gates drags and following the pointer
-/// are the upload zone's settings; the corner is its own.
+/// share. The key that gates drags and following the pointer are the
+/// upload zone's settings; the corner, size, layout and appearance are its
+/// own.
 @MainActor
 public final class CompressZoneController {
   public let model: CompressZoneModel
@@ -21,17 +22,19 @@ public final class CompressZoneController {
     let compress = preferences.localCompress
     self.host = DropZonePanelHost(
       preferences: preferences,
+      look: .compress(compress),
       corner: { compress.corner },
       frame: { visibleFrame in
         if preferences.isDropZoneEnabled {
           DropZoneStacking.frames(
             upload: preferences.dropZoneCorner, compress: compress.corner,
-            size: preferences.dropZoneSize, visibleFrame: visibleFrame
+            uploadSize: preferences.dropZoneSize, compressSize: compress.size,
+            visibleFrame: visibleFrame
           ).compress
             ?? .zero
         } else {
           DropZoneStacking.frames(
-            upload: compress.corner, compress: nil, size: preferences.dropZoneSize,
+            upload: compress.corner, compress: nil, size: compress.size,
             visibleFrame: visibleFrame
           ).upload
         }

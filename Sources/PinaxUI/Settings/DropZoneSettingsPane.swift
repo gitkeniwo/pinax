@@ -54,13 +54,30 @@ struct DropZoneSettingsPane: View {
     Binding(get: { uploadIntoChoice }, set: { preferences.dropZoneUploadInto = $0 })
   }
 
+  /// Look edits the zone the preview shows.
+  private var editsCompress: Bool { previewZone == .compress }
+
+  private var lookSize: CGSize { editsCompress ? compress.size : preferences.dropZoneSize }
+
+  private func setLookSize(_ size: CGSize) {
+    if editsCompress { compress.setSize(size) } else { preferences.setDropZoneSize(size) }
+  }
+
+  private var appearance: Binding<DropZoneAppearance> {
+    editsCompress ? $compress.appearance : $preferences.dropZoneAppearance
+  }
+
+  private var layout: Binding<DropZoneLayout> {
+    editsCompress ? $compress.layout : $preferences.dropZoneLayout
+  }
+
   private func sizeBinding(_ axis: WritableKeyPath<CGSize, CGFloat>) -> Binding<Double> {
     Binding(
-      get: { Double(preferences.dropZoneSize[keyPath: axis]) },
+      get: { Double(lookSize[keyPath: axis]) },
       set: { value in
-        var size = preferences.dropZoneSize
+        var size = lookSize
         size[keyPath: axis] = CGFloat(value)
-        preferences.setDropZoneSize(size)
+        setLookSize(size)
       })
   }
 
@@ -104,7 +121,7 @@ struct DropZoneSettingsPane: View {
       uploads
         .disabled(!preferences.isDropZoneEnabled)
         .opacity(preferences.isDropZoneEnabled ? 1 : Metrics.disabledOpacity)
-      // The key, the pointer and the look are both zones'.
+      // The key and the pointer are both zones'; Look has a set for each.
       Group {
         showing
         look
@@ -206,8 +223,19 @@ struct DropZoneSettingsPane: View {
   private var look: some View {
     SettingsSection("Look") {
       SettingsGroup {
+        SettingsRow("Zone") {
+          Picker("Zone", selection: $previewZone) {
+            ForEach(DropZonePreviewZone.allCases, id: \.self) { zone in
+              Text(zone.label).tag(zone)
+            }
+          }
+          .labelsHidden()
+          .pickerStyle(.segmented)
+          .fixedSize()
+        }
+        SettingsRowDivider()
         SettingsRow("Appearance") {
-          Picker("Appearance", selection: $preferences.dropZoneAppearance) {
+          Picker("Appearance", selection: appearance) {
             ForEach(DropZoneAppearance.allCases, id: \.self) { appearance in
               Text(appearance.segmentLabel).tag(appearance)
             }
@@ -218,7 +246,7 @@ struct DropZoneSettingsPane: View {
         }
         SettingsRowDivider()
         SettingsRow("Layout", subtitle: "Shelf shows two columns of large thumbnails.") {
-          Picker("Layout", selection: $preferences.dropZoneLayout) {
+          Picker("Layout", selection: layout) {
             ForEach(DropZoneLayout.allCases, id: \.self) { layout in
               Text(layout.label).tag(layout)
             }
@@ -240,10 +268,10 @@ struct DropZoneSettingsPane: View {
         SettingsRowDivider()
         HStack {
           Spacer()
-          Button("Reset to Default Size") { preferences.resetDropZoneSize() }
+          Button("Reset to Default Size") { setLookSize(DropZoneSize.defaultSize) }
             .buttonStyle(.link)
             .pinaxSettingsLink()
-            .disabled(preferences.dropZoneSize == DropZoneSize.defaultSize)
+            .disabled(lookSize == DropZoneSize.defaultSize)
         }
         .padding(.horizontal, Metrics.rowHorizontalPadding)
         .frame(maxWidth: .infinity, minHeight: Metrics.linkRowMinHeight)
