@@ -12,6 +12,8 @@ public final class BatchCompressWindows: NSObject, NSWindowDelegate {
   public var activity: () -> LocalCompressActivity? = { nil }
   /// After a run: the activity panel rereads its runs.
   public var onActivity: () -> Void = {}
+  /// The status bar's history button, with the window's backup runs.
+  public var showHistory: (([String]) -> Void)?
   /// Makes each batch's engine; tests point it at a temporary backup root.
   public var makeCompressor: () -> LocalCompressor = { LocalCompressor() }
 
@@ -67,6 +69,7 @@ public final class BatchCompressWindows: NSObject, NSWindowDelegate {
     let model = BatchCompressModel(
       compressor: makeCompressor(), defaults: defaults, activity: activity)
     model.onActivity = { [weak self] in self?.onActivity() }
+    model.showHistory = { [weak self] runIDs in self?.showHistory?(runIDs) }
     let window = NSWindow(
       contentRect: NSRect(
         x: 0, y: 0, width: BatchCompressMetrics.width, height: BatchCompressMetrics.height),

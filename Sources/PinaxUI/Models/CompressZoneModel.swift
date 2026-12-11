@@ -358,7 +358,9 @@ public final class CompressZoneModel: ObservableObject {
     let settings = preferences.settings
     let activity = self.activity
     runs[runID] = Task { [weak self] in
-      _ = await compressor.compress(files, settings: settings, activity: activity) { index, result in
+      _ = await compressor.compress(
+        files, settings: settings, activity: activity, source: .dropZone
+      ) { index, result in
         Task { @MainActor in self?.finish(ids[index], result, run: runID) }
       }
       await MainActor.run { [weak self] in self?.endRun(runID) }

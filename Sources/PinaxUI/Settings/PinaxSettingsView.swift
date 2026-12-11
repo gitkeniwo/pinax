@@ -57,9 +57,6 @@ public struct PinaxSettingsView: View {
     .frame(width: Metrics.windowWidth(for: app.settingsTab, sidebar: sidebarWidth))
     .frame(minHeight: Metrics.minHeight, idealHeight: Metrics.idealHeight, maxHeight: .infinity)
     .background(SettingsWindowChrome())
-    .sheet(item: $app.compressBackups) { backups in
-      CompressBackupsSheet(model: backups) { app.compressBackups = nil }
-    }
     // On the window, not a page: a Scan Now from Backends asks here too, and
     // empty-scan confirmations from Projects or Maintenance's doctor check land here.
     .commandApprovalSheet(app.usageSync, presenter: .settings)
@@ -93,8 +90,10 @@ public struct PinaxSettingsView: View {
     case .appearance: AppearanceSettingsPane(preferences: preferences)
     case .dropZone:
       DropZoneSettingsPane(
-        preferences: preferences, projects: app.projects, libraryName: app.panelLibraryName,
-        showBackups: app.onShowCompressBackups)
+        preferences: preferences, projects: app.projects, libraryName: app.panelLibraryName)
+    case .compress:
+      CompressSettingsPane(
+        preferences: preferences.localCompress, showHistory: app.onShowCompressHistory)
     case .gallery: GallerySettingsPane(preferences: preferences)
     case .libraries: LibrariesSettingsPane(app: app)
     case .projects: ProjectsSettingsPane(app: app)
@@ -149,5 +148,5 @@ struct SettingsWindowChrome: NSViewRepresentable {
 
 /// The Settings window's pages, in sidebar order.
 public enum SettingsTab: Hashable, Sendable {
-  case general, appearance, dropZone, gallery, libraries, projects, backends, maintenance
+  case general, appearance, dropZone, compress, gallery, libraries, projects, backends, maintenance
 }

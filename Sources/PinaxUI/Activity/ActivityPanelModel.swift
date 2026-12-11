@@ -463,6 +463,16 @@ public final class ActivityPanelModel: ObservableObject {
   /// The selected run if it is present in the currently visible (filtered) run list.
   public var selectedRun: RunRecord? { runs.first { $0.id == selectedRunID } }
 
+  /// Show in History on a compress entry: opens the history at its runs.
+  public var onShowCompressHistory: (([String]) -> Void)?
+
+  /// The backup runs of the selected compress entry; empty for any other.
+  public var selectedCompressBackupRuns: [String] {
+    guard let run = selectedRun, run.kind == .localCompress || run.kind == .localCompressDaily
+    else { return [] }
+    return Self.localCompressSummary(of: run)?.allBackupRuns ?? []
+  }
+
   private struct DecodedRunMeta {
     let runID: Int64
     let action: String

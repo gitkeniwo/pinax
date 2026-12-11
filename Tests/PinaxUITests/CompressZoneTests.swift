@@ -294,7 +294,7 @@ import UniformTypeIdentifiers
     #expect(working.lead == "Done 3/9" && working.failed == "Failed 1")
     let clean = CompressZoneFooter.words(processing: true, progress: (3, 9, 0), totals: totals)
     #expect(clean.failed == nil)
-    #expect(CompressZoneSettings.backupsSummary(runs: 0, bytes: 0) == "None")
+    #expect(CompressSettingsPane.historySummary(runs: 0, bytes: 0) == "None")
   }
 
   // MARK: The model on real files
@@ -511,7 +511,9 @@ import UniformTypeIdentifiers
     let pruner = LocalBackupPruner(store: box.store, retention: { 86_400 })
     #expect(await pruner.pruneNow().isEmpty)
     #expect(await pruner.pruneNow(now: Date().addingTimeInterval(2 * 86_400)).count == 1)
-    #expect(box.store.runs().isEmpty)
+    // The originals go; the run stays on record for the history.
+    let run = try #require(box.store.runs().first)
+    #expect(run.prunedAt != nil && run.backupBytes == 0)
   }
 
   // MARK: Memory

@@ -1,7 +1,7 @@
 import CatalogCore
 import Foundation
 
-/// Deletes compress backups older than Settings ▸ Drop Zone ▸ Keep
+/// Deletes compress backups older than Settings ▸ Compress ▸ Keep
 /// originals for: once as the app starts, then once a day while it runs.
 @MainActor
 final class LocalBackupPruner {

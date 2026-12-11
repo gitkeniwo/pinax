@@ -48,6 +48,7 @@ extension SettingsTab {
     case .general: "gearshape.fill"
     case .appearance: "circle.lefthalf.filled"
     case .dropZone: "tray.and.arrow.down.fill"
+    case .compress: CompressingRing.symbol
     case .gallery: "square.grid.2x2.fill"
     case .libraries: "books.vertical.fill"
     case .projects: "folder.fill.badge.gearshape"

@@ -9,6 +9,7 @@ extension SettingsTab {
     case .general: "General"
     case .appearance: "Appearance"
     case .dropZone: "Drop Zone"
+    case .compress: "Compress"
     case .gallery: "Gallery"
     case .libraries: "Libraries"
     case .projects: "Projects"
@@ -26,7 +27,7 @@ extension SettingsTab {
   /// The sidebar's rows in order, a gap before Drop Zone, Libraries and
   /// Maintenance.
   static let sidebarGroups: [[SettingsTab]] = [
-    [.general, .appearance], [.dropZone, .gallery], [.libraries, .projects, .backends],
+    [.general, .appearance], [.dropZone, .compress, .gallery], [.libraries, .projects, .backends],
     [.maintenance],
   ]
 }

@@ -59,10 +59,11 @@ public final class PinaxAppModel: ObservableObject {
   let dragHub = DragHub()
   /// Clears out compress backups past their keeping time.
   private(set) var backupPruner: LocalBackupPruner?
-  /// Settings ▸ Drop Zone ▸ Show Backups…; the backups sheet sets it.
-  public var onShowCompressBackups: (() -> Void)?
-  /// The Backups sheet over Settings, while it is open.
-  @Published public var compressBackups: CompressBackupsModel?
+  /// The Compress History window, behind Window ▸ Compress History, the
+  /// menu bar, the batch window, Settings ▸ Compress and Activity.
+  public let compressHistory = CompressHistoryWindow()
+  /// Settings ▸ Compress ▸ Show History…; nil until the library opens.
+  @Published public private(set) var onShowCompressHistory: (() -> Void)?
   /// The Projects settings pane's model. Absent until the catalog opens
   /// (and forever if it failed to) — the pane says so instead of guessing.
   @Published public private(set) var projectSettings: ProjectSettingsModel?
@@ -612,6 +613,9 @@ public final class PinaxAppModel: ObservableObject {
     batchCompress.onActivity = { [weak galleryModel] in
       Task { await galleryModel?.activityPanel.refresh() }
     }
+    galleryModel.activityPanel.onShowCompressHistory = { [weak self] runIDs in
+      self?.showCompressHistory(revealing: runIDs)
+    }
     galleryModel.optimize = optimizeModel
     Task { await optimizeModel.runStartupRecovery() }
     // One model behind Settings ▸ Backup, File ▸ Import /
@@ -1022,17 +1026,22 @@ public final class PinaxAppModel: ObservableObject {
     let model = CompressZoneModel(
       preferences: preferences.localCompress,
       activity: LocalCompressActivity(database: database, mode: .daily))
-    model.onOpenSettings = { [weak self] in self?.openDropZoneSettings() }
+    model.onOpenSettings = { [weak self] in self?.openCompressSettings() }
     let compress = preferences.localCompress
     let compressor = model.compressor
-    onShowCompressBackups = { [weak self] in
-      let backups = CompressBackupsModel(
+    compressHistory.makeModel = { [weak self] in
+      let history = CompressHistoryModel(
         compressor: compressor, retentionDays: { compress.retentionDays })
-      backups.onChange = {
-        NotificationCenter.default.post(name: .pinaxCompressBackupsChanged, object: nil)
+      history.guessSources = { RunLog.localCompressSources(in: database) }
+      history.onChange = {
+        NotificationCenter.default.post(name: .pinaxCompressHistoryChanged, object: nil)
       }
-      self?.compressBackups = backups
+      history.openSettings = { self?.openCompressSettings() }
+      history.compressImages = { self?.showCompressImages() }
+      return history
     }
+    onShowCompressHistory = { [weak self] in self?.showCompressHistory() }
+    batchCompress.showHistory = { [weak self] runIDs in self?.showCompressHistory(revealing: runIDs) }
     compressZone = CompressZoneController(model: model, preferences: preferences, hub: dragHub)
     batchCompress.defaults = { compress.settings }
     model.openBatchWindow = { [weak self, weak model] files in
@@ -1095,6 +1104,20 @@ public final class PinaxAppModel: ObservableObject {
     settingsTab = .dropZone
     NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
     NSApp.activate(ignoringOtherApps: true)
+  }
+
+  /// Settings ▸ Compress, from the compress zone and the history's
+  /// status bar.
+  public func openCompressSettings() {
+    settingsTab = .compress
+    NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+    NSApp.activate(ignoringOtherApps: true)
+  }
+
+  /// Compress History (⌥⇧⌘K): the window, with the row holding
+  /// `backupRuns` open when given.
+  public func showCompressHistory(revealing backupRuns: [String] = []) {
+    compressHistory.show(revealing: backupRuns)
   }
 
   private func syncDropZoneBehaviour() {
