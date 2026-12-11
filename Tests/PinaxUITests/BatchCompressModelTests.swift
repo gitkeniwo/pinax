@@ -182,6 +182,51 @@ struct BatchCompressModelTests {
     }
   }
 
+  @Test("The context menu acts on the selection, or on the clicked row alone; Restore Original restores just those")
+  func menuTargets() async throws {
+    let box = try BatchSandbox()
+    defer { box.remove() }
+    let urls = try (1...3).map { try box.write(try noisyJPEG(seed: UInt32($0)), "menu-\($0).jpg") }
+    let model = box.model()
+    await model.add(urls)
+    let ids = model.rows.map(\.id)
+    #expect(model.subtitle.hasPrefix("3 images · "))
+    model.select(ids[0])
+    model.select(ids[1], command: true)
+    #expect(model.menuTargets(ids[1]) == [ids[0], ids[1]])
+    #expect(model.menuTargets(ids[2]) == [ids[2]])
+    #expect(!model.canRestore([ids[0]]), "nothing to restore before the run")
+    model.start()
+    await waitUntil { model.phase == .finished }
+    #expect(!model.hasExceptions, "compressed rows get no mark")
+    #expect(model.canRestore([ids[2]]))
+    await model.restoreOriginals(of: [ids[2]])
+    #expect(model.rows.first { $0.id == ids[2] }?.status == .restored)
+    #expect(model.rows.filter { $0.status == .compressed }.count == 2)
+  }
+
+  @Test("Grid cells share the width; badges shorten below 88 pt")
+  func gridLayoutAndBadges() {
+    let wide = BatchCompressMetrics.gridColumns(width: 600, cell: 104)
+    #expect(wide.count == 5)
+    #expect(abs(wide.width * 5 + 8 * 4 - 600) < 0.001)
+    #expect(BatchCompressMetrics.gridColumns(width: 50, cell: 72).count == 1)
+    #expect(BatchCompressMetrics.clampedCell(10) == 72 && BatchCompressMetrics.clampedCell(500) == 160)
+
+    var row = BatchCompressRow(
+      source: URL(fileURLWithPath: "/tmp/a.png"), sourceBytes: 1_400_000, pixelSize: nil)
+    #expect(BatchGridCell.badge(row, compact: false).hasSuffix(" · PNG"))
+    #expect(!BatchGridCell.badge(row, compact: true).contains("·"))
+    row.status = .compressed
+    row.outputBytes = 252_000
+    #expect(BatchGridCell.badge(row, compact: true) == "−82%")
+    #expect(BatchGridCell.badge(row, compact: false).hasSuffix(" · −82%"))
+    row.status = .skipped("Already compressed")
+    #expect(BatchGridCell.badge(row, compact: true) == "Already compressed")
+    #expect(BatchCompressRowView.reason(row.status) == "Already compressed")
+    #expect(BatchCompressRowView.reason(.compressed) == nil)
+  }
+
   @Test("Restoring a copy that changed afterwards is refused and reported")
   func restoreRefusal() async throws {
     let box = try BatchSandbox()

@@ -52,6 +52,11 @@ public struct BatchCompressRow: Identifiable, Hashable, Sendable {
     }
   }
 
+  public var isFailed: Bool {
+    if case .failed = status { return true }
+    return false
+  }
+
   /// `PNG → JPEG`, or `JPEG`.
   public var formatText: String {
     guard let outputType, outputType != sourceType, status == .compressed else { return sourceType }

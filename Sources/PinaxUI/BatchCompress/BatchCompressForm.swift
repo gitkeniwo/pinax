@@ -2,49 +2,20 @@ import AppKit
 import CatalogCore
 import SwiftUI
 
-/// The settings form in two columns, in the settings window's grouped
-/// cards: Save to and Size on the left, Images on the right. Changes here
-/// apply to this batch only.
+/// The inspector's settings in one column, in the settings window's
+/// grouped cards: Save, Images, Size. Changes here apply to this batch only.
 struct BatchCompressForm: View {
   @ObservedObject var model: BatchCompressModel
 
   var body: some View {
-    HStack(alignment: .top, spacing: BatchCompressMetrics.columnGap) {
-      VStack(alignment: .leading, spacing: BatchCompressMetrics.columnGap) {
-        SettingsSection("Save to") {
-          SettingsGroup {
-            SettingsRow("When the format stays") { sameFormatMenu }
-            SettingsRowDivider()
-            SettingsRow("When the format changes") { changedFormatMenu }
-          }
-        }
-        SettingsSection("Size") {
-          SettingsGroup {
-            SettingsRow("Downscale") {
-              SettingsMenuPicker("Downscale", selection: $model.parameters.downscale) {
-                ForEach(BatchCompressParameters.downscaleChoices, id: \.self) { value in
-                  Text(BatchCompressParameters.downscaleTitle(value)).tag(value)
-                }
-              } label: {
-                Text(BatchCompressParameters.downscaleTitle(model.parameters.downscale))
-                  .monospacedDigit()
-              }
-            }
-            SettingsRowDivider()
-            SettingsRow("Longest edge") {
-              HStack(spacing: DesignMetrics.spacing.xs) {
-                TextField("No limit", value: $model.parameters.longestEdge, format: .number.grouping(.never))
-                  .textFieldStyle(.roundedBorder)
-                  .multilineTextAlignment(.trailing)
-                  .frame(width: BatchCompressMetrics.edgeFieldWidth)
-                  .accessibilityLabel("Longest edge")
-                Text("px").foregroundStyle(.secondary)
-              }
-            }
-          }
+    VStack(alignment: .leading, spacing: BatchCompressMetrics.sectionGap) {
+      SettingsSection("Save") {
+        SettingsGroup {
+          SettingsRow("Same format") { sameFormatMenu }
+          SettingsRowDivider()
+          SettingsRow("New format") { changedFormatMenu }
         }
       }
-      .frame(maxWidth: .infinity)
       SettingsSection("Images") {
         SettingsGroup {
           SettingsRow("Quality") {
@@ -61,8 +32,8 @@ struct BatchCompressForm: View {
             }
           }
           SettingsRowDivider()
-          SettingsRow("Adaptive (PNG ↔ JPEG)") {
-            SettingsRowSwitch("Adaptive (PNG ↔ JPEG)", isOn: $model.parameters.adaptive)
+          SettingsRow("Adaptive PNG ↔ JPEG") {
+            SettingsRowSwitch("Adaptive PNG ↔ JPEG", isOn: $model.parameters.adaptive)
               .disabled(model.parameters.convertTo != .keepFormat)
           }
           SettingsRowDivider()
@@ -75,7 +46,29 @@ struct BatchCompressForm: View {
           }
         }
       }
-      .frame(maxWidth: .infinity)
+      SettingsSection("Size") {
+        SettingsGroup {
+          SettingsRow("Downscale") {
+            SettingsMenuPicker("Downscale", selection: $model.parameters.downscale) {
+              ForEach(BatchCompressParameters.downscaleChoices, id: \.self) { value in
+                Text(BatchCompressParameters.downscaleTitle(value)).tag(value)
+              }
+            } label: {
+              Text(BatchCompressParameters.downscaleTitle(model.parameters.downscale))
+                .monospacedDigit()
+            }
+          }
+          SettingsRowDivider()
+          SettingsRow("Longest edge") {
+            TextField("No limit", value: $model.parameters.longestEdge, format: .number.grouping(.never))
+              .textFieldStyle(.roundedBorder)
+              .multilineTextAlignment(.trailing)
+              .frame(width: BatchCompressMetrics.edgeFieldWidth)
+              .accessibilityLabel("Longest edge in pixels")
+              .help("Pixels")
+          }
+        }
+      }
     }
   }
 
@@ -92,13 +85,13 @@ struct BatchCompressForm: View {
         model.parameters.sameFormat = .folder($0)
       }
     } label: {
-      popUpLabel(BatchCompressParameters.sameFormatTitle(model.parameters.sameFormat))
+      popUpLabel(BatchCompressParameters.sameFormatShortTitle(model.parameters.sameFormat))
     }
     .menuStyle(.button)
     .buttonStyle(.plain)
     .menuIndicator(.hidden)
     .fixedSize()
-    .accessibilityLabel("When the format stays")
+    .accessibilityLabel("Same format")
   }
 
   private var changedFormatMenu: some View {
@@ -114,13 +107,13 @@ struct BatchCompressForm: View {
         model.parameters.changedFormat = .folder($0)
       }
     } label: {
-      popUpLabel(BatchCompressParameters.changedFormatTitle(model.parameters.changedFormat))
+      popUpLabel(BatchCompressParameters.changedFormatShortTitle(model.parameters.changedFormat))
     }
     .menuStyle(.button)
     .buttonStyle(.plain)
     .menuIndicator(.hidden)
     .fixedSize()
-    .accessibilityLabel("When the format changes")
+    .accessibilityLabel("New format")
   }
 
   private func popUpLabel(_ title: String) -> some View {
