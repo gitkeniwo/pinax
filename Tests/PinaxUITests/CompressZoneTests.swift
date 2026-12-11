@@ -559,6 +559,14 @@ import UniformTypeIdentifiers
     #expect(bar <= cell)
   }
 
+  @Test("Button help in the panel keeps to the panel at the ends of a row")
+  func helpAlignment() {
+    #expect(DropZoneHelp.alignment(index: 0, count: 4) == .leading)
+    #expect(DropZoneHelp.alignment(index: 1, count: 4) == .center)
+    #expect(DropZoneHelp.alignment(index: 3, count: 4) == .trailing)
+    #expect(DropZoneHelp.alignment(index: 0, count: 1) == .leading)
+  }
+
   private func hostCompressZone(width: CGFloat, layout: DropZoneLayout) async throws
     -> [DropZoneLayoutKey.Part: CGRect]
   {

@@ -483,14 +483,15 @@ struct CompressCardView: View {
 
   @ViewBuilder
   private func actionButtons(_ status: CompressCardStatus) -> some View {
-    ForEach(CompressCardActions.specs(for: status)) { spec in
+    let specs = CompressCardActions.specs(for: status)
+    ForEach(Array(specs.enumerated()), id: \.element.id) { index, spec in
       Button {
         CompressCardActions.perform(spec, card: card.id, model: model)
       } label: {
         Image(systemName: spec.symbol)
       }
       .buttonStyle(DropZoneIconButtonStyle())
-      .help(spec.help)
+      .dropZoneHelp(spec.help, alignment: DropZoneHelp.alignment(index: index, count: specs.count))
       .accessibilityLabel(spec.help)
       .fixedSize()
       .disabled(!CompressCardActions.isEnabled(spec, card: card, status: status))
@@ -718,8 +719,9 @@ struct CompressShelfCell: View {
   }
 
   private func actionBar(_ status: CompressCardStatus, buttonWidth: CGFloat) -> some View {
-    HStack(spacing: M.iconButtonGap) {
-      ForEach(CompressCardActions.specs(for: status)) { spec in
+    let specs = CompressCardActions.specs(for: status)
+    return HStack(spacing: M.iconButtonGap) {
+      ForEach(Array(specs.enumerated()), id: \.element.id) { index, spec in
         Button {
           CompressCardActions.perform(spec, card: card.id, model: model)
         } label: {
@@ -728,7 +730,8 @@ struct CompressShelfCell: View {
         .buttonStyle(
           DropZoneIconButtonStyle(
             width: buttonWidth, height: M.shelfBarButtonHeight, onImage: true))
-        .help(spec.help)
+        // Over the picture; the trailing end of the bar is the cell's.
+        .dropZoneHelp(spec.help, alignment: index == 0 ? .center : .trailing)
         .accessibilityLabel(spec.help)
         .disabled(!CompressCardActions.isEnabled(spec, card: card, status: status))
       }
