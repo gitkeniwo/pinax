@@ -43,24 +43,115 @@ final class DropZonePanel: NSPanel {
   override var canBecomeMain: Bool { false }
 }
 
-/// Owns the panel and the drag monitor and keeps the panel's visibility in
-/// step with the model. Pure AppKit glue; every decision lives in `DropZoneModel`
-/// (visibility) and `PreferencesStore` + `DropZonePlacement` (where the panel
-/// sits). Placement is always *recomputed* from live screen geometry — never
-/// nudged incrementally — so a screen change re-places the panel instead of
-/// stranding it off-screen.
+/// Owns the upload zone's panel and keeps its visibility in step with the
+/// model. Pure AppKit glue; every decision lives in `DropZoneModel`
+/// (visibility) and `PreferencesStore` + `DropZoneStacking` (where the
+/// panel sits). Placement is always *recomputed* from live screen geometry
+/// — never nudged incrementally — so a screen change re-places the panel
+/// instead of stranding it off-screen. Drags reach it through the one
+/// `DragHub` every zone shares.
 @MainActor
 public final class DropZoneController: ObservableObject {
   public let model: DropZoneModel
   private let preferences: PreferencesStore
-  private let monitor: DragMonitor
-  private var panel: DropZonePanel?
+  let hub: DragHub
+  private let host: DropZonePanelHost
+  private var modelCancellable: AnyCancellable?
+
   /// The view-side state of the one panel: its drop flag, hover preview and
   /// the look the preferences push (layout).
+  var viewState: DropZoneViewState { host.viewState }
+  var applyLookCount: Int { host.applyLookCount }
+  var placementCheckCount: Int { host.placementCheckCount }
+  /// Test seam: how many times placement was recomputed from live screen
+  /// geometry. The property is that the panel re-places itself after a
+  /// screen change — this counts the re-placement itself, which no assertion
+  /// on "the corner setting was read" can stand in for.
+  public var placementRecomputations: Int { host.placementRecomputations }
+  /// Test seam: each show and hide of the window, and whether it animated.
+  var windowChanges: [DropZonePanelMotion.WindowChange] { host.windowChanges }
+  /// Sliding in: the frame is on its way to where placement put it.
+  /// Test seam too — a frame read before this clears is mid-slide.
+  public var isAppearing: Bool { host.isAppearing }
+
+  /// - Parameter hub: the drag monitor shared with the other zones; a zone
+  ///   made on its own gets its own.
+  public init(model: DropZoneModel, preferences: PreferencesStore, hub: DragHub? = nil) {
+    self.model = model
+    self.preferences = preferences
+    let hub = hub ?? DragHub()
+    self.hub = hub
+    let compress = preferences.localCompress
+    self.host = DropZonePanelHost(
+      preferences: preferences,
+      corner: { preferences.dropZoneCorner },
+      frame: { visibleFrame in
+        DropZoneStacking.frames(
+          upload: preferences.dropZoneCorner,
+          compress: compress.isEnabled ? compress.corner : nil,
+          size: preferences.dropZoneSize, visibleFrame: visibleFrame
+        ).upload
+      },
+      content: { state in
+        let hosting = NSHostingView(rootView: DropZoneView(model: model, state: state))
+        // The panel sets the size; the root fills whatever it is.
+        hosting.sizingOptions = []
+        return hosting
+      },
+      onPointerEnter: { [weak model] in model?.pointerDidEnter() },
+      onPointerExit: { [weak model] in model?.pointerDidExit() },
+      extraPlacementEvents: [compress.observePlacement])
+    hub.register(
+      self,
+      sample: { [weak model] urls, modifiers in
+        model?.dragDidChange(fileURLs: urls, modifiers: modifiers)
+      },
+      ended: { [weak model] in model?.dragDidEnd() })
+    modelCancellable = model.objectWillChange
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in self?.refreshWindowVisibility() }
+  }
+
+  public func setEnabled(_ enabled: Bool) {
+    hub.setActive(enabled, for: self)
+    if !enabled {
+      model.disable()
+      refreshWindowVisibility()
+    }
+  }
+
+  /// The panel's current frame, nil while it has never been shown. Read-only
+  /// exposure for tests; placement itself stays private.
+  public var panelFrame: NSRect? { host.panel?.frame }
+  /// The panel's content view, nil while it has never been shown. Read-only
+  /// exposure for tests: its tracking area is the pointer wiring.
+  public var panelContentView: NSView? { host.panel?.contentView }
+  /// The panel itself, nil while it has never been shown. Read-only
+  /// exposure for tests (its appearance, its frame).
+  var panelWindow: NSPanel? { host.panel }
+
+  private func refreshWindowVisibility() {
+    host.refresh(visible: model.isWindowVisible, reviewing: model.isReviewing)
+  }
+}
+
+/// One zone's floating panel: made on first show, slid in from its corner,
+/// faded out, re-placed on every screen or setting change, and given the
+/// look Settings ▸ Drop Zone sets. The zones differ only in what they host
+/// and where they sit, which the controller hands in.
+@MainActor
+final class DropZonePanelHost {
   let viewState = DropZoneViewState()
-  private var modelCancellable: AnyCancellable?
+  private let preferences: PreferencesStore
+  private let corner: @MainActor () -> DropZoneCorner
+  /// The zone's frame inside a screen's visible frame.
+  private let frame: @MainActor (NSRect) -> NSRect
+  private let content: @MainActor (DropZoneViewState) -> NSView
+  private let onPointerEnter: @MainActor () -> Void
+  private let onPointerExit: @MainActor () -> Void
+  private(set) var panel: DropZonePanel?
   private var lookCancellable: AnyCancellable?
-  private var placementCancellable: AnyCancellable?
+  private var placementCancellables: [AnyCancellable] = []
   private var screenObserver: (any NSObjectProtocol)?
   private var reduceMotionObserver: (any NSObjectProtocol)?
   private var resizeObserver: (any NSObjectProtocol)?
@@ -73,39 +164,36 @@ public final class DropZoneController: ObservableObject {
   /// A review was waiting on screen at the last look: the panel took key
   /// once, as it began.
   private var wasReviewing = false
-
-  /// Test seam: how many times placement was recomputed from live screen
-  /// geometry. The property is that the panel re-places itself after a
-  /// screen change — this counts the re-placement itself, which no assertion
-  /// on "the corner setting was read" can stand in for.
-  public private(set) var placementRecomputations = 0
-  /// Test seam: each show and hide of the window, and whether it animated.
+  private(set) var placementRecomputations = 0
   private(set) var windowChanges: [DropZonePanelMotion.WindowChange] = []
   /// Fading out: still on screen until the fade ends. A show meanwhile
   /// bumps the generation so the fade's end leaves the panel up.
   private var isHiding = false
-  /// Sliding in: the frame is on its way to where placement put it.
-  /// Test seam too — a frame read before this clears is mid-slide.
-  public private(set) var isAppearing = false
+  private(set) var isAppearing = false
   private var hideGeneration = 0
 
-  public init(model: DropZoneModel, preferences: PreferencesStore) {
-    self.model = model
+  init(
+    preferences: PreferencesStore,
+    corner: @escaping @MainActor () -> DropZoneCorner,
+    frame: @escaping @MainActor (NSRect) -> NSRect,
+    content: @escaping @MainActor (DropZoneViewState) -> NSView,
+    onPointerEnter: @escaping @MainActor () -> Void,
+    onPointerExit: @escaping @MainActor () -> Void,
+    extraPlacementEvents: [(@escaping @MainActor () -> Void) -> AnyCancellable] = []
+  ) {
     self.preferences = preferences
-    self.monitor = DragMonitor(
-      onSample: { [weak model] urls, modifiers in
-        model?.dragDidChange(fileURLs: urls, modifiers: modifiers)
-      },
-      onDragEnded: { [weak model] in model?.dragDidEnd() }
-    )
-    modelCancellable = model.objectWillChange
-      .receive(on: DispatchQueue.main)
-      .sink { [weak self] _ in self?.refreshWindowVisibility() }
+    self.corner = corner
+    self.frame = frame
+    self.content = content
+    self.onPointerEnter = onPointerEnter
+    self.onPointerExit = onPointerExit
     lookCancellable = preferences.observeDropZoneLook { [weak self] in
       self?.applyLook()
     }
-    placementCancellable = preferences.observeDropZonePlacement { [weak self] in
-      self?.replaceIfVisible()
+    placementCancellables.append(
+      preferences.observeDropZonePlacement { [weak self] in self?.replaceIfVisible() })
+    for event in extraPlacementEvents {
+      placementCancellables.append(event { [weak self] in self?.replaceIfVisible() })
     }
     // Undock, dock, resolution change: re-place whatever is on screen now.
     // The panel never survives this on a cached origin.
@@ -140,28 +228,8 @@ public final class DropZoneController: ObservableObject {
     }
   }
 
-  public func setEnabled(_ enabled: Bool) {
-    if enabled {
-      monitor.start()
-    } else {
-      monitor.stop()
-      model.disable()
-      refreshWindowVisibility()
-    }
-  }
-
-  /// The panel's current frame, nil while it has never been shown. Read-only
-  /// exposure for tests; placement itself stays private.
-  public var panelFrame: NSRect? { panel?.frame }
-  /// The panel's content view, nil while it has never been shown. Read-only
-  /// exposure for tests: its tracking area is the pointer wiring.
-  public var panelContentView: NSView? { panel?.contentView }
-  /// The panel itself, nil while it has never been shown. Read-only
-  /// exposure for tests (its appearance, its frame).
-  var panelWindow: NSPanel? { panel }
-
-  private func refreshWindowVisibility() {
-    if model.isWindowVisible {
+  func refresh(visible: Bool, reviewing: Bool) {
+    if visible {
       let panel = ensurePanel()
       let screen = targetScreen()
       let screenID = screen?.displayID
@@ -176,10 +244,9 @@ public final class DropZoneController: ObservableObject {
       if !panel.isVisible || crossedScreens {
         position(panel, on: screen)
         if !panel.isVisible {
-          appear(panel, corner: preferences.dropZoneCorner)
+          appear(panel, corner: corner())
         }
       }
-      let reviewing = model.isReviewing
       panel.allowsBecomingKey = reviewing
       if reviewing, !wasReviewing { panel.makeKey() }
       wasReviewing = reviewing
@@ -262,26 +329,21 @@ public final class DropZoneController: ObservableObject {
   /// change (undock, resolution, Dock moved). Incremental "nudging" is
   /// deliberately absent: a panel stranded off-screen by a removed display
   /// is fixed by the same recomputation that honors a new corner.
-  private func replaceIfVisible() {
+  func replaceIfVisible() {
     placementCheckCount += 1
     guard let panel, panel.isVisible else { return }
-    position(
-      panel,
-      on: targetScreen(followsCursor: preferences.dropZoneFollowsCursor),
-      corner: preferences.dropZoneCorner)
+    position(panel, on: targetScreen(followsCursor: preferences.dropZoneFollowsCursor))
   }
 
   private func ensurePanel() -> DropZonePanel {
     if let panel { return panel }
     let size = preferences.dropZoneSize
-    let hosting = NSHostingView(rootView: DropZoneView(model: model, state: viewState))
-    // The panel sets the size; the root fills whatever it is.
-    hosting.sizingOptions = []
+    let hosting = content(viewState)
     let panel = DropZonePanel(
       contentView: PointerTrackingView(
         content: hosting, size: size,
-        onEnter: { [weak model] in model?.pointerDidEnter() },
-        onExit: { [weak model] in model?.pointerDidExit() },
+        onEnter: onPointerEnter,
+        onExit: onPointerExit,
         onResizeEnd: { [weak self] in self?.panelDidEndResize() }),
       size: size)
     self.panel = panel
@@ -313,21 +375,30 @@ public final class DropZoneController: ObservableObject {
     viewState.layout = preferences.dropZoneLayout
     panel?.appearance = preferences.dropZoneAppearance.nsAppearance
     // Settings ▸ Size; a live resize in progress is left alone.
-    let size = preferences.dropZoneSize
+    let size = effectiveSize()
     if let panel, !panel.inLiveResize, panel.contentLayoutRect.size != size {
       panel.setContentSize(size)
     }
     if viewState.panelSize != size { viewState.panelSize = size }
   }
 
-  private func position(
-    _ panel: DropZonePanel, on screen: NSScreen?, corner: DropZoneCorner? = nil
-  ) {
+  /// The size Settings keeps, or less where two zones share one side of
+  /// the screen the panel is on.
+  private func effectiveSize() -> CGSize {
+    guard let visibleFrame = (panel?.screen ?? targetScreen())?.visibleFrame else {
+      return preferences.dropZoneSize
+    }
+    return frame(visibleFrame).size
+  }
+
+  private func position(_ panel: DropZonePanel, on screen: NSScreen?) {
     guard let visibleFrame = screen?.visibleFrame else { return }
-    let origin = DropZonePlacement.origin(
-      corner: corner ?? preferences.dropZoneCorner,
-      panelSize: panel.frame.size,
-      visibleFrame: visibleFrame)
+    let target = frame(visibleFrame)
+    if !panel.inLiveResize, panel.contentLayoutRect.size != target.size {
+      panel.setContentSize(target.size)
+      if viewState.panelSize != target.size { viewState.panelSize = target.size }
+    }
+    let origin = target.origin
     if isAppearing {
       // Through the animator, so the slide still under way cannot carry
       // the panel back to where it was headed.
