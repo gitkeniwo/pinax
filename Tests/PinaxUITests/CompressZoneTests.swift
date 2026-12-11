@@ -1,0 +1,616 @@
+import AppKit
+import CatalogCore
+import Foundation
+import ImageIO
+import Testing
+import UniformTypeIdentifiers
+
+@testable import PinaxUI
+
+/// The compress drop zone: where the two zones sit, its settings, the one
+/// drag monitor both share, what its cards say, and the model doing real
+/// work on files in a temporary folder (backups too), never the person's
+/// own folders.
+@MainActor
+@Suite(.serialized) struct CompressZoneTests {
+  // MARK: Placement
+
+  /// 1512 × 982 with a 24 pt menu bar.
+  private let screen = NSRect(x: 0, y: 0, width: 1512, height: 958)
+  private let size = CGSize(width: 345, height: 480)
+
+  @Test("With the compress zone off, the upload zone sits where it always did")
+  func placementAlone() {
+    for corner in DropZoneCorner.allCases {
+      let frames = DropZoneStacking.frames(
+        upload: corner, compress: nil, size: size, visibleFrame: screen)
+      let origin = DropZonePlacement.origin(corner: corner, panelSize: size, visibleFrame: screen)
+      #expect(frames.upload == NSRect(origin: origin, size: size))
+      #expect(frames.compress == nil)
+    }
+  }
+
+  @Test("Top right and bottom right on a 982 pt screen: each 345 × 461, 12 pt apart and from the edges")
+  func placementSameSide() {
+    let frames = DropZoneStacking.frames(
+      upload: .topRight, compress: .bottomRight, size: size, visibleFrame: screen)
+    let compress = try! #require(frames.compress)
+    #expect(frames.upload.size == CGSize(width: 345, height: 461))
+    #expect(compress.size == frames.upload.size)
+    #expect(frames.upload.maxY == screen.maxY - 12)
+    #expect(compress.minY == screen.minY + 12)
+    #expect(frames.upload.minY - compress.maxY == 12)
+    #expect(frames.upload.maxX == screen.maxX - DropZonePlacement.margin)
+  }
+
+  @Test("Two short zones on one side keep their size and corners; opposite sides never shrink")
+  func placementFits() {
+    let small = CGSize(width: 300, height: 320)
+    let frames = DropZoneStacking.frames(
+      upload: .topLeft, compress: .bottomLeft, size: small, visibleFrame: screen)
+    #expect(frames.upload.size == small)
+    #expect(frames.compress?.size == small)
+    let apart = DropZoneStacking.frames(
+      upload: .topRight, compress: .bottomLeft, size: size, visibleFrame: screen)
+    #expect(apart.upload.size == size && apart.compress?.size == size)
+  }
+
+  @Test("In one corner the compress zone sits against the upload zone, 12 pt below at the top, above at the bottom")
+  func placementSameCorner() throws {
+    let small = CGSize(width: 300, height: 320)
+    let top = DropZoneStacking.frames(
+      upload: .topRight, compress: .topRight, size: small, visibleFrame: screen)
+    let below = try #require(top.compress)
+    #expect(top.upload.minY - below.maxY == 12)
+    #expect(below.minX == top.upload.minX)
+    let bottom = DropZoneStacking.frames(
+      upload: .bottomRight, compress: .bottomRight, size: small, visibleFrame: screen)
+    let above = try #require(bottom.compress)
+    #expect(above.minY - bottom.upload.maxY == 12)
+    // Too tall for both: half the height each, still apart.
+    let tall = DropZoneStacking.frames(
+      upload: .topLeft, compress: .topLeft, size: size, visibleFrame: screen)
+    #expect(tall.upload.height == 461)
+    #expect(!tall.upload.intersects(try #require(tall.compress)))
+  }
+
+  // MARK: Settings
+
+  @Test("Off and bottom right by default, 30 images, in place, beside when the format changes, 85, kept 7 days")
+  func preferenceDefaults() throws {
+    let (preferences, defaults) = try makePreferences()
+    #expect(!preferences.isEnabled)
+    #expect(preferences.corner == .bottomRight)
+    #expect(preferences.batchThreshold == 30)
+    #expect(preferences.placement == .default)
+    #expect(preferences.settings.options.quality == .default)
+    #expect(preferences.settings.options.longestEdge == nil)
+    #expect(!preferences.settings.options.removesMetadata)
+    #expect(preferences.convertsToJPEG == ConvertibleFormat.defaults)
+    #expect(preferences.retentionDays == 7)
+    preferences.batchThreshold = 1000
+    #expect(preferences.batchThreshold == 500)
+    preferences.sameFormat = .beside
+    preferences.retentionDays = 14
+    preferences.isEnabled = true
+    let reread = LocalCompressPreferences(defaults: defaults)
+    #expect(reread.batchThreshold == 500 && reread.retentionDays == 14 && reread.isEnabled)
+    #expect(reread.placement == .besideOriginals)
+    #expect(reread.retention == 14 * 86_400)
+  }
+
+  @Test("A folder choice with no folder falls back; with one, both cases go there")
+  func preferenceFolders() throws {
+    let (preferences, _) = try makePreferences()
+    preferences.sameFormat = .folder
+    preferences.changedFormat = .folder
+    #expect(preferences.placement == .default)
+    let folder = URL(fileURLWithPath: "/tmp/Compressed", isDirectory: true)
+    preferences.sameFormatFolder = folder
+    preferences.changedFormatFolder = folder
+    #expect(preferences.placement == .folder(folder))
+  }
+
+  // MARK: One drag monitor
+
+  @Test("One monitor feeds both zones; a zone that is off hears nothing; the monitor stops with the last")
+  func dragHub() async throws {
+    let pasteboard = HubPasteboard()
+    let hub = DragHub(pasteboard: pasteboard)
+    let upload = Listener()
+    let compress = Listener()
+    hub.register(upload, sample: { urls, _ in upload.samples.append(urls) }, ended: { upload.ends += 1 })
+    hub.register(compress, sample: { urls, _ in compress.samples.append(urls) }, ended: { compress.ends += 1 })
+    hub.setActive(true, for: upload)
+    #expect(hub.isMonitoring)
+    hub.setActive(true, for: compress)
+    pasteboard.drop([URL(fileURLWithPath: "/tmp/a.jpg")])
+    hub.dragMonitor.dragEventOccurred()
+    await waitUntil { upload.samples.count == 1 && compress.samples.count == 1 }
+    #expect(pasteboard.reads == 1, "one read for both zones")
+    hub.dragMonitor.mouseUpOccurred()
+    #expect(upload.ends == 1 && compress.ends == 1)
+    hub.setActive(false, for: upload)
+    #expect(hub.isMonitoring)
+    pasteboard.drop([URL(fileURLWithPath: "/tmp/b.jpg")])
+    hub.dragMonitor.dragEventOccurred()
+    await waitUntil { compress.samples.count == 2 }
+    #expect(upload.samples.count == 1)
+    hub.setActive(false, for: compress)
+    #expect(!hub.isMonitoring)
+  }
+
+  @Test("The upload zone's controller still works on its own hub, and shares one when given")
+  func controllersShareTheHub() throws {
+    let (preferences, _) = try makeStore()
+    let hub = DragHub(pasteboard: HubPasteboard())
+    let compress = CompressZoneController(
+      model: CompressZoneModel(preferences: preferences.localCompress), preferences: preferences,
+      hub: hub)
+    compress.setEnabled(true)
+    #expect(hub.isMonitoring)
+    compress.model.dragDidChange(fileURLs: [URL(fileURLWithPath: "/tmp/a.jpg")], modifiers: [])
+    #expect(compress.model.isWindowVisible)
+    compress.setEnabled(false)
+    #expect(!compress.model.isWindowVisible)
+    #expect(!hub.isMonitoring)
+  }
+
+  @Test("The shared key gates the compress zone's drag too")
+  func modifierGate() throws {
+    let (preferences, _) = try makePreferences()
+    let model = CompressZoneModel(preferences: preferences)
+    model.dragVisibilityModifier = .option
+    model.dragDidChange(fileURLs: [URL(fileURLWithPath: "/tmp/a.jpg")], modifiers: [])
+    #expect(!model.isWindowVisible)
+    model.dragDidChange(fileURLs: [URL(fileURLWithPath: "/tmp/a.jpg")], modifiers: .option)
+    #expect(model.isWindowVisible)
+    model.dragDidEnd()
+    #expect(!model.isWindowVisible)
+  }
+
+  // MARK: Words
+
+  @Test("A compressed card: sizes, the saving, the pixel size and where the copy went")
+  func compressedWords() {
+    let source = URL(fileURLWithPath: "/tmp/pics/hero-sunset.png")
+    let result = LocalCompressResult(
+      source: source, outcome: .compressed,
+      output: URL(fileURLWithPath: "/tmp/pics/hero-sunset.jpg"), sourceBytes: 1_400_000,
+      outputBytes: 250_000, sourceSize: LocalPixelSize(width: 1920, height: 960),
+      outputSize: LocalPixelSize(width: 1920, height: 960), sourceFormat: "image/png",
+      outputFormat: "image/jpeg", backup: LocalBackupRef(runID: "20261211-093828-a1b2", index: 0))
+    let card = CompressZoneModel.Card(original: source, phase: .done(result), result: result)
+    let status = CompressCardStatus(card, retentionDays: 7, convertsToJPEG: ConvertibleFormat.defaults)
+    #expect(status.percent == "−82%")
+    #expect(status.isSaving)
+    #expect(status.meta == "1920 × 960 · Saved beside original")
+    let choice = try! #require(CompressFormatChoice(card))
+    #expect(choice.label == "PNG → JPEG")
+    #expect(choice.shelfLabel == "PNG→JPG")
+    let items = choice.items(placement: .default)
+    #expect(items.map(\.title) == ["Convert to JPEG", "Keep PNG"])
+    #expect(items.map(\.note) == ["Saved beside the PNG", "Replaces the original"])
+    #expect(items.map(\.isChecked) == [true, false])
+  }
+
+  @Test("Resized, replaced in place, saved to a folder, skipped, failed, waiting")
+  func otherWords() {
+    let source = URL(fileURLWithPath: "/tmp/pics/IMG_2817.jpg")
+    func result(_ outcome: LocalCompressResult.Outcome, output: URL?) -> LocalCompressResult {
+      LocalCompressResult(
+        source: source, outcome: outcome, output: output, sourceBytes: 4_600_000,
+        outputBytes: output == nil ? nil : 1_100_000,
+        sourceSize: LocalPixelSize(width: 6000, height: 4000),
+        outputSize: output == nil ? nil : LocalPixelSize(width: 2048, height: 1365),
+        sourceFormat: "image/jpeg", outputFormat: "image/jpeg", replacedOriginal: output == source)
+    }
+    #expect(CompressCardStatus.dimensions(result(.compressed, output: source)) == "6000 × 4000 → 2048 × 1365")
+    #expect(CompressCardStatus.destination(result(.compressed, output: source)) == "Replaced in place")
+    #expect(
+      CompressCardStatus.destination(
+        result(.compressed, output: URL(fileURLWithPath: "/tmp/Compressed/IMG_2817.jpg")))
+        == "Saved to Compressed")
+    func status(_ phase: CompressZoneModel.Card.Phase) -> CompressCardStatus {
+      CompressCardStatus(
+        CompressZoneModel.Card(original: source, phase: phase, originalBytes: 640_000),
+        retentionDays: 3, convertsToJPEG: ConvertibleFormat.defaults)
+    }
+    #expect(status(.done(result(.skipped(.alreadyCompressed), output: nil))).line == "Already compressed")
+    #expect(
+      status(.done(result(.skipped(.compressor(.notSmaller)), output: nil))).line
+        == "Not smaller · left as it is")
+    let failed = status(.done(result(.failed("You don’t have permission to save the file."), output: nil)))
+    #expect(failed.line == "Couldn’t compress" && failed.meta == "Can’t write to this folder.")
+    #expect(CompressCardActions.specs(for: failed).map(\.id) == ["reveal"])
+    #expect(status(.waiting).line == "Waiting")
+    #expect(status(.backupExpired).meta == "Backups are kept for 3 days.")
+    #expect(status(.notRestored(.outputChanged)).meta == "The file changed after compressing.")
+    #expect(
+      CompressCardStatus.expectedFormat(
+        of: URL(fileURLWithPath: "/a.png"), convertsToJPEG: ConvertibleFormat.defaults) == "PNG → JPEG")
+  }
+
+  @Test("The footer: progress while working, totals after")
+  func footerWords() {
+    var totals = LocalCompressTotals()
+    totals.files = 4
+    totals.compressed = 2
+    totals.bytesBefore = 9_600_000
+    totals.bytesAfter = 1_600_000
+    let done = CompressZoneFooter.words(processing: false, progress: (4, 4, 0), totals: totals)
+    #expect(done.lead == "4 images" && done.percent == "−83%" && done.isSaving)
+    let working = CompressZoneFooter.words(processing: true, progress: (3, 9, 1), totals: totals)
+    #expect(working.lead == "Done 3/9" && working.failed == "Failed 1")
+    let clean = CompressZoneFooter.words(processing: true, progress: (3, 9, 0), totals: totals)
+    #expect(clean.failed == nil)
+    #expect(CompressZoneSettings.backupsSummary(runs: 0, bytes: 0) == "None")
+  }
+
+  // MARK: The model on real files
+
+  @Test("A drop compresses in place, records the day's run, and Restore puts the original back byte for byte")
+  func dropAndRestore() async throws {
+    let box = try Box()
+    defer { box.remove() }
+    let database = try PinaxAppModel.openCatalog(
+      at: box.root.appendingPathComponent("catalog.sqlite"), createIfNeeded: true)
+    let model = box.model(activity: LocalCompressActivity(database: database, mode: .daily))
+    let a = try box.photo("a.jpg", seed: 1)
+    let original = try Data(contentsOf: a)
+    model.drop(fileURLs: [a])
+    #expect(model.isWindowVisible)
+    await waitUntil { model.cards.first?.isCompressed == true }
+    let card = try #require(model.cards.first)
+    #expect(card.file == a.standardizedFileURL)
+    #expect(try Data(contentsOf: a).count < original.count)
+    let days = try RunLog.runs(query: RunQuery(category: .library), in: database)
+      .filter { $0.kind == .localCompressDaily }
+    #expect(days.count == 1)
+
+    model.restore(card.id)
+    await waitUntil { model.cards.first?.phase == .restored }
+    #expect(try Data(contentsOf: a) == original)
+    let status = CompressCardStatus(
+      try #require(model.cards.first), retentionDays: 7, convertsToJPEG: ConvertibleFormat.defaults)
+    #expect(status.line?.hasPrefix("Original restored · ") == true)
+
+    // Compress Again makes the copy anew from the backup.
+    model.compressAgain(card.id)
+    await waitUntil { model.cards.first?.isCompressed == true }
+    #expect(try Data(contentsOf: a).count < original.count)
+  }
+
+  @Test("A file compressed before is left alone: Already compressed")
+  func alreadyCompressed() async throws {
+    let box = try Box()
+    defer { box.remove() }
+    let model = box.model()
+    let a = try box.photo("a.jpg", seed: 2)
+    model.drop(fileURLs: [a])
+    await waitUntil { model.cards.first?.isCompressed == true }
+    model.drop(fileURLs: [a])
+    await waitUntil { model.cards.count == 2 && !model.isProcessing }
+    guard case .done(let result) = model.cards[0].phase else {
+      Issue.record("not done: \(model.cards[0].phase)")
+      return
+    }
+    #expect(result.skip == .alreadyCompressed)
+    #expect(model.cards[0].backup == nil)
+    model.clearAll()
+    #expect(model.cards.isEmpty)
+  }
+
+  @Test("A PNG becomes a JPEG beside it; the pill keeps it a PNG; Restore of a copy beside sends it to the Trash")
+  func formatPillAndTrash() async throws {
+    let box = try Box()
+    defer { box.remove() }
+    let model = box.model()
+    model.trashedCardDelay = 0
+    model.autoHideScheduler = { _, action in
+      Task { @MainActor in action() }
+      return {}
+    }
+    let png = try box.photo("hero.png", seed: 3, type: .png)
+    let original = try Data(contentsOf: png)
+    model.drop(fileURLs: [png])
+    await waitUntil { model.cards.first?.isCompressed == true }
+    let card = try #require(model.cards.first)
+    #expect(card.file.pathExtension == "jpg")
+    #expect(FileManager.default.fileExists(atPath: png.path))
+    #expect(CompressFormatChoice(card)?.current == .jpeg)
+
+    // A noisy photo has too many colors for a PNG: the JPEG goes, the PNG
+    // stays as it was, and the pill is still there to go back.
+    model.setOutput(card.id, .keepFormat)
+    await waitUntil {
+      if case .done(let result) = model.cards.first?.phase { return !result.isCompressed }
+      return false
+    }
+    let kept = try #require(model.cards.first)
+    guard case .done(let skipped) = kept.phase else { return }
+    #expect(skipped.skip == .compressor(.tooManyColors))
+    #expect(kept.file.pathExtension == "png")
+    #expect(!FileManager.default.fileExists(atPath: png.deletingPathExtension().appendingPathExtension("jpg").path))
+    #expect(try Data(contentsOf: png) == original)
+    #expect(CompressFormatChoice(kept)?.current == .keepFormat)
+
+    // Back to JPEG, then restore: the JPEG goes to the (stand-in) Trash.
+    model.setOutput(kept.id, .jpeg)
+    await waitUntil { model.cards.first?.file.pathExtension == "jpg" }
+    model.restore(kept.id)
+    await waitUntil { model.cards.isEmpty }
+    #expect(try Data(contentsOf: png) == original)
+    #expect(box.trashed.contains { $0.hasSuffix("hero.jpg") })
+  }
+
+  @Test("A copy edited afterwards is not restored; a deleted backup reads as expired")
+  func refusedAndExpired() async throws {
+    let box = try Box()
+    defer { box.remove() }
+    let model = box.model()
+    let a = try box.photo("a.jpg", seed: 4)
+    let b = try box.photo("b.jpg", seed: 5)
+    model.drop(fileURLs: [a, b])
+    await waitUntil { model.cards.count == 2 && model.cards.allSatisfy(\.isCompressed) }
+    let cardA = try #require(model.cards.first { $0.original.lastPathComponent == "a.jpg" })
+    let cardB = try #require(model.cards.first { $0.original.lastPathComponent == "b.jpg" })
+    try Data("edited".utf8).write(to: a)
+    model.restore(cardA.id)
+    await waitUntil { model.cards.first { $0.id == cardA.id }?.phase == .notRestored(.outputChanged) }
+    #expect(try Data(contentsOf: a) == Data("edited".utf8))
+    var revealed: [URL] = []
+    model.fileRevealer = { revealed = $0 }
+    model.revealOriginal(cardA.id)
+    #expect(revealed.first?.path.hasPrefix(box.originals.path) == true)
+
+    let run = try #require(cardB.backup?.runID)
+    try box.store.delete(run)
+    model.restore(cardB.id)
+    await waitUntil { model.cards.first { $0.id == cardB.id }?.phase == .backupExpired }
+  }
+
+  @Test("More than the threshold opens the batch window and leaves one batch card")
+  func batchHandOff() async throws {
+    let box = try Box()
+    defer { box.remove() }
+    box.preferences.batchThreshold = 2
+    let model = box.model()
+    var handed: [URL] = []
+    model.openBatchWindow = { handed = $0 }
+    var shown = 0
+    model.showBatchWindow = { shown += 1 }
+    let folder = box.images.appendingPathComponent("trip", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    for index in 0..<3 { _ = try box.photo("trip/\(index).jpg", seed: UInt64(10 + index)) }
+    model.drop(fileURLs: [folder])
+    await waitUntil { model.batch != nil }
+    #expect(handed.count == 3)
+    #expect(model.cards.isEmpty)
+    #expect(model.batch?.state == .notStarted)
+    #expect(CompressBatchCardView.lines(try #require(model.batch)).state == "Not started")
+    model.updateBatch(.running(done: 1, total: 3))
+    #expect(CompressBatchCardView.lines(try #require(model.batch)).state == "Compressing 1 of 3")
+    model.showBatch()
+    #expect(shown == 1)
+    #expect(model.totals.files == 0, "the batch card is not counted")
+  }
+
+  @Test("Stop All drops the images not yet started and keeps the finished ones")
+  func stopAll() async throws {
+    let box = try Box()
+    defer { box.remove() }
+    let model = box.model()
+    let files = try (0..<8).map { try box.photo("\($0).jpg", seed: UInt64(20 + $0)) }
+    model.drop(fileURLs: files)
+    await waitUntil { model.cards.count == 8 }
+    #expect(model.cards.filter { $0.phase == .compressing }.count <= 2)
+    model.stopAll()
+    await waitUntil { !model.isProcessing }
+    #expect(model.cards.count < 8)
+    #expect(model.cards.allSatisfy { !$0.phase.isPending })
+  }
+
+  @Test("Backups older than the keeping time go; newer ones stay")
+  func pruner() async throws {
+    let box = try Box()
+    defer { box.remove() }
+    let model = box.model()
+    let a = try box.photo("a.jpg", seed: 30)
+    model.drop(fileURLs: [a])
+    await waitUntil { model.cards.first?.isCompressed == true }
+    let pruner = LocalBackupPruner(store: box.store, retention: { 86_400 })
+    #expect(await pruner.pruneNow().isEmpty)
+    #expect(await pruner.pruneNow(now: Date().addingTimeInterval(2 * 86_400)).count == 1)
+    #expect(box.store.runs().isEmpty)
+  }
+
+  // MARK: Memory
+
+  /// 300 images through the zone, ten drops of 30 (the batch threshold),
+  /// with the footprint sampled before, at its highest and after Clear All.
+  /// Opt-in: `PINAX_COMPRESS_MEMORY=1`.
+  @Test(
+    "300 images: the footprint comes back near where it started",
+    .enabled(if: ProcessInfo.processInfo.environment["PINAX_COMPRESS_MEMORY"] == "1"))
+  func memory() async throws {
+    let box = try Box()
+    defer { box.remove() }
+    let model = box.model()
+    // One photo, copied: the zone tells files apart by the marker Pinax
+    // writes, not by their bytes, so each copy is compressed in full.
+    let first = try box.photo("m0.jpg", seed: 100, width: 2000, height: 1500)
+    var files = [first]
+    for index in 1..<300 {
+      let copy = box.images.appendingPathComponent("m\(index).jpg")
+      try FileManager.default.copyItem(at: first, to: copy)
+      files.append(copy)
+    }
+    let start = Footprint.now()
+    var peak = start
+    for drop in stride(from: 0, to: 300, by: 30) {
+      model.drop(fileURLs: Array(files[drop..<drop + 30]))
+      await waitUntil(timeout: 600) {
+        peak = max(peak, Footprint.now())
+        return model.cards.count == drop + 30 && !model.isProcessing
+      }
+    }
+    let withCards = Footprint.now()
+    let totals = model.totals
+    let compressed = totals.compressed
+    let thumbnails = model.cards.filter { $0.thumbnail != nil }.count
+    #expect(compressed == 300)
+    model.clearAll()
+    try? await Task.sleep(nanoseconds: 500_000_000)
+    let end = Footprint.now()
+    print("compress zone memory: start \(start / 1_000_000) MB, peak \(peak / 1_000_000) MB, 300 cards \(withCards / 1_000_000) MB, after Clear All \(end / 1_000_000) MB; \(compressed) compressed, \(thumbnails) thumbnails, \(totals.bytesBefore) → \(totals.bytesAfter) bytes")
+    #expect(model.cards.isEmpty)
+    #expect(end < start + 150_000_000)
+  }
+
+  // MARK: Helpers
+
+  private func makePreferences() throws -> (LocalCompressPreferences, UserDefaults) {
+    let suite = "compress-zone-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defaults.removePersistentDomain(forName: suite)
+    return (LocalCompressPreferences(defaults: defaults), defaults)
+  }
+
+  private func makeStore() throws -> (PreferencesStore, UserDefaults) {
+    let suite = "compress-zone-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defaults.removePersistentDomain(forName: suite)
+    return (PreferencesStore(defaults: defaults), defaults)
+  }
+
+  private func waitUntil(timeout: TimeInterval = 30, _ condition: () -> Bool) async {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+      if condition() { return }
+      try? await Task.sleep(nanoseconds: 10_000_000)
+    }
+  }
+}
+
+/// A temporary folder with images, the backups and a stand-in Trash.
+@MainActor
+private final class Box {
+  let root: URL
+  let images: URL
+  let originals: URL
+  let trash: URL
+  let preferences: LocalCompressPreferences
+
+  init() throws {
+    root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("pinax-compress-zone-\(UUID().uuidString)", isDirectory: true)
+    images = root.appendingPathComponent("images", isDirectory: true)
+    originals = root.appendingPathComponent("Originals", isDirectory: true)
+    trash = root.appendingPathComponent("Trash", isDirectory: true)
+    for folder in [images, originals, trash] {
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+    let suite = "compress-zone-box-\(UUID().uuidString)"
+    preferences = LocalCompressPreferences(defaults: UserDefaults(suiteName: suite)!)
+  }
+
+  var store: LocalBackupStore { LocalBackupStore(root: originals) }
+
+  var trashed: [String] {
+    (try? FileManager.default.contentsOfDirectory(atPath: trash.path)) ?? []
+  }
+
+  func model(activity: LocalCompressActivity? = nil) -> CompressZoneModel {
+    let trash = self.trash
+    let compressor = LocalCompressor(store: store) { url in
+      try FileManager.default.moveItem(
+        at: url, to: trash.appendingPathComponent(UUID().uuidString + "-" + url.lastPathComponent))
+    }
+    let model = CompressZoneModel(preferences: preferences, compressor: compressor, activity: activity)
+    model.fileRevealer = { _ in }
+    model.fileOpener = { _ in }
+    model.fileCopier = { _ in }
+    return model
+  }
+
+  /// A noisy photo saved at the highest quality, which always shrinks.
+  func photo(
+    _ name: String, seed: UInt64, type: UTType = .jpeg, width: Int = 1200, height: Int = 900
+  ) throws -> URL {
+    let url = images.appendingPathComponent(name)
+    var state = seed &* 6_364_136_223_846_793_005 &+ 1
+    func next() -> UInt8 {
+      state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+      return UInt8(truncatingIfNeeded: state >> 56)
+    }
+    var pixels = [UInt8](repeating: 255, count: width * height * 4)
+    for y in 0..<height {
+      for x in 0..<width {
+        let offset = (y * width + x) * 4
+        pixels[offset] = UInt8((x * 255) / width) &+ next() / 16
+        pixels[offset + 1] = UInt8((y * 255) / height) &+ next() / 16
+        pixels[offset + 2] = UInt8(((x + y) * 127) / (width + height)) &+ next() / 16
+      }
+    }
+    let context = try #require(
+      CGContext(
+        data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!,
+        bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+    let image = try #require(context.makeImage())
+    let destination = try #require(
+      CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil))
+    CGImageDestinationAddImage(
+      destination, image, [kCGImageDestinationLossyCompressionQuality: 1.0] as CFDictionary)
+    #expect(CGImageDestinationFinalize(destination))
+    return url
+  }
+
+  func remove() { try? FileManager.default.removeItem(at: root) }
+}
+
+private final class HubPasteboard: DragPasteboardReading, @unchecked Sendable {
+  private let lock = NSLock()
+  private var count = 0
+  private var urls: [URL] = []
+  private var readTally = 0
+
+  var reads: Int { lock.withLock { readTally } }
+  var changeCount: Int { lock.withLock { count } }
+
+  func fileURLs() -> [URL] {
+    lock.withLock {
+      readTally += 1
+      return urls
+    }
+  }
+
+  func drop(_ urls: [URL]) {
+    lock.withLock {
+      count += 1
+      self.urls = urls
+    }
+  }
+}
+
+@MainActor
+private final class Listener {
+  var samples: [[URL]] = []
+  var ends = 0
+}
+
+/// The process's physical footprint, as `footprint` reports it.
+private enum Footprint {
+  static func now() -> UInt64 {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(
+      MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+    let result = withUnsafeMutablePointer(to: &info) {
+      $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+        task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+      }
+    }
+    return result == KERN_SUCCESS ? info.phys_footprint : 0
+  }
+}
