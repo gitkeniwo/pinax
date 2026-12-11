@@ -11,13 +11,15 @@ struct SettingsIcon: View {
   let size: CGFloat
   /// A selected sidebar row's icon wears the main sidebar's 1 pt white rim.
   var rimmed = false
+  /// Another symbol on the page's colour, for a card within the page.
+  var symbol: String?
 
   var body: some View {
     let glyph = size * Metrics.iconGlyphRatio * Metrics.iconGlyphExtent
     RoundedRectangle(cornerRadius: size * Metrics.iconCornerRatio, style: .continuous)
       .fill(PinaxPalette.settingsIconColors(kind).bottom)
       .overlay {
-        Image(systemName: kind.symbolName)
+        Image(systemName: symbol ?? kind.symbolName)
           .resizable()
           .scaledToFit()
           .fontWeight(.semibold)

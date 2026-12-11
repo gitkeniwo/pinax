@@ -52,6 +52,15 @@ public final class PinaxAppModel: ObservableObject {
       menuBarStateChanged.send()
     }
   }
+  /// The compress drop zone; there once the catalog has opened, whether or
+  /// not its switch is on.
+  @Published public private(set) var compressZone: CompressZoneController?
+  /// The one drag monitor both zones share.
+  let dragHub = DragHub()
+  /// Clears out compress backups past their keeping time.
+  private(set) var backupPruner: LocalBackupPruner?
+  /// Settings ▸ Drop Zone ▸ Show Backups…; the backups sheet sets it.
+  public var onShowCompressBackups: (() -> Void)?
   /// The Projects settings pane's model. Absent until the catalog opens
   /// (and forever if it failed to) — the pane says so instead of guessing.
   @Published public private(set) var projectSettings: ProjectSettingsModel?
@@ -272,6 +281,10 @@ public final class PinaxAppModel: ObservableObject {
     Clipboard.onCopy = { [weak self] in self?.menuBarActivity.noteCopy() }
     preferences.onDropZoneEnabledChange = { [weak self] enabled in
       self?.dropZone?.setEnabled(enabled)
+      self?.compressZone?.uploadZoneDidToggle()
+    }
+    preferences.localCompress.onEnabledChange = { [weak self] enabled in
+      self?.compressZone?.setEnabled(enabled)
     }
     // Push only DropZone behaviour preferences into the zone model when they
     // actually change, isolating it from zoom/sort/overlay/sidebar updates.
@@ -510,7 +523,7 @@ public final class PinaxAppModel: ObservableObject {
     zoneModel.onUploadProgressChange = { [weak galleryModel] progress in
       galleryModel?.uploadProgress = progress
     }
-    let controller = DropZoneController(model: zoneModel, preferences: preferences)
+    let controller = DropZoneController(model: zoneModel, preferences: preferences, hub: dragHub)
     // One current project. The store holds it; the drop
     // zone's picker and the gallery's report scope mirror it, and the
     // picker writes back. Loading the projects turns a deleted project
@@ -754,8 +767,10 @@ public final class PinaxAppModel: ObservableObject {
     // concurrently with settings, projects, backends, backup state, and menu bar data.
     gallery = galleryModel
     dropZone = controller
+    startCompressZone(database: database)
     openState = .open
     controller.setEnabled(preferences.isDropZoneEnabled)
+    compressZone?.setEnabled(preferences.localCompress.isEnabled)
     syncDropZoneBehaviour()
     startAutoScan(database: database, usageSync: usageSyncModel, settings: settings)
 
@@ -996,7 +1011,36 @@ public final class PinaxAppModel: ObservableObject {
 
   /// Pushes the drop zone's behaviour preferences into the zone model.
   /// Run once at start and again whenever a DropZone behaviour preference changes.
+  /// The compress zone, its day-by-day activity record and the backups'
+  /// clean-up: once as the library opens, then daily.
+  private func startCompressZone(database: DatabasePool) {
+    let model = CompressZoneModel(
+      preferences: preferences.localCompress,
+      activity: LocalCompressActivity(database: database, mode: .daily))
+    model.onOpenSettings = { [weak self] in self?.openDropZoneSettings() }
+    compressZone = CompressZoneController(model: model, preferences: preferences, hub: dragHub)
+    let compress = preferences.localCompress
+    let pruner = LocalBackupPruner(
+      store: model.compressor.store, retention: { compress.retention })
+    backupPruner = pruner
+    // A test runner builds this model too; its pruner must never reach the
+    // person's own backups folder.
+    if !DropZoneLayoutCapture.isEnabled { pruner.start() }
+  }
+
+  /// Selects Settings ▸ Drop Zone and brings the Settings window forward.
+  public func openDropZoneSettings() {
+    settingsTab = .dropZone
+    NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+    NSApp.activate(ignoringOtherApps: true)
+  }
+
   private func syncDropZoneBehaviour() {
+    if let compress = compressZone?.model {
+      compress.dragVisibilityModifier =
+        preferences.dropZoneRequiresModifier ? preferences.dropZoneModifier : nil
+      compress.autoHidesResultsAfter = TimeInterval(preferences.dropZoneAutoHideSeconds)
+    }
     guard let zoneModel = dropZone?.model else { return }
     dropZoneBehaviourSyncCount += 1
     zoneModel.dragVisibilityModifier =
