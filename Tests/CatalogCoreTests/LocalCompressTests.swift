@@ -543,6 +543,27 @@ struct LocalCompressTests {
     #expect(summary.skipped == 1)
     #expect(try RunLog.events(of: try #require(days.first).id, in: database).count == 3)
   }
+
+  @Test("Downscale shrinks each image by its factor; a redo reports each file as it goes")
+  func downscaleAndRedoProgress() async throws {
+    let box = try Sandbox()
+    defer { box.remove() }
+    let file = try box.write(try Images.photoJPEG(), "wide.jpg")
+    var settings = LocalCompressSettings.default
+    settings.downscale = 0.5
+    let run = await box.compressor.compress([file], settings: settings)
+    let result = try #require(run.results.first)
+    #expect(result.outputSize == LocalPixelSize(width: 600, height: 450))
+
+    let seen = Counter()
+    settings.downscale = nil
+    let redone = try await box.compressor.redo(run: run.runID, settings: settings) { ref, _ in
+      #expect(ref.runID == run.runID)
+      seen.add()
+    }
+    #expect(seen.value == 1)
+    #expect(redone.first?.outputSize == LocalPixelSize(width: 1200, height: 900))
+  }
 }
 
 private final class Counter: @unchecked Sendable {
