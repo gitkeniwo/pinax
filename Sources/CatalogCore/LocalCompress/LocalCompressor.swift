@@ -24,10 +24,21 @@ public struct LocalCompressor: Sendable {
   public let store: LocalBackupStore
   /// How many files are compressed at once.
   public let concurrency: Int
+  /// Moves a copy Pinax wrote out of the way when restoring.
+  public let trash: @Sendable (URL) throws -> Void
 
-  public init(store: LocalBackupStore = LocalBackupStore(), concurrency: Int = 2) {
+  public init(
+    store: LocalBackupStore = LocalBackupStore(), concurrency: Int = 2,
+    trash: @escaping @Sendable (URL) throws -> Void = LocalCompressor.moveToTrash
+  ) {
     self.store = store
     self.concurrency = max(1, concurrency)
+    self.trash = trash
+  }
+
+  /// The Finder's Trash.
+  @Sendable public static func moveToTrash(_ url: URL) throws {
+    try FileManager.default.trashItem(at: url, resultingItemURL: nil)
   }
 
   // MARK: Inputs
@@ -393,7 +404,7 @@ public struct LocalCompressor: Sendable {
             try? FileManager.default.removeItem(at: temporary)
             throw error
           }
-          try FileManager.default.trashItem(at: output, resultingItemURL: nil)
+          try trash(output)
         }
         LocalFileWriter.removeMarker(original)
         attributes.apply(to: original)
@@ -401,7 +412,7 @@ public struct LocalCompressor: Sendable {
           return done(.failed("The restored file does not match the original."))
         }
       } else {
-        try FileManager.default.trashItem(at: output, resultingItemURL: nil)
+        try trash(output)
       }
       manifest.entries[position].restoredAt = Date()
       try store.write(manifest)

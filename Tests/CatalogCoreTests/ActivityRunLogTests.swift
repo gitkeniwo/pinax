@@ -32,7 +32,9 @@ struct ActivityRunLogTests {
     #expect(
       Set(RunCategory.maintenance.kinds)
         == [.scan, .usageSync, .missing, .doctor, .reindex, .backup, .restore, .commandTest, .dbUpgrade])
-    #expect(Set(RunCategory.library.kinds) == [.upload, .uploadDaily, .import, .delete])
+    #expect(
+      Set(RunCategory.library.kinds)
+        == [.upload, .uploadDaily, .import, .delete, .localCompress, .localCompressDaily])
 
     let allFromCategories = RunCategory.allCases.flatMap(\.kinds)
     #expect(allFromCategories.count == RunKind.allCases.count)
