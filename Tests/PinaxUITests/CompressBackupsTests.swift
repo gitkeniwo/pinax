@@ -1,6 +1,8 @@
 import CatalogCore
 import Foundation
+import ImageIO
 import Testing
+import UniformTypeIdentifiers
 
 @testable import PinaxUI
 
@@ -30,6 +32,59 @@ struct CompressBackupsTests {
     #expect(model.totalBytes == row.bytes)
     #expect(model.title(row).hasPrefix("Today, "))
     #expect(model.daysLeft(row) == 7)
+  }
+
+  @Test("A run that only saved beside the originals keeps none and is not listed; expiry still clears it")
+  func besideRunNotListed() async throws {
+    let box = try BatchSandbox()
+    defer { box.remove() }
+    let url = try box.write(try noisyJPEG(seed: 4), "beside.jpg")
+    var settings = LocalCompressSettings.default
+    settings.placement = LocalPlacement(sameFormat: .suffix("-min"), changedFormat: .nextTo)
+    let run = await box.compressor.compress([url], settings: settings)
+    #expect(box.compressor.store.runs().map(\.runID) == [run.runID])
+    let model = CompressBackupsModel(compressor: box.compressor, retentionDays: { 7 })
+    await model.load()
+    #expect(model.runs.isEmpty)
+    #expect(CompressBackupsModel.listed(box.compressor.store.runs()).isEmpty)
+    let pruned = box.compressor.store.prune(olderThan: 0, now: Date().addingTimeInterval(60))
+    #expect(pruned == [run.runID])
+    #expect(!FileManager.default.fileExists(atPath: box.compressor.store.folder(of: run.runID).path))
+  }
+
+  @Test("A run in place and beside counts only its originals; Show in Finder points at their copies")
+  func mixedRunCountsInPlace() async throws {
+    let box = try BatchSandbox()
+    defer { box.remove() }
+    let jpeg = try box.write(try noisyJPEG(seed: 5), "in-place.jpg")
+    let png = try box.write(try pngData(try noisyJPEG(seed: 6)), "beside.png")
+    let run = await box.compressor.compress([jpeg, png])
+    let manifest = try box.compressor.store.manifest(of: run.runID)
+    try #require(manifest.entries.filter { $0.outputPath != nil }.count == 2)
+    try #require(manifest.entries.filter(\.replacedOriginal).count == 1)
+    let model = CompressBackupsModel(compressor: box.compressor, retentionDays: { 7 })
+    await model.load()
+    let row = try #require(model.runs.first)
+    #expect(row.files == 1)
+    #expect(row.mode == "In place and beside")
+    let stored = try #require(box.compressor.store.runs().first)
+    #expect(row.bytes == stored.backupBytes)
+    #expect(row.bytes < stored.bytes)
+    let copy = try #require(row.backups.first)
+    #expect(row.backups.count == 1)
+    #expect(copy.deletingLastPathComponent().standardizedFileURL == stored.filesFolder.standardizedFileURL)
+    #expect(copy.lastPathComponent.hasSuffix("in-place.jpg"))
+  }
+
+  private func pngData(_ jpeg: Data) throws -> Data {
+    let source = try #require(CGImageSourceCreateWithData(jpeg as CFData, nil))
+    let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+    let data = NSMutableData()
+    let destination = try #require(
+      CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil))
+    CGImageDestinationAddImage(destination, image, nil)
+    try #require(CGImageDestinationFinalize(destination))
+    return data as Data
   }
 
   @Test("Days left count down; the last day says Expires today")

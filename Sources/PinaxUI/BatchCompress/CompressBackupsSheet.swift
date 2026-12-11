@@ -3,20 +3,30 @@ import CatalogCore
 import SwiftUI
 
 /// The backups list behind Settings ▸ Drop Zone ▸ Show Backups…: every
-/// run that still keeps originals, newest first, to restore or delete.
+/// run that still keeps copies of originals, newest first, to restore or
+/// delete. A run that only saved beside the originals keeps none and is
+/// not listed; its folder still goes with the others when it expires.
 @MainActor
 public final class CompressBackupsModel: ObservableObject, Identifiable {
   public struct Run: Identifiable, Equatable, Sendable {
     public let id: String
     public let createdAt: Date
-    /// Files the run wrote.
+    /// Originals the run keeps a copy of.
     public let files: Int
+    /// Bytes of those copies.
     public let bytes: Int64
     public let folder: URL
-    /// Files not restored yet.
+    /// Of those, not restored yet.
     public let restorable: Int
     /// How the run saved its copies: over the originals, beside them, or both.
     public let mode: String
+    /// The copies of the originals, in the run's `files` folder.
+    public var backups: [URL] = []
+  }
+
+  /// The runs the list shows: those keeping a copy of an original.
+  nonisolated static func listed(_ runs: [LocalBackupRun]) -> [LocalBackupRun] {
+    runs.filter { $0.backups > 0 && $0.backupBytes > 0 }
   }
 
   @Published public private(set) var runs: [Run] = []
@@ -46,16 +56,20 @@ public final class CompressBackupsModel: ObservableObject, Identifiable {
   public func load() async {
     let store = compressor.store
     runs = await Task.detached(priority: .userInitiated) {
-      store.runs().map { run in
+      Self.listed(store.runs()).compactMap { run -> Run? in
         let entries = (try? store.manifest(of: run.runID).entries) ?? []
         let written = entries.filter { $0.outputPath != nil }
+        let backedUp = written.filter { entry in
+          entry.backupPath.map { FileManager.default.fileExists(atPath: $0) } ?? false
+        }
+        guard !backedUp.isEmpty else { return nil }
         let replaced = written.filter(\.replacedOriginal).count
-        let mode =
-          replaced == written.count
-          ? "Replaced in place" : replaced == 0 ? "Saved beside originals" : "In place and beside"
+        let mode = replaced == written.count ? "Replaced in place" : "In place and beside"
         return Run(
-          id: run.runID, createdAt: run.createdAt, files: run.files, bytes: run.bytes,
-          folder: run.folder, restorable: run.restorable, mode: mode)
+          id: run.runID, createdAt: run.createdAt, files: backedUp.count,
+          bytes: run.backupBytes, folder: run.folder,
+          restorable: backedUp.filter { $0.restoredAt == nil }.count, mode: mode,
+          backups: backedUp.compactMap { $0.backupPath.map { URL(fileURLWithPath: $0) } })
       }
     }.value
     selection.formIntersection(runs.map(\.id))
@@ -140,10 +154,11 @@ public final class CompressBackupsModel: ObservableObject, Identifiable {
     onChange()
   }
 
+  /// The selected runs' copies of the originals, selected in their folder.
   public func showSelectedInFinder() {
-    let folders = selectedRuns.map(\.folder)
-    guard !folders.isEmpty else { return }
-    NSWorkspace.shared.activateFileViewerSelecting(folders)
+    let files = selectedRuns.flatMap(\.backups)
+    guard !files.isEmpty else { return }
+    NSWorkspace.shared.activateFileViewerSelecting(files)
   }
 
   /// `Delete Backups of 82 Images?`
