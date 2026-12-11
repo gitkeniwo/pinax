@@ -8,7 +8,11 @@ class Pinax < Formula
   depends_on macos: :sonoma
 
   def install
-    bin.install "pinax"
+    bin.install "bin/pinax"
+    # The encoders pinax runs, found at ../libexec/pinax from the binary.
+    # They stay out of bin so they don't shadow other installs of them.
+    (libexec/"pinax").install Dir["libexec/pinax/*"]
+    pkgshare.install "share/pinax/licenses"
   end
 
   test do
