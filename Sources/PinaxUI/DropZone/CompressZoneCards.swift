@@ -419,6 +419,7 @@ struct CompressCardView: View {
           phase, cardID: card.id,
           imageSize: card.thumbnail.map { CGSize(width: $0.width, height: $0.height) })
       }
+      .dropZoneLayout(.thumbnail, card: card.id)
       VStack(alignment: .leading, spacing: M.textSpacing) {
         Text(card.filename)
           .fontWeight(.semibold)
@@ -436,11 +437,14 @@ struct CompressCardView: View {
           .help(status.meta)
         actionRow(status)
           .padding(.leading, -M.actionRowLead)
+          .dropZoneLayout(.buttons, card: card.id)
       }
+      .dropZoneLayout(.text, card: card.id)
       Spacer(minLength: 0)
     }
     .padding(M.cardPadding)
     .frame(maxWidth: .infinity, alignment: .leading)
+    .dropZoneLayout(.card, card: card.id)
     .background {
       let shape = RoundedRectangle(cornerRadius: M.cardRadius, style: .continuous)
       shape
@@ -459,22 +463,37 @@ struct CompressCardView: View {
     .accessibilityElement(children: .contain)
   }
 
+  /// The icons with the pill or button at their end; where the card is
+  /// too narrow for both, the pill goes on a line of its own below, so the
+  /// card never grows past the panel.
   private func actionRow(_ status: CompressCardStatus) -> some View {
-    HStack(spacing: M.iconButtonGap) {
-      ForEach(CompressCardActions.specs(for: status)) { spec in
-        Button {
-          CompressCardActions.perform(spec, card: card.id, model: model)
-        } label: {
-          Image(systemName: spec.symbol)
-        }
-        .buttonStyle(DropZoneIconButtonStyle())
-        .help(spec.help)
-        .accessibilityLabel(spec.help)
-        .fixedSize()
-        .disabled(!CompressCardActions.isEnabled(spec, card: card, status: status))
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: M.iconButtonGap) {
+        actionButtons(status)
+        Spacer(minLength: M.iconButtonGap)
+        trailing(status)
       }
-      Spacer(minLength: M.iconButtonGap)
-      trailing(status)
+      VStack(alignment: .leading, spacing: M.textSpacing) {
+        HStack(spacing: M.iconButtonGap) { actionButtons(status) }
+        trailing(status)
+          .padding(.leading, M.actionRowLead)
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func actionButtons(_ status: CompressCardStatus) -> some View {
+    ForEach(CompressCardActions.specs(for: status)) { spec in
+      Button {
+        CompressCardActions.perform(spec, card: card.id, model: model)
+      } label: {
+        Image(systemName: spec.symbol)
+      }
+      .buttonStyle(DropZoneIconButtonStyle())
+      .help(spec.help)
+      .accessibilityLabel(spec.help)
+      .fixedSize()
+      .disabled(!CompressCardActions.isEnabled(spec, card: card, status: status))
     }
   }
 
@@ -647,7 +666,9 @@ struct CompressShelfCell: View {
         }
       }
       .overlay(alignment: .bottomTrailing) {
-        if hovered && !status.isPending { actionBar(status) }
+        if hovered && !status.isPending {
+          actionBar(status).dropZoneLayout(.shelfBar, card: card.id)
+        }
       }
       Text(card.filename)
         .fontWeight(.semibold)
@@ -659,6 +680,7 @@ struct CompressShelfCell: View {
       shelfLine(status)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
+    .dropZoneLayout(.card, card: card.id)
     .contentShape(Rectangle())
     .opacity(status.kind == .trashed ? M.reviewDimmedOpacity : 1)
     .onHover { hovered = $0 }
@@ -687,7 +709,15 @@ struct CompressShelfCell: View {
     }
   }
 
+  /// The hover bar; narrower buttons where the cell is too narrow for it.
   private func actionBar(_ status: CompressCardStatus) -> some View {
+    ViewThatFits(in: .horizontal) {
+      actionBar(status, buttonWidth: M.shelfBarButtonWidth)
+      actionBar(status, buttonWidth: M.shelfBarButtonNarrowWidth)
+    }
+  }
+
+  private func actionBar(_ status: CompressCardStatus, buttonWidth: CGFloat) -> some View {
     HStack(spacing: M.iconButtonGap) {
       ForEach(CompressCardActions.specs(for: status)) { spec in
         Button {
@@ -697,7 +727,7 @@ struct CompressShelfCell: View {
         }
         .buttonStyle(
           DropZoneIconButtonStyle(
-            width: M.shelfBarButtonWidth, height: M.shelfBarButtonHeight, onImage: true))
+            width: buttonWidth, height: M.shelfBarButtonHeight, onImage: true))
         .help(spec.help)
         .accessibilityLabel(spec.help)
         .disabled(!CompressCardActions.isEnabled(spec, card: card, status: status))

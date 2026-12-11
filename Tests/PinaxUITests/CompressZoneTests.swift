@@ -2,6 +2,7 @@ import AppKit
 import CatalogCore
 import Foundation
 import ImageIO
+import SwiftUI
 import Testing
 import UniformTypeIdentifiers
 
@@ -517,6 +518,76 @@ import UniformTypeIdentifiers
     #expect(end < start + 150_000_000)
   }
 
+  // MARK: Narrow panel
+
+  @Test("At the narrowest panel every card fits, and thumbnails and text line up")
+  func narrowListCards() async throws {
+    let width = DropZoneSize.widthRange.lowerBound
+    let frames = try await hostCompressZone(width: width, layout: .list)
+    let cards = frames.filter { $0.key.role == .card }
+    #expect(cards.count == 4)
+    let inset = DesignMetrics.dropZone.panelInset
+    for frame in cards.values {
+      #expect(frame.minX >= inset - 0.5)
+      #expect(frame.maxX <= width - inset + 0.5)
+    }
+    for role in [DropZoneLayoutKey.Role.thumbnail, .text] {
+      let lefts = Set(frames.filter { $0.key.role == role }.values.map { ($0.minX * 2).rounded() })
+      #expect(lefts.count == 1, "\(role) at one x")
+    }
+    for (part, buttons) in frames where part.role == .buttons {
+      let card = try #require(frames[.init(card: part.card, role: .card)])
+      #expect(buttons.maxX <= card.maxX)
+    }
+  }
+
+  @Test("At the narrowest panel shelf cells fit, and the hover bar fits a cell")
+  func narrowShelfCells() async throws {
+    let width = DropZoneSize.widthRange.lowerBound
+    let frames = try await hostCompressZone(width: width, layout: .shelf)
+    let cells = frames.filter { $0.key.role == .card }.values
+    #expect(cells.count == 4)
+    for frame in cells {
+      #expect(frame.minX >= DesignMetrics.dropZone.panelInset - 0.5)
+      #expect(frame.maxX <= width - DesignMetrics.dropZone.panelInset + 0.5)
+    }
+    typealias M = DesignMetrics.dropZone
+    let cell = try #require(cells.map(\.width).min())
+    let bar =
+      4 * M.shelfBarButtonNarrowWidth + 3 * M.iconButtonGap + 2 * M.shelfBarPadding
+      + 2 * M.shelfBarInset
+    #expect(bar <= cell)
+  }
+
+  private func hostCompressZone(width: CGFloat, layout: DropZoneLayout) async throws
+    -> [DropZoneLayoutKey.Part: CGRect]
+  {
+    let (preferences, _) = try makePreferences()
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("compress-narrow-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let preview = CompressZonePreviewController(preferences: preferences, directory: directory)
+    preview.show(.results)
+    preview.state.layout = layout
+    let size = CGSize(width: width, height: 900)
+    preview.state.panelSize = size
+    let box = CompressFramesBox()
+    let root = CompressZoneView(model: preview.model, state: preview.state, isPreview: true)
+      .frame(width: size.width, height: size.height)
+      .onPreferenceChange(DropZoneLayoutKey.self) { frames in
+        MainActor.assumeIsolated { box.frames = frames }
+      }
+    let window = NSWindow(
+      contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless],
+      backing: .buffered, defer: false)
+    window.contentView = NSHostingView(rootView: root)
+    window.orderFront(nil)
+    defer { window.orderOut(nil) }
+    await waitUntil(timeout: 3) { box.frames.filter { $0.key.role == .card }.count >= 4 }
+    try? await Task.sleep(nanoseconds: 300_000_000)
+    return box.frames
+  }
+
   // MARK: Helpers
 
   private func makePreferences() throws -> (LocalCompressPreferences, UserDefaults) {
@@ -662,4 +733,9 @@ private enum Footprint {
     }
     return result == KERN_SUCCESS ? info.phys_footprint : 0
   }
+}
+
+@MainActor
+private final class CompressFramesBox {
+  var frames: [DropZoneLayoutKey.Part: CGRect] = [:]
 }
