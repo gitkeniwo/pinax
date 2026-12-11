@@ -98,6 +98,7 @@ public struct LocalCompressor: Sendable {
   ///   - dryRun: Compress in memory and report where each copy would go;
   ///     nothing on disk changes.
   ///   - activity: Where the run is recorded, if anywhere.
+  ///   - source: Where the run was started, kept in its manifest.
   ///   - onResult: Called as each file finishes, with its place in `files`.
   public func compress(
     _ files: [URL],
@@ -105,10 +106,11 @@ public struct LocalCompressor: Sendable {
     skipsMarked: Bool = true,
     dryRun: Bool = false,
     activity: LocalCompressActivity? = nil,
+    source: LocalCompressSource? = nil,
     onResult: (@Sendable (Int, LocalCompressResult) -> Void)? = nil
   ) async -> LocalCompressRun {
     let runID = LocalBackupStore.newRunID()
-    let state = LocalRunState(store: store, runID: runID)
+    let state = LocalRunState(store: store, runID: runID, source: source)
     let log = dryRun ? nil : activity?.begin(files: files.count, runID: runID)
     var results = [LocalCompressResult?](repeating: nil, count: files.count)
     var cancelled = false
@@ -129,6 +131,7 @@ public struct LocalCompressor: Sendable {
       while next < min(concurrency, files.count) { start(&group) }
       for await (index, result) in group {
         results[index] = result
+        if !dryRun { await state.note(result) }
         log?.record(result)
         onResult?(index, result)
         if Task.isCancelled {
@@ -139,6 +142,7 @@ public struct LocalCompressor: Sendable {
       }
     }
     let finished = results.compactMap { $0 }
+    if !dryRun { await state.flush() }
     log?.finish(LocalCompressTotals(finished), cancelled: cancelled)
     return LocalCompressRun(runID: runID, results: finished, cancelled: cancelled)
   }
@@ -491,12 +495,51 @@ private enum MadeCopy {
 actor LocalRunState {
   let store: LocalBackupStore
   let runID: String
+  let source: LocalCompressSource?
   private var manifest: LocalCompressManifest?
   private var claimed = Set<String>()
+  /// Files left as they were, waiting for the manifest: a run that writes
+  /// nothing leaves no folder.
+  private var pending: [LocalCompressManifest.Unwritten] = []
 
-  init(store: LocalBackupStore, runID: String) {
+  init(store: LocalBackupStore, runID: String, source: LocalCompressSource? = nil) {
     self.store = store
     self.runID = runID
+    self.source = source
+  }
+
+  /// Records a file that was not written: on its entry when it failed
+  /// after being recorded, otherwise among the run's unwritten files.
+  func note(_ result: LocalCompressResult) {
+    let failed: Bool
+    let code: String?
+    let reason: String
+    switch result.outcome {
+    case .compressed: return
+    case .skipped(let skip): (failed, code, reason) = (false, skip.code, skip.title)
+    case .failed(let message): (failed, code, reason) = (true, nil, message)
+    }
+    if failed, manifest != nil,
+      let position = manifest!.entries.lastIndex(where: {
+        $0.originalPath == result.source.path && $0.outputPath == nil
+      })
+    {
+      manifest!.entries[position].failure = reason
+      try? store.write(manifest!)
+      return
+    }
+    pending.append(
+      .init(
+        path: result.source.path, size: result.sourceBytes, failed: failed, code: code,
+        reason: reason))
+  }
+
+  /// Writes what is still pending, if the run has a manifest.
+  func flush() {
+    guard manifest != nil, !pending.isEmpty else { return }
+    manifest!.unwritten = (manifest!.unwritten ?? []) + pending
+    pending = []
+    try? store.write(manifest!)
   }
 
   /// `candidate`, or with ` 2`, ` 3`… before the extension when that name
@@ -524,9 +567,11 @@ actor LocalRunState {
     if manifest == nil {
       manifest =
         (try? store.manifest(of: runID))
-        ?? LocalCompressManifest(
-          version: LocalCompressManifest.currentVersion, runID: runID, createdAt: Date(),
-          entries: [])
+        ?? LocalCompressManifest(runID: runID, createdAt: Date(), entries: [], source: source)
+    }
+    if !pending.isEmpty {
+      manifest!.unwritten = (manifest!.unwritten ?? []) + pending
+      pending = []
     }
     var entry = entry
     if isNew {

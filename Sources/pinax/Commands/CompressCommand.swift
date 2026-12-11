@@ -147,7 +147,7 @@ struct CompressFilesCommand: AsyncParsableCommand {
     let format = self.format
     let run = await LocalCompressor(store: store).compress(
       files, settings: compression.settings(placement: placement), dryRun: dryRun,
-      activity: activity
+      activity: activity, source: .commandLine
     ) { _, result in
       print(CompressOutput.line(result, format: format))
     }
