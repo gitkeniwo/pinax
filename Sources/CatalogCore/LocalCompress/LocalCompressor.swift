@@ -209,25 +209,34 @@ public struct LocalCompressor: Sendable {
         source: source, outcome: .skipped(.alreadyCompressed), sourceBytes: fileSize)
     }
 
+    // Read, hash and compress inside a pool, so ImageIO's buffers go as
+    // soon as the copy is made, then let the source bytes go too.
+    let made: MadeCopy = autoreleasepool {
+      do {
+        let data = try Data(contentsOf: source)
+        let sha256 = Hashing.sha256(of: data)
+        switch ImageCompressor.compress(
+          data, options: settings.compressorOptions, rules: settings.formatRules,
+          notSmallerSize: nil)
+        {
+        case .skipped(let reason):
+          return .finished(
+            LocalCompressResult(
+              source: source, outcome: .skipped(.compressor(reason)), sourceBytes: data.count))
+        case .compressed(let image):
+          return .image(image, sha256: sha256)
+        }
+      } catch {
+        return .finished(
+          LocalCompressResult(
+            source: source, outcome: .failed(error.localizedDescription), sourceBytes: fileSize))
+      }
+    }
     let compressed: CompressedImage
     let sourceSHA256: String
-    do {
-      // Read, hash and compress, then let the source bytes go.
-      let data = try Data(contentsOf: source)
-      sourceSHA256 = Hashing.sha256(of: data)
-      switch ImageCompressor.compress(
-        data, options: settings.compressorOptions, rules: settings.formatRules,
-        notSmallerSize: nil)
-      {
-      case .skipped(let reason):
-        return LocalCompressResult(
-          source: source, outcome: .skipped(.compressor(reason)), sourceBytes: data.count)
-      case .compressed(let image):
-        compressed = image
-      }
-    } catch {
-      return LocalCompressResult(
-        source: source, outcome: .failed(error.localizedDescription), sourceBytes: fileSize)
+    switch made {
+    case .image(let image, let sha256): (compressed, sourceSHA256) = (image, sha256)
+    case .finished(let result): return result
     }
 
     let changesFormat =
@@ -446,6 +455,12 @@ public struct LocalCompressor: Sendable {
 extension LocalRestoreOutcome {
   /// A sentence for a card or the command line.
   public var message: String { LocalCompressor.message(self) }
+}
+
+/// What reading and compressing one file gave.
+private enum MadeCopy {
+  case image(CompressedImage, sha256: String)
+  case finished(LocalCompressResult)
 }
 
 /// One run's manifest and the names its copies took, shared by the files
