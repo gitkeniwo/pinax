@@ -749,27 +749,43 @@ struct CompressShelfCell: View {
 
 // MARK: - Batch card
 
-/// What a drop of more than the threshold leaves in the zone: an ordinary
-/// card with three stacked thumbnails, the count, the batch's state and its
-/// details, a thin bar while it runs, and Show Window. Clicking anywhere on
-/// it brings the batch window forward.
+/// What a drop of more than the threshold leaves in the zone, laid out as
+/// the single-image card: three stacked thumbnails with the progress ring
+/// round them, the count, the batch's state and its details, and the icon
+/// row. Clicking the card's empty space brings the batch window forward.
 struct CompressBatchCardView: View {
   let batch: CompressZoneModel.BatchCard
   @ObservedObject var model: CompressZoneModel
+  @ObservedObject var state: DropZoneViewState
   @Environment(\.colorScheme) private var colorScheme
   @State private var hovered = false
 
   private var palette: DropZonePalette { .of(colorScheme) }
   private typealias M = DesignMetrics.dropZone
 
-  static let showWindow = "Show Window"
+  static let showWindow = DropZoneCardActionSpec(id: "window", symbol: "macwindow", help: "Show Window")
+  static let restore = DropZoneCardActionSpec(
+    id: "restore", symbol: CompressCardActions.restore.symbol, help: "Restore Originals")
+  static let reveal = CompressCardActions.reveal
+  static let remove = DropZoneCardActionSpec(id: "remove", symbol: "xmark", help: "Remove")
+  static let specs = [showWindow, restore, reveal, remove]
+
+  /// Not started: Restore and Show in Finder grey. Running: Restore and
+  /// Remove grey. Done: all four.
+  static func isEnabled(_ spec: DropZoneCardActionSpec, state: CompressZoneModel.BatchCard.State) -> Bool {
+    switch state {
+    case .notStarted: return spec != restore && spec != reveal
+    case .running: return spec != restore && spec != remove
+    case .finished: return true
+    }
+  }
 
   /// The second and third lines.
   static func lines(_ batch: CompressZoneModel.BatchCard) -> (state: String, detail: String) {
     let size = PinaxFormat.fileSize(batch.bytes)
     switch batch.state {
     case .notStarted:
-      return ("Not started", size)
+      return ("Not started", batch.formats.isEmpty ? size : "\(size) · \(batch.formats)")
     case .running(let done, let total):
       return ("Compressing \(done) of \(total)", size)
     case .finished(let totals):
@@ -795,27 +811,18 @@ struct CompressBatchCardView: View {
           .fontWeight(.semibold)
           .pinaxBody()
           .lineLimit(1)
-        Text(lines.state)
-          .foregroundStyle(palette.secondary)
-          .pinaxSecondary()
-          .monospacedDigit()
-          .lineLimit(1)
+        stateLine(lines.state)
         Text(lines.detail)
           .foregroundStyle(palette.secondary)
           .pinaxSecondary()
           .monospacedDigit()
           .lineLimit(1)
-        if case .running(let done, let total) = batch.state, total > 0 {
-          ProgressBar(fraction: Double(done) / Double(total), tint: palette.accent, track: palette.track)
-            .frame(height: 4)
-            .padding(.top, 2)
-        }
-        HStack {
-          Spacer(minLength: 0)
-          Button(Self.showWindow) { model.showBatch() }
-            .buttonStyle(ReviewButtonStyle(isPrimary: false))
-        }
+          .truncationMode(.tail)
+          .help(lines.detail)
+        HStack(spacing: M.iconButtonGap) { actionButtons }
+          .padding(.leading, -M.actionRowLead)
       }
+      Spacer(minLength: 0)
     }
     .padding(M.cardPadding)
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -834,11 +841,56 @@ struct CompressBatchCardView: View {
     .contentShape(Rectangle())
     .onTapGesture { model.showBatch() }
     .onHover { hovered = $0 }
-    .accessibilityElement(children: .combine)
-    .accessibilityAddTraits(.isButton)
+    .accessibilityElement(children: .contain)
   }
 
-  /// Up to three thumbnails, fanned a little, in the thumbnail's square.
+  /// The second line: `38 MB → 6,1 MB · −84%`, the saving in the done
+  /// green, or the state.
+  @ViewBuilder
+  private func stateLine(_ text: String) -> some View {
+    let parts = text.components(separatedBy: " · ")
+    Group {
+      if case .finished = batch.state, parts.count == 2, parts[1].hasPrefix("−") {
+        Text(parts[0] + " · ").foregroundStyle(palette.secondary)
+          + Text(parts[1]).fontWeight(.semibold).foregroundStyle(palette.done)
+      } else {
+        Text(text).foregroundStyle(palette.secondary)
+      }
+    }
+    .pinaxSecondary()
+    .monospacedDigit()
+    .lineLimit(1)
+    .truncationMode(.tail)
+  }
+
+  @ViewBuilder
+  private var actionButtons: some View {
+    let specs = Self.specs
+    ForEach(Array(specs.enumerated()), id: \.element.id) { index, spec in
+      Button {
+        perform(spec)
+      } label: {
+        Image(systemName: spec.symbol)
+      }
+      .buttonStyle(DropZoneIconButtonStyle())
+      .dropZoneHelp(spec.help, alignment: DropZoneHelp.alignment(index: index, count: specs.count))
+      .accessibilityLabel(spec.help)
+      .fixedSize()
+      .disabled(!Self.isEnabled(spec, state: batch.state))
+    }
+  }
+
+  private func perform(_ spec: DropZoneCardActionSpec) {
+    switch spec.id {
+    case Self.showWindow.id: model.showBatch()
+    case Self.restore.id: model.restoreBatch()
+    case Self.reveal.id: model.revealBatchFolder()
+    default: model.removeBatch()
+    }
+  }
+
+  /// Up to three thumbnails, fanned a little, in the thumbnail's square,
+  /// with the single card's ring round them: the share done while running.
   private var stack: some View {
     let side = M.thumbnail
     let shown = Array(batch.thumbnails.prefix(3))
@@ -862,22 +914,22 @@ struct CompressBatchCardView: View {
       }
     }
     .frame(width: side, height: side)
+    .overlay { ring }
+    .animation(DropZonePanelMotion.status(reducesMotion: state.reducesMotion), value: batch.state)
     .accessibilityHidden(true)
   }
 
-  private struct ProgressBar: View {
-    let fraction: Double
-    let tint: Color
-    let track: Color
-
-    var body: some View {
-      GeometryReader { proxy in
-        Capsule().fill(track)
-          .overlay(alignment: .leading) {
-            Capsule().fill(tint)
-              .frame(width: proxy.size.width * min(max(fraction, 0), 1))
-          }
+  @ViewBuilder
+  private var ring: some View {
+    if case .running(let done, let total) = batch.state, total > 0 {
+      let shape = UploadRingShape(radius: M.thumbnailRadius + M.ringOutset)
+      ZStack {
+        shape.stroke(palette.track, lineWidth: M.ringWidth)
+        shape.trim(from: 0, to: min(max(Double(done) / Double(total), 0), 1))
+          .stroke(palette.uploading, style: StrokeStyle(lineWidth: M.ringWidth, lineCap: .round))
       }
+      .padding(-M.ringOutset)
+      .allowsHitTesting(false)
     }
   }
 }

@@ -159,7 +159,7 @@ struct CompressZoneView: View {
     ScrollView {
       LazyVStack(spacing: DesignMetrics.spacing.s) {
         if let batch = model.batch {
-          CompressBatchCardView(batch: batch, model: model)
+          CompressBatchCardView(batch: batch, model: model, state: state)
         }
         ForEach(Array(model.cards.enumerated()), id: \.element.id) { index, card in
           CompressCardView(card: card, model: model, state: state)
@@ -176,7 +176,7 @@ struct CompressZoneView: View {
     ScrollView {
       VStack(spacing: M.shelfRowGap) {
         if let batch = model.batch {
-          CompressBatchCardView(batch: batch, model: model)
+          CompressBatchCardView(batch: batch, model: model, state: state)
         }
         LazyVGrid(
           columns: Array(

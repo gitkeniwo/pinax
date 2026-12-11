@@ -101,9 +101,23 @@ public final class CompressZoneModel: ObservableObject {
     public let bytes: Int64
     public var thumbnails: [CGImage]
     public var state: State
+    /// `12 JPEG, 8 PNG`.
+    public var formats: String = ""
+    /// The batch's first folder, for Show in Finder.
+    public var folder: URL? = nil
+
+    /// `12 JPEG, 8 PNG`: the files' types, most first.
+    public static func formats(of files: [URL]) -> String {
+      var counts: [String: Int] = [:]
+      for file in files { counts[BatchCompressRow.typeName(forExtension: file.pathExtension), default: 0] += 1 }
+      return counts.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
+        .map { "\($0.value) \($0.key)" }
+        .joined(separator: ", ")
+    }
 
     public static func == (lhs: BatchCard, rhs: BatchCard) -> Bool {
       lhs.count == rhs.count && lhs.bytes == rhs.bytes && lhs.state == rhs.state
+        && lhs.formats == rhs.formats && lhs.folder == rhs.folder
         && lhs.thumbnails.count == rhs.thumbnails.count
         && zip(lhs.thumbnails, rhs.thumbnails).allSatisfy { $0 === $1 }
     }
@@ -142,6 +156,8 @@ public final class CompressZoneModel: ObservableObject {
   public var openBatchWindow: (([URL]) -> Void)?
   /// Brings the batch window forward (the batch card and Show Window).
   public var showBatchWindow: (() -> Void)?
+  /// The batch card's Restore Originals.
+  public var restoreBatchOriginals: (() -> Void)?
   /// Settings ▸ Drop Zone, from the header menu's Compress Settings….
   public var onOpenSettings: (() -> Void)?
 
@@ -385,7 +401,9 @@ public final class CompressZoneModel: ObservableObject {
       let thumbnails = files.prefix(3).compactMap { thumbnailer($0) }
       return (bytes, thumbnails)
     }.value
-    batch = BatchCard(count: files.count, bytes: bytes, thumbnails: thumbnails, state: .notStarted)
+    batch = BatchCard(
+      count: files.count, bytes: bytes, thumbnails: thumbnails, state: .notStarted,
+      formats: BatchCard.formats(of: files), folder: files.first?.deletingLastPathComponent())
     openBatchWindow?(files)
   }
 
@@ -398,6 +416,28 @@ public final class CompressZoneModel: ObservableObject {
   public func showBatch() {
     guard !isPreview else { return }
     showBatchWindow?()
+  }
+
+  /// The batch card's Restore Originals: every copy the batch window made
+  /// goes back to its original.
+  public func restoreBatch() {
+    guard !isPreview, case .finished = batch?.state else { return }
+    restoreBatchOriginals?()
+  }
+
+  /// The batch card's Show in Finder: the batch's first folder.
+  public func revealBatchFolder() {
+    guard !isPreview, let folder = batch?.folder else { return }
+    NSWorkspace.shared.open(folder)
+  }
+
+  /// The batch card's Remove: the card leaves the zone; the files, their
+  /// backups and the batch window stay as they are.
+  public func removeBatch() {
+    guard !isPreview else { return }
+    if case .running = batch?.state { return }
+    batch = nil
+    refreshVisibility()
   }
 
   /// Clear All: the cards go (their backups stay, for the backups list);
