@@ -43,6 +43,10 @@ public enum RunKind: String, CaseIterable, Codable, Equatable, Sendable {
   case uploadDaily = "upload_daily"
   case `import`
   case delete
+  /// Compressing files on disk: one batch or command.
+  case localCompress = "local_compress"
+  /// The drop zone's compressing, one run per day.
+  case localCompressDaily = "local_compress_daily"
 
   public var category: RunCategory {
     switch self {
@@ -50,7 +54,7 @@ public enum RunKind: String, CaseIterable, Codable, Equatable, Sendable {
       return .migrations
     case .scan, .usageSync, .missing, .doctor, .reindex, .backup, .restore, .commandTest, .dbUpgrade:
       return .maintenance
-    case .upload, .uploadDaily, .import, .delete:
+    case .upload, .uploadDaily, .import, .delete, .localCompress, .localCompressDaily:
       return .library
     }
   }

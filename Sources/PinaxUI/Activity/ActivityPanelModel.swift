@@ -81,6 +81,7 @@ public struct ActivityTally: Equatable, Sendable {
     case deleted
     case files, refs, warnings
     case optimized
+    case compressed
 
     public var help: String {
       switch self {
@@ -98,6 +99,7 @@ public struct ActivityTally: Equatable, Sendable {
       case .refs: return "References found"
       case .warnings: return "Warnings"
       case .optimized: return "Optimized"
+      case .compressed: return "Compressed"
       }
     }
   }
@@ -492,13 +494,18 @@ public final class ActivityPanelModel: ObservableObject {
   }
 
   private static func decodeRunMeta(_ run: RunRecord) -> DecodedRunMeta {
-    let activityStamp = run.kind == .uploadDaily ? (run.finishedAt ?? run.startedAt) : run.startedAt
+    let activityStamp = run.kind.isDaily ? (run.finishedAt ?? run.startedAt) : run.startedAt
     let timestamp = Self.date(activityStamp)
     let (action, subject) = actionAndSubject(of: run)
     let countBadge: Int?
     let warnings: Bool
     if run.kind == .uploadDaily {
       let summary = dailyUploadSummary(of: run)
+      let total = summary?.total ?? 0
+      countBadge = total > 0 ? total : nil
+      warnings = run.state == .finished && (run.hasWarnings || (summary?.failed ?? 0) > 0)
+    } else if run.kind == .localCompressDaily {
+      let summary = localCompressSummary(of: run)
       let total = summary?.total ?? 0
       countBadge = total > 0 ? total : nil
       warnings = run.state == .finished && (run.hasWarnings || (summary?.failed ?? 0) > 0)
@@ -641,6 +648,13 @@ public final class ActivityPanelModel: ObservableObject {
       action = "Delete"
       let params = try? decoder.decode(ActivityRunParams.self, from: data)
       subjects = [params?.subject ?? params?.backend ?? params?.project].compactMap { $0 }
+    case .localCompress:
+      action = "Compress"
+      let params = try? decoder.decode(ActivityRunParams.self, from: data)
+      subjects = [params?.subject].compactMap { $0 }
+    case .localCompressDaily:
+      action = "Compressed"
+      subjects = []
     }
     var seen = Set<String>()
     let unique = subjects.filter { !$0.isEmpty && seen.insert($0).inserted }
@@ -663,10 +677,20 @@ public final class ActivityPanelModel: ObservableObject {
     let data = Data(run.params.utf8)
 
     switch run.kind {
-    case .uploadDaily:
-      let summary = dailyUploadSummary(of: run)
-      let firstDate = Self.date(summary?.firstAt.isEmpty == false ? summary!.firstAt : run.startedAt)
-      let lastDate = Self.date(summary?.lastAt.isEmpty == false ? summary!.lastAt : (run.finishedAt ?? run.startedAt))
+    case .uploadDaily, .localCompressDaily:
+      let firstAt: String?
+      let lastAt: String?
+      if run.kind == .uploadDaily {
+        let summary = dailyUploadSummary(of: run)
+        firstAt = summary?.firstAt
+        lastAt = summary?.lastAt
+      } else {
+        let summary = localCompressSummary(of: run)
+        firstAt = summary?.firstAt
+        lastAt = summary?.lastAt
+      }
+      let firstDate = Self.date(firstAt?.isEmpty == false ? firstAt! : run.startedAt)
+      let lastDate = Self.date(lastAt?.isEmpty == false ? lastAt! : (run.finishedAt ?? run.startedAt))
       let subtitle: String?
       if let first = firstDate {
         let day = dayTitle(first, now: now, calendar: calendar)
@@ -718,6 +742,10 @@ public final class ActivityPanelModel: ObservableObject {
     run.summary.flatMap { try? jsonDecoder.decode(DailyUploadRunSummary.self, from: Data($0.utf8)) }
   }
 
+  static func localCompressSummary(of run: RunRecord) -> LocalCompressRunSummary? {
+    run.summary.flatMap { try? jsonDecoder.decode(LocalCompressRunSummary.self, from: Data($0.utf8)) }
+  }
+
   static func uploadBatchSummary(of run: RunRecord) -> UploadBatchSummary? {
     run.summary.flatMap { try? jsonDecoder.decode(UploadBatchSummary.self, from: Data($0.utf8)) }
   }
@@ -755,6 +783,8 @@ public final class ActivityPanelModel: ObservableObject {
       return summary.missing > 0 || summary.unverified > 0
     case .delete:
       return (deleteSummary(of: run)?.failed ?? 0) > 0
+    case .localCompress, .localCompressDaily:
+      return (localCompressSummary(of: run)?.failed ?? 0) > 0
     case .scan, .usageSync, .commandTest:
       guard let summary = scanSummary(of: run) else { return false }
       return summary.warnings > 0 || summary.errors > 0
@@ -804,6 +834,13 @@ public final class ActivityPanelModel: ObservableObject {
       guard let s = deleteSummary(of: run) else { return [] }
       raw = [
         ActivityTally(kind: .deleted, count: s.deleted),
+        ActivityTally(kind: .failed, count: s.failed),
+      ]
+    case .localCompress, .localCompressDaily:
+      guard let s = localCompressSummary(of: run) else { return [] }
+      raw = [
+        ActivityTally(kind: .compressed, count: s.compressed),
+        ActivityTally(kind: .skipped, count: s.skipped),
         ActivityTally(kind: .failed, count: s.failed),
       ]
     case .scan, .usageSync, .commandTest:
@@ -932,7 +969,7 @@ public final class ActivityPanelModel: ObservableObject {
   }
 
   static func sections(_ records: [RunEventRecord], kind: RunKind, dryRun: Bool) -> [ActivityLogSection] {
-    if kind == .uploadDaily {
+    if kind.isDaily {
       return records.isEmpty ? [] : [ActivityLogSection(title: nil, records: records)]
     }
     let titles = records.map { section(of: $0.event, kind: kind, dryRun: dryRun) }
@@ -953,7 +990,7 @@ public final class ActivityPanelModel: ObservableObject {
 
   /// The heading an event belongs under.
   static func section(of event: RunEvent, kind: RunKind, dryRun: Bool) -> String? {
-    if kind == .uploadDaily { return nil }
+    if kind.isDaily { return nil }
     switch event {
     case .runStarted, .migrationStarted, .runFinished, .migrationStopped, .optimizeSelected:
       return nil
@@ -1184,7 +1221,7 @@ public final class ActivityPanelModel: ObservableObject {
       let cleanSubject = sanitizeFilenameSegment(subject)
       if !cleanSubject.isEmpty { segments.append(cleanSubject) }
     }
-    let stamp = run.kind == .uploadDaily ? (run.finishedAt ?? run.startedAt) : run.startedAt
+    let stamp = run.kind.isDaily ? (run.finishedAt ?? run.startedAt) : run.startedAt
     if let date = Self.date(stamp) {
       let formatter = DateFormatter()
       formatter.locale = Locale(identifier: "en_GB")
@@ -1468,4 +1505,9 @@ private final class ExportFormatAccessoryController: NSObject {
     let ext = selectedFormat.fileExtension
     panel.nameFieldStringValue = base.isEmpty ? "pinax.\(ext)" : "\(base).\(ext)"
   }
+}
+
+extension RunKind {
+  /// Runs that gather a day's single files, shown by their last activity.
+  var isDaily: Bool { self == .uploadDaily || self == .localCompressDaily }
 }
