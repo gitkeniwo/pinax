@@ -64,6 +64,7 @@ Changes to Pinax must keep these rules:
 5. Never place the database on iCloud Drive, Dropbox, or another network filesystem. `pinax doctor` must detect these locations and refuse to run.
 6. `CatalogCore` must not import `ArgumentParser`.
 7. Credentials are stored in Keychain, or, only after the user switches it on, in `credentials.json` (mode `0600`) in Pinax's Application Support folder. They must never be stored in the database or any other file.
+8. Pinax overwrites, removes or moves to the Trash a file on the user's disk only in `LocalCompressor`, only for an explicit user action on named files or folders (dropping them on the compress drop zone, pressing Start in the batch window, or `pinax compress` with `--in-place`, `compress redo` or `compress restore`). An original is overwritten or removed only when all of these hold: it was cloned or copied into the backup folder and the copy read back hashes to the original's sha256; the run's manifest records the original path, backup path, sha256, size and dates before the file is touched; the new bytes are written to a temporary file in the same folder and swapped in with `FileManager.replaceItemAt`, so an interrupted write leaves the original intact. Restoring moves only a copy Pinax wrote to the Trash, and checks that the output still hashes to the manifest's sha256 and refuses otherwise. Never overwrite on a timer, from a folder or clipboard watcher, or without an explicit action; uploading never changes local files.
 
 ## Commits
 
