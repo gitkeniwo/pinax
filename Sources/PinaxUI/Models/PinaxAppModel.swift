@@ -58,6 +58,8 @@ public final class PinaxAppModel: ObservableObject {
   @Published public private(set) var maintenance: MaintenanceModel?
   @Published public private(set) var optimize: OptimizeModel?
   @Published public private(set) var backup: BackupModel?
+  /// Compress Images windows (menu bar ▸ Compress Images…, ⇧⌘K).
+  public let batchCompress = BatchCompressWindows()
   @Published public private(set) var usageSync: UsageSyncModel?
   @Published public private(set) var backends: BackendsModel?
   /// Whether there is a backend, mirrored from the backends list for the
@@ -588,6 +590,10 @@ public final class PinaxAppModel: ObservableObject {
         await galleryModel?.activityPanel.refresh()
       })
     optimize = optimizeModel
+    batchCompress.activity = { LocalCompressActivity(database: database, mode: .perRun(subject: nil)) }
+    batchCompress.onActivity = { [weak galleryModel] in
+      Task { await galleryModel?.activityPanel.refresh() }
+    }
     galleryModel.optimize = optimizeModel
     Task { await optimizeModel.runStartupRecovery() }
     // One model behind Settings ▸ Backup, File ▸ Import /
@@ -1204,6 +1210,19 @@ public final class PinaxAppModel: ObservableObject {
   public func showProjectSettings(slug: String) {
     projectSettings?.requestedSlug = slug
     settingsTab = .projects
+  }
+
+  /// Compress Images… (⇧⌘K): the batch window, empty or as it was left
+  /// while preparing.
+  public func showCompressImages() {
+    batchCompress.show()
+  }
+
+  /// Opens the batch window with `urls` (files or folders) listed; with
+  /// `start`, compressing begins at once.
+  @discardableResult
+  public func compressImages(_ urls: [URL], start: Bool = false) -> BatchCompressModel {
+    batchCompress.open(urls: urls, start: start)
   }
 
   /// Window → Show Drop Zone: enable the zone (if off) and reveal the panel
