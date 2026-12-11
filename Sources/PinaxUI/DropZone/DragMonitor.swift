@@ -44,6 +44,13 @@ public final class DragMonitor {
     private var lastFlags: UInt = 0
     private var lastProbeUptimeNs: UInt64 = 0
     private let throttleNs: UInt64 = 80_000_000
+    /// Probes this gesture that found the pasteboard untouched. The source
+    /// app may write the drag pasteboard a moment after the first drag
+    /// events (Finder often does), so one such probe does not end the
+    /// gesture: it keeps probing at the throttle until this many have
+    /// found nothing, about a second of dragging.
+    private var unchangedProbes = 0
+    private let maxUnchangedProbes = 12
 
     func shouldForwardMonitorEvent(
       type: NSEvent.EventType,
@@ -55,6 +62,7 @@ public final class DragMonitor {
         case .leftMouseUp:
           inFlight = false
           gestureHasUnchangedCount = false
+          unchangedProbes = 0
           hasCachedURLs = false
           lastFlags = 0
           lastProbeUptimeNs = 0
@@ -109,7 +117,8 @@ public final class DragMonitor {
         inFlight = false
         self.hasCachedURLs = hasCachedURLs
         if !hasCachedURLs {
-          gestureHasUnchangedCount = true
+          unchangedProbes += 1
+          if unchangedProbes >= maxUnchangedProbes { gestureHasUnchangedCount = true }
         }
         lastFlags = flags
       }
@@ -119,6 +128,7 @@ public final class DragMonitor {
       lock.withLock {
         inFlight = false
         gestureHasUnchangedCount = false
+        unchangedProbes = 0
         hasCachedURLs = false
         lastFlags = 0
         lastProbeUptimeNs = 0

@@ -445,36 +445,65 @@ import Testing
       onDragEnded: { ends += 1 })
     monitor.baselinePasteboard()
 
-    // Non-file drag: first event probes pasteboard once, remaining 49 skip Task & XPC.
+    // Non-file drag: the pasteboard is probed at the throttle, a bounded
+    // number of times (the source app may write it late), then the rest of
+    // the gesture skips Task & XPC.
     let t0: UInt64 = 1_000_000_000
     for i in 0..<50 {
-      monitor.handleMonitorEvent(
-        type: .leftMouseDragged, flags: [], nowNs: t0 + UInt64(i) * 16_000_000)
-      if i == 0 {
-        try await Task.sleep(for: .milliseconds(25))
+      let reads = pasteboard.changeCountReads
+      if monitor.handleMonitorEvent(
+        type: .leftMouseDragged, flags: [], nowNs: t0 + UInt64(i) * 40_000_000)
+      {
+        await waitUntilMain { pasteboard.changeCountReads == reads + 1 }
+        try await Task.sleep(for: .milliseconds(5))
       }
     }
-    #expect(monitor.dispatchedMonitorTaskCount == 1)
-    #expect(pasteboard.changeCountReads == 2, "1 baseline + 1 initial drag probe")
+    #expect(monitor.dispatchedMonitorTaskCount == 12)
+    #expect(pasteboard.changeCountReads == 13, "1 baseline + 12 drag probes")
     #expect(recorder.count == 0)
 
     // Mouse up always dispatches immediately and resets gesture state.
-    monitor.handleMonitorEvent(type: .leftMouseUp, flags: [], nowNs: t0 + 900_000_000)
-    #expect(monitor.dispatchedMonitorTaskCount == 2)
+    monitor.handleMonitorEvent(type: .leftMouseUp, flags: [], nowNs: t0 + 3_000_000_000)
+    #expect(monitor.dispatchedMonitorTaskCount == 13)
     #expect(ends == 1)
 
     // File drag: rapid same-flag drag events within 80ms are throttled, modifier change passes.
     pasteboard.advance(dropping: [URL(fileURLWithPath: "/tmp/p4.png")])
-    let t1: UInt64 = 2_000_000_000
+    let t1: UInt64 = 5_000_000_000
     monitor.handleMonitorEvent(type: .leftMouseDragged, flags: [], nowNs: t1)
     await waitUntilMain { recorder.count == 1 }
     monitor.handleMonitorEvent(type: .leftMouseDragged, flags: [], nowNs: t1 + 16_000_000)
     monitor.handleMonitorEvent(type: .leftMouseDragged, flags: [], nowNs: t1 + 32_000_000)
-    #expect(monitor.dispatchedMonitorTaskCount == 3)
+    #expect(monitor.dispatchedMonitorTaskCount == 14)
 
     // Modifier press breaks through immediately.
     monitor.handleMonitorEvent(type: .leftMouseDragged, flags: .option, nowNs: t1 + 40_000_000)
-    #expect(monitor.dispatchedMonitorTaskCount == 4)
+    #expect(monitor.dispatchedMonitorTaskCount == 15)
+  }
+
+  @MainActor
+  @Test("DragMonitor still shows a drag whose pasteboard is written after the first drag events")
+  func dragMonitorLatePasteboard() async throws {
+    let pasteboard = P4DragPasteboard()
+    let recorder = DragSampleRecorder()
+    let monitor = DragMonitor(
+      pasteboard: pasteboard,
+      onSample: { urls, flags in recorder.append((urls, flags)) },
+      onDragEnded: {})
+    monitor.baselinePasteboard()
+
+    // The first drag event arrives before the source app writes the drag.
+    let t0: UInt64 = 1_000_000_000
+    monitor.handleMonitorEvent(type: .leftMouseDragged, flags: [], nowNs: t0)
+    await waitUntilMain { pasteboard.changeCountReads == 2 }
+    try await Task.sleep(for: .milliseconds(5))
+    #expect(recorder.count == 0)
+
+    // Then it writes; the next probe past the throttle finds the files.
+    pasteboard.advance(dropping: [URL(fileURLWithPath: "/tmp/late.png")])
+    monitor.handleMonitorEvent(type: .leftMouseDragged, flags: [], nowNs: t0 + 100_000_000)
+    await waitUntilMain { recorder.count == 1 }
+    #expect(recorder.count == 1)
   }
 
   @MainActor
