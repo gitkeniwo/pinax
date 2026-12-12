@@ -6,10 +6,14 @@ Entries marked **Upgrade note** need action before or after upgrading.
 
 ## Unreleased
 
+## 0.4.3 — 2026-12-12
+
 ### Added
 - Compressed uploads and Optimize use mozjpeg for JPEG and oxipng for PNG. Both come with the app and the CLI. The CLI zip now holds `bin/pinax` and `libexec/pinax/`.
 - Convert to JPEG: each project picks which formats a compressed upload converts, from HEIC, WebP, AVIF, JPEG XL, BMP, TIFF and PNG, in Settings › Projects › Compression or with `pinax project set --convert-to-jpeg`. All but WebP and AVIF are on by default. Transparent images become PNG instead.
 - The Drop Zone review can change that choice for one image before it is uploaded.
+- Compress images on your Mac without uploading them. A Compress drop zone sits beside the upload zone; drops larger than the Settings threshold open a batch window with a table, grid and inspector; and Window › Compress Images… (⇧⌘K) opens it directly. Settings › Compress sets quality, format, adaptive encoding, metadata, downscaling, where copies go and how long originals are kept. The zone is off by default.
+- Compress History (⌥⇧⌘K) lists each run and image with before and after sizes, and can restore originals, delete backups or move compressed copies to the Trash.
 - Optimize shrinks PNGs in place too. A PNG stays a PNG at the same URL; one a 256-color palette can't hold without visible change is left alone as "too many colors". `pinax optimize --only jpeg|png` picks one format, and the JSON report adds `formats`, `selected_formats`, `untouched.by_format` and the `too_many_colors` skip reason.
 - Local compression in the CLI (`pinax compress`): follows Settings ▸ Compress by default (or `--builtin-defaults`), adds `--beside`, `--same-format`, `--new-format`, `--scale`, `--adaptive`/`--no-adaptive`, `--keep-metadata`, `--no-keep-larger`, `--format json` (`pinax.compress.v1`), and `--index` on `compress restore`/`redo`; adds `compress history ls|show|rm|prune` (with `--confirm`/`--dry-run`, `--record-only`, `--trash`, `--keep-record`, and `--all`), `doctor` external encoder checks (`cjpeg`/`oxipng`), and `backup`/`restore` compress history support (`--include-compress-history`/`--no-compress-history`).
 
@@ -18,6 +22,7 @@ Entries marked **Upgrade note** need action before or after upgrading.
 - AVIF, JPEG XL and BMP files can be uploaded as they are.
 - Reports › Optimize keeps one layout before and after measuring: the settings card holds the buttons, and the summary by format and the table show from the start.
 - An Optimize run's recorded options no longer include the upload convert set.
+- The Drop Zone panel and the new Compress zone each keep their own placement, size, layout and appearance.
 
 ## 0.4.2 — 2026-12-08
 
