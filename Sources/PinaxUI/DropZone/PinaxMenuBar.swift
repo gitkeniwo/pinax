@@ -521,6 +521,14 @@ struct MenuBarFooter: View {
       }
       Button {
         dismissPanel()
+        app.revealCompressZone()
+      } label: {
+        Text("Show Compress Zone").menuBarFooterRow()
+      }
+      .buttonStyle(MenuBarRowButtonStyle())
+      .disabled(app.compressZone == nil)
+      Button {
+        dismissPanel()
         app.showCompressImages()
       } label: {
         HStack {

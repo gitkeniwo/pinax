@@ -1363,6 +1363,15 @@ public final class PinaxAppModel: ObservableObject {
     dropZone?.model.revealOnDemand()
   }
 
+  /// Show Compress Zone: turn the compress zone on (if off) and reveal its
+  /// panel on demand, the way Show Drop Zone does for the upload zone.
+  public func revealCompressZone() {
+    if !preferences.localCompress.isEnabled {
+      preferences.localCompress.isEnabled = true
+    }
+    compressZone?.model.revealOnDemand()
+  }
+
   /// Menu bar ▸ Show Drop Zone: this run's cards if there are
   /// any, else the catalog's 10 newest by Library ▸ Recent's measure (last
   /// 30 days, newest first) as done cards. Enables the zone like ⌘⇧D does —

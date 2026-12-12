@@ -18,9 +18,7 @@ struct BatchCompressForm: View {
       }
       SettingsSection("Images") {
         SettingsGroup {
-          SettingsRow("Quality") {
-            SettingsQualitySlider("Quality", quality: $model.parameters.quality)
-          }
+          qualityRow
           SettingsRowDivider()
           SettingsRow("Convert to") {
             SettingsMenuPicker("Convert to", selection: $model.parameters.convertTo) {
@@ -70,6 +68,14 @@ struct BatchCompressForm: View {
         }
       }
     }
+  }
+
+  /// The inspector is as wide as the slider, so the row is the bar alone, at
+  /// a normal row's height.
+  private var qualityRow: some View {
+    SettingsQualitySlider("Quality", quality: $model.parameters.quality)
+      .padding(.vertical, DesignMetrics.settings.rowVerticalPadding)
+      .frame(maxWidth: .infinity, minHeight: DesignMetrics.settings.rowMinHeight)
   }
 
   private var sameFormatMenu: some View {

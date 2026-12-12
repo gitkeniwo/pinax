@@ -50,6 +50,18 @@ public final class CompressHistoryWindow: NSObject, NSWindowDelegate {
         NSSize(width: CompressHistoryMetrics.width, height: CompressHistoryMetrics.height))
       window.center()
     }
+    // Setting the content controller and restoring a saved frame can both
+    // undo the minimum, so it is applied last.
+    window.contentMinSize = NSSize(
+      width: CompressHistoryMetrics.minWidth, height: CompressHistoryMetrics.minHeight)
+    var content = window.contentRect(forFrameRect: window.frame)
+    if content.width < CompressHistoryMetrics.minWidth
+      || content.height < CompressHistoryMetrics.minHeight
+    {
+      content.size.width = max(content.width, CompressHistoryMetrics.minWidth)
+      content.size.height = max(content.height, CompressHistoryMetrics.minHeight)
+      window.setContentSize(content.size)
+    }
     window.delegate = self
     self.window = window
     NSApp.activate()

@@ -319,6 +319,11 @@ public struct PinaxCommands: Commands {
       .keyboardShortcut("d", modifiers: [.command, .shift])
       .disabled(app.dropZone == nil)
 
+      Button("Show Compress Zone") {
+        app.revealCompressZone()
+      }
+      .disabled(app.compressZone == nil)
+
       Button("Compress Images…") {
         app.showCompressImages()
       }
