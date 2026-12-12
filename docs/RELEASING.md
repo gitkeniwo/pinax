@@ -10,9 +10,13 @@ Releases and nightly builds are built and published by GitHub Actions in this re
 | Cask and formula | `Casks/pinax.rb` and `Formula/pinax.rb` in `gitkeniwo/homebrew-pinax` |
 | Templates for the cask, formula and tap README | `Packaging/homebrew-pinax/` |
 | Workflows | `.github/workflows/ci.yml` (tests, PR app build, nightly), `.github/workflows/release.yml` (run by hand) |
-| Build scripts | `Scripts/build-dist.sh`, `Scripts/render-tap.sh`, `Scripts/release-notes.sh` |
+| Build scripts | `Scripts/build-dist.sh`, `Scripts/build-helpers.sh` (the bundled encoders), `Scripts/render-tap.sh`, `Scripts/release-notes.sh` |
 
 Users install the app with `brew install --cask gitkeniwo/pinax/pinax` and the CLI with `brew install gitkeniwo/pinax/pinax`.
+
+## Bundled encoders
+
+The app (`Contents/Helpers/`) and the CLI zip (`libexec/pinax/`) carry mozjpeg's `cjpeg` and `oxipng`, so users need neither Homebrew package. `Scripts/build-helpers.sh` builds both as universal binaries from source archives pinned by version and SHA-256; change those lines to update. Building them needs cmake, nasm, cargo and rustup. Their licenses ship with them.
 
 ## Workflows
 

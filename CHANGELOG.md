@@ -7,6 +7,7 @@ Entries marked **Upgrade note** need action before or after upgrading.
 ## Unreleased
 
 ### Added
+- Compressed uploads and Optimize use mozjpeg for JPEG and oxipng for PNG. Both come with the app and the CLI. The CLI zip now holds `bin/pinax` and `libexec/pinax/`.
 - Convert to JPEG: each project picks which formats a compressed upload converts, from HEIC, WebP, AVIF, JPEG XL, BMP, TIFF and PNG, in Settings › Projects › Compression or with `pinax project set --convert-to-jpeg`. All but WebP and AVIF are on by default. Transparent images become PNG instead.
 - The Drop Zone review can change that choice for one image before it is uploaded.
 - Optimize shrinks PNGs in place too. A PNG stays a PNG at the same URL; one a 256-color palette can't hold without visible change is left alone as "too many colors". `pinax optimize --only jpeg|png` picks one format, and the JSON report adds `formats`, `selected_formats`, `untouched.by_format` and the `too_many_colors` skip reason.
