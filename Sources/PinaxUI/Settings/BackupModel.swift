@@ -428,7 +428,7 @@ public final class BackupModel: ObservableObject {
 
 @MainActor
 public enum BackupSavePanel {
-  public static let includeCompressHistoryKey = "pinax.backup.includeCompressHistory"
+  public static let includeCompressHistoryKey = LocalCompressDefaults.Keys.includeCompressHistory
 
   public static func includeCompressHistory(defaults: UserDefaults = .standard) -> Bool {
     defaults.object(forKey: includeCompressHistoryKey) as? Bool ?? true

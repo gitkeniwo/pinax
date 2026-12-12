@@ -50,6 +50,18 @@ struct DoctorCommand: ParsableCommand {
   }
 }
 
+enum BackupCompressHistoryOption: String, EnumerableFlag {
+  case includeCompressHistory
+  case noCompressHistory
+
+  static func name(for value: BackupCompressHistoryOption) -> NameSpecification {
+    switch value {
+    case .includeCompressHistory: return .customLong("include-compress-history")
+    case .noCompressHistory: return .customLong("no-compress-history")
+    }
+  }
+}
+
 struct BackupCommand: ParsableCommand {
   static let configuration = CommandConfiguration(
     commandName: "backup",
@@ -58,14 +70,38 @@ struct BackupCommand: ParsableCommand {
 
   @Option(name: [.short, .long]) var output: String?
 
+  @Flag(
+    help:
+      "Include local compress history records (never image files) in the backup. Defaults to true.")
+  var compressHistory: BackupCompressHistoryOption?
+
+  var includeCompressHistory: Bool {
+    compressHistory != .noCompressHistory
+  }
+
   mutating func run() throws {
-    let backup = try CatalogBackups.create(from: openCatalogDatabase())
+    let backup = try BackupCommandOperations.create(
+      from: openCatalogDatabase(),
+      includeCompressHistory: includeCompressHistory)
     let data = Data((try encodedJSON(backup) + "\n").utf8)
     if let output {
       try data.write(to: URL(fileURLWithPath: output), options: .atomic)
     } else {
       FileHandle.standardOutput.write(data)
     }
+  }
+}
+
+enum BackupCommandOperations {
+  static func create(
+    from database: CatalogDatabasePool,
+    originalsStore: LocalBackupStore = LocalBackupStore(),
+    includeCompressHistory: Bool = true
+  ) throws -> CatalogBackup {
+    let manifests = includeCompressHistory ? originalsStore.allManifests() : []
+    return try CatalogBackups.create(
+      from: database,
+      compressHistory: manifests.isEmpty ? nil : manifests)
   }
 }
 
@@ -109,25 +145,41 @@ enum RestoreCommandOperations {
     into database: CatalogDatabasePool,
     format: OutputFormat = .table,
     credentialExists: (String) throws -> Bool,
-    folderExists: (String) -> Bool = CatalogBackups.directoryExists
+    folderExists: (String) -> Bool = CatalogBackups.directoryExists,
+    originalsStore: LocalBackupStore = LocalBackupStore()
   ) throws -> String {
+    let backup: CatalogBackup
     let counts: CatalogTableCounts
     do {
-      let backup = try predecoded ?? CatalogBackups.decode(try Data(contentsOf: file))
+      let decoded = try predecoded ?? CatalogBackups.decode(try Data(contentsOf: file))
       counts = try CatalogBackups.restore(
-        backup, into: database, sourceName: file.lastPathComponent, recordRun: true)
+        decoded, into: database, sourceName: file.lastPathComponent, recordRun: true)
+      backup = decoded
     } catch {
       CatalogBackups.recordRestoreFailure(
         sourceName: file.lastPathComponent, error: error, in: database)
       throw error
     }
+    let importedCompressHistory: Int
+    if let history = backup.compressHistory, !history.isEmpty {
+      importedCompressHistory = try originalsStore.importManifests(history)
+    } else {
+      importedCompressHistory = 0
+    }
     let followUps = try CatalogBackups.followUps(
       in: database, credentialExists: credentialExists, folderExists: folderExists)
     if format == .json {
-      return try encodedJSON(RestoreDocument(counts: counts, followUps: followUps)) + "\n"
+      return try encodedJSON(
+        RestoreDocument(
+          counts: counts,
+          followUps: followUps,
+          compressHistoryImported: importedCompressHistory)) + "\n"
     }
     var lines = counts.tables.map { "\($0.name)\t\($0.count)" }
     lines.append("favorite\t\(counts.favorites)")
+    if importedCompressHistory > 0 {
+      lines.append("Compress history runs imported: \(importedCompressHistory)")
+    }
     let backends = followUps.backendsWithoutCredentials
     lines.append(
       "Backends without credentials on this Mac: \(backends.count)"

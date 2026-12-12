@@ -523,11 +523,8 @@ struct ProjectSet: ParsableCommand {
     help: "Compress the uploaded copy of this project's images. The files on disk are never changed.")
   var compress: Bool?
   @Option(help: "Longest edge of a compressed copy in pixels, or none to keep the size.")
-  var longestEdge: LongestEdgeArgument?
-  @Option(
-    help:
-      "Quality of a compressed copy, 40 to 100 (default 85); high, medium and small read as 85, 75 and 60."
-  )
+  var longestEdge: LongestEdge?
+  @Option(help: ArgumentHelp(CompressionQuality.projectSetHelp))
   var quality: CompressionQuality?
   @Flag(help: "Whether a compressed copy drops the original's metadata, location included.")
   var metadata: MetadataArgument?
@@ -695,30 +692,6 @@ struct ConvertToJPEGArgument: ExpressibleByArgument, Equatable {
   static var allValueStrings: [String] {
     ConvertibleFormat.allCases.map(\.rawValue) + ["none", "default"]
   }
-}
-
-/// `--longest-edge`: a positive number of pixels, or `none`.
-struct LongestEdgeArgument: ExpressibleByArgument, Equatable {
-  let pixels: Int?
-
-  init?(argument: String) {
-    if argument == "none" {
-      pixels = nil
-    } else if let value = Int(argument), value > 0 {
-      pixels = value
-    } else {
-      return nil
-    }
-  }
-}
-
-/// `--quality 40…100`, or one of the old names `high`, `medium`, `small`.
-extension CompressionQuality: ExpressibleByArgument {
-  public init?(argument: String) {
-    self.init(parsing: argument)
-  }
-
-  public var defaultValueDescription: String { String(percent) }
 }
 
 /// `--remove-metadata` / `--keep-metadata`.

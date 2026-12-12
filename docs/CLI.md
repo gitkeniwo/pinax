@@ -49,10 +49,13 @@ Checked against `pinax --help` of the current `main`. Every command takes `-h, -
 | `pinax.object.v1` | `object head` |
 | `pinax.object.get.v1` | `object get` |
 | `pinax.optimize.v1` | `optimize` |
-| `pinax.compress.file.v1`, `pinax.compress.summary.v1` | `compress`, `compress redo` (one JSON object per line: a file each, then the summary) |
+| `pinax.compress.v1` | `compress`, `compress redo` (`--format json`) |
+| `pinax.compress.file.v1`, `pinax.compress.summary.v1` | `compress`, `compress redo` (`--format jsonl`: one JSON object per line — a file each, then the summary) |
 | `pinax.compress.restore.v1` | `compress restore` |
-| `pinax.compress.backups.v1` | `compress backups ls` |
-| `pinax.compress.backups-rm.v1` | `compress backups rm` |
+| `pinax.compress.history.v1` | `compress history ls`, `compress backups ls` |
+| `pinax.compress.history-show.v1` | `compress history show` |
+| `pinax.compress.history-rm.v1` | `compress history rm`, `compress backups rm` |
+| `pinax.compress.history-prune.v1` | `compress history prune` |
 | `pinax.missing.v1` | `missing` |
 | `pinax.database.v1` | `init`, `migrate` |
 | `pinax.restore.v1` | `restore` |
@@ -154,7 +157,7 @@ Refused (77) unless every asset is archived, at most 100 per call, and unused (o
 |---|---|---|
 | `project add` | New project | `--slug` `--name` `--key-prefix` `--backend` (not needed with only one) `--key-template` `--format` |
 | `project ls` · `project show SLUG` | Read | `--format` |
-| `project set --slug S` | Change settings | `--name` `--key-prefix` `--backend` `--no-backend` (deprecated) `--usage-tracking tracked\|not-tracked` `--key-template` `--reset-key-template` `--compress/--no-compress` `--longest-edge` `--quality high\|medium\|small` `--remove-metadata/--keep-metadata` `--convert-to-jpeg heic,webp,avif,jxl,bmp,tiff,png\|none\|default` `--watch on\|off` `--schedule off\|hourly\|daily` `--format` |
+| `project set --slug S` | Change settings | `--name` `--key-prefix` `--backend` `--no-backend` (deprecated) `--usage-tracking tracked\|not-tracked` `--key-template` `--reset-key-template` `--compress/--no-compress` `--longest-edge` `--quality 40..100\|high\|medium\|small` `--remove-metadata/--keep-metadata` `--convert-to-jpeg heic,webp,avif,jxl,bmp,tiff,png\|none\|default` `--watch on\|off` `--schedule off\|hourly\|daily` `--format` |
 | `project rm SLUG` | Remove project; assets and remote objects stay | `--confirm` (else 77) `--dry-run` `--format` |
 | `project source ls SLUG` | Usage-scan sources | `--format` |
 | `project source add SLUG [PATH]` | Folder or command source. A command gets `PINAX_PROJECT`, `PINAX_SOURCE`, `PINAX_URL_PREFIXES` and `PINAX_DB` (the open catalog) | `--command` `--in` `--label` `--include` `--exclude` `--format` |
@@ -217,16 +220,18 @@ On a catalog that already exists, `init` prints its path, counts backends and pr
 | `object head --backend B KEY` | Object headers | `--format` |
 | `object get --backend B KEY -o FILE` | Save object bytes; never overwrites | `--format` |
 | `optimize` | Measure (`--dry-run`) or apply (`--apply`) in-place JPEG and PNG recompression; a PNG stays a PNG | dry-run: `--backend B` `--only jpeg\|png` `--prefix` `--name` `--match GLOB` `--asset ID` `--sample` `--longest-edge` `--quality` `--keep-metadata` `--seed` `--format`; apply: `--from-run ID` `--originals-dir DIR` `--limit` `--confirm` (else 77) `--format` |
-| `compress PATH…` | Compress image files, and the images in folders, on disk. Originals that are overwritten or removed are cloned to `~/Library/Application Support/tech.gitkeniwo.pinax/Originals/<run>/` (`PINAX_ORIGINALS_DIR` overrides) and read back first. Files compressed before are skipped. Records a `local_compress` run when there is a library | one of `--in-place` (`--replace-converted`), `--next-to`, `--out DIR` (else 64, except with `--dry-run`); `--quality` `--convert auto\|keep\|jpeg\|png` `--longest-edge` `--strip-metadata` `--keep-larger` `--dry-run` `--format`; 1 if any file failed |
-| `compress restore RUN` | Put a run's originals back; a copy that changed since is left alone (77) | `--file N` (repeatable) `--format` |
-| `compress redo RUN` | Restore a run's files and compress them again | `--file N` `--in-place` `--next-to` and the settings flags of `compress` |
-| `compress backups ls` · `rm` | List compress runs; delete them | `rm RUN…` or `rm --older-than 7d`; `--format` |
+| `compress [files] PATH…` | Compress image files, and the images in folders, on disk. Follows Settings ▸ Compress by default; pass `--builtin-defaults` to ignore saved settings (requires a placement flag unless `--dry-run`; an unspecified side of `--same-format`/`--new-format` defaults to `beside`). Originals that are overwritten or removed are cloned to `~/Library/Application Support/tech.gitkeniwo.pinax/Originals/<run>/` (`PINAX_ORIGINALS_DIR` overrides) and read back first. Files compressed before are skipped. Records a `local_compress` run when there is a library | placement: one of `--in-place` (`--replace-converted`), `--beside`, `--out DIR`, or `--same-format`/`--new-format replace\|beside\|DIR`; settings: `--quality 40..100\|high\|medium\|small` `--convert keep\|jpeg\|png\|auto` `--adaptive/--no-adaptive` `--longest-edge PX\|none` `--scale 75%\|0.75\|none` `--strip-metadata/--keep-metadata` `--keep-larger/--no-keep-larger` `--builtin-defaults`; `--dry-run` `--format table\|json\|jsonl`; 1 if any file failed |
+| `compress restore RUN` | Put a run's originals back (copies beside or in another format go to Trash); a file changed since is left alone (77); imported runs cannot be restored (77) | `--index N` (repeatable) `--format` |
+| `compress redo RUN` | Restore a run's files and compress them again; preserves existing placement unless overridden; imported runs cannot be redone (77) | `--index N` (repeatable), placement and settings flags of `compress`, `--format table\|json\|jsonl` |
+| `compress history ls \| show RUN` | List compress runs newest first; inspect every image in one run (`backups ls` aliases `history ls`) | `--format` |
+| `compress history rm` | Delete compress history records, backed-up originals, or both (`backups rm` aliases `history rm`) | `RUN…` or `--all` or `--older-than 7d\|12h\|30m`; `--index N` (repeatable, single run); `--record-only\|--trash\|--keep-record`; `--confirm` (else 77) `--dry-run` `--format` |
+| `compress history prune` | Prune expired backups and history records per Settings or overrides | `--older-than 7d\|12h\|30m` `--keep-history with-originals\|7d\|90d\|365d\|forever` `--dry-run` `--format` |
 | `missing` | Check catalog records against the bucket (the app's Bucket › Missing Objects); `--apply` removes confirmed-missing unused records | `--backend` `--apply` `--format` |
 | `init` | Create the database, print its path; on a terminal, offer to connect a bucket (see below) | `--format` `--no-input` |
 | `migrate` | Migrate the database | `--format` |
-| `doctor` | Integrity and location checks; without a catalog, one failed `catalog` check (exit 1) | `--format` |
-| `backup` | Whole database as JSON | `-o FILE` |
-| `restore FILE` | Into an empty catalog, created if missing | `--format` |
+| `doctor` | Integrity, location, and external encoder (`cjpeg`, `oxipng`; missing tools warn and fall back to ImageIO) checks; without a catalog, one failed `catalog` check (exit 1) | `--format` |
+| `backup` | Whole database as JSON; includes local compress history records (never image files) by default | `-o FILE` `--include-compress-history/--no-compress-history` |
+| `restore FILE` | Into an empty catalog, created if missing; imports compress history without overwriting local runs (imported runs cannot be restored or redone) | `--format` |
 | `reindex --backend B` | Rebuild asset rows from object metadata. A missing backend is rebuilt from `PINAX_S3_*` with a new Keychain item that has no credentials yet; while it has no assets, credentials come from the env vars, else from an old-format item. Afterwards run `backend set-credentials` | `--dry-run` |
 | `import picgo-gallery --backend B` | Import PicGo's gallery | `--path` `--dry-run` `--backfill-object-metadata` `--yes` `--allow-acl-reset` |
 | `import bucket --backend B` | Claim unknown, unused bucket objects (the app's Bucket › Not in Library) | `--dry-run` `--format` |

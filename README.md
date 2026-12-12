@@ -99,6 +99,7 @@ pinax delete 431ced --dry-run           # print the plan; then --confirm
 | Curate | `tag`, `label`, `favorite`, `note`, `archive`, `unarchive`, `project link\|unlink\|move` |
 | Track usage | `usage scan`, `usage sync`, `usage report`, `orphans`, `externals` |
 | Bucket | `import bucket`, `missing`, `object`, `optimize` |
+| Compress locally | `compress`, `compress restore`, `compress redo`, `compress history` |
 | Move domains | `backend set-prefix`, `backend migrate-domain`, `rewrite`, `rewrite-map` |
 | Maintain | `runs`, `doctor`, `backup`, `restore`, `reindex`, `migrate`, `import picgo-gallery` |
 | Delete | `delete` (archived assets only; plan first, then `--confirm`) |
