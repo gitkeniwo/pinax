@@ -26,13 +26,6 @@ extension View {
       .lineLimit(1)
   }
 
-  /// Drop Zone's preview: the note at the column's foot (11, tertiary).
-  public func pinaxSettingsPreviewNote() -> some View {
-    font(.subheadline)
-      .foregroundStyle(.tertiary)
-      .lineLimit(1)
-  }
-
   /// A link-styled button in a row (`.lnk`: 12).
   public func pinaxSettingsLink() -> some View {
     font(.callout)

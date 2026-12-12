@@ -316,7 +316,7 @@ public struct DropZoneView: View {
   var dragOverlayContent: DropZoneDragOverlay {
     DropZoneDragOverlay(
       fileURLs: model.draggedFileURLs, projectName: selectedProjectName,
-      reviews: model.dropReviews)
+      reviews: model.dropReviews, reducesMotion: reducesMotion)
   }
 
   /// The empty state's viewfinder, which a drag keeps as it is — same

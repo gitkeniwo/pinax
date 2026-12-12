@@ -2,7 +2,7 @@ import AppKit
 import ImageIO
 import SwiftUI
 
-/// The empty panel: the box illustration and where the images will go. The
+/// The empty panel: the upload tablet and where the images will go. The
 /// viewfinder around it is the panel's own layer (`DropZoneViewfinder`), kept
 /// under a drag.
 struct DropZoneEmptyState: View {
@@ -29,7 +29,7 @@ struct DropZoneEmptyState: View {
 
   var body: some View {
     VStack(spacing: M.illustrationGap) {
-      DropBoxIllustration(ink: palette.ink, paper: palette.paper)
+      ZoneTablet(kind: .upload)
       VStack(spacing: M.textSpacing) {
         Text(title)
           .pinaxTitle()
@@ -50,8 +50,8 @@ struct DropZoneEmptyState: View {
 }
 
 /// While a drag hovers the panel, with or without
-/// history: the dragged images fanned as a photo stack with their count,
-/// and where they will go. The viewfinder stays as it was; what is already
+/// history: the dragged images fanned as a photo stack with their count
+/// in front of the tall upload tablet, and where they will go. The viewfinder stays as it was; what is already
 /// there blurs behind the panel's scrim (`DropZoneView`).
 struct DropZoneDragOverlay: View {
   /// The drag's files, as `DragMonitor` already read them.
@@ -59,6 +59,8 @@ struct DropZoneDragOverlay: View {
   let projectName: String?
   /// A drop now is held for review (⇧ is down, or Always review is on).
   var reviews = false
+  /// Reduce Motion: the stack is simply there, no drop.
+  var reducesMotion = false
   @Environment(\.colorScheme) private var colorScheme
 
   private var palette: DropZonePalette { .of(colorScheme) }
@@ -82,8 +84,7 @@ struct DropZoneDragOverlay: View {
   }
 
   var body: some View {
-    VStack(spacing: M.illustrationGap) {
-      DragPhotoStack(fileURLs: fileURLs, accent: palette.accent, placeholder: palette.paper)
+    ZoneDragLayout(kind: .upload, fileURLs: fileURLs, reducesMotion: reducesMotion) {
       VStack(spacing: M.textSpacing) {
         Text(title)
           .pinaxTitle()
@@ -143,81 +144,10 @@ struct ViewfinderBrackets: Shape {
   }
 }
 
-/// The box drawing: a photo tipping into an open box. Line and paper are
-/// the palette's neutral greys — never black in dark. Coordinates are in a
-/// 150 × 118 box.
-struct DropBoxIllustration: View {
-  let ink: Color
-  let paper: Color
-
-  private typealias M = DesignMetrics.dropZone
-  private static let photoCorner: CGFloat = 5
-  private static let boxCorner: CGFloat = 8
-  private static let photoTilt: Double = -14
-  private static let photoPivot = UnitPoint(x: 75 / 150, y: 40 / 118)
-
-  private static let photo = Path(
-    roundedRect: CGRect(x: 50, y: 10, width: 54, height: 42), cornerRadius: photoCorner)
-
-  private static let photoMarks: Path = {
-    var path = Path()
-    path.addLines([
-      CGPoint(x: 56, y: 46), CGPoint(x: 68, y: 33), CGPoint(x: 76, y: 41),
-      CGPoint(x: 82, y: 36), CGPoint(x: 97, y: 46),
-    ])
-    path.addEllipse(in: CGRect(x: 84.5, y: 18.5, width: 7, height: 7))
-    return path
-  }()
-
-  private static let box: Path = {
-    var path = Path()
-    path.move(to: CGPoint(x: 22, y: 66))
-    path.addLine(to: CGPoint(x: 128, y: 66))
-    path.addArc(
-      tangent1End: CGPoint(x: 128, y: 106), tangent2End: CGPoint(x: 120, y: 106), radius: boxCorner)
-    path.addArc(
-      tangent1End: CGPoint(x: 22, y: 106), tangent2End: CGPoint(x: 22, y: 98), radius: boxCorner)
-    path.closeSubpath()
-    return path
-  }()
-
-  /// The open flaps and the box's front lip.
-  private static let flaps: Path = {
-    var path = Path()
-    path.move(to: CGPoint(x: 22, y: 66))
-    path.addLine(to: CGPoint(x: 34, y: 50))
-    path.move(to: CGPoint(x: 128, y: 66))
-    path.addLine(to: CGPoint(x: 116, y: 50))
-    path.move(to: CGPoint(x: 52, y: 66))
-    path.addCurve(
-      to: CGPoint(x: 75, y: 80), control1: CGPoint(x: 52, y: 75), control2: CGPoint(x: 62, y: 80))
-    path.addCurve(
-      to: CGPoint(x: 98, y: 66), control1: CGPoint(x: 88, y: 80), control2: CGPoint(x: 98, y: 75))
-    return path
-  }()
-
-  var body: some View {
-    let line = StrokeStyle(lineWidth: M.illustrationLine, lineCap: .round, lineJoin: .round)
-    ZStack {
-      ZStack {
-        Self.photo.fill(paper)
-        Self.photo.stroke(ink, style: line)
-        Self.photoMarks.stroke(ink, style: line)
-      }
-      .rotationEffect(.degrees(Self.photoTilt), anchor: Self.photoPivot)
-      Self.box.fill(paper)
-      Self.box.stroke(ink, style: line)
-      Self.flaps.stroke(ink, style: line)
-    }
-    .frame(width: M.illustrationWidth, height: M.illustrationHeight)
-    .accessibilityHidden(true)
-  }
-}
-
 /// Up to three of the drag's images, fanned, the first in front, with the
 /// count on an accent badge. Thumbnails are made off the main thread from
 /// the first three files only; until (or unless) one is ready its card is
-/// a plain placeholder.
+/// a plain placeholder. The badge is the zone's colour.
 struct DragPhotoStack: View {
   let fileURLs: [URL]
   let accent: Color

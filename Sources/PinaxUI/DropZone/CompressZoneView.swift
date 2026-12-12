@@ -123,7 +123,7 @@ struct CompressZoneView: View {
 
   private var emptyState: some View {
     VStack(spacing: M.illustrationGap) {
-      DropBoxIllustration(ink: palette.ink, paper: palette.paper)
+      ZoneTablet(kind: .compress)
       VStack(spacing: M.textSpacing) {
         Text(Self.emptyTitle)
           .pinaxTitle()
@@ -137,9 +137,9 @@ struct CompressZoneView: View {
   }
 
   private var dragOverlay: some View {
-    VStack(spacing: M.illustrationGap) {
-      DragPhotoStack(
-        fileURLs: model.draggedFileURLs, accent: palette.accent, placeholder: palette.paper)
+    ZoneDragLayout(
+      kind: .compress, fileURLs: model.draggedFileURLs, reducesMotion: reducesMotion
+    ) {
       VStack(spacing: M.textSpacing) {
         Text(Self.dragTitle)
           .pinaxTitle()

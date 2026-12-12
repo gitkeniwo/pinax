@@ -52,6 +52,13 @@ enum DropZonePanelMotion {
     reducesMotion ? nil : .easeIn(duration: disappearDuration)
   }
 
+  /// A drag entering: the photo stack drops onto the tablet and the
+  /// compress tablet grows tall, once. Reduce Motion: in place.
+  static let tabletDropDuration: TimeInterval = 0.2
+  static func tabletDrop(reducesMotion: Bool) -> Animation? {
+    reducesMotion ? nil : .easeOut(duration: tabletDropDuration)
+  }
+
   static func drag(reducesMotion: Bool) -> Animation? {
     reducesMotion ? nil : .easeInOut(duration: dragDuration)
   }
