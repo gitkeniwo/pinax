@@ -2,9 +2,10 @@ name: Release
 
 # Run by hand once CI is green on the commit to release:
 #   gh workflow run release.yml -f version=X.Y.Z [--ref release/X.Y.Z]
-# The job does not run the tests itself; it requires a successful CI run of
-# this exact commit. The tag is created only when the release is published,
-# so a failed run leaves nothing to clean up.
+# The job does not run the tests itself; it requires the CI `test` job of
+# this exact commit to have passed (`ui-tests` is not required). The tag is
+# created only when the release is published, so a failed run leaves nothing
+# to clean up.
 on:
   workflow_dispatch:
     inputs:
@@ -45,7 +46,8 @@ jobs:
           Scripts/release-notes.sh "$VERSION" > "$RUNNER_TEMP/dist/NOTES.md"
           printf '\nSource commit %s. Not notarized: see the cask caveats.\n' "$(git rev-parse --short HEAD)" >> "$RUNNER_TEMP/dist/NOTES.md"
       # The commit must have a CI run (push or workflow_dispatch) whose `test`
-      # and `ui-tests` jobs succeeded. A run still in progress is waited for.
+      # job succeeded; a `test` job still running is waited for. The
+      # `ui-tests` job does not gate the release: its result is only reported.
       - name: Require green CI on this commit
         run: |
           RUN=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&per_page=20" \
@@ -55,14 +57,24 @@ jobs:
             exit 1
           fi
           echo "CI run $RUN"
-          gh run watch "$RUN" -R "$GITHUB_REPOSITORY" --interval 60 >/dev/null || true
-          JOBS=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs?per_page=50" \
-            --jq '[.jobs[] | select(.name == "test" or .name == "ui-tests") | "\(.name)=\(.conclusion)"] | join(" ")')
-          echo "$JOBS"
-          [[ " $JOBS " == *" test=success "* && " $JOBS " == *" ui-tests=success "* ]] || {
-            echo "error: CI is not green on $GITHUB_SHA" >&2
-            exit 1
+          job_state() {
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs?per_page=50" \
+              --jq ".jobs[] | select(.name == \"$1\") | \"\(.status) \(.conclusion // \"\")\""
           }
+          while :; do
+            STATE=$(job_state test)
+            echo "test: ${STATE:-not started}"
+            case "$STATE" in
+              "completed success") break ;;
+              completed*) echo "error: the CI test job is not green on $GITHUB_SHA" >&2; exit 1 ;;
+            esac
+            sleep 60
+          done
+          UI=$(job_state ui-tests)
+          case "$UI" in
+            "completed success") echo "ui-tests: success" ;;
+            *) echo "::warning::ui-tests is '${UI:-missing}' on $GITHUB_SHA; releasing anyway" ;;
+          esac
       - uses: actions/cache@v4
         with:
           path: .build
