@@ -6,7 +6,9 @@
 # <version> becomes CFBundleShortVersionString. <label> names the zips:
 # Pinax-<label>.zip and pinax-cli-<label>.zip (a release uses its version,
 # the nightly build uses "nightly"). Both are built for arm64 and x86_64 with
-# the dependency versions pinned in Package.resolved.
+# the dependency versions pinned in Package.resolved. Both carry the external
+# encoders built by Scripts/build-helpers.sh: the app in Contents/Helpers,
+# the CLI zip as bin/pinax with libexec/pinax/.
 #
 # Environment:
 #   PINAX_SIGN_IDENTITY   codesign identity. Default "-" (ad-hoc). A stable
@@ -38,6 +40,10 @@ mkdir -p "$OUT/stage"
 
 step "Pinax $VERSION ($LABEL, build $BUILD_NUMBER, commit $COMMIT)"
 
+step "Building the encoders"
+HELPERS="$ROOT/.build/helpers"
+Scripts/build-helpers.sh "$HELPERS"
+
 step "Building the app (Release)"
 # CODE_SIGNING_ALLOWED=NO: the app is signed below with SIGN_IDENTITY.
 xcodebuild -quiet \
@@ -50,18 +56,35 @@ APP="$OUT/stage/Pinax.app"
 # The product is PinaxApp.app; it ships as Pinax.app. The bundle directory
 # name is not part of the signature.
 ditto "$OUT/xcode/Build/Products/Release/PinaxApp.app" "$APP"
+mkdir -p "$APP/Contents/Helpers" "$APP/Contents/Resources"
+cp "$HELPERS/cjpeg" "$HELPERS/oxipng" "$APP/Contents/Helpers/"
+ditto "$HELPERS/licenses" "$APP/Contents/Resources/Licenses"
 
 step "Building the pinax command-line tool"
 swift build --quiet -c release --product pinax --only-use-versions-from-resolved-file \
   --arch arm64 --arch x86_64 --scratch-path "$OUT/swiftpm"
-CLI="$OUT/stage/pinax"
+CLI_ROOT="$OUT/stage/cli"
+CLI="$CLI_ROOT/bin/pinax"
+mkdir -p "$CLI_ROOT/bin" "$CLI_ROOT/libexec/pinax" "$CLI_ROOT/share/pinax"
+cp "$HELPERS/cjpeg" "$HELPERS/oxipng" "$CLI_ROOT/libexec/pinax/"
+ditto "$HELPERS/licenses" "$CLI_ROOT/share/pinax/licenses"
 cp "$(swift build -c release --arch arm64 --arch x86_64 --scratch-path "$OUT/swiftpm" --show-bin-path)/pinax" "$CLI"
 
 step "Signing (identity '$SIGN_IDENTITY')"
-codesign --force --deep --timestamp=none ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$SIGN_IDENTITY" "$APP"
-codesign --force --timestamp=none ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --identifier gitkeniwo.pinax --sign "$SIGN_IDENTITY" "$CLI"
+sign() { codesign --force --timestamp=none ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$SIGN_IDENTITY" "$@"; }
+# Nested code first: signing the app seals what is already inside it.
+for tool in cjpeg oxipng; do
+  sign --identifier "gitkeniwo.pinax.$tool" "$APP/Contents/Helpers/$tool"
+  sign --identifier "gitkeniwo.pinax.$tool" "$CLI_ROOT/libexec/pinax/$tool"
+done
+sign "$APP"
+sign --identifier gitkeniwo.pinax "$CLI"
 codesign --verify --deep --strict --verbose=2 "$APP"
 codesign --verify --strict --verbose=2 "$CLI"
+for tool in cjpeg oxipng; do
+  codesign --verify --strict --verbose=2 "$APP/Contents/Helpers/$tool"
+  codesign --verify --strict --verbose=2 "$CLI_ROOT/libexec/pinax/$tool"
+done
 codesign -d -r- "$APP" 2>&1 | tail -1
 
 step "Checking versions"
@@ -70,9 +93,11 @@ echo "CFBundleShortVersionString: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleS
 echo "CFBundleVersion:            $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST")"
 echo "app architectures:          $(lipo -archs "$APP/Contents/MacOS/PinaxApp")"
 echo "cli architectures:          $(lipo -archs "$CLI")"
+"$APP/Contents/Helpers/cjpeg" -version
+"$APP/Contents/Helpers/oxipng" --version
 
 step "Zipping"
 (cd "$OUT/stage" && ditto -c -k --keepParent Pinax.app "$OUT/Pinax-$LABEL.zip")
-(cd "$OUT/stage" && ditto -c -k pinax "$OUT/pinax-cli-$LABEL.zip")
+ditto -c -k "$CLI_ROOT" "$OUT/pinax-cli-$LABEL.zip"
 (cd "$OUT" && shasum -a 256 "Pinax-$LABEL.zip" "pinax-cli-$LABEL.zip" > SHA256SUMS)
 cat "$OUT/SHA256SUMS"

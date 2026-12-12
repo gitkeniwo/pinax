@@ -27,6 +27,12 @@ import ImageIO
 /// - A PNG is also left a PNG when `convertsToJPEG` does not have `.png`.
 /// - Anything with more than one frame, formats not converted, and other
 ///   formats (GIF, SVG…) are skipped.
+///
+/// JPEG is written by mozjpeg's `cjpeg` and a quantized PNG goes through
+/// `oxipng -o 2` when those can be found (`ExternalTool`) and the options
+/// allow them; otherwise, or when one fails, ImageIO writes the JPEG and the
+/// PNG is kept as quantized. Either way the same input and options give
+/// the same bytes every time.
 public enum ImageCompressor {
   /// The least a copy must save, as a fraction of the source.
   static let minimumSavedPercent = 10
@@ -63,12 +69,49 @@ public enum ImageCompressor {
     compress(data, options: options, rules: .default, notSmallerSize: nil)
   }
 
+  /// The encoders one call uses, resolved from `CompressionOptions.encoders`.
+  struct Encoders: Equatable {
+    var cjpeg: URL?
+    var oxipng: URL?
+    /// Whether the quality is on libjpeg's scale, so the ImageIO fallback
+    /// receives `imageIOQuality`; when false ImageIO receives the
+    /// percentage itself, as in earlier versions.
+    var usesLibjpegScale: Bool
+
+    static let builtIn = Encoders(cjpeg: nil, oxipng: nil, usesLibjpegScale: false)
+
+    /// The tools found on this machine.
+    static var automatic: Encoders {
+      let cjpeg = ExternalTool.cjpeg.location
+      let oxipng = ExternalTool.oxipng.location
+      if cjpeg == nil { EncoderLog.fallback(.cjpeg, "not found") }
+      if oxipng == nil { EncoderLog.fallback(.oxipng, "not found") }
+      return Encoders(cjpeg: cjpeg, oxipng: oxipng, usesLibjpegScale: true)
+    }
+
+    init(cjpeg: URL?, oxipng: URL?, usesLibjpegScale: Bool) {
+      self.cjpeg = cjpeg
+      self.oxipng = oxipng
+      self.usesLibjpegScale = usesLibjpegScale
+    }
+
+    init(_ choice: CompressionEncoders) {
+      switch choice {
+      case .automatic: self = .automatic
+      case .builtIn: self = .builtIn
+      }
+    }
+  }
+
   /// `compress`, and for a copy that saves too little, its size handed to
-  /// `notSmallerSize` before the original is kept.
+  /// `notSmallerSize` before the original is kept. `encoders` replaces the
+  /// ones the options name.
   static func compress(
     _ data: Data, options: CompressionOptions, rules: FormatRules = .default,
+    encoders: Encoders? = nil,
     notSmallerSize: ((Int) -> Void)?
   ) -> CompressionResult {
+    let encoders = encoders ?? Encoders(options.encoders)
     if looksLikeMarkup(data) {
       return .skipped(.unsupportedFormat)
     }
@@ -173,6 +216,7 @@ public enum ImageCompressor {
     {
       switch encodeQuantizedPNG(decoded, quality: options.quality, sourceProperties: metadata) {
       case .encoded(let png):
+        let png = optimizedPNG(png, encoders: encoders)
         candidates.append(compressed(png, mime: "image/png", fileExtension: "png", image: decoded))
       case .tooManyColors:
         tooManyColors = true
@@ -194,7 +238,8 @@ public enum ImageCompressor {
     if triesJPEG {
       guard
         let image = eightBitImage(from: decoded, knownOpaque: format == .png),
-        let encoded = encodeJPEG(image, quality: options.quality, sourceProperties: metadata)
+        let encoded = encodeJPEG(
+          image, quality: options.quality, sourceProperties: metadata, encoders: encoders)
       else {
         return .skipped(.unreadable)
       }
@@ -483,13 +528,50 @@ public enum ImageCompressor {
 
   // MARK: - Encoding
 
-  /// Encodes `image` as JPEG with orientation 1. With `sourceProperties`, the
-  /// source's EXIF, TIFF, IPTC and GPS fields are copied across; without,
-  /// the output carries only what ImageIO always writes, including the
-  /// image's color profile.
+  /// Encodes `image` as JPEG with orientation 1, with `cjpeg` when
+  /// `encoders` has it and ImageIO otherwise or when it fails. The header
+  /// is ImageIO's either way: with `sourceProperties`, the source's EXIF,
+  /// TIFF, IPTC and GPS fields are copied across; without, the output
+  /// carries only what ImageIO always writes, including the image's color
+  /// profile.
   static func encodeJPEG(
     _ image: CGImage,
     quality: CompressionQuality,
+    sourceProperties: [CFString: Any]?,
+    encoders: Encoders
+  ) -> Data? {
+    if let cjpeg = encoders.cjpeg {
+      let properties = metadataProperties(
+        width: image.width, height: image.height, sourceProperties: sourceProperties)
+      switch ExternalEncoding.encodeJPEG(
+        image, quality: quality, properties: properties, cjpeg: cjpeg)
+      {
+      case .success(let data):
+        return data
+      case .failure(let failure):
+        EncoderLog.fallback(.cjpeg, "failed", detail: failure.description)
+      }
+    }
+    return encodeJPEG(
+      image,
+      imageIOQuality: encoders.usesLibjpegScale ? quality.imageIOQuality : quality.jpegQuality,
+      sourceProperties: sourceProperties)
+  }
+
+  /// The built-in encoder of earlier versions: ImageIO, with the
+  /// percentage itself as its quality.
+  static func encodeJPEG(
+    _ image: CGImage,
+    quality: CompressionQuality,
+    sourceProperties: [CFString: Any]?
+  ) -> Data? {
+    encodeJPEG(image, imageIOQuality: quality.jpegQuality, sourceProperties: sourceProperties)
+  }
+
+  /// `image` as an ImageIO JPEG at `imageIOQuality` (0–1).
+  static func encodeJPEG(
+    _ image: CGImage,
+    imageIOQuality: Double,
     sourceProperties: [CFString: Any]?
   ) -> Data? {
     let output = NSMutableData()
@@ -502,7 +584,7 @@ public enum ImageCompressor {
 
     var properties = metadataProperties(
       width: image.width, height: image.height, sourceProperties: sourceProperties)
-    properties[kCGImageDestinationLossyCompressionQuality] = quality.jpegQuality
+    properties[kCGImageDestinationLossyCompressionQuality] = imageIOQuality
     CGImageDestinationAddImage(destination, image, properties as CFDictionary)
     guard CGImageDestinationFinalize(destination) else {
       return nil
@@ -618,6 +700,20 @@ public enum ImageCompressor {
       return .failed
     }
     return .encoded(png)
+  }
+
+  /// `png` after `oxipng -o 2` when `encoders` has it and that makes it
+  /// smaller; `png` itself otherwise. Only ever given a quantized PNG: on a
+  /// large true-color PNG oxipng takes seconds and hundreds of megabytes.
+  static func optimizedPNG(_ png: Data, encoders: Encoders) -> Data {
+    guard let oxipng = encoders.oxipng else { return png }
+    switch ExternalEncoding.optimizePNG(png, oxipng: oxipng) {
+    case .success(let optimized):
+      return optimized ?? png
+    case .failure(let failure):
+      EncoderLog.fallback(.oxipng, "failed", detail: failure.description)
+      return png
+    }
   }
 
   /// The `eXIf` and XMP `iTXt` chunks ImageIO writes for the same fields as

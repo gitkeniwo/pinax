@@ -3,6 +3,8 @@ import CoreText
 import Foundation
 import ImageIO
 
+@testable import CatalogCore
+
 /// Images drawn in code for the compressor tests, so no image files live in
 /// the repository. Everything here is deterministic.
 enum CompressionFixtures {
@@ -339,6 +341,27 @@ enum CompressionFixtures {
   static var canEncodeHEIC: Bool {
     guard let image = try? photo(width: 64, height: 64, noise: 0) else { return false }
     return (try? heic(image)) != nil
+  }
+
+  // MARK: - Compressing
+
+  /// `ImageCompressor.compress` with the built-in ImageIO encoder only, so
+  /// the copies are the same on every machine, with or without mozjpeg and
+  /// oxipng installed.
+  static func compressBuiltIn(_ data: Data, options: CompressionOptions) -> CompressionResult {
+    var builtIn = options
+    builtIn.encoders = .builtIn
+    return ImageCompressor.compress(data, options: builtIn)
+  }
+
+  static func compressBuiltIn(
+    _ data: Data, options: CompressionOptions, rules: ImageCompressor.FormatRules,
+    notSmallerSize: ((Int) -> Void)?
+  ) -> CompressionResult {
+    var builtIn = options
+    builtIn.encoders = .builtIn
+    return ImageCompressor.compress(
+      data, options: builtIn, rules: rules, notSmallerSize: notSmallerSize)
   }
 
   // MARK: - Reading back

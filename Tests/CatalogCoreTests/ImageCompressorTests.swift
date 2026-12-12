@@ -29,7 +29,7 @@ import Testing
   }
 
   private func compressed(_ data: Data, _ options: CompressionOptions) throws -> CompressedImage {
-    let result = ImageCompressor.compress(data, options: options)
+    let result = CompressionFixtures.compressBuiltIn(data, options: options)
     return try #require(result.compressedImage, "expected a compressed copy, got \(result)")
   }
 
@@ -166,7 +166,7 @@ import Testing
     let image = try F.photo(width: 400, height: 300, noise: 10, alphaInfo: .premultipliedLast) {
       x, y in x == 17 && y == 23 ? 0 : 255
     }
-    let result = ImageCompressor.compress(try F.png(image), options: .default)
+    let result = CompressionFixtures.compressBuiltIn(try F.png(image), options: .default)
     #expect(result == .skipped(.tooManyColors))
   }
 
@@ -189,15 +189,15 @@ import Testing
   @Test func leavesAScreenshotPNGThatWouldNotShrink() throws {
     // Already tiny: the indexed copy cannot save 20 kB.
     let source = try F.png(F.screenshot(width: 480, height: 300))
-    #expect(ImageCompressor.compress(source, options: .default) == .skipped(.notSmaller))
+    #expect(CompressionFixtures.compressBuiltIn(source, options: .default) == .skipped(.notSmaller))
     let unresized = CompressionOptions(longestEdge: nil, quality: 60)
-    #expect(ImageCompressor.compress(source, options: unresized) == .skipped(.notSmaller))
+    #expect(CompressionFixtures.compressBuiltIn(source, options: unresized) == .skipped(.notSmaller))
   }
 
   @Test func leavesAJPEGThatWouldNotShrink() throws {
     let source = try F.jpeg(F.photo(width: 800, height: 600, noise: 10), quality: 0.5)
     let options = CompressionOptions(longestEdge: nil, quality: 85)
-    #expect(ImageCompressor.compress(source, options: options) == .skipped(.notSmaller))
+    #expect(CompressionFixtures.compressBuiltIn(source, options: options) == .skipped(.notSmaller))
   }
 
   @Test(.enabled(if: CompressionFixtures.canEncodeHEIC))
@@ -218,23 +218,23 @@ import Testing
     let red = try F.image(width: 64, height: 64) { _, _ in (220, 30, 30, 255) }
     let blue = try F.image(width: 64, height: 64) { _, _ in (30, 30, 220, 255) }
     let source = try F.gif([red, blue])
-    #expect(ImageCompressor.compress(source, options: .default) == .skipped(.animated))
+    #expect(CompressionFixtures.compressBuiltIn(source, options: .default) == .skipped(.animated))
   }
 
   @Test func skipsStillGIFAndSVG() throws {
     let still = try F.gif([F.image(width: 64, height: 64) { _, _ in (30, 30, 220, 255) }])
-    #expect(ImageCompressor.compress(still, options: .default) == .skipped(.unsupportedFormat))
+    #expect(CompressionFixtures.compressBuiltIn(still, options: .default) == .skipped(.unsupportedFormat))
 
     let svg = Data(
       #"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>"#
         .utf8)
-    #expect(ImageCompressor.compress(svg, options: .default) == .skipped(.unsupportedFormat))
+    #expect(CompressionFixtures.compressBuiltIn(svg, options: .default) == .skipped(.unsupportedFormat))
   }
 
   @Test func reportsBytesThatAreNotAnImage() {
-    #expect(ImageCompressor.compress(Data(), options: .default) == .skipped(.unreadable))
+    #expect(CompressionFixtures.compressBuiltIn(Data(), options: .default) == .skipped(.unreadable))
     let noise = Data((0..<4096).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ 7) })
-    #expect(ImageCompressor.compress(noise, options: .default) == .skipped(.unreadable))
+    #expect(CompressionFixtures.compressBuiltIn(noise, options: .default) == .skipped(.unreadable))
   }
 
   // MARK: - Quality and threshold
@@ -341,7 +341,7 @@ import Testing
       x, y in (x == 400 && y == 300) ? 254 : 255
     }
     #expect(
-      ImageCompressor.compress(try F.png(tailTransparent), options: .default)
+      CompressionFixtures.compressBuiltIn(try F.png(tailTransparent), options: .default)
         == .skipped(.tooManyColors))
 
     // 3. Direct BGRA (premultipliedFirst + byteOrder32Little) CGImage alpha inspection.

@@ -24,6 +24,13 @@ jobs:
         with:
           path: .build
           key: spm-${{ runner.os }}-${{ hashFiles('Package.resolved') }}
+      # The compressor runs these when it finds them; their tests are
+      # skipped without them.
+      - name: Install mozjpeg and oxipng
+        env:
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+          HOMEBREW_NO_ENV_HINTS: 1
+        run: brew install mozjpeg oxipng && /opt/homebrew/opt/mozjpeg/bin/cjpeg -version && oxipng --version
       # The UI tests need a different macOS version and run in `ui-tests`
       # below. FocusSerial tests need a focused window and run locally only.
       - run: swift test --skip PinaxUITests --skip FocusSerial
@@ -60,6 +67,17 @@ jobs:
             -configuration Release -destination "generic/platform=macOS" \
             -derivedDataPath .build/xcode -onlyUsePackageVersionsFromResolvedFile \
             CODE_SIGNING_ALLOWED=NO build
+      # The encoders release builds put in the app and the CLI zip.
+      - uses: actions/cache@v4
+        with:
+          path: .build/helpers
+          key: helpers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Scripts/build-helpers.sh') }}
+      - name: Install nasm
+        env:
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+          HOMEBREW_NO_ENV_HINTS: 1
+        run: brew install nasm
+      - run: Scripts/build-helpers.sh .build/helpers
 
   # Rolling prerelease: the `nightly` tag and release always point at the
   # latest main commit that passed the tests.
@@ -82,6 +100,15 @@ jobs:
           SIGNING_CERT_P12: ${{ secrets.SIGNING_CERT_P12 }}
           SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
         run: Scripts/ci-import-cert.sh
+      - uses: actions/cache@v4
+        with:
+          path: .build/helpers
+          key: helpers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Scripts/build-helpers.sh') }}
+      - name: Install nasm
+        env:
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+          HOMEBREW_NO_ENV_HINTS: 1
+        run: brew install nasm
       - name: Build
         run: |
           VERSION="$(sed -n 's/.*static let current = "\(.*\)".*/\1/p' Sources/CatalogCore/CatalogCore.swift)"

@@ -14,7 +14,7 @@ import Testing
     _ data: Data, _ options: CompressionOptions = CompressionOptions(longestEdge: nil),
     rules: ImageCompressor.FormatRules = .default
   ) -> CompressionResult {
-    ImageCompressor.compress(data, options: options, rules: rules, notSmallerSize: nil)
+    CompressionFixtures.compressBuiltIn(data, options: options, rules: rules, notSmallerSize: nil)
   }
 
   /// IHDR's bit depth and color type.
