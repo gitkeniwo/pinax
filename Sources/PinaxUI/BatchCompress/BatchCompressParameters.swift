@@ -5,19 +5,7 @@ import Foundation
 /// the engine's `LocalCompressSettings` for a run.
 public struct BatchCompressParameters: Hashable, Sendable {
   /// Convert to: no WebP or JPEG XL here.
-  public enum ConvertTo: String, CaseIterable, Hashable, Sendable {
-    case keepFormat
-    case jpeg
-    case png
-
-    var title: String {
-      switch self {
-      case .keepFormat: return "Keep format"
-      case .jpeg: return "JPEG"
-      case .png: return "PNG"
-      }
-    }
-  }
+  public typealias ConvertTo = LocalCompressConvertTo
 
   /// When the format stays.
   public enum SameFormat: Hashable, Sendable {
@@ -48,7 +36,7 @@ public struct BatchCompressParameters: Hashable, Sendable {
   /// settings, not shown here.
   public var convertsToJPEG: Set<ConvertibleFormat>
 
-  public static let downscaleChoices: [Double] = [1, 0.75, 0.5, 0.25]
+  public static let downscaleChoices: [Double] = LocalCompressDefaults.downscaleChoices
 
   public init(_ settings: LocalCompressSettings = .default) {
     switch settings.placement.sameFormat {
@@ -79,33 +67,28 @@ public struct BatchCompressParameters: Hashable, Sendable {
 
   /// What the engine is asked for.
   public var settings: LocalCompressSettings {
-    var formats = convertsToJPEG
-    if adaptive { formats.insert(.png) }
-    let options = CompressionOptions(
-      longestEdge: longestEdge, quality: quality, removesMetadata: !keepsMetadata,
-      convertsToJPEG: formats)
-    let output: LocalOutputFormat
-    switch convertTo {
-    case .keepFormat: output = formats.isEmpty ? .keepFormat : .automatic
-    case .jpeg: output = .jpeg
-    case .png: output = .png
-    }
-    let same: SameFormatPlacement
-    switch sameFormat {
-    case .replace: same = .replace
-    case .besideOriginal: same = .suffix(SameFormatPlacement.defaultSuffix)
-    case .folder(let url): same = .folder(url)
-    }
-    let changed: ChangedFormatPlacement
-    switch changedFormat {
-    case .besideOriginal: changed = .nextTo
-    case .replace: changed = .replace
-    case .folder(let url): changed = .folder(url)
-    }
-    return LocalCompressSettings(
-      options: options, output: output, keepsLarger: keepsLarger,
-      placement: LocalPlacement(sameFormat: same, changedFormat: changed),
-      downscale: downscale < 1 ? downscale : nil)
+    let same: SameFormatPlacement =
+      switch sameFormat {
+      case .replace: .replace
+      case .besideOriginal: .suffix(SameFormatPlacement.defaultSuffix)
+      case .folder(let url): .folder(url)
+      }
+    let changed: ChangedFormatPlacement =
+      switch changedFormat {
+      case .besideOriginal: .nextTo
+      case .replace: .replace
+      case .folder(let url): .folder(url)
+      }
+    return LocalCompressDefaults.settings(
+      quality: quality,
+      longestEdge: longestEdge,
+      convertTo: convertTo,
+      adaptive: adaptive,
+      keepsMetadata: keepsMetadata,
+      keepsLarger: keepsLarger,
+      downscale: downscale,
+      convertsToJPEG: convertsToJPEG,
+      placement: LocalPlacement(sameFormat: same, changedFormat: changed))
   }
 
   // MARK: Describing a change
@@ -171,5 +154,15 @@ public struct BatchCompressParameters: Hashable, Sendable {
       parts.append("Save to")
     }
     return parts
+  }
+}
+
+extension BatchCompressParameters.ConvertTo {
+  var title: String {
+    switch self {
+    case .keepFormat: return "Keep format"
+    case .jpeg: return "JPEG"
+    case .png: return "PNG"
+    }
   }
 }

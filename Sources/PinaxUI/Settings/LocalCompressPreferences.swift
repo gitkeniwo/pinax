@@ -3,11 +3,9 @@ import Combine
 import Foundation
 
 /// Where a copy in the source's own format goes, as Settings offers it.
-public enum CompressSameFormatChoice: String, CaseIterable, Sendable {
-  case replace
-  case beside
-  case folder
+public typealias CompressSameFormatChoice = LocalCompressSameFormatChoice
 
+extension CompressSameFormatChoice {
   public var label: String {
     switch self {
     case .replace: "Replace original"
@@ -18,11 +16,9 @@ public enum CompressSameFormatChoice: String, CaseIterable, Sendable {
 }
 
 /// Where a copy in another format goes, as Settings offers it.
-public enum CompressChangedFormatChoice: String, CaseIterable, Sendable {
-  case beside
-  case replace
-  case folder
+public typealias CompressChangedFormatChoice = LocalCompressChangedFormatChoice
 
+extension CompressChangedFormatChoice {
   public var label: String {
     switch self {
     case .beside: "Save beside original"
@@ -39,25 +35,12 @@ public enum CompressChangedFormatChoice: String, CaseIterable, Sendable {
 /// upload settings.
 @MainActor
 public final class LocalCompressPreferences: ObservableObject {
-  private static let prefix = "pinax.compressZone."
+  private typealias Keys = LocalCompressDefaults.Keys
+
+  private static let prefix = Keys.prefix
   private static let enabledKey = prefix + "enabled"
   private static let cornerKey = prefix + "corner"
   private static let thresholdKey = prefix + "batchThreshold"
-  private static let sameFormatKey = prefix + "sameFormat"
-  private static let sameFormatFolderKey = prefix + "sameFormatFolder"
-  private static let changedFormatKey = prefix + "changedFormat"
-  private static let changedFormatFolderKey = prefix + "changedFormatFolder"
-  private static let qualityKey = prefix + "quality"
-  private static let longestEdgeKey = prefix + "longestEdge"
-  /// Older builds' format list; only its PNG decides Adaptive's start.
-  private static let convertsKey = prefix + "convertsToJPEG"
-  private static let convertToKey = prefix + "convertTo"
-  private static let adaptiveKey = prefix + "adaptive"
-  private static let keepsLargerKey = prefix + "keepsLarger"
-  private static let downscaleKey = prefix + "downscale"
-  private static let keepsMetadataKey = prefix + "keepsMetadata"
-  private static let retentionDaysKey = prefix + "retentionDays"
-  private static let historyRetentionKey = prefix + "historyRetention"
   private static let appearanceKey = prefix + "appearance"
   private static let layoutKey = prefix + "layout"
   private static let widthKey = prefix + "width"
@@ -70,12 +53,12 @@ public final class LocalCompressPreferences: ObservableObject {
 
   public static let thresholdRange = 2...500
   public static let defaultThreshold = 30
-  public static let retentionChoices = [1, 3, 7, 14, 30]
-  public static let defaultRetentionDays = 7
+  public static let retentionChoices = LocalCompressDefaults.retentionChoices
+  public static let defaultRetentionDays = LocalCompressDefaults.defaultRetentionDays
   /// The formats Keep format still turns into JPEG: camera and print
   /// formats few apps can show.
-  public static let keepFormatConversions: Set<ConvertibleFormat> = ConvertibleFormat.defaults
-    .subtracting([.png])
+  public static let keepFormatConversions: Set<ConvertibleFormat> =
+    LocalCompressDefaults.keepFormatConversions
 
   private let defaults: UserDefaults
 
@@ -111,25 +94,25 @@ public final class LocalCompressPreferences: ObservableObject {
   }
 
   @Published public var sameFormat: CompressSameFormatChoice {
-    didSet { if oldValue != sameFormat { defaults.set(sameFormat.rawValue, forKey: Self.sameFormatKey) } }
+    didSet { if oldValue != sameFormat { defaults.set(sameFormat.rawValue, forKey: Keys.sameFormat) } }
   }
 
   @Published public var sameFormatFolder: URL? {
-    didSet { defaults.set(sameFormatFolder?.path, forKey: Self.sameFormatFolderKey) }
+    didSet { defaults.set(sameFormatFolder?.path, forKey: Keys.sameFormatFolder) }
   }
 
   @Published public var changedFormat: CompressChangedFormatChoice {
     didSet {
-      if oldValue != changedFormat { defaults.set(changedFormat.rawValue, forKey: Self.changedFormatKey) }
+      if oldValue != changedFormat { defaults.set(changedFormat.rawValue, forKey: Keys.changedFormat) }
     }
   }
 
   @Published public var changedFormatFolder: URL? {
-    didSet { defaults.set(changedFormatFolder?.path, forKey: Self.changedFormatFolderKey) }
+    didSet { defaults.set(changedFormatFolder?.path, forKey: Keys.changedFormatFolder) }
   }
 
   @Published public var quality: CompressionQuality {
-    didSet { if oldValue != quality { defaults.set(quality.percent, forKey: Self.qualityKey) } }
+    didSet { if oldValue != quality { defaults.set(quality.percent, forKey: Keys.quality) } }
   }
 
   /// nil = no limit.
@@ -140,27 +123,27 @@ public final class LocalCompressPreferences: ObservableObject {
         longestEdge = clamped
         return
       }
-      if oldValue != longestEdge { defaults.set(longestEdge ?? 0, forKey: Self.longestEdgeKey) }
+      if oldValue != longestEdge { defaults.set(longestEdge ?? 0, forKey: Keys.longestEdge) }
     }
   }
 
   @Published public var convertTo: BatchCompressParameters.ConvertTo {
-    didSet { if oldValue != convertTo { defaults.set(convertTo.rawValue, forKey: Self.convertToKey) } }
+    didSet { if oldValue != convertTo { defaults.set(convertTo.rawValue, forKey: Keys.convertTo) } }
   }
 
   /// Adaptive (PNG ↔ JPEG): an opaque PNG becomes whichever is smaller.
   /// Only with Keep format.
   @Published public var adaptive: Bool {
-    didSet { if oldValue != adaptive { defaults.set(adaptive, forKey: Self.adaptiveKey) } }
+    didSet { if oldValue != adaptive { defaults.set(adaptive, forKey: Keys.adaptive) } }
   }
 
   @Published public var keepsLarger: Bool {
-    didSet { if oldValue != keepsLarger { defaults.set(keepsLarger, forKey: Self.keepsLargerKey) } }
+    didSet { if oldValue != keepsLarger { defaults.set(keepsLarger, forKey: Keys.keepsLarger) } }
   }
 
   /// 1 keeps the size; 0.5 halves the sides.
   @Published public var downscale: Double {
-    didSet { if oldValue != downscale { defaults.set(downscale, forKey: Self.downscaleKey) } }
+    didSet { if oldValue != downscale { defaults.set(downscale, forKey: Keys.downscale) } }
   }
 
   /// The formats that become JPEG with Keep format: the fixed ones, and
@@ -171,18 +154,18 @@ public final class LocalCompressPreferences: ObservableObject {
 
   /// On by default: these are the person's own files.
   @Published public var keepsMetadata: Bool {
-    didSet { if oldValue != keepsMetadata { defaults.set(keepsMetadata, forKey: Self.keepsMetadataKey) } }
+    didSet { if oldValue != keepsMetadata { defaults.set(keepsMetadata, forKey: Keys.keepsMetadata) } }
   }
 
   @Published public var retentionDays: Int {
-    didSet { if oldValue != retentionDays { defaults.set(retentionDays, forKey: Self.retentionDaysKey) } }
+    didSet { if oldValue != retentionDays { defaults.set(retentionDays, forKey: Keys.retentionDays) } }
   }
 
   /// How long a compress run's record stays after its originals are deleted.
   @Published public var historyRetention: LocalHistoryRetention {
     didSet {
       if oldValue != historyRetention {
-        defaults.set(historyRetention.rawValue, forKey: Self.historyRetentionKey)
+        defaults.set(historyRetention.rawValue, forKey: Keys.historyRetention)
       }
     }
   }
@@ -249,45 +232,20 @@ public final class LocalCompressPreferences: ObservableObject {
     _batchThreshold = Published(
       wrappedValue: Self.clampedThreshold(
         defaults.object(forKey: Self.thresholdKey) as? Int ?? Self.defaultThreshold))
-    _sameFormat = Published(
-      wrappedValue: CompressSameFormatChoice(
-        rawValue: defaults.string(forKey: Self.sameFormatKey) ?? "") ?? .replace)
-    _sameFormatFolder = Published(
-      wrappedValue: defaults.string(forKey: Self.sameFormatFolderKey).map {
-        URL(fileURLWithPath: $0, isDirectory: true)
-      })
-    _changedFormat = Published(
-      wrappedValue: CompressChangedFormatChoice(
-        rawValue: defaults.string(forKey: Self.changedFormatKey) ?? "") ?? .beside)
-    _changedFormatFolder = Published(
-      wrappedValue: defaults.string(forKey: Self.changedFormatFolderKey).map {
-        URL(fileURLWithPath: $0, isDirectory: true)
-      })
-    _quality = Published(
-      wrappedValue: (defaults.object(forKey: Self.qualityKey) as? Int).map { CompressionQuality($0) }
-        ?? .default)
-    let edge = defaults.object(forKey: Self.longestEdgeKey) as? Int ?? 0
-    _longestEdge = Published(wrappedValue: edge > 0 ? edge : nil)
-    _convertTo = Published(
-      wrappedValue: BatchCompressParameters.ConvertTo(
-        rawValue: defaults.string(forKey: Self.convertToKey) ?? "") ?? .keepFormat)
-    _adaptive = Published(
-      wrappedValue: defaults.object(forKey: Self.adaptiveKey) as? Bool
-        ?? defaults.stringArray(forKey: Self.convertsKey).map { $0.contains(ConvertibleFormat.png.rawValue) }
-        ?? true)
-    _keepsLarger = Published(
-      wrappedValue: defaults.object(forKey: Self.keepsLargerKey) as? Bool ?? false)
-    let scale = defaults.object(forKey: Self.downscaleKey) as? Double ?? 1
-    _downscale = Published(
-      wrappedValue: BatchCompressParameters.downscaleChoices.contains(scale) ? scale : 1)
-    _keepsMetadata = Published(
-      wrappedValue: defaults.object(forKey: Self.keepsMetadataKey) as? Bool ?? true)
-    let days = defaults.object(forKey: Self.retentionDaysKey) as? Int ?? Self.defaultRetentionDays
-    _retentionDays = Published(
-      wrappedValue: Self.retentionChoices.contains(days) ? days : Self.defaultRetentionDays)
-    _historyRetention = Published(
-      wrappedValue: LocalHistoryRetention(
-        rawValue: defaults.string(forKey: Self.historyRetentionKey) ?? "") ?? .default)
+    let snapshot = LocalCompressDefaults.load(from: defaults)
+    _sameFormat = Published(wrappedValue: snapshot.sameFormat)
+    _sameFormatFolder = Published(wrappedValue: snapshot.sameFormatFolder)
+    _changedFormat = Published(wrappedValue: snapshot.changedFormat)
+    _changedFormatFolder = Published(wrappedValue: snapshot.changedFormatFolder)
+    _quality = Published(wrappedValue: snapshot.quality)
+    _longestEdge = Published(wrappedValue: snapshot.longestEdge)
+    _convertTo = Published(wrappedValue: snapshot.convertTo)
+    _adaptive = Published(wrappedValue: snapshot.adaptive)
+    _keepsLarger = Published(wrappedValue: snapshot.keepsLarger)
+    _downscale = Published(wrappedValue: snapshot.downscale)
+    _keepsMetadata = Published(wrappedValue: snapshot.keepsMetadata)
+    _retentionDays = Published(wrappedValue: snapshot.retentionDays)
+    _historyRetention = Published(wrappedValue: snapshot.historyRetention)
     // Until set, the look is the upload zone's as it is now.
     func string(_ key: String, else fallback: String) -> String {
       defaults.string(forKey: key) ?? defaults.string(forKey: fallback) ?? ""
@@ -328,46 +286,34 @@ public final class LocalCompressPreferences: ObservableObject {
   /// The placement the settings describe. A folder choice with no folder
   /// chosen falls back to the default for that case.
   public var placement: LocalPlacement {
-    let same: SameFormatPlacement =
-      switch sameFormat {
-      case .replace: .replace
-      case .beside: .suffix(SameFormatPlacement.defaultSuffix)
-      case .folder: sameFormatFolder.map { .folder($0) } ?? .replace
-      }
-    let changed: ChangedFormatPlacement =
-      switch changedFormat {
-      case .beside: .nextTo
-      case .replace: .replace
-      case .folder: changedFormatFolder.map { .folder($0) } ?? .nextTo
-      }
-    return LocalPlacement(sameFormat: same, changedFormat: changed)
+    LocalCompressDefaults.placement(
+      sameFormat: sameFormat,
+      sameFormatFolder: sameFormatFolder,
+      changedFormat: changedFormat,
+      changedFormatFolder: changedFormatFolder)
   }
 
   /// Everything a drop on the zone, the batch window and the menu bar's
   /// Compress Images… start from.
   public var settings: LocalCompressSettings {
-    var parameters = BatchCompressParameters()
-    parameters.quality = quality
-    parameters.convertTo = convertTo
-    parameters.adaptive = adaptive
-    parameters.keepsMetadata = keepsMetadata
-    parameters.keepsLarger = keepsLarger
-    parameters.downscale = downscale
-    parameters.longestEdge = longestEdge
-    parameters.convertsToJPEG = Self.keepFormatConversions
-    var settings = parameters.settings
-    settings.placement = placement
-    return settings
+    LocalCompressDefaults.settings(
+      quality: quality,
+      longestEdge: longestEdge,
+      convertTo: convertTo,
+      adaptive: adaptive,
+      keepsMetadata: keepsMetadata,
+      keepsLarger: keepsLarger,
+      downscale: downscale,
+      placement: placement)
   }
 
   /// Days as the menu names them: `7 days`, `1 day`.
   nonisolated public static func retentionLabel(_ days: Int) -> String {
-    days == 1 ? "1 day" : "\(days) days"
+    LocalCompressDefaults.retentionLabel(days)
   }
 
   /// Longest edge as typed: nothing, zero or less is no limit.
   nonisolated public static func clampedEdge(_ edge: Int?) -> Int? {
-    guard let edge, edge > 0 else { return nil }
-    return min(edge, 16_384)
+    LocalCompressDefaults.clampedEdge(edge)
   }
 }

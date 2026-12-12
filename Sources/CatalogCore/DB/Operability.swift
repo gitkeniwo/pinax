@@ -407,6 +407,8 @@ public enum CatalogDoctor {
       throw error
     }
 
+    checks.append(encodersCheck())
+
     let report = DoctorReport(checks: checks)
     if recordRun, (try? database.read { try $0.tableExists("run") }) == true {
       let runID = try RunLog.start(
@@ -497,6 +499,77 @@ public enum CatalogDoctor {
       detail:
         "Old domains an older version of Pinax recorded are not registered. Add them with: "
         + commands.joined(separator: "; "))
+  }
+
+  /// Non-blocking check for the optional external encoders (`cjpeg` and
+  /// `oxipng`). Missing tools fall back to ImageIO and report `.warning`, never
+  /// `.failure`.
+  public static func encodersCheck(
+    environment: [String: String] = ProcessInfo.processInfo.environment,
+    bundleURL: URL = Bundle.main.bundleURL,
+    executableURL: URL? = Bundle.main.executableURL,
+    isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
+  ) -> DoctorCheck {
+    let cjpeg = locateEncoder(
+      named: "cjpeg",
+      envKey: "PINAX_CJPEG",
+      homebrewPaths: [
+        "/opt/homebrew/opt/mozjpeg/bin/cjpeg",
+        "/usr/local/opt/mozjpeg/bin/cjpeg",
+      ],
+      environment: environment,
+      bundleURL: bundleURL,
+      executableURL: executableURL,
+      isExecutable: isExecutable)
+    let oxipng = locateEncoder(
+      named: "oxipng",
+      envKey: "PINAX_OXIPNG",
+      homebrewPaths: [
+        "/opt/homebrew/bin/oxipng",
+        "/usr/local/bin/oxipng",
+      ],
+      environment: environment,
+      bundleURL: bundleURL,
+      executableURL: executableURL,
+      isExecutable: isExecutable)
+    return encodersCheck(cjpeg: cjpeg, oxipng: oxipng)
+  }
+
+  static func locateEncoder(
+    named name: String,
+    envKey: String,
+    homebrewPaths: [String],
+    environment: [String: String],
+    bundleURL: URL,
+    executableURL: URL?,
+    isExecutable: (String) -> Bool
+  ) -> URL? {
+    if let override = environment[envKey], !override.isEmpty {
+      return isExecutable(override) ? URL(fileURLWithPath: override) : nil
+    }
+    var candidates: [String] = [
+      bundleURL.appendingPathComponent("Contents/Helpers/\(name)").path
+    ]
+    if let executable = executableURL?.resolvingSymlinksInPath() {
+      let folder = executable.deletingLastPathComponent()
+      candidates.append(folder.appendingPathComponent(name).path)
+      candidates.append(
+        folder.deletingLastPathComponent()
+          .appendingPathComponent("libexec/pinax/\(name)").standardizedFileURL.path)
+    }
+    candidates.append(contentsOf: homebrewPaths)
+    for path in candidates where isExecutable(path) {
+      return URL(fileURLWithPath: path)
+    }
+    return nil
+  }
+
+  static func encodersCheck(cjpeg: URL?, oxipng: URL?) -> DoctorCheck {
+    let status: DoctorStatus = (cjpeg != nil && oxipng != nil) ? .pass : .warning
+    let cjpegDetail = cjpeg.map { "cjpeg: \($0.path)" } ?? "cjpeg: missing (falls back to ImageIO)"
+    let oxipngDetail =
+      oxipng.map { "oxipng: \($0.path)" } ?? "oxipng: missing (falls back to ImageIO)"
+    return DoctorCheck(name: "encoders", status: status, detail: "\(cjpegDetail), \(oxipngDetail)")
   }
 }
 

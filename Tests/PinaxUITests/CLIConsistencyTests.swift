@@ -173,8 +173,9 @@ import Testing
     listed.formUnion(networkDocuments + ["restore", "usage.sync", "backend-delete"])
     // Read and written on the local disk; covered by the compress command tests.
     listed.formUnion([
-      "compress.file", "compress.summary", "compress.restore", "compress.backups",
-      "compress.backups-rm",
+      "compress", "compress.file", "compress.summary", "compress.restore",
+      "compress.history", "compress.history-show", "compress.history-rm",
+      "compress.history-prune",
     ])
     #expect(found == listed)
   }

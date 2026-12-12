@@ -11,6 +11,7 @@ Entries marked **Upgrade note** need action before or after upgrading.
 - Convert to JPEG: each project picks which formats a compressed upload converts, from HEIC, WebP, AVIF, JPEG XL, BMP, TIFF and PNG, in Settings › Projects › Compression or with `pinax project set --convert-to-jpeg`. All but WebP and AVIF are on by default. Transparent images become PNG instead.
 - The Drop Zone review can change that choice for one image before it is uploaded.
 - Optimize shrinks PNGs in place too. A PNG stays a PNG at the same URL; one a 256-color palette can't hold without visible change is left alone as "too many colors". `pinax optimize --only jpeg|png` picks one format, and the JSON report adds `formats`, `selected_formats`, `untouched.by_format` and the `too_many_colors` skip reason.
+- Local compression in the CLI (`pinax compress`): follows Settings ▸ Compress by default (or `--builtin-defaults`), adds `--beside`, `--same-format`, `--new-format`, `--scale`, `--adaptive`/`--no-adaptive`, `--keep-metadata`, `--no-keep-larger`, `--format json` (`pinax.compress.v1`), and `--index` on `compress restore`/`redo`; adds `compress history ls|show|rm|prune` (with `--confirm`/`--dry-run`, `--record-only`, `--trash`, `--keep-record`, and `--all`), `doctor` external encoder checks (`cjpeg`/`oxipng`), and `backup`/`restore` compress history support (`--include-compress-history`/`--no-compress-history`).
 
 ### Changed
 - With compression on, JPEG XL, BMP and TIFF uploads are now converted, and a transparent HEIC becomes PNG instead of a JPEG on white.

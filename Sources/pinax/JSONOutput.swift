@@ -466,20 +466,27 @@ struct RestoreDocument: Encodable {
   let favorites: Int
   let backendsWithoutCredentials: [String]
   let projectsWithMissingSources: [MissingSourcesJSON]
+  let compressHistoryImported: Int
 
-  init(counts: CatalogTableCounts, followUps: CatalogRestoreFollowUps) {
+  init(
+    counts: CatalogTableCounts,
+    followUps: CatalogRestoreFollowUps,
+    compressHistoryImported: Int = 0
+  ) {
     tables = Dictionary(uniqueKeysWithValues: counts.tables.map { ($0.name, $0.count) })
     favorites = counts.favorites
     backendsWithoutCredentials = followUps.backendsWithoutCredentials
     projectsWithMissingSources = followUps.projectsWithMissingSources.map {
       MissingSourcesJSON(project: $0.projectSlug, name: $0.projectName, paths: $0.paths)
     }
+    self.compressHistoryImported = compressHistoryImported
   }
 
   enum CodingKeys: String, CodingKey {
     case schema, tables, favorites
     case backendsWithoutCredentials = "backends_without_credentials"
     case projectsWithMissingSources = "projects_with_missing_sources"
+    case compressHistoryImported = "compress_history_imported"
   }
 }
 

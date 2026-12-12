@@ -272,6 +272,7 @@ import Testing
               "paths": [directory.appendingPathComponent("site").path],
             ] as [String: Any]
           ],
+          "compress_history_imported": 0,
         ])
     }
   }

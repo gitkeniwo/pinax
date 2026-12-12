@@ -70,7 +70,7 @@ struct OptimizeCommand: AsyncParsableCommand {
 
   @Option(
     name: .customLong("quality"),
-    help: "40 to 100; high, medium and small read as 85, 75 and 60.")
+    help: ArgumentHelp(CompressionQuality.cliHelp))
   var qualityOption: CompressionQuality?
 
   @Flag(help: "Keep EXIF, location and other metadata in a copy.")
@@ -292,25 +292,6 @@ struct SampleSize: ExpressibleByArgument, Equatable {
   }
 
   var defaultValueDescription: String { count.map(String.init) ?? "all" }
-}
-
-/// `--longest-edge`: pixels, or nil for `none`.
-struct LongestEdge: ExpressibleByArgument, Equatable {
-  let pixels: Int?
-
-  init(pixels: Int?) { self.pixels = pixels }
-
-  init?(argument: String) {
-    if argument == "none" {
-      pixels = nil
-    } else if let value = Int(argument), value > 0 {
-      pixels = value
-    } else {
-      return nil
-    }
-  }
-
-  var defaultValueDescription: String { pixels.map(String.init) ?? "none" }
 }
 
 // MARK: - Table

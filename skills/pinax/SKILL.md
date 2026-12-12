@@ -1,6 +1,6 @@
 ---
 name: pinax
-description: Drive the `pinax` CLI for a Pinax image catalog (macOS, S3-compatible bucket). Use to set up a library, import an existing bucket, measure or apply JPEG recompression, list/search images, get URLs or Markdown links, upload, tag/label/archive, check where an image is used, or clean up unused images.
+description: Drive the `pinax` CLI for a Pinax image catalog (macOS, S3-compatible bucket) and local image compression. Use to set up a library, import an existing bucket, compress local images, measure or apply JPEG/PNG recompression, list/search images, get URLs or Markdown links, upload, tag/label/archive, check where an image is used, or clean up unused images.
 ---
 
 # pinax
@@ -30,8 +30,9 @@ Local SQLite catalog of objects in the user's own bucket. Flags: `pinax <cmd> --
 | Raw object | `object head --backend B KEY` · `object get --backend B KEY -o FILE` |
 | PicGo | `backend import-picgo` · `import picgo-gallery --backend B --dry-run` |
 | Optimize JPEGs and PNGs | `optimize --backend B --dry-run` · `--apply --from-run ID --originals-dir DIR` (preview, 77) → add `--confirm` |
+| Compress local files | `compress [files] PATH...` · `compress restore\|redo RUN` · `compress history ls\|show\|rm\|prune` (below) |
 | Bucket vs catalog | `import bucket --backend B --dry-run` (objects not in the catalog) · `missing [--backend B]` (records whose object is gone; `--apply` removes the unused ones) |
-| Maintenance | `doctor` · `backup -o FILE` · `restore FILE` (empty catalog only) · `migrate` · `reindex --backend B` |
+| Maintenance | `doctor` · `backup [-o FILE] [--no-compress-history]` · `restore FILE` (empty catalog only) · `migrate` · `reindex --backend B` |
 | Delete for good | `delete` (below) |
 
 Colors: `red orange yellow green blue purple gray`.
@@ -47,7 +48,7 @@ App names: Unused Images = `orphans`; Bucket › Not in Library = `import bucket
 5. If Pinax uploaded these objects before: `reindex --backend NEW --dry-run` → `reindex --backend NEW`.
 6. `import bucket --backend NEW --dry-run --format json` → show `claimed_count`, `skipped_counts`, `referenced`, `cdn_check` → `import bucket --backend NEW --format json`.
 7. `optimize --backend NEW --dry-run --format json [--only jpeg|png] [--prefix P] [--name N]... [--match GLOB]... [--asset N]... [--sample N|all] [--quality 40..100|high|medium|small] [--longest-edge PX|none] [--keep-metadata] [--seed N]`. Read `run_id`, `selection`, `sample.saved_ratio`, `estimate`, `by_name`, `formats.jpeg`/`formats.png`, `skipped.not_smaller`, `skipped.too_many_colors`, `hash_mismatch`, `read_failures`. `--asset` takes the numeric catalog ID (`asset.id` from `show ID --format json`), not a SHA-256 or key. Apply only after explicit user confirmation: `optimize --apply --from-run ID --originals-dir DIR [--limit N] --confirm`.
-8. `doctor --format json`; `backup -o FILE` (imported rows can't be rebuilt by `reindex`).
+8. `doctor --format json` (also checks `cjpeg`/`oxipng`; missing tools warn and fall back to ImageIO); `backup -o FILE` (imported rows can't be rebuilt by `reindex`; includes local compress history records by default unless `--no-compress-history`, never image files; `restore` imports them without overwriting local runs).
 
 ## Rules
 
@@ -78,6 +79,23 @@ Asset keys: `sha256 key url width height bytes mime filename uploaded_at`; `ls` 
 
 `upload FILE... [--project P] [--backend B] [--dry-run] [--format url|markdown|html|json | --template T] [--copy] [--clipboard] [--force] [--compress|--no-compress]`. Dedupes by content unless `--force`; JSON adds `deduplicated dry_run`. `--clipboard` reads the pasteboard; `--copy` writes the output to it.
 
+## Local compression (`compress`)
+
+Do not confuse the three compression features:
+1. **Local compression (`pinax compress`)**: compresses local image files/folders on disk (no catalog required; backs up overwritten/removed originals to `Originals/` or `PINAX_ORIGINALS_DIR`).
+2. **Upload compression (`pinax upload --compress|--no-compress`, configured via `pinax project set`)**: compresses only the uploaded copy; local files on disk are never modified.
+3. **Remote recompression (`pinax optimize`)**: recompresses JPEGs/PNGs already in the S3 bucket in place (`--dry-run`, then `--apply --from-run ID --originals-dir DIR --confirm`).
+
+- `compress [files] PATH...`: defaults follow Settings ▸ Compress. Pass `--builtin-defaults` for reproducible scripts (requires an explicit placement flag unless `--dry-run`; an unspecified side of `--same-format`/`--new-format` defaults to `beside`).
+- Placement: `--in-place` (`--replace-converted` also removes converted originals), `--beside`, `--out DIR`, or `--same-format` / `--new-format` (`replace|beside|DIR`).
+- Settings: `--quality 40..100|high|medium|small`, `--convert keep|jpeg|png|auto`, `--adaptive/--no-adaptive`, `--scale 75%|0.75|none`, `--longest-edge PX|none`, `--strip-metadata/--keep-metadata`, `--keep-larger/--no-keep-larger`, `--dry-run`, `--format table|json|jsonl` (exit 1 if any file failed).
+- `compress restore RUN [--index N...] [--format table|json]`: puts originals back (copies beside/converted go to Trash; refuses 77 if changed/missing or run was imported from another Mac).
+- `compress redo RUN [--index N...]`: restores and recompresses with placement/settings flags.
+- `compress history ls|show|rm|prune` (`backups` aliases `history ls|rm`):
+  - `ls` · `show RUN`: inspect runs (`--format table|json`).
+  - `rm (RUN... | --all | --older-than 7d|12h|30m) [--index N...] [--record-only|--trash|--keep-record] [--dry-run] [--confirm]`: prints plan and exits 77 without `--confirm` (`--dry-run` exits 0).
+  - `prune [--older-than AGE] [--keep-history with-originals|7d|90d|365d|forever] [--dry-run] [--format table|json]`.
+
 ## Delete
 
 Removes catalog row and object. Every asset must be archived, ≤100 per call, unreferenced (else `--include-used`, after asking); otherwise 77 for the whole batch.
@@ -92,7 +110,7 @@ Object deleted only if `x-amz-meta-sha256` matches (`refused_mismatch`). Importe
 
 ## JSON schemas
 
-Named `pinax.<name>.v1` (e.g. `asset`, `curation`, `delete`, `optimize`, `doctor`); `ls`, `upload`, `usage report`, `usage scan --dry-run`, `export`, `backup`, `rewrite-map`, `reindex`, `import bucket`, `import picgo-gallery`, `externals import` use `"schema": 1`. `project source ls` is a bare array. Keys snake_case; absent = null.
+Named `pinax.<name>.v1` (e.g. `asset`, `curation`, `delete`, `optimize`, `doctor`, `compress`, `compress.file`, `compress.summary`, `compress.restore`, `compress.history`, `compress.history-show`, `compress.history-rm`, `compress.history-prune`); `ls`, `upload`, `usage report`, `usage scan --dry-run`, `export`, `backup`, `rewrite-map`, `reindex`, `import bucket`, `import picgo-gallery`, `externals import` use `"schema": 1`. `project source ls` is a bare array. Keys snake_case; absent = null.
 
 ## Exit codes
 
