@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 
 /// The outcome of one `compress` call.
 public struct LocalCompressRun: Sendable {
@@ -178,7 +179,8 @@ public struct LocalCompressor: Sendable {
   /// `redo` for every written file of a run, or those at `indices`.
   public func redo(
     run runID: String, settings: LocalCompressSettings, indices: Set<Int>? = nil,
-    activity: LocalCompressActivity? = nil
+    activity: LocalCompressActivity? = nil,
+    onResult: (@Sendable (LocalBackupRef, LocalCompressResult) -> Void)? = nil
   ) async throws -> [LocalCompressResult] {
     let manifest = try store.manifest(of: runID)
     let entries = manifest.entries.filter {
@@ -188,8 +190,15 @@ public struct LocalCompressor: Sendable {
     var results: [LocalCompressResult] = []
     for entry in entries {
       if Task.isCancelled { break }
-      let result = await redo(LocalBackupRef(runID: runID, index: entry.index), settings: settings)
+      let ref = LocalBackupRef(runID: runID, index: entry.index)
+      // Each file in a task of its own, as `compress` does: what ImageIO
+      // holds for one file goes when its task ends, not with the run.
+      let result = await withTaskGroup(of: LocalCompressResult.self) { group in
+        group.addTask { await self.redo(ref, settings: settings) }
+        return await group.next()!
+      }
       log?.record(result)
+      onResult?(ref, result)
       results.append(result)
     }
     log?.finish(LocalCompressTotals(results), cancelled: Task.isCancelled)
@@ -215,8 +224,10 @@ public struct LocalCompressor: Sendable {
       do {
         let data = try Data(contentsOf: source)
         let sha256 = Hashing.sha256(of: data)
+        let options = settings.compressorOptions(
+          sourceLongestEdge: settings.downscale == nil ? nil : Self.longestEdge(of: data))
         switch ImageCompressor.compress(
-          data, options: settings.compressorOptions, rules: settings.formatRules,
+          data, options: options, rules: settings.formatRules,
           notSmallerSize: nil)
         {
         case .skipped(let reason):
@@ -319,6 +330,18 @@ public struct LocalCompressor: Sendable {
       return result(.failed(Self.describe(error)))
     }
     return result(.compressed, backup: ref)
+  }
+
+  /// The longest side of the image in `data`, read from its header.
+  static func longestEdge(of data: Data) -> Int? {
+    guard
+      let source = CGImageSourceCreateWithData(
+        data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+      let width = properties[kCGImagePropertyPixelWidth] as? Int,
+      let height = properties[kCGImagePropertyPixelHeight] as? Int
+    else { return nil }
+    return max(width, height)
   }
 
   /// Where a copy goes when it does not overwrite the source, before

@@ -1,0 +1,593 @@
+import AppKit
+import CatalogCore
+import Foundation
+
+/// The batch window: prepare a list of images, compress them as one run,
+/// then work with the results — restore, show the backups, or apply other
+/// settings to some or all of them again.
+///
+/// Rows hold only URLs, sizes and pixel sizes; nothing here keeps an
+/// image's bytes, so the window's memory stays flat however many files run.
+@MainActor
+public final class BatchCompressModel: ObservableObject {
+  public enum Phase: Equatable, Sendable {
+    case preparing
+    case running
+    case finished
+  }
+
+  public enum SortColumn: Equatable, Sendable {
+    case name, type, size
+  }
+
+  /// Progress through a run or an Apply.
+  public struct Progress: Equatable, Sendable {
+    public var done: Int
+    public var total: Int
+  }
+
+  /// What Restore Originals did, shown when some were refused.
+  public struct RestoreReport: Identifiable, Equatable {
+    public struct Refusal: Identifiable, Equatable {
+      public let id = UUID()
+      public let name: String
+      /// The file left as it is.
+      public let url: URL
+      public let outcome: LocalRestoreOutcome
+    }
+
+    public let id = UUID()
+    public let restored: Int
+    public let total: Int
+    public let refused: [Refusal]
+
+    public var title: String {
+      "Restored \(restored) of \(PinaxFormat.count(total, singular: "Original"))"
+    }
+
+    public var sentence: String {
+      let these = refused.count == 1 ? "This one" : "These \(refused.count)"
+      if refused.allSatisfy({ $0.outcome == .outputChanged }) {
+        return "\(these) changed after compressing and \(refused.count == 1 ? "was" : "were") left as \(refused.count == 1 ? "it is" : "they are")."
+      }
+      return "\(these) could not be restored and \(refused.count == 1 ? "was" : "were") left as \(refused.count == 1 ? "it is" : "they are")."
+    }
+  }
+
+  @Published public private(set) var phase: Phase = .preparing
+  @Published public private(set) var rows: [BatchCompressRow] = []
+  @Published public var selection: Set<BatchCompressRow.ID> = []
+  /// The settings form.
+  @Published public var parameters: BatchCompressParameters
+  /// The settings the last run or Apply used.
+  @Published public private(set) var applied: BatchCompressParameters?
+  /// Results: the settings form is open again (Adjust Settings…).
+  @Published public var isAdjusting = false
+  @Published public private(set) var progress = Progress(done: 0, total: 0)
+  /// An Apply is redoing rows.
+  @Published public private(set) var isRedoing = false
+  @Published public private(set) var isAdding = false
+  @Published public private(set) var sort: (column: SortColumn, ascending: Bool) = (.name, true)
+  @Published public var restoreReport: RestoreReport?
+  @Published public private(set) var isRestoring = false
+
+  public let compressor: LocalCompressor
+  /// The settings Reset goes back to: Settings ▸ Drop Zone's, once wired.
+  public var defaults: () -> LocalCompressSettings
+  /// Where runs are recorded; nil records nothing.
+  public var activity: () -> LocalCompressActivity?
+  /// After a run or Apply ends: the activity panel rereads its runs.
+  public var onActivity: () -> Void = {}
+
+  private var task: Task<Void, Never>?
+  private var anchor: BatchCompressRow.ID?
+  /// The backup runs this window made.
+  public private(set) var runIDs: [String] = []
+  public let thumbnails = BatchThumbnails()
+
+  public init(
+    compressor: LocalCompressor = LocalCompressor(),
+    defaults: @escaping () -> LocalCompressSettings = { .default },
+    activity: @escaping () -> LocalCompressActivity? = { nil }
+  ) {
+    self.compressor = compressor
+    self.defaults = defaults
+    self.activity = activity
+    self.parameters = BatchCompressParameters(defaults())
+  }
+
+  // MARK: Preparing
+
+  public var isBusy: Bool { phase == .running || isRedoing || isRestoring }
+
+  /// Adds files and the images inside folders, recursively, once each.
+  public func add(_ urls: [URL]) async {
+    guard phase == .preparing, !urls.isEmpty else { return }
+    isAdding = true
+    defer { isAdding = false }
+    let known = Set(rows.map { $0.source.standardizedFileURL.path })
+    let excluded = compressor.store.root
+    let fresh = await Task.detached(priority: .userInitiated) {
+      LocalCompressor.collect(urls, excluding: excluded)
+        .filter {
+          LocalCompressor.imageExtensions.contains($0.pathExtension.lowercased())
+            && !known.contains($0.path)
+        }
+        .map(BatchCompressRow.read)
+    }.value
+    guard phase == .preparing else { return }
+    rows.append(contentsOf: fresh)
+    applySort()
+  }
+
+  /// ⌫: removes the selected rows before the run.
+  public func removeSelected() {
+    guard phase == .preparing, !selection.isEmpty else { return }
+    rows.removeAll { selection.contains($0.id) }
+    selection = []
+    anchor = nil
+  }
+
+  /// A column header: sort by it, or flip the order.
+  public func sort(by column: SortColumn) {
+    guard !isBusy else { return }
+    sort = sort.column == column ? (column, !sort.ascending) : (column, true)
+    applySort()
+  }
+
+  private func applySort() {
+    let (column, ascending) = sort
+    rows.sort { a, b in
+      let ordered: Bool
+      switch column {
+      case .name:
+        let result = a.name.localizedStandardCompare(b.name)
+        if result == .orderedSame { return false }
+        ordered = result == .orderedAscending
+      case .type:
+        if a.sourceType == b.sourceType {
+          return a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
+        ordered = a.sourceType < b.sourceType
+      case .size:
+        if a.sourceBytes == b.sourceBytes { return false }
+        ordered = a.sourceBytes < b.sourceBytes
+      }
+      return ascending ? ordered : !ordered
+    }
+  }
+
+  /// Reset: the settings form goes back to the saved settings.
+  public func reset() {
+    parameters = BatchCompressParameters(defaults())
+  }
+
+  // MARK: Selecting
+
+  /// A click on a row: ⌘ toggles it, ⇧ selects the range from the last
+  /// click, otherwise it alone is selected.
+  public func select(_ id: BatchCompressRow.ID, command: Bool = false, shift: Bool = false) {
+    if shift, let anchor, let from = rows.firstIndex(where: { $0.id == anchor }),
+      let to = rows.firstIndex(where: { $0.id == id })
+    {
+      let range = from <= to ? from...to : to...from
+      let ids = rows[range].map(\.id)
+      selection = command ? selection.union(ids) : Set(ids)
+      return
+    }
+    if command {
+      if selection.contains(id) { selection.remove(id) } else { selection.insert(id) }
+    } else {
+      selection = [id]
+    }
+    anchor = id
+  }
+
+  public func selectAll() { selection = Set(rows.map(\.id)) }
+
+  /// ↑ / ↓: moves a single selection.
+  public func moveSelection(by offset: Int) {
+    guard !rows.isEmpty else { return }
+    let current = rows.lastIndex { selection.contains($0.id) }
+    let next = current.map { min(max($0 + offset, 0), rows.count - 1) } ?? (offset > 0 ? 0 : rows.count - 1)
+    select(rows[next].id)
+  }
+
+  public var selectedRows: [BatchCompressRow] { rows.filter { selection.contains($0.id) } }
+
+  // MARK: Running
+
+  /// Compress N Images: one run of every row, as listed.
+  public func start() {
+    guard phase == .preparing, !rows.isEmpty else { return }
+    let parameters = self.parameters
+    applied = parameters
+    phase = .running
+    isAdjusting = false
+    selection = []
+    for index in rows.indices { rows[index].status = .waiting }
+    let ids = rows.map(\.id)
+    let files = rows.map(\.source)
+    run(ids: ids, files: files, parameters: parameters, skipsMarked: true) { [weak self] in
+      guard let self else { return }
+      for index in self.rows.indices where !self.rows[index].isFinished {
+        self.rows[index].status = .notStarted
+      }
+      self.phase = .finished
+    }
+  }
+
+  /// Cancel: finished files stay as they are; the rest are left alone.
+  public func cancel() {
+    work?.cancel()
+  }
+
+  /// The window closed: anything running stops after the files in hand.
+  public func close() {
+    work?.cancel()
+  }
+
+  /// The engine's work, apart from the task that shows its results, so a
+  /// cancel stops new files without losing the ones in hand.
+  private var work: Task<Void, Never>?
+
+  private func run(
+    ids: [BatchCompressRow.ID], files: [URL], parameters: BatchCompressParameters,
+    skipsMarked: Bool, then finish: @escaping @MainActor () -> Void
+  ) {
+    progress = Progress(done: 0, total: files.count)
+    let concurrency = compressor.concurrency
+    markWorking(ids.prefix(concurrency))
+    let compressor = self.compressor
+    let settings = parameters.settings
+    let activity = self.activity()
+    let (stream, continuation) = AsyncStream.makeStream(of: BatchEvent.self)
+    let work = Task.detached {
+      let run = await compressor.compress(
+        files, settings: settings, skipsMarked: skipsMarked, activity: activity
+      ) { index, result in
+        continuation.yield(.result(index, result))
+      }
+      continuation.yield(.run(run.runID))
+      continuation.finish()
+    }
+    self.work = work
+    task = Task { [weak self] in
+      var started = min(concurrency, files.count)
+      for await event in stream {
+        guard let self else { continue }
+        switch event {
+        case .result(let index, let result):
+          self.update(ids[index], with: result, parameters: parameters)
+          self.progress.done += 1
+          if started < ids.count, !work.isCancelled {
+            self.markWorking([ids[started]])
+            started += 1
+          }
+        case .run(let runID):
+          self.noteRun(runID)
+        default: break
+        }
+      }
+      guard let self else { return }
+      finish()
+      self.task = nil
+      self.work = nil
+      self.onActivity()
+    }
+  }
+
+  private func noteRun(_ runID: String) {
+    if !runID.isEmpty, !runIDs.contains(runID) { runIDs.append(runID) }
+  }
+
+  private func markWorking<S: Sequence>(_ ids: S) where S.Element == BatchCompressRow.ID {
+    for id in ids {
+      if let index = rows.firstIndex(where: { $0.id == id }), !rows[index].isFinished {
+        rows[index].status = .working
+      }
+    }
+  }
+
+  private func update(
+    _ id: BatchCompressRow.ID, with result: LocalCompressResult,
+    parameters: BatchCompressParameters
+  ) {
+    guard let index = rows.firstIndex(where: { $0.id == id }) else { return }
+    rows[index].apply(result, parameters: parameters)
+  }
+
+  // MARK: Results
+
+  public struct Totals: Equatable {
+    public var compressed = 0
+    public var skipped = 0
+    public var failed = 0
+    public var restored = 0
+    public var bytesBefore: Int64 = 0
+    public var bytesAfter: Int64 = 0
+
+    public var percent: Int? {
+      guard bytesBefore > 0 else { return nil }
+      return Int((Double(bytesAfter - bytesBefore) / Double(bytesBefore) * 100).rounded())
+    }
+  }
+
+  public var totals: Totals {
+    var totals = Totals()
+    for row in rows {
+      switch row.status {
+      case .compressed:
+        totals.compressed += 1
+        totals.bytesBefore += Int64(row.sourceBytes)
+        totals.bytesAfter += Int64(row.outputBytes ?? row.sourceBytes)
+      case .skipped: totals.skipped += 1
+      case .failed: totals.failed += 1
+      case .restored: totals.restored += 1
+      case .waiting, .working, .notStarted: break
+      }
+    }
+    return totals
+  }
+
+  /// Rows whose copy can be restored.
+  public var restorableRows: [BatchCompressRow] {
+    rows.filter { $0.status == .compressed && $0.backup != nil }
+  }
+
+  public var hasBackups: Bool {
+    runIDs.contains { FileManager.default.fileExists(atPath: compressor.store.folder(of: $0).path) }
+  }
+
+  /// Restore Originals: every copy goes back to its original. All
+  /// restored, the rows say so; any refused, the result sheet lists them.
+  public func restoreOriginals() async {
+    let targets = restorableRows
+    guard !targets.isEmpty, !isBusy else { return }
+    isRestoring = true
+    defer { isRestoring = false }
+    let compressor = self.compressor
+    let refs = targets.compactMap(\.backup)
+    let results = await Task.detached(priority: .userInitiated) {
+      refs.map { compressor.restore($0) }
+    }.value
+    var restored = 0
+    var refused: [RestoreReport.Refusal] = []
+    for (row, result) in zip(targets, results) {
+      guard let index = rows.firstIndex(where: { $0.id == row.id }) else { continue }
+      switch result.outcome {
+      case .restored, .alreadyRestored:
+        restored += 1
+        rows[index].status = .restored
+        if let original = result.original { rows[index].source = original }
+        rows[index].output = nil
+        rows[index].outputBytes = nil
+        rows[index].outputType = nil
+      default:
+        refused.append(
+          RestoreReport.Refusal(
+            name: (row.output ?? row.source).lastPathComponent, url: row.output ?? row.source,
+            outcome: result.outcome))
+      }
+    }
+    if !refused.isEmpty {
+      restoreReport = RestoreReport(restored: restored, total: targets.count, refused: refused)
+    }
+  }
+
+  /// The run folders of this window's backups that still exist.
+  public var backupFolders: [URL] {
+    runIDs.map { compressor.store.folder(of: $0) }
+      .filter { FileManager.default.fileExists(atPath: $0.path) }
+  }
+
+  /// Delete Backups… once confirmed: the copies stay; restoring them and
+  /// applying other settings to them are no longer possible.
+  public func deleteBackups() {
+    for runID in runIDs { try? compressor.store.delete(runID) }
+    for index in rows.indices { rows[index].backup = nil }
+    objectWillChange.send()
+  }
+
+  // MARK: Adjusting
+
+  /// Rows an Apply would redo: those with a backup to start from, and
+  /// those that were not written (skipped, failed, not started).
+  private func targets(selectionOnly: Bool) -> [BatchCompressRow] {
+    rows.filter { row in
+      if selectionOnly && !selection.contains(row.id) { return false }
+      switch row.status {
+      case .compressed, .restored: return row.backup != nil && row.parameters != parameters
+      case .skipped, .failed, .notStarted: return row.parameters != parameters
+      case .waiting, .working: return false
+      }
+    }
+  }
+
+  public var canApplyToSelection: Bool {
+    !isBusy && !selection.isEmpty && !targets(selectionOnly: true).isEmpty
+  }
+
+  public var canApplyToAll: Bool { !isBusy && !targets(selectionOnly: false).isEmpty }
+
+  /// `Quality 85 → 75 · 3 selected`, or `No changes to apply`.
+  public var changeSummary: String {
+    guard canApplyToAll || canApplyToSelection else { return "No changes to apply" }
+    let baseline =
+      selectedRows.lazy.compactMap(\.parameters).first ?? applied ?? BatchCompressParameters(defaults())
+    var parts = parameters.changes(from: baseline)
+    if parts.isEmpty { parts = ["Settings differ"] }
+    if !selection.isEmpty { parts.append("\(selection.count) selected") }
+    return parts.joined(separator: " · ")
+  }
+
+  /// Apply to Selection / Apply to All: each row starts again from its
+  /// backup (or its original, where none was written) with the form's
+  /// settings, Pinax's marker ignored. A changed Save to moves the copy.
+  public func apply(toSelection: Bool) {
+    let targets = targets(selectionOnly: toSelection)
+    guard !targets.isEmpty, !isBusy else { return }
+    let parameters = self.parameters
+    let settings = parameters.settings
+    isRedoing = true
+    progress = Progress(done: 0, total: targets.count)
+    for row in targets {
+      if let index = rows.firstIndex(where: { $0.id == row.id }) { rows[index].status = .working }
+    }
+    let withBackup = targets.filter { $0.backup != nil }
+    let fresh = targets.filter { $0.backup == nil }
+    let byRun = Dictionary(grouping: withBackup) { $0.backup!.runID }
+    let rowByRef = Dictionary(uniqueKeysWithValues: withBackup.map { ($0.backup!, $0.id) })
+    let compressor = self.compressor
+    let activity = self.activity()
+    let freshFiles = fresh.map(\.source)
+    let freshIDs = fresh.map(\.id)
+    let runs = byRun.map { ($0.key, Set($0.value.compactMap { $0.backup?.index })) }
+      .sorted { $0.0 < $1.0 }
+    let (stream, continuation) = AsyncStream.makeStream(of: BatchEvent.self)
+    let work = Task.detached {
+      for (runID, indices) in runs {
+        if Task.isCancelled { break }
+        do {
+          _ = try await compressor.redo(
+            run: runID, settings: settings, indices: indices, activity: activity
+          ) { ref, result in
+            continuation.yield(.redone(ref, result))
+          }
+        } catch {
+          continuation.yield(.expired(runID))
+        }
+      }
+      if !freshFiles.isEmpty, !Task.isCancelled {
+        let run = await compressor.compress(
+          freshFiles, settings: settings, skipsMarked: false, activity: activity
+        ) { index, result in
+          continuation.yield(.result(index, result))
+        }
+        continuation.yield(.run(run.runID))
+      }
+      continuation.finish()
+    }
+    self.work = work
+
+    task = Task { [weak self] in
+      for await event in stream {
+        guard let self else { continue }
+        switch event {
+        case .redone(let ref, let result):
+          guard let id = rowByRef[ref] else { continue }
+          self.update(id, with: result, parameters: parameters)
+          self.progress.done += 1
+        case .result(let index, let result):
+          self.update(freshIDs[index], with: result, parameters: parameters)
+          self.progress.done += 1
+        case .expired(let runID):
+          for row in byRun[runID] ?? [] {
+            guard let index = self.rows.firstIndex(where: { $0.id == row.id }),
+              self.rows[index].status == .working
+            else { continue }
+            self.rows[index].status = .failed(LocalRestoreOutcome.backupExpired.message)
+            self.rows[index].backup = nil
+            self.progress.done += 1
+          }
+        case .run(let runID):
+          self.noteRun(runID)
+        }
+      }
+      guard let self else { return }
+      // Rows a cancel left untouched keep what they had.
+      for row in targets {
+        guard let index = self.rows.firstIndex(where: { $0.id == row.id }),
+          self.rows[index].status == .working
+        else { continue }
+        self.rows[index].status = row.status
+      }
+      self.applied = parameters
+      self.isRedoing = false
+      self.task = nil
+      self.work = nil
+      self.onActivity()
+    }
+  }
+
+  // MARK: Selected rows
+
+  /// Show in Finder for the selection.
+  public func showSelectedInFinder() {
+    let urls = selectedRows.map(\.current)
+    guard !urls.isEmpty else { return }
+    NSWorkspace.shared.activateFileViewerSelecting(urls)
+  }
+
+  public func openSelected() {
+    for url in selectedRows.map(\.current) { NSWorkspace.shared.open(url) }
+  }
+
+  /// Copy: the files themselves, as Finder copies them.
+  public func copySelected() {
+    let urls = selectedRows.map(\.current)
+    guard !urls.isEmpty else { return }
+    let pasteboard = NSPasteboard.general
+    pasteboard.clearContents()
+    pasteboard.writeObjects(urls as [NSURL])
+  }
+
+  public func showBackupsInFinder() {
+    let folders = backupFolders
+    guard !folders.isEmpty else { return }
+    NSWorkspace.shared.activateFileViewerSelecting(folders)
+  }
+}
+
+/// What the engine reports to the window while it works.
+private enum BatchEvent: Sendable {
+  /// A file of a compress run, by its place in the run's list.
+  case result(Int, LocalCompressResult)
+  /// A file an Apply redid from its backup.
+  case redone(LocalBackupRef, LocalCompressResult)
+  /// A run whose backups are gone.
+  case expired(String)
+  /// A compress run's backup folder name.
+  case run(String)
+}
+
+/// Small row thumbnails, read from each file's own preview at 2× the row's
+/// 20 pt and kept in a bounded cache.
+@MainActor
+public final class BatchThumbnails {
+  private let cache: NSCache<NSURL, NSImage> = {
+    let cache = NSCache<NSURL, NSImage>()
+    cache.countLimit = 400
+    return cache
+  }()
+
+  nonisolated static let pixelSize = 48
+
+  public func cached(_ url: URL) -> NSImage? { cache.object(forKey: url as NSURL) }
+
+  public func load(_ url: URL) async -> NSImage? {
+    if let image = cached(url) { return image }
+    let cgImage = await Task.detached(priority: .utility) { Self.thumbnail(url) }.value
+    guard let cgImage else { return nil }
+    let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width / 2, height: cgImage.height / 2))
+    cache.setObject(image, forKey: url as NSURL)
+    return image
+  }
+
+  nonisolated static func thumbnail(_ url: URL) -> CGImage? {
+    autoreleasepool {
+      guard
+        let source = CGImageSourceCreateWithURL(
+          url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
+      else { return nil }
+      return CGImageSourceCreateThumbnailAtIndex(
+        source, 0,
+        [
+          kCGImageSourceCreateThumbnailFromImageIfAbsent: true,
+          kCGImageSourceCreateThumbnailWithTransform: true,
+          kCGImageSourceShouldCacheImmediately: true,
+          kCGImageSourceThumbnailMaxPixelSize: pixelSize,
+        ] as CFDictionary)
+    }
+  }
+}

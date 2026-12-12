@@ -519,6 +519,18 @@ struct MenuBarFooter: View {
         .buttonStyle(MenuBarRowButtonStyle())
         .disabled(app.dropZone == nil)
       }
+      Button {
+        dismissPanel()
+        app.showCompressImages()
+      } label: {
+        HStack {
+          Text("Compress Images…")
+          Spacer()
+          Text("⇧⌘K").foregroundStyle(.secondary)
+        }
+        .menuBarFooterRow()
+      }
+      .buttonStyle(MenuBarRowButtonStyle())
       if summary.footer.contains(.showGallery) {
         Button(action: openGallery) {
           HStack {

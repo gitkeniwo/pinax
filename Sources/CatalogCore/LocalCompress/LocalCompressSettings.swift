@@ -83,17 +83,22 @@ public struct LocalCompressSettings: Hashable, Codable, Sendable {
   /// Keep a JPEG or PNG copy that saves too little, or is even larger.
   public var keepsLarger: Bool
   public var placement: LocalPlacement
+  /// Scales each image by this factor (0.5 halves its sides) before
+  /// `options.longestEdge` applies; nil or 1 keeps the size.
+  public var downscale: Double?
 
   public init(
     options: CompressionOptions = LocalCompressSettings.defaultOptions,
     output: LocalOutputFormat = .automatic,
     keepsLarger: Bool = false,
-    placement: LocalPlacement = .default
+    placement: LocalPlacement = .default,
+    downscale: Double? = nil
   ) {
     self.options = options
     self.output = output
     self.keepsLarger = keepsLarger
     self.placement = placement
+    self.downscale = downscale
   }
 
   /// Quality 85, no size limit, the default conversions, metadata kept.
@@ -106,8 +111,17 @@ public struct LocalCompressSettings: Hashable, Codable, Sendable {
   public static let `default` = LocalCompressSettings()
 
   /// What the compressor is asked for.
-  var compressorOptions: CompressionOptions {
+  var compressorOptions: CompressionOptions { compressorOptions(sourceLongestEdge: nil) }
+
+  /// What the compressor is asked for an image whose longest side is
+  /// `sourceLongestEdge` pixels: `downscale` becomes a longest edge, the
+  /// smaller of it and `options.longestEdge`.
+  func compressorOptions(sourceLongestEdge: Int?) -> CompressionOptions {
     var options = self.options
+    if let downscale, downscale > 0, downscale < 1, let sourceLongestEdge, sourceLongestEdge > 0 {
+      let scaled = max(1, Int((Double(sourceLongestEdge) * downscale).rounded()))
+      options.longestEdge = min(options.longestEdge ?? scaled, scaled)
+    }
     switch output {
     case .automatic, .keepFormat: break
     case .jpeg, .png: options.convertsToJPEG = Set(ConvertibleFormat.allCases)
