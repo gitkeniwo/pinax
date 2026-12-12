@@ -59,11 +59,16 @@ struct ShelfCellView: View {
         .truncationMode(.middle)
         .help(card.fileURL.path)
         .dropZoneLayout(.filename, card: card.id)
-      HStack(spacing: M.tokenGap + M.tokenGap) {
-        statusWord
-          .dropZoneLayout(.statusText, card: card.id)
-        DropZoneProjectToken(card: card, model: model, canMove: isDone)
-          .dropZoneLayout(.projectToken, card: card.id)
+      // Where the cell is too narrow for both, the token goes below.
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: M.tokenGap + M.tokenGap) {
+          statusLine
+          projectToken
+        }
+        VStack(alignment: .leading, spacing: M.textSpacing) {
+          statusLine
+          projectToken
+        }
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -75,6 +80,17 @@ struct ShelfCellView: View {
         retry: ResultCardView.retryAction(card.id, model), canMove: isDone)
     }
     .dropZoneLayout(.card, card: card.id)
+  }
+
+  private var statusLine: some View {
+    statusWord
+      .lineLimit(1)
+      .dropZoneLayout(.statusText, card: card.id)
+  }
+
+  private var projectToken: some View {
+    DropZoneProjectToken(card: card, model: model, canMove: isDone)
+      .dropZoneLayout(.projectToken, card: card.id)
   }
 
   /// One word; a refused move or a failure in the failure hue,

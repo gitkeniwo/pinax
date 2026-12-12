@@ -356,7 +356,8 @@ public struct DropZoneView: View {
     ScrollView {
       LazyVGrid(
         columns: Array(
-          repeating: GridItem(.flexible(), spacing: DesignMetrics.dropZone.shelfColumnGap),
+          repeating: GridItem(
+            .flexible(), spacing: DesignMetrics.dropZone.shelfColumnGap, alignment: .top),
           count: 2),
         spacing: DesignMetrics.dropZone.shelfRowGap
       ) {

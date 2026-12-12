@@ -44,10 +44,18 @@ public struct PinaxSettingsView: View {
         // Above the page, so the edge's page-side half still takes the drag.
         .zIndex(1)
       VStack(spacing: DesignMetrics.spacing.none) {
+        // A bar over the page, on its ground: the page's scroll view meets
+        // the window's top safe area at the band's lower edge, so SwiftUI
+        // grows it up under the band and insets its content by the band's
+        // height. Drawn over it, the band hides what scrolls past and keeps
+        // its clicks.
         Text(app.settingsTab.title)
           .pinaxSettingsPageTitle()
           .padding(.horizontal, Metrics.pageInset)
           .frame(maxWidth: .infinity, minHeight: Metrics.titleBarHeight, maxHeight: Metrics.titleBarHeight, alignment: .leading)
+          .background(PinaxPalette.Settings.window)
+          .contentShape(Rectangle())
+          .zIndex(1)
         page
           .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
       }

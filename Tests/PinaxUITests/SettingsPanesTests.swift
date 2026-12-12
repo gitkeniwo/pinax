@@ -166,6 +166,39 @@ import Testing
     #expect(window.styleMask.contains(.fullSizeContentView) && window.styleMask.contains(.resizable))
   }
 
+  @Test("The page starts below the title band and scrolls under it: the band keeps its clicks at every scroll")
+  func settingsTitleBandOverPage() async throws {
+    let (app, directory) = try await makeApp()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let band = DesignMetrics.settings.titleBarHeight
+    for tab in [SettingsTab.compress, .dropZone] {
+      app.settingsTab = tab
+      let host = NSHostingView(rootView: PinaxSettingsView(preferences: app.preferences, app: app))
+      // Shorter than either page, so both scroll.
+      host.frame = NSRect(x: 0, y: 0, width: 780, height: 700)
+      let window = NSWindow(
+        contentRect: host.frame, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+      window.contentView = host
+      window.orderFront(nil)
+      defer { window.orderOut(nil) }
+      try await Task.sleep(for: .milliseconds(300))
+      let page = try #require(
+        scrollViews(in: host).max { $0.frame.width < $1.frame.width }, "\(tab)")
+      // At rest the content begins at the band's lower edge.
+      #expect(page.contentInsets.top == band, "\(tab)")
+      #expect(page.contentView.bounds.origin.y == -band, "\(tab)")
+      // Scrolled to the end, a click in the band is the band's, not the
+      // page's that scrolled under it.
+      let document = try #require(page.documentView)
+      page.contentView.scroll(to: NSPoint(x: 0, y: document.frame.height - page.contentView.bounds.height))
+      page.reflectScrolledClipView(page.contentView)
+      let pageFrame = page.convert(page.bounds, to: nil)
+      let inBand = NSPoint(x: pageFrame.midX, y: pageFrame.maxY - band / 2)
+      let hit = host.hitTest(host.superview?.convert(inBand, from: nil) ?? inBand)
+      #expect(hit.map { !$0.isDescendant(of: page) } ?? true, "\(tab): \(pageFrame) \(inBand) \(String(describing: hit))")
+    }
+  }
+
   @Test("Icon proportions and colours, the ink group, the form's sizes")
   func settingsConfiguration() {
     typealias m = DesignMetrics.settings

@@ -349,6 +349,84 @@ import Testing
     #expect(preview.state.layoutFrames.isEmpty)
     #expect(preview.state.motions.isEmpty)
   }
+
+  // MARK: Narrow panel
+
+  @Test(
+    "At 280 and 304 wide every upload card and the review bar stay inside the panel; thumbnails and text line up",
+    arguments: [DropZoneLayout.list, .shelf])
+  func narrowUploadCards(layout: DropZoneLayout) async throws {
+    let directory = makeDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let preview = DropZonePreviewController(directory: directory, service: SpyService())
+    let inset = DesignMetrics.dropZone.panelInset
+    for size in [CGSize(width: 280, height: 320), CGSize(width: 304, height: 392)] {
+      var lefts: [DropZoneLayoutKey.Role: Set<CGFloat>] = [:]
+      for stage in [DropZonePreviewStage.results, .review] {
+        preview.show(stage, projects: [], projectSlug: nil)
+        preview.state.layout = layout
+        preview.state.panelSize = size
+        // Tall enough that every card is laid out.
+        let frames = await hostedFrames(
+          DropZoneView(model: preview.model, state: preview.state, isPreview: true),
+          size: CGSize(width: size.width, height: 900), cards: preview.model.cards.count)
+        let tag = "\(layout) \(stage) \(Int(size.width))"
+        let panel = try #require(frames[.init(card: nil, role: .panel)], "\(tag)")
+        #expect(panel.width == size.width, "\(tag)")
+        let cards = frames.filter { $0.key.role == .card }
+        #expect(cards.count == preview.model.cards.count, "\(tag)")
+        for (part, card) in cards {
+          #expect(card.minX >= inset - 0.5 && card.maxX <= size.width - inset + 0.5, "\(tag): \(card)")
+          for role in [DropZoneLayoutKey.Role.text, .buttons, .projectToken, .statusText] {
+            guard let inner = frames[.init(card: part.card, role: role)] else { continue }
+            #expect(inner.maxX <= card.maxX + 0.5, "\(tag) \(role): \(inner) in \(card)")
+          }
+        }
+        if stage == .review {
+          let bar = try #require(frames[.init(card: nil, role: .reviewBar)], "\(tag)")
+          #expect(bar.minX >= -0.5 && bar.maxX <= size.width + 0.5, "\(tag): \(bar)")
+        }
+        if layout == .list {
+          for role in [DropZoneLayoutKey.Role.thumbnail, .text] {
+            lefts[role, default: []].formUnion(
+              frames.filter { $0.key.role == role }.values.map { ($0.minX * 2).rounded() })
+          }
+        }
+      }
+      for (role, xs) in lefts {
+        #expect(xs.count == 1, "\(layout) \(Int(size.width)) \(role) at \(xs)")
+      }
+    }
+  }
+
+  private func hostedFrames(_ view: some View, size: CGSize, cards: Int) async
+    -> [DropZoneLayoutKey.Part: CGRect]
+  {
+    let box = FramesBox()
+    let root = view
+      .frame(width: size.width, height: size.height)
+      .onPreferenceChange(DropZoneLayoutKey.self) { frames in
+        MainActor.assumeIsolated { box.frames = frames }
+      }
+    let window = NSWindow(
+      contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless],
+      backing: .buffered, defer: false)
+    window.contentView = NSHostingView(rootView: root)
+    window.orderFront(nil)
+    defer { window.orderOut(nil) }
+    let deadline = Date().addingTimeInterval(5)
+    while box.frames.filter({ $0.key.role == .card }).count < cards, Date() < deadline {
+      pumpRunLoop(until: Date().addingTimeInterval(0.05))
+      try? await Task.sleep(nanoseconds: 20_000_000)
+    }
+    pumpRunLoop(until: Date().addingTimeInterval(0.2))
+    return box.frames
+  }
+}
+
+@MainActor
+private final class FramesBox {
+  var frames: [DropZoneLayoutKey.Part: CGRect] = [:]
 }
 
 private final class SpyService: DropZoneService, @unchecked Sendable {
