@@ -49,6 +49,10 @@ Checked against `pinax --help` of the current `main`. Every command takes `-h, -
 | `pinax.object.v1` | `object head` |
 | `pinax.object.get.v1` | `object get` |
 | `pinax.optimize.v1` | `optimize` |
+| `pinax.compress.file.v1`, `pinax.compress.summary.v1` | `compress`, `compress redo` (one JSON object per line: a file each, then the summary) |
+| `pinax.compress.restore.v1` | `compress restore` |
+| `pinax.compress.backups.v1` | `compress backups ls` |
+| `pinax.compress.backups-rm.v1` | `compress backups rm` |
 | `pinax.missing.v1` | `missing` |
 | `pinax.database.v1` | `init`, `migrate` |
 | `pinax.restore.v1` | `restore` |
@@ -213,6 +217,10 @@ On a catalog that already exists, `init` prints its path, counts backends and pr
 | `object head --backend B KEY` | Object headers | `--format` |
 | `object get --backend B KEY -o FILE` | Save object bytes; never overwrites | `--format` |
 | `optimize` | Measure (`--dry-run`) or apply (`--apply`) in-place JPEG and PNG recompression; a PNG stays a PNG | dry-run: `--backend B` `--only jpeg\|png` `--prefix` `--name` `--match GLOB` `--asset ID` `--sample` `--longest-edge` `--quality` `--keep-metadata` `--seed` `--format`; apply: `--from-run ID` `--originals-dir DIR` `--limit` `--confirm` (else 77) `--format` |
+| `compress PATH…` | Compress image files, and the images in folders, on disk. Originals that are overwritten or removed are cloned to `~/Library/Application Support/tech.gitkeniwo.pinax/Originals/<run>/` (`PINAX_ORIGINALS_DIR` overrides) and read back first. Files compressed before are skipped. Records a `local_compress` run when there is a library | one of `--in-place` (`--replace-converted`), `--next-to`, `--out DIR` (else 64, except with `--dry-run`); `--quality` `--convert auto\|keep\|jpeg\|png` `--longest-edge` `--strip-metadata` `--keep-larger` `--dry-run` `--format`; 1 if any file failed |
+| `compress restore RUN` | Put a run's originals back; a copy that changed since is left alone (77) | `--file N` (repeatable) `--format` |
+| `compress redo RUN` | Restore a run's files and compress them again | `--file N` `--in-place` `--next-to` and the settings flags of `compress` |
+| `compress backups ls` · `rm` | List compress runs; delete them | `rm RUN…` or `rm --older-than 7d`; `--format` |
 | `missing` | Check catalog records against the bucket (the app's Bucket › Missing Objects); `--apply` removes confirmed-missing unused records | `--backend` `--apply` `--format` |
 | `init` | Create the database, print its path; on a terminal, offer to connect a bucket (see below) | `--format` `--no-input` |
 | `migrate` | Migrate the database | `--format` |

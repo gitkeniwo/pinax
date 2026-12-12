@@ -171,6 +171,11 @@ import Testing
     var listed = Set(
       documents.compactMap { if case let .named(name) = $0.schema { name } else { nil } })
     listed.formUnion(networkDocuments + ["restore", "usage.sync", "backend-delete"])
+    // Read and written on the local disk; covered by the compress command tests.
+    listed.formUnion([
+      "compress.file", "compress.summary", "compress.restore", "compress.backups",
+      "compress.backups-rm",
+    ])
     #expect(found == listed)
   }
 

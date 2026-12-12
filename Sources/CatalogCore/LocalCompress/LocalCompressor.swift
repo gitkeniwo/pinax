@@ -1,0 +1,520 @@
+import Foundation
+
+/// The outcome of one `compress` call.
+public struct LocalCompressRun: Sendable {
+  /// Names the run's backup folder; nothing exists under it unless a file
+  /// was written.
+  public let runID: String
+  /// In the order the files were given; a cancelled run has fewer.
+  public let results: [LocalCompressResult]
+  public let cancelled: Bool
+
+  public var totals: LocalCompressTotals { LocalCompressTotals(results) }
+}
+
+/// Compresses image files on the person's disk, keeping a verified backup
+/// of every original it overwrites or removes, and restores them.
+///
+/// The one place Pinax changes local files (see the safety rules in
+/// CONTRIBUTING). Only `ImageCompressor.compress` makes the new bytes.
+/// An original is touched only after its backup read back with the same
+/// sha256 and the run's manifest names it; the new bytes go to a temporary
+/// file in the same folder that `FileManager.replaceItemAt` swaps in.
+public struct LocalCompressor: Sendable {
+  public let store: LocalBackupStore
+  /// How many files are compressed at once.
+  public let concurrency: Int
+  /// Moves a copy Pinax wrote out of the way when restoring.
+  public let trash: @Sendable (URL) throws -> Void
+
+  public init(
+    store: LocalBackupStore = LocalBackupStore(), concurrency: Int = 2,
+    trash: @escaping @Sendable (URL) throws -> Void = LocalCompressor.moveToTrash
+  ) {
+    self.store = store
+    self.concurrency = max(1, concurrency)
+    self.trash = trash
+  }
+
+  /// The Finder's Trash.
+  @Sendable public static func moveToTrash(_ url: URL) throws {
+    try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+  }
+
+  // MARK: Inputs
+
+  /// File extensions a folder is searched for.
+  public static let imageExtensions: Set<String> = [
+    "jpg", "jpeg", "jpe", "png", "heic", "heif", "webp", "avif", "jxl", "bmp", "tif", "tiff",
+  ]
+
+  /// The files to compress: each file as given, and the images inside each
+  /// folder, recursively, without hidden files or packages. Duplicates and
+  /// anything inside `excluding` (the backup folder) are left out.
+  public static func collect(_ urls: [URL], excluding: URL? = nil) -> [URL] {
+    var seen = Set<String>()
+    var files: [URL] = []
+    let excludedPath = excluding.map { $0.standardizedFileURL.path + "/" }
+    func add(_ url: URL) {
+      let path = url.standardizedFileURL.path
+      if let excludedPath, path.hasPrefix(excludedPath) { return }
+      if seen.insert(path).inserted { files.append(url.standardizedFileURL) }
+    }
+    for url in urls {
+      var isDirectory: ObjCBool = false
+      guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
+        add(url)
+        continue
+      }
+      guard isDirectory.boolValue else {
+        add(url)
+        continue
+      }
+      guard
+        let enumerator = FileManager.default.enumerator(
+          at: url, includingPropertiesForKeys: [.isRegularFileKey],
+          options: [.skipsHiddenFiles, .skipsPackageDescendants])
+      else { continue }
+      var found: [URL] = []
+      for case let file as URL in enumerator
+      where imageExtensions.contains(file.pathExtension.lowercased())
+        && (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
+      {
+        found.append(file)
+      }
+      found.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }.forEach(add)
+    }
+    return files
+  }
+
+  // MARK: Compressing
+
+  /// Compresses `files` with `settings`, at most `concurrency` at a time.
+  ///
+  /// - Parameters:
+  ///   - skipsMarked: Leave files Pinax wrote before alone, as already
+  ///     compressed. Off for an explicit redo.
+  ///   - dryRun: Compress in memory and report where each copy would go;
+  ///     nothing on disk changes.
+  ///   - activity: Where the run is recorded, if anywhere.
+  ///   - onResult: Called as each file finishes, with its place in `files`.
+  public func compress(
+    _ files: [URL],
+    settings: LocalCompressSettings = .default,
+    skipsMarked: Bool = true,
+    dryRun: Bool = false,
+    activity: LocalCompressActivity? = nil,
+    onResult: (@Sendable (Int, LocalCompressResult) -> Void)? = nil
+  ) async -> LocalCompressRun {
+    let runID = LocalBackupStore.newRunID()
+    let state = LocalRunState(store: store, runID: runID)
+    let log = dryRun ? nil : activity?.begin(files: files.count, runID: runID)
+    var results = [LocalCompressResult?](repeating: nil, count: files.count)
+    var cancelled = false
+
+    await withTaskGroup(of: (Int, LocalCompressResult).self) { group in
+      var next = 0
+      func start(_ group: inout TaskGroup<(Int, LocalCompressResult)>) {
+        let index = next
+        next += 1
+        let file = files[index]
+        group.addTask {
+          let result = await self.process(
+            file, settings: settings, state: state, skipsMarked: skipsMarked, dryRun: dryRun,
+            redoing: nil)
+          return (index, result)
+        }
+      }
+      while next < min(concurrency, files.count) { start(&group) }
+      for await (index, result) in group {
+        results[index] = result
+        log?.record(result)
+        onResult?(index, result)
+        if Task.isCancelled {
+          cancelled = true
+        } else if next < files.count {
+          start(&group)
+        }
+      }
+    }
+    let finished = results.compactMap { $0 }
+    log?.finish(LocalCompressTotals(finished), cancelled: cancelled)
+    return LocalCompressRun(runID: runID, results: finished, cancelled: cancelled)
+  }
+
+  /// Puts one file back as it was, then compresses it again with
+  /// `settings` and the same backup, ignoring the marker. For changing a
+  /// card's format or applying new settings to a finished run.
+  public func redo(_ ref: LocalBackupRef, settings: LocalCompressSettings) async
+    -> LocalCompressResult
+  {
+    let manifest: LocalCompressManifest
+    do {
+      manifest = try store.manifest(of: ref.runID)
+    } catch {
+      return LocalCompressResult(
+        source: URL(fileURLWithPath: "/"), outcome: .failed(Self.message(.backupExpired)),
+        sourceBytes: 0)
+    }
+    guard let entry = manifest.entries.first(where: { $0.index == ref.index }) else {
+      return LocalCompressResult(
+        source: URL(fileURLWithPath: "/"), outcome: .failed("Not in this run."), sourceBytes: 0)
+    }
+    let original = URL(fileURLWithPath: entry.originalPath)
+    if entry.outputPath != nil && entry.restoredAt == nil {
+      let restored = restore(ref)
+      guard restored.outcome == .restored else {
+        return LocalCompressResult(
+          source: original, outcome: .failed(Self.message(restored.outcome)),
+          sourceBytes: entry.originalSize)
+      }
+    }
+    let state = LocalRunState(store: store, runID: ref.runID)
+    return await process(
+      original, settings: settings, state: state, skipsMarked: false, dryRun: false,
+      redoing: entry)
+  }
+
+  /// `redo` for every written file of a run, or those at `indices`.
+  public func redo(
+    run runID: String, settings: LocalCompressSettings, indices: Set<Int>? = nil,
+    activity: LocalCompressActivity? = nil
+  ) async throws -> [LocalCompressResult] {
+    let manifest = try store.manifest(of: runID)
+    let entries = manifest.entries.filter {
+      $0.outputPath != nil && (indices?.contains($0.index) ?? true)
+    }
+    let log = activity?.begin(files: entries.count, runID: runID)
+    var results: [LocalCompressResult] = []
+    for entry in entries {
+      if Task.isCancelled { break }
+      let result = await redo(LocalBackupRef(runID: runID, index: entry.index), settings: settings)
+      log?.record(result)
+      results.append(result)
+    }
+    log?.finish(LocalCompressTotals(results), cancelled: Task.isCancelled)
+    return results
+  }
+
+  // MARK: One file
+
+  private func process(
+    _ source: URL, settings: LocalCompressSettings, state: LocalRunState, skipsMarked: Bool,
+    dryRun: Bool, redoing previous: LocalCompressManifest.Entry?
+  ) async -> LocalCompressResult {
+    let attributes = LocalFileAttributes.read(source)
+    let fileSize = (try? source.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+    if skipsMarked && LocalFileWriter.hasMarker(source) {
+      return LocalCompressResult(
+        source: source, outcome: .skipped(.alreadyCompressed), sourceBytes: fileSize)
+    }
+
+    // Read, hash and compress inside a pool, so ImageIO's buffers go as
+    // soon as the copy is made, then let the source bytes go too.
+    let made: MadeCopy = autoreleasepool {
+      do {
+        let data = try Data(contentsOf: source)
+        let sha256 = Hashing.sha256(of: data)
+        switch ImageCompressor.compress(
+          data, options: settings.compressorOptions, rules: settings.formatRules,
+          notSmallerSize: nil)
+        {
+        case .skipped(let reason):
+          return .finished(
+            LocalCompressResult(
+              source: source, outcome: .skipped(.compressor(reason)), sourceBytes: data.count))
+        case .compressed(let image):
+          return .image(image, sha256: sha256)
+        }
+      } catch {
+        return .finished(
+          LocalCompressResult(
+            source: source, outcome: .failed(error.localizedDescription), sourceBytes: fileSize))
+      }
+    }
+    let compressed: CompressedImage
+    let sourceSHA256: String
+    switch made {
+    case .image(let image, let sha256): (compressed, sourceSHA256) = (image, sha256)
+    case .finished(let result): return result
+    }
+
+    let changesFormat =
+      LocalCompressResult.normalized(compressed.mime)
+      != LocalCompressResult.normalized(compressed.sourceMime)
+    let replacesOriginal: Bool
+    let destination: URL
+    if !changesFormat, settings.placement.sameFormat == .replace {
+      replacesOriginal = true
+      destination = source
+    } else {
+      replacesOriginal = changesFormat && settings.placement.changedFormat == .replace
+      destination = await state.claim(
+        Self.candidate(
+          for: source, image: compressed, changesFormat: changesFormat,
+          placement: settings.placement))
+    }
+
+    func result(_ outcome: LocalCompressResult.Outcome, backup: LocalBackupRef? = nil)
+      -> LocalCompressResult
+    {
+      let written = outcome == .compressed
+      return LocalCompressResult(
+        source: source, outcome: outcome, output: written ? destination : nil,
+        sourceBytes: compressed.sourceByteSize, outputBytes: written ? compressed.byteSize : nil,
+        sourceSize: LocalPixelSize(width: compressed.sourceWidth, height: compressed.sourceHeight),
+        outputSize: LocalPixelSize(width: compressed.width, height: compressed.height),
+        sourceFormat: compressed.sourceMime, outputFormat: compressed.mime,
+        replacedOriginal: replacesOriginal, backup: backup)
+    }
+
+    if dryRun { return result(.compressed) }
+
+    // Record the original before anything else.
+    var entry = LocalCompressManifest.Entry(
+      index: previous?.index ?? 0, originalPath: source.path,
+      backupPath: previous?.originalSHA256 == sourceSHA256 ? previous?.backupPath : nil,
+      originalSHA256: sourceSHA256, originalSize: compressed.sourceByteSize,
+      originalCreated: attributes.created, originalModified: attributes.modified,
+      outputPath: nil, outputSHA256: nil, outputSize: nil, replacedOriginal: false,
+      restoredAt: nil)
+    do {
+      entry = try await state.save(entry, isNew: previous == nil)
+      if replacesOriginal && entry.backupPath == nil {
+        entry.backupPath = try store.backUp(
+          source, runID: state.runID, index: entry.index, sha256: sourceSHA256
+        ).path
+        entry = try await state.save(entry, isNew: false)
+      }
+      if let backupPath = entry.backupPath, replacesOriginal,
+        (try? Hashing.sha256(ofFileAt: URL(fileURLWithPath: backupPath))) != sourceSHA256
+      {
+        throw LocalBackupError.backupMismatch(path: source.path)
+      }
+    } catch {
+      return result(.failed(Self.describe(error)))
+    }
+
+    let ref = LocalBackupRef(runID: state.runID, index: entry.index)
+    do {
+      if replacesOriginal,
+        (try? Hashing.sha256(ofFileAt: source)) != sourceSHA256
+      {
+        return result(.failed("Changed while compressing."))
+      }
+      if destination == source {
+        try LocalFileWriter.replace(
+          source, with: compressed.data, attributes: attributes, marker: state.runID)
+      } else {
+        try LocalFileWriter.create(
+          destination, with: compressed.data, attributes: attributes, marker: state.runID)
+        if replacesOriginal { try FileManager.default.removeItem(at: source) }
+      }
+      entry.outputPath = destination.path
+      entry.outputSHA256 = Hashing.sha256(of: compressed.data)
+      entry.outputSize = compressed.byteSize
+      entry.replacedOriginal = replacesOriginal
+      _ = try await state.save(entry, isNew: false)
+    } catch {
+      return result(.failed(Self.describe(error)))
+    }
+    return result(.compressed, backup: ref)
+  }
+
+  /// Where a copy goes when it does not overwrite the source, before
+  /// taken names are avoided.
+  static func candidate(
+    for source: URL, image: CompressedImage, changesFormat: Bool, placement: LocalPlacement
+  ) -> URL {
+    let folder = source.deletingLastPathComponent()
+    let stem = source.deletingPathExtension().lastPathComponent
+    if changesFormat {
+      let name = "\(stem).\(image.fileExtension)"
+      switch placement.changedFormat {
+      case .nextTo, .replace: return folder.appendingPathComponent(name)
+      case .folder(let target): return target.appendingPathComponent(name)
+      }
+    }
+    switch placement.sameFormat {
+    case .replace: return source
+    case .suffix(let suffix):
+      let ext = source.pathExtension
+      return folder.appendingPathComponent(ext.isEmpty ? stem + suffix : "\(stem)\(suffix).\(ext)")
+    case .folder(let target): return target.appendingPathComponent(source.lastPathComponent)
+    }
+  }
+
+  // MARK: Restoring
+
+  /// Restores every written file of a run that is not restored yet.
+  public func restore(run runID: String) throws -> [LocalRestoreResult] {
+    let manifest = try store.manifest(of: runID)
+    return manifest.entries.filter { $0.outputPath != nil && $0.restoredAt == nil }.map {
+      restore(LocalBackupRef(runID: runID, index: $0.index))
+    }
+  }
+
+  /// Puts one original back, byte for byte and with its dates, unless the
+  /// copy changed since Pinax wrote it.
+  public func restore(_ ref: LocalBackupRef) -> LocalRestoreResult {
+    guard var manifest = try? store.manifest(of: ref.runID),
+      let position = manifest.entries.firstIndex(where: { $0.index == ref.index })
+    else {
+      return LocalRestoreResult(ref: ref, original: nil, outcome: .backupExpired)
+    }
+    let entry = manifest.entries[position]
+    let original = URL(fileURLWithPath: entry.originalPath)
+    func done(_ outcome: LocalRestoreOutcome) -> LocalRestoreResult {
+      LocalRestoreResult(ref: ref, original: original, outcome: outcome)
+    }
+    guard let outputPath = entry.outputPath, let outputSHA256 = entry.outputSHA256 else {
+      return done(.failed("Nothing was written."))
+    }
+    if entry.restoredAt != nil { return done(.alreadyRestored) }
+    let output = URL(fileURLWithPath: outputPath)
+    guard FileManager.default.fileExists(atPath: output.path) else { return done(.outputMissing) }
+    guard (try? Hashing.sha256(ofFileAt: output)) == outputSHA256 else {
+      return done(.outputChanged)
+    }
+
+    do {
+      if entry.replacedOriginal {
+        guard let backupPath = entry.backupPath,
+          FileManager.default.fileExists(atPath: backupPath)
+        else { return done(.backupExpired) }
+        let backup = URL(fileURLWithPath: backupPath)
+        guard (try? Hashing.sha256(ofFileAt: backup)) == entry.originalSHA256 else {
+          return done(.backupDamaged)
+        }
+        var attributes = LocalFileAttributes.read(backup)
+        attributes.created = entry.originalCreated
+        attributes.modified = entry.originalModified
+        let temporary = original.deletingLastPathComponent()
+          .appendingPathComponent(
+            ".\(original.lastPathComponent).pinax-\(UUID().uuidString.prefix(8)).tmp")
+        if output == original {
+          try LocalBackupStore.cloneOrCopy(backup, to: temporary)
+          do {
+            _ = try FileManager.default.replaceItemAt(
+              original, withItemAt: temporary, backupItemName: nil,
+              options: [.usingNewMetadataOnly])
+          } catch {
+            try? FileManager.default.removeItem(at: temporary)
+            throw error
+          }
+        } else {
+          guard !FileManager.default.fileExists(atPath: original.path) else {
+            return done(.originalPathTaken)
+          }
+          try LocalBackupStore.cloneOrCopy(backup, to: temporary)
+          do {
+            try FileManager.default.moveItem(at: temporary, to: original)
+          } catch {
+            try? FileManager.default.removeItem(at: temporary)
+            throw error
+          }
+          try trash(output)
+        }
+        LocalFileWriter.removeMarker(original)
+        attributes.apply(to: original)
+        guard (try? Hashing.sha256(ofFileAt: original)) == entry.originalSHA256 else {
+          return done(.failed("The restored file does not match the original."))
+        }
+      } else {
+        try trash(output)
+      }
+      manifest.entries[position].restoredAt = Date()
+      try store.write(manifest)
+    } catch {
+      return done(.failed(Self.describe(error)))
+    }
+    return done(.restored)
+  }
+
+  // MARK: Messages
+
+  static func describe(_ error: Error) -> String {
+    if let error = error as? LocalBackupError { return error.description }
+    return error.localizedDescription
+  }
+
+  static func message(_ outcome: LocalRestoreOutcome) -> String {
+    switch outcome {
+    case .restored: return "Restored."
+    case .alreadyRestored: return "Already restored."
+    case .outputChanged: return "The file changed after it was compressed."
+    case .outputMissing: return "The compressed file is gone."
+    case .backupExpired: return "The backup has expired."
+    case .backupDamaged: return "The backup no longer matches the original."
+    case .originalPathTaken: return "Another file is where the original was."
+    case .failed(let message): return message
+    }
+  }
+}
+
+extension LocalRestoreOutcome {
+  /// A sentence for a card or the command line.
+  public var message: String { LocalCompressor.message(self) }
+}
+
+/// What reading and compressing one file gave.
+private enum MadeCopy {
+  case image(CompressedImage, sha256: String)
+  case finished(LocalCompressResult)
+}
+
+/// One run's manifest and the names its copies took, shared by the files
+/// compressed at once.
+actor LocalRunState {
+  let store: LocalBackupStore
+  let runID: String
+  private var manifest: LocalCompressManifest?
+  private var claimed = Set<String>()
+
+  init(store: LocalBackupStore, runID: String) {
+    self.store = store
+    self.runID = runID
+  }
+
+  /// `candidate`, or with ` 2`, ` 3`… before the extension when that name
+  /// is taken on disk or by another file of this run.
+  func claim(_ candidate: URL) -> URL {
+    let folder = candidate.deletingLastPathComponent()
+    let ext = candidate.pathExtension
+    let stem = candidate.deletingPathExtension().lastPathComponent
+    var url = candidate
+    var number = 2
+    while claimed.contains(url.path) || FileManager.default.fileExists(atPath: url.path) {
+      let name = "\(stem) \(number)"
+      url = folder.appendingPathComponent(ext.isEmpty ? name : "\(name).\(ext)")
+      number += 1
+    }
+    claimed.insert(url.path)
+    return url
+  }
+
+  /// Adds or updates `entry` and writes the manifest. A new entry gets the
+  /// next index.
+  func save(_ entry: LocalCompressManifest.Entry, isNew: Bool) throws
+    -> LocalCompressManifest.Entry
+  {
+    if manifest == nil {
+      manifest =
+        (try? store.manifest(of: runID))
+        ?? LocalCompressManifest(
+          version: LocalCompressManifest.currentVersion, runID: runID, createdAt: Date(),
+          entries: [])
+    }
+    var entry = entry
+    if isNew {
+      entry.index = (manifest!.entries.map(\.index).max() ?? -1) + 1
+      manifest!.entries.append(entry)
+    } else if let position = manifest!.entries.firstIndex(where: { $0.index == entry.index }) {
+      manifest!.entries[position] = entry
+    } else {
+      manifest!.entries.append(entry)
+    }
+    try store.write(manifest!)
+    return entry
+  }
+}

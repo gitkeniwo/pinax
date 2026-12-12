@@ -143,6 +143,12 @@ enum CLIExit {
       case .limitExceeded: return usage
       case .originalsVerificationFailed: return failure
       }
+    case let error as LocalBackupError:
+      switch error {
+      case .runNotFound, .entryNotFound: return notFound
+      case .backupMismatch: return refused
+      case .unreadableManifest: return failure
+      }
     case let error as ExternalMigrationError:
       switch error {
       case .noTargets: return usage

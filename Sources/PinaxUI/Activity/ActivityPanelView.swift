@@ -1024,6 +1024,7 @@ struct ActivityEventStyle {
     case .refs: return "link.circle.fill"
     case .warnings: return "exclamationmark.circle.fill"
     case .optimized: return "arrow.down.circle.fill"
+    case .compressed: return "arrow.down.right.and.arrow.up.left.circle.fill"
     }
   }
 
@@ -1043,6 +1044,7 @@ struct ActivityEventStyle {
     case .refs: return PinaxPalette.blue
     case .warnings: return .orange
     case .optimized: return PinaxPalette.accent
+    case .compressed: return PinaxPalette.accent
     }
   }
 }

@@ -46,6 +46,14 @@ public enum ImageCompressor {
     var keepsFormat = false
     /// Whether an opaque PNG may also be tried as JPEG.
     var pngMayBecomeJPEG = true
+    /// Only a JPEG copy is made when the source has no transparent pixels;
+    /// a PNG source is not also tried as a quantized PNG.
+    var prefersJPEG = false
+    /// Only a quantized PNG copy is made, whatever the source format.
+    var prefersPNG = false
+    /// A JPEG or PNG source gets its copy even when it saves too little or
+    /// is larger.
+    var keepsAnySize = false
 
     static let `default` = FormatRules()
     static let keepFormat = FormatRules(keepsFormat: true)
@@ -160,7 +168,9 @@ public enum ImageCompressor {
     var candidates: [CompressedImage] = []
     var tooManyColors = false
     // A PNG, or a source whose transparency JPEG would lose.
-    if format == .png || isTransparent {
+    if format == .png && !(rules.prefersJPEG && !isTransparent) || isTransparent
+      || rules.prefersPNG
+    {
       switch encodeQuantizedPNG(decoded, quality: options.quality, sourceProperties: metadata) {
       case .encoded(let png):
         candidates.append(compressed(png, mime: "image/png", fileExtension: "png", image: decoded))
@@ -173,6 +183,7 @@ public enum ImageCompressor {
 
     let triesJPEG: Bool
     switch format {
+    case _ where rules.prefersPNG: triesJPEG = false
     case .png:
       triesJPEG =
         !isTransparent && !rules.keepsFormat && rules.pngMayBecomeJPEG
@@ -194,7 +205,7 @@ public enum ImageCompressor {
     guard let smallest = candidates.min(by: { $0.byteSize < $1.byteSize }) else {
       return .skipped(tooManyColors ? .tooManyColors : .unreadable)
     }
-    if format.compressesOnlyWhenSmaller
+    if format.compressesOnlyWhenSmaller && !rules.keepsAnySize
       && !savesEnough(sourceByteSize: data.count, outputByteSize: smallest.byteSize)
     {
       notSmallerSize?(smallest.byteSize)
