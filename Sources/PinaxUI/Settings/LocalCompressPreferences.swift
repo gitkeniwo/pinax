@@ -32,9 +32,10 @@ public enum CompressChangedFormatChoice: String, CaseIterable, Sendable {
   }
 }
 
-/// The compress drop zone's settings: its switch, corner and look (size,
-/// layout, appearance), the batch threshold, where copies go, the image settings and how long originals
-/// are kept. Machine-local, in `UserDefaults`, apart from every project's
+/// Settings ▸ Compress, which the zone, the batch window and the menu bar
+/// share, and the compress zone's corner and look (size, layout,
+/// appearance): its switch, the batch threshold, where copies go, the
+/// image settings and how long originals are kept. Machine-local, in `UserDefaults`, apart from every project's
 /// upload settings.
 @MainActor
 public final class LocalCompressPreferences: ObservableObject {
@@ -48,7 +49,12 @@ public final class LocalCompressPreferences: ObservableObject {
   private static let changedFormatFolderKey = prefix + "changedFormatFolder"
   private static let qualityKey = prefix + "quality"
   private static let longestEdgeKey = prefix + "longestEdge"
+  /// Older builds' format list; only its PNG decides Adaptive's start.
   private static let convertsKey = prefix + "convertsToJPEG"
+  private static let convertToKey = prefix + "convertTo"
+  private static let adaptiveKey = prefix + "adaptive"
+  private static let keepsLargerKey = prefix + "keepsLarger"
+  private static let downscaleKey = prefix + "downscale"
   private static let keepsMetadataKey = prefix + "keepsMetadata"
   private static let retentionDaysKey = prefix + "retentionDays"
   private static let appearanceKey = prefix + "appearance"
@@ -65,7 +71,10 @@ public final class LocalCompressPreferences: ObservableObject {
   public static let defaultThreshold = 30
   public static let retentionChoices = [1, 3, 7, 14, 30]
   public static let defaultRetentionDays = 7
-  public static let longestEdgeChoices = [4096, 3072, 2048, 1600]
+  /// The formats Keep format still turns into JPEG: camera and print
+  /// formats few apps can show.
+  public static let keepFormatConversions: Set<ConvertibleFormat> = ConvertibleFormat.defaults
+    .subtracting([.png])
 
   private let defaults: UserDefaults
 
@@ -124,14 +133,39 @@ public final class LocalCompressPreferences: ObservableObject {
 
   /// nil = no limit.
   @Published public var longestEdge: Int? {
-    didSet { if oldValue != longestEdge { defaults.set(longestEdge ?? 0, forKey: Self.longestEdgeKey) } }
+    didSet {
+      let clamped = Self.clampedEdge(longestEdge)
+      if clamped != longestEdge {
+        longestEdge = clamped
+        return
+      }
+      if oldValue != longestEdge { defaults.set(longestEdge ?? 0, forKey: Self.longestEdgeKey) }
+    }
   }
 
-  @Published public var convertsToJPEG: Set<ConvertibleFormat> {
-    didSet {
-      guard oldValue != convertsToJPEG else { return }
-      defaults.set(ConvertibleFormat.ordered(convertsToJPEG).map(\.rawValue), forKey: Self.convertsKey)
-    }
+  @Published public var convertTo: BatchCompressParameters.ConvertTo {
+    didSet { if oldValue != convertTo { defaults.set(convertTo.rawValue, forKey: Self.convertToKey) } }
+  }
+
+  /// Adaptive (PNG ↔ JPEG): an opaque PNG becomes whichever is smaller.
+  /// Only with Keep format.
+  @Published public var adaptive: Bool {
+    didSet { if oldValue != adaptive { defaults.set(adaptive, forKey: Self.adaptiveKey) } }
+  }
+
+  @Published public var keepsLarger: Bool {
+    didSet { if oldValue != keepsLarger { defaults.set(keepsLarger, forKey: Self.keepsLargerKey) } }
+  }
+
+  /// 1 keeps the size; 0.5 halves the sides.
+  @Published public var downscale: Double {
+    didSet { if oldValue != downscale { defaults.set(downscale, forKey: Self.downscaleKey) } }
+  }
+
+  /// The formats that become JPEG with Keep format: the fixed ones, and
+  /// PNG with Adaptive.
+  public var convertsToJPEG: Set<ConvertibleFormat> {
+    adaptive ? Self.keepFormatConversions.union([.png]) : Self.keepFormatConversions
   }
 
   /// On by default: these are the person's own files.
@@ -224,10 +258,18 @@ public final class LocalCompressPreferences: ObservableObject {
         ?? .default)
     let edge = defaults.object(forKey: Self.longestEdgeKey) as? Int ?? 0
     _longestEdge = Published(wrappedValue: edge > 0 ? edge : nil)
-    _convertsToJPEG = Published(
-      wrappedValue: (defaults.stringArray(forKey: Self.convertsKey)).map {
-        Set($0.compactMap(ConvertibleFormat.init(rawValue:)))
-      } ?? ConvertibleFormat.defaults)
+    _convertTo = Published(
+      wrappedValue: BatchCompressParameters.ConvertTo(
+        rawValue: defaults.string(forKey: Self.convertToKey) ?? "") ?? .keepFormat)
+    _adaptive = Published(
+      wrappedValue: defaults.object(forKey: Self.adaptiveKey) as? Bool
+        ?? defaults.stringArray(forKey: Self.convertsKey).map { $0.contains(ConvertibleFormat.png.rawValue) }
+        ?? true)
+    _keepsLarger = Published(
+      wrappedValue: defaults.object(forKey: Self.keepsLargerKey) as? Bool ?? false)
+    let scale = defaults.object(forKey: Self.downscaleKey) as? Double ?? 1
+    _downscale = Published(
+      wrappedValue: BatchCompressParameters.downscaleChoices.contains(scale) ? scale : 1)
     _keepsMetadata = Published(
       wrappedValue: defaults.object(forKey: Self.keepsMetadataKey) as? Bool ?? true)
     let days = defaults.object(forKey: Self.retentionDaysKey) as? Int ?? Self.defaultRetentionDays
@@ -288,13 +330,21 @@ public final class LocalCompressPreferences: ObservableObject {
     return LocalPlacement(sameFormat: same, changedFormat: changed)
   }
 
-  /// Everything a drop on the zone is compressed with.
+  /// Everything a drop on the zone, the batch window and the menu bar's
+  /// Compress Images… start from.
   public var settings: LocalCompressSettings {
-    LocalCompressSettings(
-      options: CompressionOptions(
-        longestEdge: longestEdge, quality: quality, removesMetadata: !keepsMetadata,
-        convertsToJPEG: convertsToJPEG),
-      output: .automatic, keepsLarger: false, placement: placement)
+    var parameters = BatchCompressParameters()
+    parameters.quality = quality
+    parameters.convertTo = convertTo
+    parameters.adaptive = adaptive
+    parameters.keepsMetadata = keepsMetadata
+    parameters.keepsLarger = keepsLarger
+    parameters.downscale = downscale
+    parameters.longestEdge = longestEdge
+    parameters.convertsToJPEG = Self.keepFormatConversions
+    var settings = parameters.settings
+    settings.placement = placement
+    return settings
   }
 
   /// Days as the menu names them: `7 days`, `1 day`.
@@ -302,8 +352,9 @@ public final class LocalCompressPreferences: ObservableObject {
     days == 1 ? "1 day" : "\(days) days"
   }
 
-  /// The longest-edge menu's words: `No limit`, `2048 px`.
-  nonisolated public static func longestEdgeLabel(_ edge: Int?) -> String {
-    edge.map { "\($0) px" } ?? "No limit"
+  /// Longest edge as typed: nothing, zero or less is no limit.
+  nonisolated public static func clampedEdge(_ edge: Int?) -> Int? {
+    guard let edge, edge > 0 else { return nil }
+    return min(edge, 16_384)
   }
 }

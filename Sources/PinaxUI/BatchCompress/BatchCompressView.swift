@@ -361,6 +361,15 @@ struct BatchStatusBar: View {
     } else if model.phase == .preparing {
       if showsCompress { BatchCompressButton(model: model, fills: false) }
     } else {
+      if let showHistory = model.showHistory {
+        Button { showHistory(model.runIDs) } label: {
+          Image(systemName: "clock.arrow.circlepath")
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(.secondary)
+        .help("Compress History")
+        .accessibilityLabel("Compress History")
+      }
       Button("Restore Originals") { Task { await model.restoreOriginals() } }
         .disabled(model.restorableRows.isEmpty || model.isBusy)
     }

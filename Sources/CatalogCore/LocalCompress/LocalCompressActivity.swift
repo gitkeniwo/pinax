@@ -10,6 +10,8 @@ public struct LocalCompressRunSummary: Codable, Equatable, Sendable {
   public var bytesAfter: Int64
   /// The backup run the files were recorded under (the last one, for a day).
   public var backupRun: String?
+  /// For a day: every backup run of that day, oldest first.
+  public var backupRuns: [String]?
   public var firstAt: String?
   public var lastAt: String?
 
@@ -29,6 +31,12 @@ public struct LocalCompressRunSummary: Codable, Equatable, Sendable {
 
   public var total: Int { compressed + skipped + failed }
 
+  /// Every backup run the record names: a day's list, or the one run.
+  public var allBackupRuns: [String] {
+    if let backupRuns, !backupRuns.isEmpty { return backupRuns }
+    return backupRun.map { [$0] } ?? []
+  }
+
   mutating func add(_ totals: LocalCompressTotals) {
     compressed += totals.compressed
     skipped += totals.skipped
@@ -42,6 +50,7 @@ public struct LocalCompressRunSummary: Codable, Equatable, Sendable {
     case bytesBefore = "bytes_before"
     case bytesAfter = "bytes_after"
     case backupRun = "backup_run"
+    case backupRuns = "backup_runs"
     case firstAt = "first_at"
     case lastAt = "last_at"
   }
@@ -199,6 +208,11 @@ extension RunLog {
       }
       try append([event], to: runID, in: db, now: now)
       summary.add(totals)
+      if let backupRun {
+        var runs = summary.allBackupRuns
+        if !runs.contains(backupRun) { runs.append(backupRun) }
+        summary.backupRuns = runs
+      }
       summary.backupRun = backupRun ?? summary.backupRun
       if summary.firstAt == nil { summary.firstAt = at }
       summary.lastAt = at
@@ -243,5 +257,34 @@ public enum LocalCompressFormat {
       }
     }
     return parts.joined(separator: " · ")
+  }
+}
+
+extension RunLog {
+  /// For manifests that do not say where their run was started: the best
+  /// guess from the activity record, by backup run. A day's record means
+  /// the drop zone; a run of its own the batch window (the command line
+  /// writes the same kind, so it cannot be told apart).
+  public static func localCompressSources(in database: CatalogDatabasePool)
+    -> [String: LocalCompressSource]
+  {
+    let rows =
+      (try? database.read { db in
+        try Row.fetchAll(
+          db,
+          sql: """
+            SELECT kind, summary FROM run
+            WHERE kind IN ('local_compress', 'local_compress_daily') AND summary IS NOT NULL
+            """)
+      }) ?? []
+    var sources: [String: LocalCompressSource] = [:]
+    for row in rows {
+      guard let kind: String = row["kind"], let raw: String = row["summary"],
+        let summary = try? JSONDecoder().decode(LocalCompressRunSummary.self, from: Data(raw.utf8))
+      else { continue }
+      let source: LocalCompressSource = kind == "local_compress_daily" ? .dropZone : .batchWindow
+      for run in summary.allBackupRuns { sources[run] = source }
+    }
+    return sources
   }
 }

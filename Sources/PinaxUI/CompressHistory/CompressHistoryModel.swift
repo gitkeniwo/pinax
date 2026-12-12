@@ -1,0 +1,335 @@
+import AppKit
+import CatalogCore
+import SwiftUI
+
+/// The compress history: every run still on record, newest first, the
+/// drop zone's one row per day. One run opens at a time to its images;
+/// the history reads manifests only, so it works without a library and
+/// after a restart, and clearing the zone's cards leaves it as it is.
+@MainActor
+public final class CompressHistoryModel: ObservableObject {
+  public typealias Run = LocalCompressHistoryRun
+  public typealias Image = LocalCompressHistoryImage
+
+  @Published public private(set) var runs: [Run] = []
+  @Published public private(set) var hasLoaded = false
+  /// The run whose images show; nil while every run is closed.
+  @Published public var openRunID: Run.ID?
+  @Published public var selectedRunID: Run.ID?
+  /// Images of the open run.
+  @Published public var imageSelection: Set<Image.ID> = []
+  @Published public private(set) var isWorking = false
+  @Published public var restoreReport: BatchCompressModel.RestoreReport?
+  /// The run to scroll to once, after a way in asked for it.
+  @Published public var scrollTarget: Run.ID?
+
+  public let compressor: LocalCompressor
+  public let retentionDays: () -> Int
+  public let now: () -> Date
+  /// Where a manifest without a source came from, by backup run.
+  public var guessSources: @Sendable () -> [String: LocalCompressSource] = { [:] }
+  /// After a restore or a delete: Settings ▸ Compress recounts.
+  public var onChange: () -> Void = {}
+  /// The status bar's Settings…: Settings ▸ Compress.
+  public var openSettings: () -> Void = {}
+  /// The empty window's Compress Images….
+  public var compressImages: () -> Void = {}
+  let thumbnails = BatchThumbnails()
+  /// Backup runs to open once loaded.
+  private var pendingReveal: [String]?
+
+  public init(
+    compressor: LocalCompressor, retentionDays: @escaping () -> Int,
+    now: @escaping () -> Date = Date.init
+  ) {
+    self.compressor = compressor
+    self.retentionDays = retentionDays
+    self.now = now
+  }
+
+  public var openRun: Run? { runs.first { $0.id == openRunID } }
+  public var selectedRun: Run? { runs.first { $0.id == selectedRunID } }
+
+  /// Grid | Table and the zoom act on an open run's images only.
+  public var hasOpenRun: Bool { openRun != nil }
+
+  public func load() async {
+    let store = compressor.store
+    let guess = guessSources
+    runs = await Task.detached(priority: .userInitiated) {
+      let sources = guess()
+      return LocalCompressHistory.load(store: store) { sources[$0] }
+    }.value
+    hasLoaded = true
+    if let openRunID, !runs.contains(where: { $0.id == openRunID }) { self.openRunID = nil }
+    if let selectedRunID, !runs.contains(where: { $0.id == selectedRunID }) { self.selectedRunID = nil }
+    let ids = Set(openRun?.images.map(\.id) ?? [])
+    imageSelection.formIntersection(ids)
+    if let pending = pendingReveal {
+      pendingReveal = nil
+      reveal(backupRuns: pending)
+    }
+  }
+
+  /// Opens and selects the row holding any of `backupRuns`, and scrolls to
+  /// it: from the batch window or an Activity entry.
+  public func reveal(backupRuns: [String]) {
+    guard !backupRuns.isEmpty else { return }
+    guard hasLoaded else {
+      pendingReveal = backupRuns
+      return
+    }
+    guard let run = runs.first(where: { !Set($0.runIDs).isDisjoint(with: backupRuns) }) else {
+      return
+    }
+    open(run.id)
+    scrollTarget = run.id
+  }
+
+  // MARK: Opening and selecting
+
+  public func toggle(_ id: Run.ID) {
+    if openRunID == id {
+      openRunID = nil
+      imageSelection = []
+    } else {
+      open(id)
+    }
+  }
+
+  public func open(_ id: Run.ID) {
+    if openRunID != id { imageSelection = [] }
+    openRunID = id
+    selectedRunID = id
+  }
+
+  public func selectRun(_ id: Run.ID) {
+    selectedRunID = id
+    imageSelection = []
+  }
+
+  /// Up and down over the runs.
+  public func moveRunSelection(by offset: Int) {
+    guard !runs.isEmpty else { return }
+    let current = runs.firstIndex { $0.id == selectedRunID } ?? (offset > 0 ? -1 : runs.count)
+    let next = min(max(current + offset, 0), runs.count - 1)
+    selectRun(runs[next].id)
+    scrollTarget = runs[next].id
+  }
+
+  public func selectImage(_ id: Image.ID, command: Bool = false) {
+    if let openRunID { selectedRunID = openRunID }
+    if command {
+      if imageSelection.contains(id) { imageSelection.remove(id) } else { imageSelection.insert(id) }
+    } else {
+      imageSelection = [id]
+    }
+  }
+
+  /// A menu acts on the selection when the clicked image is in it,
+  /// otherwise on that image.
+  public func menuTargets(_ id: Image.ID) -> [Image] {
+    let images = openRun?.images ?? []
+    let ids = imageSelection.contains(id) ? imageSelection : [id]
+    return images.filter { ids.contains($0.id) }
+  }
+
+  // MARK: Words
+
+  /// `Today 14:20`, `Yesterday 17:02`, `Tue 8 Dec 11:15`; a drop-zone day
+  /// without its time: `Today`, `Wed 9 Dec`.
+  public func whenTitle(_ run: Run, locale: Locale = .current) -> String {
+    let calendar = Calendar.current
+    let day: String
+    if calendar.isDate(run.date, inSameDayAs: now()) {
+      day = "Today"
+    } else if let yesterday = calendar.date(byAdding: .day, value: -1, to: now()),
+      calendar.isDate(run.date, inSameDayAs: yesterday)
+    {
+      day = "Yesterday"
+    } else {
+      day = run.date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).locale(locale))
+    }
+    if run.isDay { return day }
+    return "\(day) \(run.date.formatted(.dateTime.hour().minute().locale(locale)))"
+  }
+
+  /// `Drop zone`, `Batch window`, `Command line`, or a dash when unknown.
+  public static func sourceTitle(_ run: Run) -> String { run.source?.title ?? "—" }
+
+  /// Whole days the originals have left; 0 on their last day.
+  public func daysLeft(_ run: Run) -> Int {
+    let expiry = run.firstDate.addingTimeInterval(TimeInterval(retentionDays()) * 86_400)
+    let remaining = expiry.timeIntervalSince(now())
+    return remaining < 86_400 ? 0 : Int((remaining / 86_400).rounded(.up))
+  }
+
+  /// The day the originals go: `Wed 16 Dec`.
+  public func expiryTitle(_ run: Run, locale: Locale = .current) -> String {
+    let expiry = run.firstDate.addingTimeInterval(TimeInterval(retentionDays()) * 86_400)
+    return expiry.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).locale(locale))
+  }
+
+  static func shortDay(_ date: Date, locale: Locale = .current) -> String {
+    date.formatted(.dateTime.day().month(.abbreviated).locale(locale))
+  }
+
+  /// The Originals column: `7 days left`, `Beside originals`,
+  /// `Deleted 10 Dec`; narrow, `7 d left` and `Beside`.
+  public func originalsTitle(_ run: Run, short: Bool = false) -> String {
+    if run.isBesideOnly { return short ? "Beside" : "Beside originals" }
+    if run.originalsDeleted, let pruned = run.prunedAt { return "Deleted \(Self.shortDay(pruned))" }
+    if run.replacedCount == 0 { return "—" }
+    let days = daysLeft(run)
+    if days == 0 { return "Expires today" }
+    return short ? "\(days) d left" : "\(PinaxFormat.count(days, singular: "day")) left"
+  }
+
+  /// Beside and deleted read in grey; days left in the text colour.
+  public func originalsAreQuiet(_ run: Run) -> Bool {
+    run.isBesideOnly || run.originalsDeleted || run.replacedCount == 0
+  }
+
+  /// The open run's line: `1 replaced in place · 1 saved beside ·
+  /// originals kept until Wed 16 Dec`, `Copies saved beside the
+  /// originals`, `Originals deleted on 10 Dec, after 7 days`.
+  public func runLine(_ run: Run) -> String {
+    if run.isBesideOnly { return "Copies saved beside the originals" }
+    if run.originalsDeleted, let pruned = run.prunedAt {
+      let days = max(1, Int((pruned.timeIntervalSince(run.firstDate) / 86_400).rounded()))
+      return "Originals deleted on \(Self.shortDay(pruned)), after \(PinaxFormat.count(days, singular: "day"))"
+    }
+    if run.replacedCount == 0 { return "Nothing was written" }
+    var parts = ["\(run.replacedCount) replaced in place"]
+    if run.besideCount > 0 { parts.append("\(run.besideCount) saved beside") }
+    parts.append("originals kept until \(expiryTitle(run))")
+    return parts.joined(separator: " · ")
+  }
+
+  /// The title bar's subtitle: `9 runs · 184 MB of originals`, `No runs`.
+  public var subtitle: String {
+    guard !runs.isEmpty else { return "No runs" }
+    let bytes = runs.reduce(Int64(0)) { $0 + $1.originalsBytes }
+    return "\(PinaxFormat.count(runs.count, singular: "run")) · \(PinaxFormat.fileSize(bytes)) of originals"
+  }
+
+  public var imageCount: Int { runs.reduce(0) { $0 + $1.images.count } }
+  public var bytesBefore: Int64 { runs.reduce(0) { $0 + $1.bytesBefore } }
+  public var bytesAfter: Int64 { runs.reduce(0) { $0 + $1.bytesAfter } }
+
+  /// The Saved column of an image: `−82%`, the reason it was left, or
+  /// `Restored 10 Dec`.
+  public static func savedTitle(_ image: Image) -> String? {
+    if let restored = image.restoredAt { return "Restored \(shortDay(restored))" }
+    switch image.status {
+    case .compressed: return image.percent.map(BatchCompressRowView.percentText)
+    case .skipped(let reason), .failed(let reason): return reason
+    }
+  }
+
+  /// `PNG → JPEG`, or `JPEG`.
+  public static func formatTitle(_ image: Image) -> String {
+    let before = BatchCompressRow.typeName(forExtension: image.original.pathExtension)
+    guard image.status == .compressed, let output = image.output else { return before }
+    let after = BatchCompressRow.typeName(forExtension: output.pathExtension)
+    return after == before ? before : "\(before) → \(after)"
+  }
+
+  // MARK: Run actions
+
+  /// Show Originals: the copies of the replaced originals, selected in
+  /// their folder.
+  public func showOriginals(_ run: Run) {
+    let files = run.backups
+    guard !files.isEmpty else { return }
+    NSWorkspace.shared.activateFileViewerSelecting(files)
+  }
+
+  /// Show in Finder for a run: the copies it wrote that are still there.
+  public func showCopies(_ run: Run) {
+    let files = run.compressed.filter { $0.restoredAt == nil }.compactMap(\.output)
+      .filter { FileManager.default.fileExists(atPath: $0.path) }
+    guard !files.isEmpty else { return }
+    NSWorkspace.shared.activateFileViewerSelecting(files)
+  }
+
+  /// Restore All (Move Copies to Trash for a run saved beside): every
+  /// image of the run that can still be put back.
+  public func restoreAll(_ run: Run) async {
+    await restore(run.restorable)
+  }
+
+  /// Restore Original (Move Copy to Trash): the images given, with the
+  /// engine's checks. Refusals open the batch window's result sheet.
+  public func restore(_ images: [Image]) async {
+    let refs = images.filter(\.canRestore).compactMap { image in
+      image.ref.map { ($0, image.output ?? image.original) }
+    }
+    guard !refs.isEmpty, !isWorking else { return }
+    isWorking = true
+    defer { isWorking = false }
+    let compressor = self.compressor
+    let outcome = await Task.detached(priority: .userInitiated) {
+      () -> (restored: Int, total: Int, refused: [BatchCompressModel.RestoreReport.Refusal]) in
+      var restored = 0
+      var refused: [BatchCompressModel.RestoreReport.Refusal] = []
+      for (ref, url) in refs {
+        let result = compressor.restore(ref)
+        switch result.outcome {
+        case .restored, .alreadyRestored: restored += 1
+        default:
+          refused.append(.init(name: url.lastPathComponent, url: url, outcome: result.outcome))
+        }
+      }
+      return (restored, refs.count, refused)
+    }.value
+    if !outcome.refused.isEmpty {
+      restoreReport = BatchCompressModel.RestoreReport(
+        restored: outcome.restored, total: outcome.total, refused: outcome.refused)
+    }
+    await load()
+    onChange()
+  }
+
+  /// Delete Originals…, once confirmed: the run's copies of the originals
+  /// go; the run stays listed as deleted.
+  public func deleteOriginals(_ run: Run) async {
+    let store = compressor.store
+    let ids = run.runIDs
+    await Task.detached(priority: .userInitiated) {
+      for id in ids { try? store.deleteOriginals(id) }
+    }.value
+    await load()
+    onChange()
+  }
+
+  /// `Delete Originals of 82 Images?`
+  static func deleteTitle(images: Int) -> String {
+    "Delete Originals of \(PinaxFormat.count(images, singular: "Image"))?"
+  }
+
+  static let deleteMessage = "You can’t restore these originals afterwards."
+
+  // MARK: Image actions
+
+  public func showInFinder(_ images: [Image]) {
+    let urls = images.map(\.current).filter { FileManager.default.fileExists(atPath: $0.path) }
+    guard !urls.isEmpty else { return }
+    NSWorkspace.shared.activateFileViewerSelecting(urls)
+  }
+
+  public func open(_ images: [Image]) {
+    for url in images.map(\.current) where FileManager.default.fileExists(atPath: url.path) {
+      NSWorkspace.shared.open(url)
+    }
+  }
+
+  /// Copy: the files themselves, as Finder copies them.
+  public func copy(_ images: [Image]) {
+    let urls = images.map(\.current).filter { FileManager.default.fileExists(atPath: $0.path) }
+    guard !urls.isEmpty else { return }
+    let pasteboard = NSPasteboard.general
+    pasteboard.clearContents()
+    pasteboard.writeObjects(urls as [NSURL])
+  }
+}

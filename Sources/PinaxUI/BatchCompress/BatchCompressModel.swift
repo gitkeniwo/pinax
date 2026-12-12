@@ -78,6 +78,8 @@ public final class BatchCompressModel: ObservableObject {
   public var activity: () -> LocalCompressActivity?
   /// After a run or Apply ends: the activity panel rereads its runs.
   public var onActivity: () -> Void = {}
+  /// The status bar's history button: the history, this window's runs open.
+  public var showHistory: (([String]) -> Void)?
 
   private var task: Task<Void, Never>?
   private var anchor: BatchCompressRow.ID?
@@ -244,7 +246,8 @@ public final class BatchCompressModel: ObservableObject {
     let (stream, continuation) = AsyncStream.makeStream(of: BatchEvent.self)
     let work = Task.detached {
       let run = await compressor.compress(
-        files, settings: settings, skipsMarked: skipsMarked, activity: activity
+        files, settings: settings, skipsMarked: skipsMarked, activity: activity,
+        source: .batchWindow
       ) { index, result in
         continuation.yield(.result(index, result))
       }
@@ -391,9 +394,10 @@ public final class BatchCompressModel: ObservableObject {
   }
 
   /// Delete Backups… once confirmed: the copies stay; restoring them and
-  /// applying other settings to them are no longer possible.
+  /// applying other settings to them are no longer possible. The runs stay
+  /// in the history.
   public func deleteBackups() {
-    for runID in runIDs { try? compressor.store.delete(runID) }
+    for runID in runIDs { try? compressor.store.deleteOriginals(runID) }
     for index in rows.indices { rows[index].backup = nil }
     objectWillChange.send()
   }
@@ -469,7 +473,8 @@ public final class BatchCompressModel: ObservableObject {
       }
       if !freshFiles.isEmpty, !Task.isCancelled {
         let run = await compressor.compress(
-          freshFiles, settings: settings, skipsMarked: false, activity: activity
+          freshFiles, settings: settings, skipsMarked: false, activity: activity,
+          source: .batchWindow
         ) { index, result in
           continuation.yield(.result(index, result))
         }

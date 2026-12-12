@@ -745,6 +745,12 @@ private struct ActivityPanelBar: View {
         .foregroundStyle(model.warningsOnly ? AnyShapeStyle(PinaxPalette.accent) : AnyShapeStyle(.secondary))
         .help("Show only warnings and errors in this log")
 
+        if let show = model.onShowCompressHistory, !model.selectedCompressBackupRuns.isEmpty {
+          Button("Show in History") { show(model.selectedCompressBackupRuns) }
+            .controlSize(.small)
+            .fixedSize()
+        }
+
         Spacer(minLength: 0)
 
         if showsLogFilter {

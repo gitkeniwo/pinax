@@ -67,7 +67,7 @@ import Testing
     #expect(!settings.contains("Enable drop zone"))
   }
 
-  @Test("General, Appearance, Drop Zone (its form, beside the preview) and Gallery fit the 568 pt page without scrolling sideways")
+  @Test("General, Appearance, Drop Zone (its form, beside the preview), Compress and Gallery fit the 568 pt page without scrolling sideways")
   func panesFitTheWidth() async throws {
     let (app, directory) = try await makeApp()
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -77,6 +77,7 @@ import Testing
         preferences: preferences, catalogURL: directory.appendingPathComponent("catalog.sqlite")))),
       ("Appearance", AnyView(AppearanceSettingsPane(preferences: preferences))),
       ("Drop Zone", AnyView(DropZoneSettingsPane(preferences: preferences))),
+      ("Compress", AnyView(CompressSettingsPane(preferences: preferences.localCompress))),
       ("Gallery", AnyView(GallerySettingsPane(preferences: preferences))),
     ]
     typealias m = DesignMetrics.settings
@@ -101,7 +102,8 @@ import Testing
     #expect(m.listColumnWidth == 210 && m.detailWidth == 538)
     let panes: [SettingsTab: String] = [
       .general: "GeneralSettingsPane", .appearance: "AppearanceSettingsPane",
-      .dropZone: "DropZoneSettingsPane", .gallery: "GallerySettingsPane",
+      .dropZone: "DropZoneSettingsPane", .compress: "CompressSettingsPane",
+      .gallery: "GallerySettingsPane",
       .libraries: "LibrariesSettingsPane", .projects: "ProjectsSettingsPane", .backends: "BackendsSettingsPane",
       .maintenance: "MaintenanceSettingsPane",
     ]
@@ -118,12 +120,12 @@ import Testing
     }
   }
 
-  @Test("The sidebar lists the eight pages in four groups and picking a row turns the page")
+  @Test("The sidebar lists the nine pages in four groups and picking a row turns the page")
   func settingsSidebarTurnsThePage() async throws {
     let (app, directory) = try await makeApp()
     defer { try? FileManager.default.removeItem(at: directory) }
     #expect(SettingsTab.sidebarGroups.map { $0.map(\.title) } == [
-      ["General", "Appearance"], ["Drop Zone", "Gallery"],
+      ["General", "Appearance"], ["Drop Zone", "Compress", "Gallery"],
       ["Libraries", "Projects", "Backends"], ["Maintenance"],
     ])
     // The sidebar the app installs, its binding: a pick writes `settingsTab`,
@@ -177,7 +179,8 @@ import Testing
     }
     #expect(gradients == [
       "#a89984→#7c6f64 #bdae93→#928374", "#504945→#282828 #665c54→#3c3836",
-      "#458588→#076678 #83a598→#458588", "#d65d0e→#af3a03 #fe8019→#d65d0e",
+      "#458588→#076678 #83a598→#458588", "#689d6a→#427b58 #8ec07c→#689d6a",
+      "#d65d0e→#af3a03 #fe8019→#d65d0e",
       "#d79921→#b57614 #fabd2f→#d79921",
       "#689d6a→#427b58 #8ec07c→#689d6a", "#b16286→#8f3f71 #d3869b→#b16286",
       "#98971a→#79740e #b8bb26→#98971a",

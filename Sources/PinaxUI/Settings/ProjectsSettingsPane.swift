@@ -377,6 +377,8 @@ struct ProjectCompressionSection: View {
   @ObservedObject var model: ProjectSettingsModel
 
   static let title = "Compression"
+  /// Compressing files on this Mac has its own settings page.
+  static let note = "Applies to uploads."
   static let enabledTitle = "Compress on upload"
   static let longestEdgeTitle = "Longest edge"
   static let qualityTitle = "Quality"
@@ -435,7 +437,7 @@ struct ProjectCompressionSection: View {
 
   var body: some View {
     let compression = row.compression
-    SettingsSection(Self.title) {
+    SettingsSection(Self.title, note: Self.note) {
       SettingsGroup {
         SettingsRow(Self.enabledTitle) {
           SettingsRowSwitch(Self.enabledTitle, isOn: isEnabled)

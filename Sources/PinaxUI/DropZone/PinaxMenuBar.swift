@@ -531,6 +531,14 @@ struct MenuBarFooter: View {
         .menuBarFooterRow()
       }
       .buttonStyle(MenuBarRowButtonStyle())
+      Button {
+        dismissPanel()
+        app.showCompressHistory()
+      } label: {
+        Text("Compress History…").menuBarFooterRow()
+      }
+      .buttonStyle(MenuBarRowButtonStyle())
+      .disabled(app.onShowCompressHistory == nil)
       if summary.footer.contains(.showGallery) {
         Button(action: openGallery) {
           HStack {

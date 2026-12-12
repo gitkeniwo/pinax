@@ -14,6 +14,22 @@ public struct LocalBackupRef: Hashable, Codable, Sendable {
   }
 }
 
+/// Where a compress run was started.
+public enum LocalCompressSource: String, CaseIterable, Codable, Hashable, Sendable {
+  case dropZone = "drop_zone"
+  case batchWindow = "batch_window"
+  case commandLine = "command_line"
+
+  /// `Drop zone`, `Batch window`, `Command line`.
+  public var title: String {
+    switch self {
+    case .dropZone: return "Drop zone"
+    case .batchWindow: return "Batch window"
+    case .commandLine: return "Command line"
+    }
+  }
+}
+
 /// One run's record of what it wrote, kept in `<root>/<run>/manifest.json`.
 /// It is written before an original is touched and again after each file.
 public struct LocalCompressManifest: Codable, Equatable, Sendable {
@@ -23,6 +39,59 @@ public struct LocalCompressManifest: Codable, Equatable, Sendable {
   public var runID: String
   public var createdAt: Date
   public var entries: [Entry]
+  /// `drop_zone`, `batch_window` or `command_line`; absent in manifests
+  /// written before it was recorded, and kept as a string so a value this
+  /// version does not know still reads.
+  public var sourceName: String?
+  /// When the copies of the originals were deleted; the manifest stays so
+  /// the run is still listed.
+  public var prunedAt: Date?
+  /// The files the run left as they were: skipped, or failed before
+  /// anything was recorded for them.
+  public var unwritten: [Unwritten]?
+
+  public init(
+    version: Int = LocalCompressManifest.currentVersion, runID: String, createdAt: Date,
+    entries: [Entry], source: LocalCompressSource? = nil, prunedAt: Date? = nil,
+    unwritten: [Unwritten]? = nil
+  ) {
+    self.version = version
+    self.runID = runID
+    self.createdAt = createdAt
+    self.entries = entries
+    self.sourceName = source?.rawValue
+    self.prunedAt = prunedAt
+    self.unwritten = unwritten
+  }
+
+  /// Nil for a manifest without one, or with a value this version does
+  /// not know.
+  public var source: LocalCompressSource? { sourceName.flatMap(LocalCompressSource.init(rawValue:)) }
+
+  enum CodingKeys: String, CodingKey {
+    case version, runID, createdAt, entries, prunedAt, unwritten
+    case sourceName = "source"
+  }
+
+  /// A file the run did not write.
+  public struct Unwritten: Codable, Equatable, Sendable {
+    public var path: String
+    public var size: Int
+    /// Failed rather than skipped.
+    public var failed: Bool
+    /// `not_smaller`, `already_compressed`…; nil for a failure.
+    public var code: String?
+    /// `Not smaller`, or the failure's message.
+    public var reason: String
+
+    public init(path: String, size: Int, failed: Bool, code: String?, reason: String) {
+      self.path = path
+      self.size = size
+      self.failed = failed
+      self.code = code
+      self.reason = reason
+    }
+  }
 
   public struct Entry: Codable, Equatable, Sendable {
     public var index: Int
@@ -41,6 +110,8 @@ public struct LocalCompressManifest: Codable, Equatable, Sendable {
     /// Whether the original was overwritten or removed.
     public var replacedOriginal: Bool
     public var restoredAt: Date?
+    /// Why the file was not written, when it failed after being recorded.
+    public var failure: String?
 
     public var hasBackup: Bool { backupPath != nil }
   }
@@ -61,6 +132,8 @@ public struct LocalBackupRun: Hashable, Sendable {
   /// Bytes of the originals' copies alone, in `filesFolder`.
   public let backupBytes: Int64
   public let folder: URL
+  /// When the copies of the originals were deleted, if they were.
+  public var prunedAt: Date? = nil
 
   /// Where the copies of the originals are; a run that left every
   /// original in place has none.
@@ -197,7 +270,7 @@ public struct LocalBackupStore: Sendable {
         restorable: written.filter { $0.restoredAt == nil }.count,
         bytes: Self.size(of: folder(of: name)),
         backupBytes: Self.size(of: Self.filesFolder(in: folder(of: name))),
-        folder: folder(of: name))
+        folder: folder(of: name), prunedAt: manifest.prunedAt)
     }
     .sorted { $0.createdAt > $1.createdAt || $0.createdAt == $1.createdAt && $0.runID > $1.runID }
   }
@@ -216,15 +289,42 @@ public struct LocalBackupStore: Sendable {
     try FileManager.default.removeItem(at: folder)
   }
 
-  /// Deletes the runs made before `now - age`. Returns their ids.
-  @discardableResult
-  public func prune(olderThan age: TimeInterval, now: Date = Date()) -> [String] {
-    let cutoff = now.addingTimeInterval(-age)
-    var removed: [String] = []
-    for run in runs() where run.createdAt < cutoff {
-      if (try? delete(run.runID)) != nil { removed.append(run.runID) }
+  /// Deletes one run's copies of the originals and records when, keeping
+  /// its manifest so the run stays in the history. Nothing to delete
+  /// leaves the manifest as it is.
+  public func deleteOriginals(_ runID: String, now: Date = Date()) throws {
+    var manifest = try manifest(of: runID)
+    let files = Self.filesFolder(in: folder(of: runID))
+    guard FileManager.default.fileExists(atPath: files.path) else { return }
+    try FileManager.default.removeItem(at: files)
+    if manifest.prunedAt == nil {
+      manifest.prunedAt = now
+      try write(manifest)
     }
-    return removed
+  }
+
+  /// How long a run's record stays after its originals are gone.
+  public static let recordLifetime: TimeInterval = 90 * 86_400
+
+  /// Deletes the copies of the originals of runs made before `now - age`,
+  /// keeping their manifests, and removes runs older than `recordAge`
+  /// whole. Returns the ids of the runs changed.
+  @discardableResult
+  public func prune(
+    olderThan age: TimeInterval, recordAge: TimeInterval = LocalBackupStore.recordLifetime,
+    now: Date = Date()
+  ) -> [String] {
+    let cutoff = now.addingTimeInterval(-age)
+    let recordCutoff = now.addingTimeInterval(-max(age, recordAge))
+    var changed: [String] = []
+    for run in runs() where run.createdAt < cutoff {
+      if run.createdAt < recordCutoff {
+        if (try? delete(run.runID)) != nil { changed.append(run.runID) }
+      } else if FileManager.default.fileExists(atPath: run.filesFolder.path) {
+        if (try? deleteOriginals(run.runID, now: now)) != nil { changed.append(run.runID) }
+      }
+    }
+    return changed
   }
 
   /// Only names `newRunID` makes are touched, so nothing else under the

@@ -504,6 +504,14 @@ struct LocalCompressTests {
     #expect(box.store.prune(olderThan: 7 * 86_400).isEmpty)
     #expect(box.store.prune(olderThan: 7 * 86_400, now: Date().addingTimeInterval(8 * 86_400))
       == [run.runID])
+    // The originals go; the manifest stays, with when.
+    #expect(box.names(in: box.originals) == ["keep-me", run.runID].sorted())
+    #expect(box.names(in: box.store.folder(of: run.runID)) == ["manifest.json"])
+    #expect(try box.store.manifest(of: run.runID).prunedAt != nil)
+    #expect(box.store.prune(olderThan: 7 * 86_400, now: Date().addingTimeInterval(9 * 86_400)).isEmpty)
+    // After the record's own lifetime, the whole run.
+    #expect(box.store.prune(olderThan: 7 * 86_400, now: Date().addingTimeInterval(91 * 86_400))
+      == [run.runID])
     #expect(box.names(in: box.originals) == ["keep-me"])
     #expect(throws: LocalBackupError.runNotFound("keep-me")) { try box.store.delete("keep-me") }
   }
@@ -542,6 +550,108 @@ struct LocalCompressTests {
     #expect(summary.compressed == 2)
     #expect(summary.skipped == 1)
     #expect(try RunLog.events(of: try #require(days.first).id, in: database).count == 3)
+  }
+
+  @Test("A manifest records where its run started and the files it left, with why")
+  func manifestRecordsSourceAndUnwritten() async throws {
+    let box = try Sandbox()
+    defer { box.remove() }
+    let a = try box.write(try Images.photoJPEG(seed: 5), "a.jpg")
+    let first = await box.compressor.compress([a], source: .batchWindow)
+    // `a` now carries the marker: skipped as already compressed.
+    let b = try box.write(try Images.photoJPEG(seed: 6), "b.jpg")
+    let missing = box.images.appendingPathComponent("gone.jpg")
+    let run = await box.compressor.compress([a, b, missing], source: .dropZone)
+    #expect(run.totals.compressed == 1 && run.totals.skipped == 1 && run.totals.failed == 1)
+
+    #expect(try box.store.manifest(of: first.runID).source == .batchWindow)
+    let manifest = try box.store.manifest(of: run.runID)
+    #expect(manifest.source == .dropZone)
+    let unwritten = manifest.unwritten ?? []
+    #expect(unwritten.count == 2)
+    #expect(unwritten.contains { !$0.failed && $0.code == "already_compressed" && $0.path == a.path })
+    #expect(unwritten.contains { $0.failed && $0.path == missing.path })
+
+    // A run that writes nothing leaves no folder.
+    let none = await box.compressor.compress([a], source: .commandLine)
+    #expect(!FileManager.default.fileExists(atPath: box.store.folder(of: none.runID).path))
+  }
+
+  @Test("An old manifest without the new fields still reads; an unknown source reads as none")
+  func oldManifestReads() throws {
+    let box = try Sandbox()
+    defer { box.remove() }
+    let id = "20261201-101500-ab12"
+    let folder = box.store.folder(of: id)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let json = """
+      {"version":1,"runID":"\(id)","createdAt":1764584100,"source":"somewhere_new","entries":[
+      {"index":0,"originalPath":"/tmp/x.png","originalSHA256":"aa","originalSize":10,
+       "replacedOriginal":false,"outputPath":"/tmp/x.jpg","outputSHA256":"bb","outputSize":4}]}
+      """
+    try Data(json.utf8).write(to: folder.appendingPathComponent("manifest.json"))
+    let manifest = try box.store.manifest(of: id)
+    #expect(manifest.source == nil && manifest.prunedAt == nil && manifest.unwritten == nil)
+    #expect(manifest.entries.first?.failure == nil)
+    let history = LocalCompressHistory.load(store: box.store) { _ in .commandLine }
+    #expect(history.first?.source == .commandLine)
+    #expect(history.first?.isBesideOnly == true)
+  }
+
+  @Test("The history: one row per run, the drop zone's runs one row a day, newest first")
+  func historyGroupsDropZoneByDay() async throws {
+    let box = try Sandbox()
+    defer { box.remove() }
+    let a = try box.write(try Images.photoJPEG(seed: 7), "a.jpg")
+    let b = try box.write(try Images.photoJPEG(seed: 8), "b.jpg")
+    let c = try box.write(try Images.photoJPEG(seed: 9), "c.jpg")
+    let zone1 = await box.compressor.compress([a], source: .dropZone)
+    let zone2 = await box.compressor.compress([b], source: .dropZone)
+    let batch = await box.compressor.compress([c, a], source: .batchWindow)
+
+    let history = LocalCompressHistory.load(store: box.store)
+    #expect(history.count == 2)
+    let day = try #require(history.first { $0.isDay })
+    #expect(Set(day.runIDs) == [zone1.runID, zone2.runID])
+    #expect(day.images.count == 2 && day.replacedCount == 2)
+    #expect(day.originalsBytes > 0 && !day.originalsDeleted)
+    let single = try #require(history.first { !$0.isDay })
+    #expect(single.runIDs == [batch.runID])
+    #expect(single.images.count == 2)
+    #expect(single.images.contains { $0.status == .skipped("Already compressed") })
+
+    // Deleting a run's originals keeps it listed, as deleted.
+    try box.store.deleteOriginals(batch.runID)
+    let after = try #require(LocalCompressHistory.load(store: box.store).first { $0.id == batch.runID })
+    #expect(after.originalsDeleted && after.prunedAt != nil)
+    #expect(after.restorable.isEmpty)
+  }
+
+  @Test("A day's activity record lists every backup run of the day; old records guess the source")
+  func dailyRecordListsRuns() async throws {
+    let box = try Sandbox()
+    defer { box.remove() }
+    let database = try Database.open(at: box.root.appendingPathComponent("catalog.sqlite"))
+    try Database.migrate(database)
+    let daily = LocalCompressActivity(database: database, mode: .daily)
+    let a = try box.write(try Images.photoJPEG(seed: 10), "a.jpg")
+    let b = try box.write(try Images.photoJPEG(seed: 11), "b.jpg")
+    let one = await box.compressor.compress([a], activity: daily)
+    let two = await box.compressor.compress([b], activity: daily)
+    let batch = LocalCompressActivity(database: database, mode: .perRun(subject: nil))
+    let c = try box.write(try Images.photoJPEG(seed: 12), "c.jpg")
+    let three = await box.compressor.compress([c], activity: batch)
+
+    let runs = try RunLog.runs(query: RunQuery(category: .library), in: database)
+    let day = try #require(runs.first { $0.kind == .localCompressDaily })
+    let summary = try JSONDecoder().decode(
+      LocalCompressRunSummary.self, from: Data(try #require(day.summary).utf8))
+    #expect(summary.allBackupRuns == [one.runID, two.runID])
+    #expect(summary.backupRun == two.runID)
+
+    let sources = RunLog.localCompressSources(in: database)
+    #expect(sources[one.runID] == .dropZone && sources[two.runID] == .dropZone)
+    #expect(sources[three.runID] == .batchWindow)
   }
 
   @Test("Downscale shrinks each image by its factor; a redo reports each file as it goes")

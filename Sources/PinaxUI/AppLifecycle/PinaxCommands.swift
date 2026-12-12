@@ -323,6 +323,12 @@ public struct PinaxCommands: Commands {
         app.showCompressImages()
       }
       .keyboardShortcut("k", modifiers: [.command, .shift])
+
+      Button("Compress History") {
+        app.showCompressHistory()
+      }
+      .keyboardShortcut("k", modifiers: [.command, .shift, .option])
+      .disabled(app.onShowCompressHistory == nil)
     }
   }
 

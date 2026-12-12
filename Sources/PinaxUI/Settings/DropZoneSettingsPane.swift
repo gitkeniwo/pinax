@@ -4,10 +4,11 @@ import SwiftUI
 
 private typealias Metrics = DesignMetrics.settings
 
-/// Drop zone placement and behaviour, modelled on Clop's own settings
-/// because Clop is the app being collided with, plus where uploads go, the
-/// panel's size and its look: the switch on a card of its own, the rest in
-/// Uploads, Showing and Look.
+/// The drop zone panels, modelled on Clop's own settings because Clop is
+/// the app being collided with: the upload zone's switch on a card of its
+/// own, then Uploads, Showing (each zone's corner among them) and Look,
+/// which edits the zone the preview shows. What the compress zone does is
+/// Settings ▸ Compress.
 /// Every row binds to the preferences store; none of them touches the
 /// catalog.
 struct DropZoneSettingsPane: View {
@@ -16,22 +17,14 @@ struct DropZoneSettingsPane: View {
   var projects: [Project] = []
   /// For the preview, as in the app's panel.
   var libraryName: String?
-  /// Show Backups… in the compress group.
-  var showBackups: (() -> Void)?
   @ObservedObject private var compress: LocalCompressPreferences
-  /// Which zone the preview shows; scrolling to the compress group turns
-  /// it to Compress, and back up to Upload.
+  /// Which zone the preview shows and Look edits.
   @State private var previewZone: DropZonePreviewZone = .upload
-  @State private var paneMidY: CGFloat = 0
 
-  init(
-    preferences: PreferencesStore, projects: [Project] = [], libraryName: String? = nil,
-    showBackups: (() -> Void)? = nil
-  ) {
+  init(preferences: PreferencesStore, projects: [Project] = [], libraryName: String? = nil) {
     self.preferences = preferences
     self.projects = projects
     self.libraryName = libraryName
-    self.showBackups = showBackups
     self.compress = preferences.localCompress
   }
 
@@ -101,7 +94,6 @@ struct DropZoneSettingsPane: View {
         .padding(.top, Metrics.pageTopInset)
         .padding(.trailing, Metrics.previewTrailingInset)
     }
-    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).midY } action: { paneMidY = $0 }
   }
 
   private var form: some View {
@@ -128,18 +120,6 @@ struct DropZoneSettingsPane: View {
       }
       .disabled(!sharedRowsEnabled)
       .opacity(sharedRowsEnabled ? 1 : Metrics.disabledOpacity)
-
-      VStack(alignment: .leading, spacing: Metrics.sectionSpacing) {
-        CompressZoneSettings(
-          preferences: compress,
-          uploadCorner: preferences.isDropZoneEnabled ? preferences.dropZoneCorner : nil,
-          showBackups: showBackups)
-      }
-      .onGeometryChange(for: Bool.self) { proxy in
-        proxy.frame(in: .global).minY < paneMidY
-      } action: { reached in
-        previewZone = reached ? .compress : .upload
-      }
     }
   }
 
@@ -210,14 +190,31 @@ struct DropZoneSettingsPane: View {
           SettingsRowSwitch("Follow the pointer across displays", isOn: $preferences.dropZoneFollowsCursor)
         }
         SettingsRowDivider()
-        SettingsRow("Position on screen") {
-          Text(preferences.dropZoneCorner.label)
-            .pinaxSettingsValue()
-          DropZoneCornerPicker(selection: $preferences.dropZoneCorner)
-        }
-        .padding(.vertical, Metrics.cornerRowVerticalPadding - Metrics.rowVerticalPadding)
+        cornerRow(
+          "Upload zone", selection: $preferences.dropZoneCorner,
+          taken: compress.isEnabled ? compress.corner : nil, isOn: preferences.isDropZoneEnabled)
+        SettingsRowDivider()
+        cornerRow(
+          "Compress zone", selection: $compress.corner,
+          taken: preferences.isDropZoneEnabled ? preferences.dropZoneCorner : nil,
+          isOn: compress.isEnabled)
       }
     }
+  }
+
+  /// One zone's corner, the other zone's drawn empty; faded while the
+  /// zone is off.
+  private func cornerRow(
+    _ title: String, selection: Binding<DropZoneCorner>, taken: DropZoneCorner?, isOn: Bool
+  ) -> some View {
+    SettingsRow(title) {
+      Text(selection.wrappedValue.label)
+        .pinaxSettingsValue()
+      DropZoneCornerPicker(selection: selection, taken: taken)
+    }
+    .padding(.vertical, Metrics.cornerRowVerticalPadding - Metrics.rowVerticalPadding)
+    .disabled(!isOn)
+    .opacity(isOn ? 1 : Metrics.disabledOpacity)
   }
 
   private var look: some View {
