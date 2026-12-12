@@ -14,6 +14,8 @@ public struct LocalCompressHistoryImage: Identifiable, Hashable, Sendable {
   public let runID: String
   /// The file's place in the manifest; nil for a file left as it was.
   public let index: Int?
+  /// The file's place in `manifest.unwritten`; nil for a manifest entry.
+  public let unwrittenIndex: Int?
   public let original: URL
   public let output: URL?
   public let backup: URL?
@@ -23,6 +25,8 @@ public struct LocalCompressHistoryImage: Identifiable, Hashable, Sendable {
   /// The original was overwritten or removed.
   public let replacedOriginal: Bool
   public let restoredAt: Date?
+  /// True when restored from a library backup; originals are on another Mac.
+  public let isImported: Bool
 
   public var name: String { original.lastPathComponent }
 
@@ -55,11 +59,26 @@ public struct LocalCompressHistoryImage: Identifiable, Hashable, Sendable {
   }
 
   /// The original can be put back: the copy is not restored yet and, for a
-  /// replaced original, its backup is still there.
+  /// replaced original, its backup is still there. Imported runs are never
+  /// restorable.
   public var canRestore: Bool {
-    guard status == .compressed, restoredAt == nil, index != nil else { return false }
+    guard !isImported, status == .compressed, restoredAt == nil, index != nil else { return false }
     guard replacedOriginal else { return true }
     return backup.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+  }
+
+  /// Whether this image's backed-up original is still on disk.
+  public var hasBackupFile: Bool {
+    guard !isImported else { return false }
+    return backup.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+  }
+
+  /// The image was restored, its original was replaced, and its backup file
+  /// is still on disk: offer Delete Backup.
+  public var canDeleteBackup: Bool {
+    guard !isImported, status == .compressed, restoredAt != nil, replacedOriginal, index != nil
+    else { return false }
+    return hasBackupFile
   }
 }
 
@@ -83,6 +102,8 @@ public struct LocalCompressHistoryRun: Identifiable, Hashable, Sendable {
   public let prunedAt: Date?
   /// Bytes of the copies of the originals still kept.
   public let originalsBytes: Int64
+  /// True when every underlying run was imported from a library backup.
+  public let isImported: Bool
 
   public var compressed: [LocalCompressHistoryImage] { images.filter { $0.status == .compressed } }
 
@@ -103,9 +124,23 @@ public struct LocalCompressHistoryRun: Identifiable, Hashable, Sendable {
   public var isBesideOnly: Bool { replacedCount == 0 && besideCount > 0 }
 
   /// The copies of the replaced originals are gone.
-  public var originalsDeleted: Bool { replacedCount > 0 && prunedAt != nil && originalsBytes == 0 }
+  public var originalsDeleted: Bool {
+    replacedCount > 0 && prunedAt != nil && originalsBytes == 0
+  }
+
+  /// The run was imported from a library backup and its originals are not on
+  /// this Mac: visible, never restorable.
+  public var originalsOnAnotherMac: Bool {
+    isImported && replacedCount > 0 && prunedAt == nil && originalsBytes == 0
+  }
 
   public var restorable: [LocalCompressHistoryImage] { images.filter(\.canRestore) }
+  public var restorableReplaced: [LocalCompressHistoryImage] {
+    images.filter { $0.replacedOriginal && $0.canRestore }
+  }
+  public var restorableBeside: [LocalCompressHistoryImage] {
+    images.filter { $0.isBeside && $0.canRestore }
+  }
 
   /// The copies of the originals, for Show Originals.
   public var backups: [URL] {
@@ -127,7 +162,7 @@ public enum LocalCompressHistory {
     var singles: [LocalCompressHistoryRun] = []
     var days: [String: [(LocalBackupRun, LocalCompressManifest, [LocalCompressHistoryImage])]] = [:]
     for run in runs {
-      guard let manifest = try? store.manifest(of: run.runID) else { continue }
+      guard !run.recordDeleted, let manifest = try? store.manifest(of: run.runID) else { continue }
       let images = Self.images(of: manifest)
       guard !images.isEmpty else { continue }
       let source = manifest.source ?? guessSource(run.runID)
@@ -138,19 +173,22 @@ public enum LocalCompressHistory {
           LocalCompressHistoryRun(
             id: run.runID, runIDs: [run.runID], source: source, isDay: false,
             date: run.createdAt, firstDate: run.createdAt, images: images,
-            prunedAt: manifest.prunedAt, originalsBytes: run.backupBytes))
+            prunedAt: manifest.prunedAt, originalsBytes: run.backupBytes,
+            isImported: manifest.imported == true))
       }
     }
     for (day, members) in days {
       let sorted = members.sorted { $0.0.createdAt < $1.0.createdAt }
       let pruned = sorted.compactMap(\.1.prunedAt)
       let bytes = sorted.reduce(Int64(0)) { $0 + $1.0.backupBytes }
+      let allImported = sorted.allSatisfy { $0.1.imported == true }
       singles.append(
         LocalCompressHistoryRun(
           id: "day-\(day)", runIDs: sorted.map(\.0.runID), source: .dropZone, isDay: true,
           date: sorted.last!.0.createdAt, firstDate: sorted.first!.0.createdAt,
           images: sorted.flatMap(\.2),
-          prunedAt: bytes == 0 ? pruned.max() : nil, originalsBytes: bytes))
+          prunedAt: bytes == 0 ? pruned.max() : nil, originalsBytes: bytes,
+          isImported: allImported))
     }
     return singles.sorted { $0.date > $1.date || $0.date == $1.date && $0.id > $1.id }
   }
@@ -162,7 +200,9 @@ public enum LocalCompressHistory {
   }
 
   static func images(of manifest: LocalCompressManifest) -> [LocalCompressHistoryImage] {
+    let isImported = manifest.imported == true
     var images: [LocalCompressHistoryImage] = manifest.entries.compactMap { entry in
+      guard entry.recordDeleted != true else { return nil }
       let status: LocalCompressHistoryImage.Status
       if entry.outputPath != nil {
         status = .compressed
@@ -173,19 +213,23 @@ public enum LocalCompressHistory {
       }
       return LocalCompressHistoryImage(
         id: "\(manifest.runID)/\(entry.index)", runID: manifest.runID, index: entry.index,
+        unwrittenIndex: nil,
         original: URL(fileURLWithPath: entry.originalPath),
         output: entry.outputPath.map { URL(fileURLWithPath: $0) },
         backup: entry.backupPath.map { URL(fileURLWithPath: $0) }, status: status,
         bytesBefore: entry.originalSize, bytesAfter: entry.outputSize,
-        replacedOriginal: entry.replacedOriginal, restoredAt: entry.restoredAt)
+        replacedOriginal: entry.replacedOriginal, restoredAt: entry.restoredAt,
+        isImported: isImported)
     }
     for (number, file) in (manifest.unwritten ?? []).enumerated() {
       images.append(
         LocalCompressHistoryImage(
           id: "\(manifest.runID)/u\(number)", runID: manifest.runID, index: nil,
+          unwrittenIndex: number,
           original: URL(fileURLWithPath: file.path), output: nil, backup: nil,
           status: file.failed ? .failed(file.reason) : .skipped(file.reason),
-          bytesBefore: file.size, bytesAfter: nil, replacedOriginal: false, restoredAt: nil))
+          bytesBefore: file.size, bytesAfter: nil, replacedOriginal: false, restoredAt: nil,
+          isImported: isImported))
     }
     return images
   }

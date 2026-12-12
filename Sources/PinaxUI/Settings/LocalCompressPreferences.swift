@@ -57,6 +57,7 @@ public final class LocalCompressPreferences: ObservableObject {
   private static let downscaleKey = prefix + "downscale"
   private static let keepsMetadataKey = prefix + "keepsMetadata"
   private static let retentionDaysKey = prefix + "retentionDays"
+  private static let historyRetentionKey = prefix + "historyRetention"
   private static let appearanceKey = prefix + "appearance"
   private static let layoutKey = prefix + "layout"
   private static let widthKey = prefix + "width"
@@ -177,6 +178,15 @@ public final class LocalCompressPreferences: ObservableObject {
     didSet { if oldValue != retentionDays { defaults.set(retentionDays, forKey: Self.retentionDaysKey) } }
   }
 
+  /// How long a compress run's record stays after its originals are deleted.
+  @Published public var historyRetention: LocalHistoryRetention {
+    didSet {
+      if oldValue != historyRetention {
+        defaults.set(historyRetention.rawValue, forKey: Self.historyRetentionKey)
+      }
+    }
+  }
+
   @Published public var appearance: DropZoneAppearance {
     didSet {
       guard oldValue != appearance else { return }
@@ -275,6 +285,9 @@ public final class LocalCompressPreferences: ObservableObject {
     let days = defaults.object(forKey: Self.retentionDaysKey) as? Int ?? Self.defaultRetentionDays
     _retentionDays = Published(
       wrappedValue: Self.retentionChoices.contains(days) ? days : Self.defaultRetentionDays)
+    _historyRetention = Published(
+      wrappedValue: LocalHistoryRetention(
+        rawValue: defaults.string(forKey: Self.historyRetentionKey) ?? "") ?? .default)
     // Until set, the look is the upload zone's as it is now.
     func string(_ key: String, else fallback: String) -> String {
       defaults.string(forKey: key) ?? defaults.string(forKey: fallback) ?? ""

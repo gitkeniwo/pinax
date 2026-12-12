@@ -571,22 +571,28 @@ public struct CatalogBackup: Codable, Sendable {
   public let generatedAt: String
   public let migrations: [String]
   public let tables: CatalogBackupTables
+  /// Optional compress history records (manifests only, never backed-up image
+  /// files). Absent in older backups and ignored by older app versions.
+  public let compressHistory: [LocalCompressManifest]?
 
   enum CodingKeys: String, CodingKey {
     case schema, migrations, tables
     case generatedAt = "generated_at"
+    case compressHistory = "compress_history"
   }
 
   public init(
     schema: Int = 1,
     generatedAt: String,
     migrations: [String],
-    tables: CatalogBackupTables
+    tables: CatalogBackupTables,
+    compressHistory: [LocalCompressManifest]? = nil
   ) {
     self.schema = schema
     self.generatedAt = generatedAt
     self.migrations = migrations
     self.tables = tables
+    self.compressHistory = compressHistory
   }
 
   public init(from decoder: Decoder) throws {
@@ -595,6 +601,8 @@ public struct CatalogBackup: Codable, Sendable {
     generatedAt = try container.decode(String.self, forKey: .generatedAt)
     migrations = try container.decode([String].self, forKey: .migrations)
     tables = try container.decode(CatalogBackupTables.self, forKey: .tables)
+    compressHistory = try container.decodeIfPresent(
+      [LocalCompressManifest].self, forKey: .compressHistory)
     if migrations.contains(CatalogBackups.favoriteLabelMigration), !tables.hasFavoriteLabelKeys {
       throw DecodingError.keyNotFound(
         CatalogBackupTables.CodingKeys.assetFavorites,
@@ -611,7 +619,8 @@ public enum CatalogBackups {
   public static func create(
     from database: CatalogDatabasePool,
     now: Date = Date(),
-    recordRun: Bool = true
+    recordRun: Bool = true,
+    compressHistory: [LocalCompressManifest]? = nil
   ) throws -> CatalogBackup {
     let backup: CatalogBackup
     do {
@@ -640,7 +649,8 @@ public enum CatalogBackups {
             assetLabels: try Row.fetchAll(
               db, sql: "SELECT asset_id, label FROM asset_label ORDER BY asset_id, label"
             ).map { AssetLabelRow(assetID: $0["asset_id"], label: $0["label"]) }
-          )
+          ),
+          compressHistory: compressHistory
         )
       }
     } catch {

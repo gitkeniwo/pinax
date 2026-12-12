@@ -353,8 +353,23 @@ struct BatchStatusBar: View {
         .help("Compress History")
         .accessibilityLabel("Compress History")
       }
-      Button("Restore Originals") { Task { await model.restoreOriginals() } }
-        .disabled(model.restorableRows.isEmpty || model.isBusy)
+      if model.isBesideOnly {
+        Button(CompressHistoryModel.trashCompressedCopiesTitle) {
+          Task { await model.trashCompressedCopies() }
+        }
+        .help(CompressHistoryModel.trashCompressedCopiesHelp)
+        .disabled(model.restorableBesideRows.isEmpty || model.isBusy)
+      } else {
+        if model.hasBesideRows {
+          Button(CompressHistoryModel.trashCompressedCopiesTitle) {
+            Task { await model.trashCompressedCopies() }
+          }
+          .help(CompressHistoryModel.trashCompressedCopiesHelp)
+          .disabled(model.restorableBesideRows.isEmpty || model.isBusy)
+        }
+        Button("Restore Originals") { Task { await model.restoreReplacedOriginals() } }
+          .disabled(model.restorableReplacedRows.isEmpty || model.isBusy)
+      }
     }
   }
 
@@ -392,12 +407,30 @@ struct BatchRowMenu: View {
 
   var body: some View {
     let ids = model.menuTargets(id)
+    let targets = model.targetRows(ids)
+    let compressed = targets.filter { $0.status == .compressed }
     Button("Show in Finder") { model.showInFinder(ids) }
     Button("Open") { model.open(ids) }
     Button("Copy") { model.copy(ids) }
     Divider()
-    Button("Restore Original") { Task { await model.restoreOriginals(of: ids) } }
+    if !compressed.isEmpty && compressed.allSatisfy(\.isBeside) {
+      Button(CompressHistoryModel.trashCompressedCopiesTitle) {
+        Task { await model.trashCompressedCopies(of: ids) }
+      }
       .disabled(!model.canRestore(ids))
+    } else if compressed.contains(where: \.isBeside)
+      && compressed.contains(where: \.replacedOriginal)
+    {
+      Button("Restore Original") { Task { await model.restoreReplacedOriginals(of: ids) } }
+        .disabled(model.isBusy || !compressed.contains { $0.replacedOriginal && $0.backup != nil })
+      Button(CompressHistoryModel.trashCompressedCopiesTitle) {
+        Task { await model.trashCompressedCopies(of: ids) }
+      }
+      .disabled(model.isBusy || !compressed.contains { $0.isBeside && $0.backup != nil })
+    } else {
+      Button("Restore Original") { Task { await model.restoreOriginals(of: ids) } }
+        .disabled(!model.canRestore(ids))
+    }
   }
 }
 

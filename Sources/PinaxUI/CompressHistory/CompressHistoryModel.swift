@@ -2,6 +2,49 @@ import AppKit
 import CatalogCore
 import SwiftUI
 
+/// The action chosen in the history window's Delete… alert (or Settings ▸
+/// Compress ▸ Clear History…).
+public enum CompressHistoryDeleteAction: Equatable, Sendable {
+  case cancel
+  case deleteRecord
+  case moveOriginalsToTrash
+  case deleteRecordAndOriginals
+
+  public var buttonTitle: String {
+    switch self {
+    case .cancel: return "Cancel"
+    case .deleteRecord: return "Delete Record"
+    case .moveOriginalsToTrash: return "Move Originals to Trash"
+    case .deleteRecordAndOriginals: return "Delete Record and Originals"
+    }
+  }
+
+  public var isDestructive: Bool { self == .deleteRecordAndOriginals }
+}
+
+/// The title, message and buttons for a history delete confirmation alert.
+public struct CompressHistoryDeletePrompt: Equatable, Sendable {
+  public let title: String
+  public let message: String
+  public let hasOriginals: Bool
+  /// Ordered buttons; the first (`Cancel`) is the default.
+  public let actions: [CompressHistoryDeleteAction]
+
+  public init(title: String, hasOriginals: Bool) {
+    self.title = title
+    self.hasOriginals = hasOriginals
+    if hasOriginals {
+      self.message = "Originals stay until they expire."
+      self.actions = [
+        .cancel, .deleteRecord, .moveOriginalsToTrash, .deleteRecordAndOriginals,
+      ]
+    } else {
+      self.message = "The images on disk are not changed."
+      self.actions = [.cancel, .deleteRecord]
+    }
+  }
+}
+
 /// The compress history: every run still on record, newest first, the
 /// drop zone's one row per day. One run opens at a time to its images;
 /// the history reads manifests only, so it works without a library and
@@ -10,6 +53,17 @@ import SwiftUI
 public final class CompressHistoryModel: ObservableObject {
   public typealias Run = LocalCompressHistoryRun
   public typealias Image = LocalCompressHistoryImage
+
+  public static let trashCompressedCopiesTitle = "Trash Compressed Copies"
+  public static let trashCompressedCopiesHelp =
+    "Moves the compressed copies to the Trash. The originals were not changed."
+  public static let deleteBackupTitle = "Delete Backup"
+  public static let deleteBackupAlertMessage =
+    "The original is already restored. This cannot be undone."
+
+  public static func deleteBackupAlertTitle(count: Int) -> String {
+    count == 1 ? "Delete Backup?" : "Delete \(PinaxFormat.count(count, singular: "Backup"))?"
+  }
 
   @Published public private(set) var runs: [Run] = []
   @Published public private(set) var hasLoaded = false
@@ -175,9 +229,11 @@ public final class CompressHistoryModel: ObservableObject {
   }
 
   /// The Originals column: `7 days left`, `Beside originals`,
-  /// `Deleted 10 Dec`; narrow, `7 d left` and `Beside`.
+  /// `Deleted 10 Dec`, `Originals on another Mac`; narrow, `7 d left`,
+  /// `Beside`, `Another Mac`.
   public func originalsTitle(_ run: Run, short: Bool = false) -> String {
     if run.isBesideOnly { return short ? "Beside" : "Beside originals" }
+    if run.originalsOnAnotherMac { return short ? "Another Mac" : "Originals on another Mac" }
     if run.originalsDeleted, let pruned = run.prunedAt { return "Deleted \(Self.shortDay(pruned))" }
     if run.replacedCount == 0 { return "—" }
     let days = daysLeft(run)
@@ -185,16 +241,18 @@ public final class CompressHistoryModel: ObservableObject {
     return short ? "\(days) d left" : "\(PinaxFormat.count(days, singular: "day")) left"
   }
 
-  /// Beside and deleted read in grey; days left in the text colour.
+  /// Beside, deleted and imported read in grey; days left in the text colour.
   public func originalsAreQuiet(_ run: Run) -> Bool {
-    run.isBesideOnly || run.originalsDeleted || run.replacedCount == 0
+    run.isBesideOnly || run.originalsOnAnotherMac || run.originalsDeleted || run.replacedCount == 0
   }
 
   /// The open run's line: `1 replaced in place · 1 saved beside ·
   /// originals kept until Wed 16 Dec`, `Copies saved beside the
-  /// originals`, `Originals deleted on 10 Dec, after 7 days`.
+  /// originals`, `Originals deleted on 10 Dec, after 7 days`,
+  /// `Originals on another Mac`.
   public func runLine(_ run: Run) -> String {
     if run.isBesideOnly { return "Copies saved beside the originals" }
+    if run.originalsOnAnotherMac { return "Originals on another Mac" }
     if run.originalsDeleted, let pruned = run.prunedAt {
       let days = max(1, Int((pruned.timeIntervalSince(run.firstDate) / 86_400).rounded()))
       return "Originals deleted on \(Self.shortDay(pruned)), after \(PinaxFormat.count(days, singular: "day"))"
@@ -253,13 +311,23 @@ public final class CompressHistoryModel: ObservableObject {
     NSWorkspace.shared.activateFileViewerSelecting(files)
   }
 
-  /// Restore All (Move Copies to Trash for a run saved beside): every
+  /// Restore All (or Trash Compressed Copies for a run saved beside): every
   /// image of the run that can still be put back.
   public func restoreAll(_ run: Run) async {
     await restore(run.restorable)
   }
 
-  /// Restore Original (Move Copy to Trash): the images given, with the
+  /// Restore All for replaced-in-place images of a run.
+  public func restoreReplaced(_ run: Run) async {
+    await restore(run.restorableReplaced)
+  }
+
+  /// Trash Compressed Copies for images saved beside their originals in a run.
+  public func trashCompressedCopies(_ run: Run) async {
+    await restore(run.restorableBeside)
+  }
+
+  /// Restore Original (or Trash Compressed Copies): the images given, with the
   /// engine's checks. Refusals open the batch window's result sheet.
   public func restore(_ images: [Image]) async {
     let refs = images.filter(\.canRestore).compactMap { image in
@@ -291,24 +359,145 @@ public final class CompressHistoryModel: ObservableObject {
     onChange()
   }
 
-  /// Delete Originals…, once confirmed: the run's copies of the originals
-  /// go; the run stays listed as deleted.
-  public func deleteOriginals(_ run: Run) async {
+  // MARK: Delete & Delete Backup
+
+  public static func deletePrompt(for run: Run) -> CompressHistoryDeletePrompt {
+    let title = "Delete Run (\(PinaxFormat.count(run.images.count, singular: "Image")))?"
+    return CompressHistoryDeletePrompt(title: title, hasOriginals: run.originalsBytes > 0)
+  }
+
+  public static func deletePrompt(for images: [Image]) -> CompressHistoryDeletePrompt {
+    let title = "Delete \(PinaxFormat.count(images.count, singular: "Image"))?"
+    let hasOriginals = images.contains(where: \.hasBackupFile)
+    return CompressHistoryDeletePrompt(title: title, hasOriginals: hasOriginals)
+  }
+
+  public static func clearHistoryPrompt(for runs: [Run]) -> CompressHistoryDeletePrompt {
+    let imageCount = runs.reduce(0) { $0 + $1.images.count }
+    let title =
+      "Clear \(PinaxFormat.count(runs.count, singular: "Run")) (\(PinaxFormat.count(imageCount, singular: "Image")))?"
+    let hasOriginals = runs.contains { $0.originalsBytes > 0 }
+    return CompressHistoryDeletePrompt(title: title, hasOriginals: hasOriginals)
+  }
+
+  public static func runDeleteAlert(
+    _ prompt: CompressHistoryDeletePrompt, window: NSWindow? = nil,
+    completion: @escaping @MainActor (CompressHistoryDeleteAction) -> Void
+  ) {
+    let alert = NSAlert()
+    alert.messageText = prompt.title
+    alert.informativeText = prompt.message
+    for action in prompt.actions {
+      let button = alert.addButton(withTitle: action.buttonTitle)
+      if action.isDestructive { button.hasDestructiveAction = true }
+    }
+    let handle: (NSApplication.ModalResponse) -> Void = { response in
+      let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+      let chosen = prompt.actions.indices.contains(index) ? prompt.actions[index] : .cancel
+      completion(chosen)
+    }
+    if let host = window ?? NSApp.keyWindow {
+      alert.beginSheetModal(for: host, completionHandler: handle)
+    } else {
+      handle(alert.runModal())
+    }
+  }
+
+  public static func runDeleteBackupAlert(
+    count: Int, window: NSWindow? = nil,
+    completion: @escaping @MainActor (Bool) -> Void
+  ) {
+    let alert = NSAlert()
+    alert.messageText = deleteBackupAlertTitle(count: count)
+    alert.informativeText = deleteBackupAlertMessage
+    alert.addButton(withTitle: "Cancel")
+    alert.addButton(withTitle: deleteBackupTitle).hasDestructiveAction = true
+    let handle: (NSApplication.ModalResponse) -> Void = { response in
+      completion(response == .alertSecondButtonReturn)
+    }
+    if let host = window ?? NSApp.keyWindow {
+      alert.beginSheetModal(for: host, completionHandler: handle)
+    } else {
+      handle(alert.runModal())
+    }
+  }
+
+  /// Applies the chosen Delete… action to a run.
+  public func delete(_ run: Run, action: CompressHistoryDeleteAction) async {
+    guard action != .cancel, !isWorking else { return }
+    await deleteRuns([run], action: action)
+  }
+
+  /// Applies the chosen Delete… action to all runs (Clear History…).
+  public func clearAll(action: CompressHistoryDeleteAction) async {
+    guard action != .cancel, !isWorking else { return }
+    await deleteRuns(runs, action: action)
+  }
+
+  private func deleteRuns(_ targets: [Run], action: CompressHistoryDeleteAction) async {
     let store = compressor.store
-    let ids = run.runIDs
+    let trash = compressor.trash
+    let ids = targets.flatMap(\.runIDs)
+    guard !ids.isEmpty else { return }
+    isWorking = true
+    defer { isWorking = false }
     await Task.detached(priority: .userInitiated) {
-      for id in ids { try? store.deleteOriginals(id) }
+      for id in ids {
+        switch action {
+        case .cancel: break
+        case .deleteRecord: try? store.deleteRecord(id)
+        case .moveOriginalsToTrash: try? store.trashOriginalsAndDelete(id, trash: trash)
+        case .deleteRecordAndOriginals: try? store.delete(id)
+        }
+      }
     }.value
     await load()
     onChange()
   }
 
-  /// `Delete Originals of 82 Images?`
-  static func deleteTitle(images: Int) -> String {
-    "Delete Originals of \(PinaxFormat.count(images, singular: "Image"))?"
+  /// Applies the chosen Delete… action to one or more images.
+  public func delete(_ images: [Image], action: CompressHistoryDeleteAction) async {
+    guard action != .cancel, !images.isEmpty, !isWorking else { return }
+    let store = compressor.store
+    let trash = compressor.trash
+    // Delete unwritten indices in reverse order per run so earlier indices
+    // stay valid as later ones are removed.
+    let refs = images.compactMap(\.ref)
+    let unwritten = images.compactMap { image in
+      image.unwrittenIndex.map { (runID: image.runID, index: $0) }
+    }.sorted { $0.index > $1.index }
+    isWorking = true
+    defer { isWorking = false }
+    await Task.detached(priority: .userInitiated) {
+      for ref in refs {
+        switch action {
+        case .cancel: break
+        case .deleteRecord: try? store.deleteImageRecord(ref)
+        case .moveOriginalsToTrash: try? store.trashImageOriginalAndDelete(ref, trash: trash)
+        case .deleteRecordAndOriginals: try? store.deleteImageAndOriginal(ref)
+        }
+      }
+      for item in unwritten {
+        try? store.deleteUnwrittenRecord(runID: item.runID, index: item.index)
+      }
+    }.value
+    await load()
+    onChange()
   }
 
-  static let deleteMessage = "You can’t restore these originals afterwards."
+  /// Delete Backup: removes the backed-up original for restored images.
+  public func deleteBackups(_ images: [Image]) async {
+    let refs = images.filter(\.canDeleteBackup).compactMap(\.ref)
+    guard !refs.isEmpty, !isWorking else { return }
+    let store = compressor.store
+    isWorking = true
+    defer { isWorking = false }
+    await Task.detached(priority: .userInitiated) {
+      for ref in refs { try? store.deleteBackup(of: ref) }
+    }.value
+    await load()
+    onChange()
+  }
 
   // MARK: Image actions
 

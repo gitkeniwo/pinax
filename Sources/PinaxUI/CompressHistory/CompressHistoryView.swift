@@ -26,6 +26,7 @@ enum CompressHistoryMetrics {
     + BatchCompressMetrics.columnGap
   static let imageFormatWidth: CGFloat = 110
   static let imageSavedWidth: CGFloat = 130
+  static let imageActionWidth: CGFloat = 24
 }
 
 /// Where the window keeps its choices, apart from the batch window's.
@@ -172,7 +173,12 @@ struct CompressHistoryView: View {
       return .handled
     }
     .onDeleteCommand {
-      if let run = model.selectedRun, model.imageSelection.isEmpty { confirmDelete(run) }
+      if !model.imageSelection.isEmpty, let openRun = model.openRun {
+        let targets = openRun.images.filter { model.imageSelection.contains($0.id) }
+        if !targets.isEmpty { confirmDelete(targets) }
+      } else if let run = model.selectedRun {
+        confirmDelete(run)
+      }
     }
   }
 
@@ -261,34 +267,45 @@ struct CompressHistoryView: View {
   @ViewBuilder private func runMenu(_ run: CompressHistoryModel.Run) -> some View {
     if run.isBesideOnly {
       Button("Show in Finder") { model.showCopies(run) }
-      Button("Move Copies to Trash") { Task { await model.restoreAll(run) } }
-        .disabled(run.restorable.isEmpty || model.isWorking)
+      Button(CompressHistoryModel.trashCompressedCopiesTitle) {
+        Task { await model.trashCompressedCopies(run) }
+      }
+      .disabled(run.restorableBeside.isEmpty || model.isWorking)
     } else {
-      Button("Show Originals") { model.showOriginals(run) }
-        .disabled(run.backups.isEmpty)
-      Button("Restore All") { Task { await model.restoreAll(run) } }
-        .disabled(run.restorable.isEmpty || model.isWorking)
-      Divider()
-      Button("Delete Originals…") { confirmDelete(run) }
-        .disabled(run.originalsBytes == 0 || model.isWorking)
+      if run.originalsDeleted || run.originalsOnAnotherMac {
+        Button("Show in Finder") { model.showCopies(run) }
+      } else {
+        Button("Show Originals") { model.showOriginals(run) }
+          .disabled(run.backups.isEmpty)
+      }
+      if run.replacedCount > 0 {
+        Button("Restore All") { Task { await model.restoreReplaced(run) } }
+          .disabled(run.restorableReplaced.isEmpty || model.isWorking)
+      }
+      if run.besideCount > 0 {
+        Button(CompressHistoryModel.trashCompressedCopiesTitle) {
+          Task { await model.trashCompressedCopies(run) }
+        }
+        .disabled(run.restorableBeside.isEmpty || model.isWorking)
+      }
     }
+    Divider()
+    Button("Delete…") { confirmDelete(run) }
+      .disabled(model.isWorking)
   }
 
   private func confirmDelete(_ run: CompressHistoryModel.Run) {
-    guard run.originalsBytes > 0 else { return }
-    let alert = NSAlert()
-    alert.messageText = CompressHistoryModel.deleteTitle(images: run.backups.count)
-    alert.informativeText = CompressHistoryModel.deleteMessage
-    alert.addButton(withTitle: "Delete").hasDestructiveAction = true
-    alert.addButton(withTitle: "Cancel")
-    let handle: (NSApplication.ModalResponse) -> Void = { response in
-      guard response == .alertFirstButtonReturn else { return }
-      Task { await model.deleteOriginals(run) }
+    let prompt = CompressHistoryModel.deletePrompt(for: run)
+    CompressHistoryModel.runDeleteAlert(prompt) { action in
+      Task { await model.delete(run, action: action) }
     }
-    if let window = NSApp.keyWindow {
-      alert.beginSheetModal(for: window, completionHandler: handle)
-    } else {
-      handle(alert.runModal())
+  }
+
+  private func confirmDelete(_ images: [CompressHistoryModel.Image]) {
+    guard !images.isEmpty else { return }
+    let prompt = CompressHistoryModel.deletePrompt(for: images)
+    CompressHistoryModel.runDeleteAlert(prompt) { action in
+      Task { await model.delete(images, action: action) }
     }
   }
 
@@ -366,17 +383,29 @@ struct CompressHistoryOpenRun: View {
       Spacer(minLength: DesignMetrics.spacing.s)
       if run.isBesideOnly {
         Button("Show in Finder") { model.showCopies(run) }
-        Button("Move Copies to Trash") { Task { await model.restoreAll(run) } }
-          .disabled(run.restorable.isEmpty || model.isWorking)
+        Button(CompressHistoryModel.trashCompressedCopiesTitle) {
+          Task { await model.trashCompressedCopies(run) }
+        }
+        .help(CompressHistoryModel.trashCompressedCopiesHelp)
+        .disabled(run.restorableBeside.isEmpty || model.isWorking)
       } else {
-        if run.originalsDeleted {
+        if run.originalsDeleted || run.originalsOnAnotherMac {
           Button("Show in Finder") { model.showCopies(run) }
         } else {
           Button("Show Originals") { model.showOriginals(run) }
             .disabled(run.backups.isEmpty)
         }
-        Button("Restore All") { Task { await model.restoreAll(run) } }
-          .disabled(run.restorable.isEmpty || model.isWorking)
+        if run.besideCount > 0 {
+          Button(CompressHistoryModel.trashCompressedCopiesTitle) {
+            Task { await model.trashCompressedCopies(run) }
+          }
+          .help(CompressHistoryModel.trashCompressedCopiesHelp)
+          .disabled(run.restorableBeside.isEmpty || model.isWorking)
+        }
+        if run.replacedCount > 0 {
+          Button("Restore All") { Task { await model.restoreReplaced(run) } }
+            .disabled(run.restorableReplaced.isEmpty || model.isWorking)
+        }
       }
     }
     .controlSize(.small)
@@ -402,6 +431,7 @@ struct CompressHistoryOpenRun: View {
         title("Before").frame(width: Batch.sizeWidth, alignment: .trailing)
         title("After").frame(width: Batch.afterWidth, alignment: .trailing)
         title("Saved").frame(width: Metrics.imageSavedWidth, alignment: .trailing)
+        Color.clear.frame(width: Metrics.imageActionWidth)
       }
       .padding(.leading, Metrics.imageIndent)
       .padding(.trailing, Batch.rowInset)
@@ -409,7 +439,10 @@ struct CompressHistoryOpenRun: View {
       ForEach(run.images) { image in
         CompressHistoryImageRow(
           image: image, showsStatus: hasExceptions, showsFormat: width >= Metrics.narrowWidth,
-          isSelected: model.imageSelection.contains(image.id), thumbnails: model.thumbnails
+          isSelected: model.imageSelection.contains(image.id), isWorking: model.isWorking,
+          thumbnails: model.thumbnails,
+          onRestore: { Task { await model.restore([image]) } },
+          onDeleteBackup: { confirmDeleteBackup([image]) }
         )
         .contentShape(Rectangle())
         .onTapGesture(count: 2) {
@@ -420,7 +453,12 @@ struct CompressHistoryOpenRun: View {
           TapGesture().onEnded {
             model.selectImage(image.id, command: NSEvent.modifierFlags.contains(.command))
           })
-        .contextMenu { CompressHistoryImageMenu(model: model, id: image.id) }
+        .contextMenu {
+          CompressHistoryImageMenu(
+            model: model, id: image.id,
+            onDelete: { confirmDelete($0) },
+            onDeleteBackup: { confirmDeleteBackup($0) })
+        }
       }
     }
   }
@@ -454,20 +492,44 @@ struct CompressHistoryOpenRun: View {
           TapGesture().onEnded {
             model.selectImage(image.id, command: NSEvent.modifierFlags.contains(.command))
           })
-        .contextMenu { CompressHistoryImageMenu(model: model, id: image.id) }
+        .contextMenu {
+          CompressHistoryImageMenu(
+            model: model, id: image.id,
+            onDelete: { confirmDelete($0) },
+            onDeleteBackup: { confirmDeleteBackup($0) })
+        }
       }
     }
     .padding(.leading, Metrics.imageIndent)
     .padding(.trailing, Batch.rowInset)
     .padding(.vertical, Batch.padding)
   }
+
+  private func confirmDelete(_ images: [CompressHistoryModel.Image]) {
+    guard !images.isEmpty else { return }
+    let prompt = CompressHistoryModel.deletePrompt(for: images)
+    CompressHistoryModel.runDeleteAlert(prompt) { action in
+      Task { await model.delete(images, action: action) }
+    }
+  }
+
+  private func confirmDeleteBackup(_ images: [CompressHistoryModel.Image]) {
+    let targets = images.filter(\.canDeleteBackup)
+    guard !targets.isEmpty else { return }
+    CompressHistoryModel.runDeleteBackupAlert(count: targets.count) { confirmed in
+      guard confirmed else { return }
+      Task { await model.deleteBackups(targets) }
+    }
+  }
 }
 
-/// Show in Finder, Open, Copy, then Restore Original, or Move Copy to
-/// Trash for a copy saved beside its original.
+/// Show in Finder, Open, Copy, then Restore Original / Trash Compressed
+/// Copies / Delete Backup, and Delete….
 struct CompressHistoryImageMenu: View {
   @ObservedObject var model: CompressHistoryModel
   let id: CompressHistoryModel.Image.ID
+  let onDelete: ([CompressHistoryModel.Image]) -> Void
+  let onDeleteBackup: ([CompressHistoryModel.Image]) -> Void
 
   var body: some View {
     let images = model.menuTargets(id)
@@ -475,21 +537,45 @@ struct CompressHistoryImageMenu: View {
     Button("Open") { model.open(images) }
     Button("Copy") { model.copy(images) }
     Divider()
-    Button(images.allSatisfy(\.isBeside) ? "Move Copy to Trash" : "Restore Original") {
-      Task { await model.restore(images) }
+    if !images.isEmpty && images.allSatisfy(\.canDeleteBackup) {
+      Button("\(CompressHistoryModel.deleteBackupTitle)…") { onDeleteBackup(images) }
+        .disabled(model.isWorking)
+    } else if !images.isEmpty && images.allSatisfy(\.isBeside) {
+      Button(CompressHistoryModel.trashCompressedCopiesTitle) {
+        Task { await model.restore(images) }
+      }
+      .disabled(!images.contains(where: \.canRestore) || model.isWorking)
+    } else if images.contains(where: \.isBeside) && images.contains(where: \.replacedOriginal) {
+      Button("Restore Original") {
+        Task { await model.restore(images.filter(\.replacedOriginal)) }
+      }
+      .disabled(!images.contains(where: { $0.replacedOriginal && $0.canRestore }) || model.isWorking)
+      Button(CompressHistoryModel.trashCompressedCopiesTitle) {
+        Task { await model.restore(images.filter(\.isBeside)) }
+      }
+      .disabled(!images.contains(where: { $0.isBeside && $0.canRestore }) || model.isWorking)
+    } else {
+      Button("Restore Original") { Task { await model.restore(images) } }
+        .disabled(!images.contains(where: \.canRestore) || model.isWorking)
     }
-    .disabled(!images.contains(where: \.canRestore) || model.isWorking)
+    Divider()
+    Button("Delete…") { onDelete(images) }
+      .disabled(model.isWorking)
   }
 }
 
 /// An image of an open run in the table: the status mark for the
-/// exceptions, thumbnail and name, Format, Before, After, Saved.
+/// exceptions, thumbnail and name, Format, Before, After, Saved, and its
+/// trailing action (Restore / Trash Compressed Copies / Delete Backup).
 struct CompressHistoryImageRow: View {
   let image: CompressHistoryModel.Image
   let showsStatus: Bool
   let showsFormat: Bool
   let isSelected: Bool
+  let isWorking: Bool
   let thumbnails: BatchThumbnails
+  let onRestore: () -> Void
+  let onDeleteBackup: () -> Void
   @State private var thumbnail: NSImage?
 
   var body: some View {
@@ -528,6 +614,7 @@ struct CompressHistoryImageRow: View {
         .fontWeight(.semibold).monospacedDigit().lineLimit(1)
         .frame(width: Batch.afterWidth, alignment: .trailing)
       saved.lineLimit(1).frame(width: Metrics.imageSavedWidth, alignment: .trailing)
+      trailingAction.frame(width: Metrics.imageActionWidth, alignment: .trailing)
     }
     .font(.system(size: 13))
     .padding(.leading, Metrics.imageIndent)
@@ -538,6 +625,35 @@ struct CompressHistoryImageRow: View {
       let source = await Task.detached { image.thumbnailSource }.value
       thumbnail = thumbnails.cached(source)
       if thumbnail == nil { thumbnail = await thumbnails.load(source) }
+    }
+  }
+
+  @ViewBuilder private var trailingAction: some View {
+    if image.canRestore {
+      Button(action: onRestore) {
+        Image(systemName: image.isBeside ? "trash" : "arrow.uturn.backward")
+          .font(.system(size: 11))
+          .foregroundStyle(.secondary)
+      }
+      .buttonStyle(.plain)
+      .disabled(isWorking)
+      .help(
+        image.isBeside
+          ? CompressHistoryModel.trashCompressedCopiesHelp : "Restore Original")
+      .accessibilityLabel(
+        image.isBeside ? CompressHistoryModel.trashCompressedCopiesTitle : "Restore Original")
+    } else if image.canDeleteBackup {
+      Button(action: onDeleteBackup) {
+        Image(systemName: "trash")
+          .font(.system(size: 11))
+          .foregroundStyle(.secondary)
+      }
+      .buttonStyle(.plain)
+      .disabled(isWorking)
+      .help(CompressHistoryModel.deleteBackupTitle)
+      .accessibilityLabel(CompressHistoryModel.deleteBackupTitle)
+    } else {
+      Color.clear
     }
   }
 

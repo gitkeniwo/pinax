@@ -509,8 +509,8 @@ struct LocalCompressTests {
     #expect(box.names(in: box.store.folder(of: run.runID)) == ["manifest.json"])
     #expect(try box.store.manifest(of: run.runID).prunedAt != nil)
     #expect(box.store.prune(olderThan: 7 * 86_400, now: Date().addingTimeInterval(9 * 86_400)).isEmpty)
-    // After the record's own lifetime, the whole run.
-    #expect(box.store.prune(olderThan: 7 * 86_400, now: Date().addingTimeInterval(91 * 86_400))
+    // After the record's own lifetime (90 days after prunedAt on day 8), the whole run.
+    #expect(box.store.prune(olderThan: 7 * 86_400, now: Date().addingTimeInterval(99 * 86_400))
       == [run.runID])
     #expect(box.names(in: box.originals) == ["keep-me"])
     #expect(throws: LocalBackupError.runNotFound("keep-me")) { try box.store.delete("keep-me") }
@@ -673,6 +673,202 @@ struct LocalCompressTests {
     }
     #expect(seen.value == 1)
     #expect(redone.first?.outputSize == LocalPixelSize(width: 1200, height: 900))
+  }
+
+  // MARK: History retention, delete and backup import
+
+  @Test("History retention prunes per option and never expires while originals are kept")
+  func historyRetentionPruning() async throws {
+    let day: TimeInterval = 86_400
+    let origin = Date()
+
+    // 1. With originals: record is removed when originals are pruned, never before.
+    do {
+      let box = try Sandbox()
+      defer { box.remove() }
+      let file = try box.write(try Images.photoJPEG(seed: 21), "a.jpg")
+      let run = await box.compressor.compress([file])
+      #expect(
+        box.store.prune(
+          olderThan: 7 * day, historyRetention: .withOriginals,
+          now: origin.addingTimeInterval(6 * day)
+        ).isEmpty)
+      #expect(box.store.runs().map(\.runID) == [run.runID])
+      #expect(
+        box.store.prune(
+          olderThan: 7 * day, historyRetention: .withOriginals,
+          now: origin.addingTimeInterval(8 * day)
+        ) == [run.runID])
+      #expect(box.store.runs().isEmpty)
+    }
+
+    // 2. 1 week: never expires while originals are kept (even when originals age > 1 week);
+    //    expires 7 days after originals are deleted.
+    do {
+      let box = try Sandbox()
+      defer { box.remove() }
+      let file = try box.write(try Images.photoJPEG(seed: 22), "b.jpg")
+      let run = await box.compressor.compress([file])
+      // Originals kept for 30 days, history 1 week: on day 20 originals are still kept,
+      // so the record must NOT expire.
+      #expect(
+        box.store.prune(
+          olderThan: 30 * day, historyRetention: .oneWeek,
+          now: origin.addingTimeInterval(20 * day)
+        ).isEmpty)
+      #expect(box.store.runs().map(\.runID) == [run.runID])
+      // Day 31: originals pruned, manifest stays.
+      #expect(
+        box.store.prune(
+          olderThan: 30 * day, historyRetention: .oneWeek,
+          now: origin.addingTimeInterval(31 * day)
+        ) == [run.runID])
+      #expect(box.store.runs().map(\.runID) == [run.runID])
+      // Day 37 (6 days after prune): record still stays.
+      #expect(
+        box.store.prune(
+          olderThan: 30 * day, historyRetention: .oneWeek,
+          now: origin.addingTimeInterval(37 * day)
+        ).isEmpty)
+      // Day 39 (8 days after prune): record expires.
+      #expect(
+        box.store.prune(
+          olderThan: 30 * day, historyRetention: .oneWeek,
+          now: origin.addingTimeInterval(39 * day)
+        ) == [run.runID])
+      #expect(box.store.runs().isEmpty)
+    }
+
+    // 3. 1 year: stays at 360 days after prune, expires after 366 days.
+    do {
+      let box = try Sandbox()
+      defer { box.remove() }
+      let file = try box.write(try Images.photoJPEG(seed: 23), "c.jpg")
+      let run = await box.compressor.compress([file])
+      _ = box.store.prune(
+        olderThan: 7 * day, historyRetention: .oneYear, now: origin.addingTimeInterval(8 * day))
+      #expect(
+        box.store.prune(
+          olderThan: 7 * day, historyRetention: .oneYear, now: origin.addingTimeInterval(368 * day)
+        ).isEmpty)
+      #expect(
+        box.store.prune(
+          olderThan: 7 * day, historyRetention: .oneYear, now: origin.addingTimeInterval(375 * day)
+        ) == [run.runID])
+      #expect(box.store.runs().isEmpty)
+    }
+
+    // 4. Forever: originals prune, record never expires.
+    do {
+      let box = try Sandbox()
+      defer { box.remove() }
+      let file = try box.write(try Images.photoJPEG(seed: 24), "d.jpg")
+      let run = await box.compressor.compress([file])
+      #expect(
+        box.store.prune(
+          olderThan: 7 * day, historyRetention: .forever, now: origin.addingTimeInterval(8 * day)
+        ) == [run.runID])
+      #expect(
+        box.store.prune(
+          olderThan: 7 * day, historyRetention: .forever,
+          now: origin.addingTimeInterval(5000 * day)
+        ).isEmpty)
+      #expect(box.store.runs().map(\.runID) == [run.runID])
+    }
+  }
+
+  @Test("deleteBackup removes one image's backup file while keeping the record and other backups")
+  func deleteSingleBackup() async throws {
+    let box = try Sandbox()
+    defer { box.remove() }
+    let a = try box.write(try Images.photoJPEG(seed: 25), "a.jpg")
+    let b = try box.write(try Images.photoJPEG(seed: 26), "b.jpg")
+    let run = await box.compressor.compress([a, b])
+    let refA = try #require(run.results[0].backup)
+    let refB = try #require(run.results[1].backup)
+    #expect(box.compressor.restore(refA).outcome == .restored)
+
+    let before = try box.store.manifest(of: run.runID)
+    let entryA = try #require(before.entries.first { $0.index == refA.index })
+    let entryB = try #require(before.entries.first { $0.index == refB.index })
+    let backupPathA = try #require(entryA.backupPath)
+    let backupPathB = try #require(entryB.backupPath)
+    #expect(FileManager.default.fileExists(atPath: backupPathA))
+    #expect(FileManager.default.fileExists(atPath: backupPathB))
+
+    try box.store.deleteBackup(of: refA)
+    #expect(!FileManager.default.fileExists(atPath: backupPathA))
+    #expect(FileManager.default.fileExists(atPath: backupPathB))
+    let after = try box.store.manifest(of: run.runID)
+    #expect(after.entries.first { $0.index == refA.index }?.backupPath == nil)
+    #expect(after.entries.first { $0.index == refB.index }?.backupPath == backupPathB)
+
+    // Deleting the last remaining backup removes files/ and records prunedAt.
+    try box.store.deleteBackup(of: refB)
+    #expect(!FileManager.default.fileExists(atPath: backupPathB))
+    let finalManifest = try box.store.manifest(of: run.runID)
+    #expect(finalManifest.prunedAt != nil)
+    #expect(finalManifest.entries.count == 2)
+  }
+
+  @Test("deleteRecord hides the run from history while keeping originals until they expire")
+  func deleteRecordKeepsOriginalsUntilExpiry() async throws {
+    let box = try Sandbox()
+    defer { box.remove() }
+    let file = try box.write(try Images.photoJPEG(seed: 27), "keep.jpg")
+    let run = await box.compressor.compress([file])
+    let backupPath = try #require(try box.store.manifest(of: run.runID).entries.first?.backupPath)
+
+    try box.store.deleteRecord(run.runID)
+    #expect(LocalCompressHistory.load(store: box.store).isEmpty)
+    #expect(box.store.allManifests().isEmpty)
+    #expect(FileManager.default.fileExists(atPath: backupPath))
+
+    // Once originals expire, prune deletes the entire folder.
+    let expired = box.store.prune(
+      olderThan: 7 * 86_400, historyRetention: .forever,
+      now: Date().addingTimeInterval(8 * 86_400))
+    #expect(expired == [run.runID])
+    #expect(!FileManager.default.fileExists(atPath: backupPath))
+    #expect(box.store.runs().isEmpty)
+  }
+
+  @Test("importManifests strips backup paths, marks imported, refuses restore, and keeps local on collision")
+  func importManifestsBehavior() async throws {
+    let sourceBox = try Sandbox()
+    let targetBox = try Sandbox()
+    defer {
+      sourceBox.remove()
+      targetBox.remove()
+    }
+    let fileA = try sourceBox.write(try Images.photoJPEG(seed: 28), "a.jpg")
+    let runA = await sourceBox.compressor.compress([fileA], source: .batchWindow)
+    let fileB = try targetBox.write(try Images.photoJPEG(seed: 29), "b.jpg")
+    let runB = await targetBox.compressor.compress([fileB], source: .batchWindow)
+    let localBackupB = try #require(
+      try targetBox.store.manifest(of: runB.runID).entries.first?.backupPath)
+
+    // Import runA + a colliding copy of runB into targetBox.
+    let exportedA = try sourceBox.store.manifest(of: runA.runID)
+    var collidingB = try targetBox.store.manifest(of: runB.runID)
+    collidingB.entries[0].originalPath = "/other-mac/collision.jpg"
+    let importedCount = try targetBox.store.importManifests([exportedA, collidingB])
+    #expect(importedCount == 1)
+
+    // Imported runA is visible, marked originalsOnAnotherMac, and never restorable.
+    let history = LocalCompressHistory.load(store: targetBox.store)
+    let importedRow = try #require(history.first { $0.id == runA.runID })
+    #expect(importedRow.originalsOnAnotherMac)
+    #expect(importedRow.restorable.isEmpty)
+    #expect(importedRow.images.first?.canRestore == false)
+    let refA = try #require(importedRow.images.first?.ref)
+    #expect(targetBox.compressor.restore(refA).outcome == .backupExpired)
+
+    // Colliding runB kept the local manifest and backup file untouched.
+    let localB = try targetBox.store.manifest(of: runB.runID)
+    #expect(localB.imported != true)
+    #expect(localB.entries[0].originalPath == fileB.path)
+    #expect(FileManager.default.fileExists(atPath: localBackupB))
   }
 }
 
