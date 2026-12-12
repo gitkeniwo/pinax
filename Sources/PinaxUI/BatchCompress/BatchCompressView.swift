@@ -31,6 +31,8 @@ enum BatchCompressMetrics {
   static let columnGap: CGFloat = 12
   static let rowInset: CGFloat = 12
   static let statusBarHeight: CGFloat = 30
+  /// The batch window's status bar, tall enough for regular-size buttons.
+  static let buttonBarHeight: CGFloat = 40
   static let progressWidth: CGFloat = 120
   static let edgeFieldWidth: CGFloat = 72
   static let cardRadius: CGFloat = 10
@@ -131,7 +133,7 @@ struct BatchCompressView: View {
         }
       }
       Divider()
-      BatchStatusBar(model: model, showsCompress: !isDocked)
+      BatchStatusBar(model: model)
     }
     .frame(minWidth: Metrics.minWidth, minHeight: Metrics.minHeight)
     .background(PinaxPalette.Settings.window)
@@ -149,15 +151,17 @@ struct BatchCompressView: View {
     .navigationSubtitle(model.subtitle)
     .toolbar {
       ToolbarItemGroup(placement: .primaryAction) {
+        // From the right: the inspector toggle, Grid | Table, then the zoom
+        // (Grid only), so the switch keeps its place in both modes.
+        if viewMode == .grid {
+          BatchZoomControls(cellSize: $cellSize)
+        }
         Picker("View mode", selection: $viewMode) {
           Label("Grid", systemImage: "square.grid.2x2").tag(BatchCompressViewMode.grid)
           Label("Table", systemImage: "list.bullet.rectangle").tag(BatchCompressViewMode.table)
         }
         .pickerStyle(.segmented)
         .labelStyle(.titleOnly)
-        if viewMode == .grid {
-          BatchZoomControls(cellSize: $cellSize)
-        }
         Button {
           if isNarrow {
             withAnimation(.easeOut(duration: 0.18)) { showsOverlayInspector.toggle() }
@@ -244,59 +248,29 @@ struct BatchZoomControls: View {
 
 // MARK: Inspector
 
-/// The settings, grouped like Settings, with the phase's two buttons at
-/// the bottom: Reset and Compress N, then Apply to Selection and Apply to
-/// All (greyed until a setting changes).
+/// The settings, grouped like Settings. The phase's buttons live in the
+/// status bar.
 struct BatchInspector: View {
   @ObservedObject var model: BatchCompressModel
 
   var body: some View {
-    VStack(spacing: 0) {
-      ScrollView {
-        BatchCompressForm(model: model)
-          .disabled(model.isBusy)
-          .padding(Metrics.inspectorPadding)
-      }
-      Divider()
-      HStack(spacing: DesignMetrics.spacing.s) {
-        if model.phase == .finished {
-          Button { model.apply(toSelection: true) } label: { buttonTitle("Apply to Selection") }
-            .disabled(!model.canApplyToSelection)
-          Button { model.apply(toSelection: false) } label: { buttonTitle("Apply to All") }
-            .buttonStyle(.borderedProminent)
-            .tint(PinaxPalette.accentFill)
-            .disabled(!model.canApplyToAll)
-        } else {
-          Button { model.reset() } label: { buttonTitle("Reset") }
-            .disabled(model.isBusy)
-          BatchCompressButton(model: model, fills: true)
-        }
-      }
-      .padding(Metrics.inspectorPadding)
+    ScrollView {
+      BatchCompressForm(model: model)
+        .disabled(model.isBusy)
+        .padding(Metrics.inspectorPadding)
     }
-  }
-
-  private func buttonTitle(_ title: String) -> some View {
-    Text(title)
-      .lineLimit(1)
-      .minimumScaleFactor(0.8)
-      .frame(maxWidth: .infinity)
   }
 }
 
-/// Compress N: in the inspector, or at the status bar's end while the
-/// inspector is not docked.
+/// Compress N, at the status bar's end.
 struct BatchCompressButton: View {
   @ObservedObject var model: BatchCompressModel
-  let fills: Bool
 
   static func title(_ count: Int) -> String { "Compress \(count)" }
 
   var body: some View {
     Button { model.start() } label: {
-      Text(Self.title(model.rows.count))
-        .lineLimit(1)
-        .frame(maxWidth: fills ? .infinity : nil)
+      Text(Self.title(model.rows.count)).lineLimit(1)
     }
     .keyboardShortcut(.defaultAction)
     .buttonStyle(.borderedProminent)
@@ -309,11 +283,11 @@ struct BatchCompressButton: View {
 
 /// Along the bottom: `84 images · drop to add more, ⌫ to remove` while
 /// preparing, progress while running, then the summary with Restore
-/// Originals at the end.
+/// Originals at the end. The phase's buttons sit at its right end: Reset
+/// and Compress N, Cancel, or Apply to Selection / Apply to All beside
+/// Restore Originals.
 struct BatchStatusBar: View {
   @ObservedObject var model: BatchCompressModel
-  /// Compress N at the end, while the inspector is not docked.
-  let showsCompress: Bool
 
   static let prepareHint = " · drop to add more, ⌫ to remove"
 
@@ -322,14 +296,15 @@ struct BatchStatusBar: View {
       leading
         .lineLimit(1)
         .truncationMode(.tail)
+        .font(.system(size: 11))
         .layoutPriority(-1)
       Spacer(minLength: DesignMetrics.spacing.s)
       trailing
+        .lineLimit(1)
+        .fixedSize()
     }
-    .font(.system(size: 11))
-    .controlSize(.small)
     .padding(.horizontal, Metrics.padding)
-    .frame(height: Metrics.statusBarHeight)
+    .frame(height: Metrics.buttonBarHeight)
   }
 
   @ViewBuilder private var leading: some View {
@@ -359,8 +334,16 @@ struct BatchStatusBar: View {
       Button("Cancel", action: model.cancel)
         .keyboardShortcut(.cancelAction)
     } else if model.phase == .preparing {
-      if showsCompress { BatchCompressButton(model: model, fills: false) }
+      Button("Reset") { model.reset() }
+        .disabled(model.isBusy)
+      BatchCompressButton(model: model)
     } else {
+      Button("Apply to Selection") { model.apply(toSelection: true) }
+        .disabled(!model.canApplyToSelection)
+      Button("Apply to All") { model.apply(toSelection: false) }
+        .buttonStyle(.borderedProminent)
+        .tint(PinaxPalette.accentFill)
+        .disabled(!model.canApplyToAll)
       if let showHistory = model.showHistory {
         Button { showHistory(model.runIDs) } label: {
           Image(systemName: "clock.arrow.circlepath")

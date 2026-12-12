@@ -11,7 +11,7 @@ enum CompressHistoryMetrics {
   static let minWidth: CGFloat = 520
   static let minHeight: CGFloat = 420
   /// Narrower than this, Source moves under When and Before → After goes.
-  static let narrowWidth: CGFloat = 700
+  static let narrowWidth: CGFloat = 740
   static let rowHeight: CGFloat = 28
   static let narrowRowHeight: CGFloat = 36
   static let chevronWidth: CGFloat = 12
@@ -72,6 +72,12 @@ struct CompressHistoryView: View {
     .navigationSubtitle(model.subtitle)
     .toolbar {
       ToolbarItemGroup(placement: .primaryAction) {
+        // The switch is the right-most of the two, so it never moves when
+        // the zoom appears to its left.
+        if viewMode == .grid {
+          BatchZoomControls(cellSize: $cellSize)
+            .disabled(!model.hasOpenRun)
+        }
         Picker("View mode", selection: $viewMode) {
           Label("Grid", systemImage: "square.grid.2x2").tag(BatchCompressViewMode.grid)
           Label("Table", systemImage: "list.bullet.rectangle").tag(BatchCompressViewMode.table)
@@ -79,10 +85,6 @@ struct CompressHistoryView: View {
         .pickerStyle(.segmented)
         .labelStyle(.titleOnly)
         .disabled(!model.hasOpenRun)
-        if viewMode == .grid {
-          BatchZoomControls(cellSize: $cellSize)
-            .disabled(!model.hasOpenRun)
-        }
       }
     }
   }
