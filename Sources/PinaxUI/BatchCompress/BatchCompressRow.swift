@@ -29,6 +29,8 @@ public struct BatchCompressRow: Identifiable, Hashable, Sendable {
   public var outputBytes: Int?
   public var outputType: String?
   public var backup: LocalBackupRef?
+  /// Whether the original was overwritten or removed.
+  public var replacedOriginal: Bool = true
   /// The settings this row was last compressed with.
   public var parameters: BatchCompressParameters?
 
@@ -44,6 +46,9 @@ public struct BatchCompressRow: Identifiable, Hashable, Sendable {
 
   /// The file to show, open or copy: the copy when there is one.
   public var current: URL { status == .compressed ? (output ?? source) : source }
+
+  /// The written copy was saved beside an original that stays.
+  public var isBeside: Bool { status == .compressed && !replacedOriginal }
 
   public var isFinished: Bool {
     switch status {
@@ -78,6 +83,7 @@ public struct BatchCompressRow: Identifiable, Hashable, Sendable {
       outputBytes = result.outputBytes
       outputType = result.outputFormat.map(Self.typeName(forMIME:))
       backup = result.backup
+      replacedOriginal = result.replacedOriginal
     case .skipped(let skip):
       status = .skipped(skip.title)
       output = nil

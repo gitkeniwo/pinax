@@ -16,6 +16,7 @@ struct CompressSettingsPane: View {
   /// The folder panel; tests pass their own.
   var chooseFolder: @MainActor () -> URL? = CompressSettingsPane.runFolderPanel
   @State private var history: (runs: Int, bytes: Int64)?
+  @State private var loadedRuns: [LocalCompressHistoryRun] = []
 
   static let switchTitle = "Compress drop zone"
   static let switchSubtitle = "Shrinks images on your Mac and keeps the originals."
@@ -31,8 +32,11 @@ struct CompressSettingsPane: View {
   static let downscaleTitle = "Downscale"
   static let longestEdgeTitle = "Longest edge"
   static let retentionTitle = "Keep originals for"
+  static let historyRetentionTitle = "Keep history"
+  static let historyRetentionSubtitle = "After the originals are deleted."
   static let historyTitle = "History"
   static let showHistoryTitle = "Show History…"
+  static let clearHistoryTitle = "Clear History…"
 
   /// `9 runs · 184 MB`, or `None`.
   static func historySummary(runs: Int, bytes: Int64) -> String {
@@ -220,6 +224,16 @@ struct CompressSettingsPane: View {
           }
         }
         SettingsRowDivider()
+        SettingsRow(Self.historyRetentionTitle, subtitle: Self.historyRetentionSubtitle) {
+          SettingsMenuPicker(Self.historyRetentionTitle, selection: $preferences.historyRetention) {
+            ForEach(LocalHistoryRetention.allCases, id: \.self) { choice in
+              Text(choice.label).tag(choice)
+            }
+          } label: {
+            Text(preferences.historyRetention.label)
+          }
+        }
+        SettingsRowDivider()
         SettingsRow(Self.historyTitle) {
           if let history {
             Text(Self.historySummary(runs: history.runs, bytes: history.bytes))
@@ -228,6 +242,8 @@ struct CompressSettingsPane: View {
           }
           Button(Self.showHistoryTitle) { showHistory?() }
             .disabled(showHistory == nil)
+          Button(Self.clearHistoryTitle) { confirmClearHistory() }
+            .disabled(loadedRuns.isEmpty)
         }
       }
     }
@@ -274,7 +290,33 @@ struct CompressSettingsPane: View {
     let runs = await Task.detached(priority: .utility) {
       LocalCompressHistory.load(store: LocalBackupStore(root: root))
     }.value
+    loadedRuns = runs
     history = (runs.count, runs.reduce(0) { $0 + $1.originalsBytes })
+  }
+
+  private func confirmClearHistory() {
+    guard !loadedRuns.isEmpty else { return }
+    let runs = loadedRuns
+    let prompt = CompressHistoryModel.clearHistoryPrompt(for: runs)
+    CompressHistoryModel.runDeleteAlert(prompt) { action in
+      guard action != .cancel else { return }
+      Task {
+        let store = LocalBackupStore()
+        let ids = runs.flatMap(\.runIDs)
+        await Task.detached(priority: .userInitiated) {
+          for id in ids {
+            switch action {
+            case .cancel: break
+            case .deleteRecord: try? store.deleteRecord(id)
+            case .moveOriginalsToTrash: try? store.trashOriginalsAndDelete(id)
+            case .deleteRecordAndOriginals: try? store.delete(id)
+            }
+          }
+        }.value
+        await loadHistory()
+        NotificationCenter.default.post(name: .pinaxCompressHistoryChanged, object: nil)
+      }
+    }
   }
 
   static func runFolderPanel() -> URL? {

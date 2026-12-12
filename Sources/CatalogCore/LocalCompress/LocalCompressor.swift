@@ -385,6 +385,7 @@ public struct LocalCompressor: Sendable {
   /// copy changed since Pinax wrote it.
   public func restore(_ ref: LocalBackupRef) -> LocalRestoreResult {
     guard var manifest = try? store.manifest(of: ref.runID),
+      manifest.imported != true,
       let position = manifest.entries.firstIndex(where: { $0.index == ref.index })
     else {
       return LocalRestoreResult(ref: ref, original: nil, outcome: .backupExpired)

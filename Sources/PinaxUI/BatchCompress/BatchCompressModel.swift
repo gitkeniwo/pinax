@@ -342,16 +342,61 @@ public final class BatchCompressModel: ObservableObject {
     runIDs.contains { FileManager.default.fileExists(atPath: compressor.store.folder(of: $0).path) }
   }
 
+  public var restorableReplacedRows: [BatchCompressRow] {
+    restorableRows.filter(\.replacedOriginal)
+  }
+
+  public var restorableBesideRows: [BatchCompressRow] {
+    restorableRows.filter(\.isBeside)
+  }
+
+  public var hasReplacedRows: Bool {
+    rows.contains { $0.status == .compressed && $0.replacedOriginal }
+  }
+
+  public var hasBesideRows: Bool {
+    rows.contains { $0.status == .compressed && $0.isBeside }
+  }
+
+  public var isBesideOnly: Bool {
+    hasBesideRows && !hasReplacedRows
+  }
+
   /// Restore Originals: every copy goes back to its original. All
   /// restored, the rows say so; any refused, the result sheet lists them.
   public func restoreOriginals() async {
     await restore(restorableRows)
   }
 
+  /// Restore Originals for rows that replaced their originals in place.
+  public func restoreReplacedOriginals() async {
+    await restore(restorableReplacedRows)
+  }
+
+  /// Trash Compressed Copies for rows saved beside their originals.
+  public func trashCompressedCopies() async {
+    await restore(restorableBesideRows)
+  }
+
   /// Restore Original on the context menu: the rows it acts on.
   public func restoreOriginals(of ids: [BatchCompressRow.ID]) async {
     let wanted = Set(ids)
     await restore(restorableRows.filter { wanted.contains($0.id) })
+  }
+
+  public func restoreReplacedOriginals(of ids: [BatchCompressRow.ID]) async {
+    let wanted = Set(ids)
+    await restore(restorableReplacedRows.filter { wanted.contains($0.id) })
+  }
+
+  public func trashCompressedCopies(of ids: [BatchCompressRow.ID]) async {
+    let wanted = Set(ids)
+    await restore(restorableBesideRows.filter { wanted.contains($0.id) })
+  }
+
+  public func targetRows(_ ids: [BatchCompressRow.ID]) -> [BatchCompressRow] {
+    let wanted = Set(ids)
+    return rows.filter { wanted.contains($0.id) }
   }
 
   private func restore(_ targets: [BatchCompressRow]) async {

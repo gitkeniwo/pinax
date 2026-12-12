@@ -7,6 +7,7 @@ import Foundation
 final class LocalBackupPruner {
   private let store: LocalBackupStore
   private let retention: @MainActor () -> TimeInterval
+  private let historyRetention: @MainActor () -> LocalHistoryRetention
   private let interval: TimeInterval
   private let sleep: @Sendable (TimeInterval) async -> Void
   private var task: Task<Void, Never>?
@@ -16,6 +17,7 @@ final class LocalBackupPruner {
   init(
     store: LocalBackupStore = LocalBackupStore(),
     retention: @escaping @MainActor () -> TimeInterval,
+    historyRetention: @escaping @MainActor () -> LocalHistoryRetention = { .default },
     interval: TimeInterval = 86_400,
     sleep: @escaping @Sendable (TimeInterval) async -> Void = { seconds in
       try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
@@ -23,6 +25,7 @@ final class LocalBackupPruner {
   ) {
     self.store = store
     self.retention = retention
+    self.historyRetention = historyRetention
     self.interval = interval
     self.sleep = sleep
   }
@@ -49,8 +52,9 @@ final class LocalBackupPruner {
   func pruneNow(now: Date = Date()) async -> [String] {
     let store = self.store
     let age = retention()
+    let history = historyRetention()
     let removed = await Task.detached(priority: .utility) {
-      store.prune(olderThan: age, now: now)
+      store.prune(olderThan: age, historyRetention: history, now: now)
     }.value
     passes.append(removed)
     return removed

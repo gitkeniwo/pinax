@@ -175,7 +175,7 @@ public final class PinaxAppModel: ObservableObject {
   /// follow-ups: injected so tests open no panel and read no
   /// Keychain.
   private let chooseBackupFile: @MainActor () -> URL?
-  private let chooseBackupDestination: @MainActor (String) -> URL?
+  private let chooseBackupSave: @MainActor (String) -> BackupSaveChoice?
   private let credentialExists: @Sendable (String) throws -> Bool
   /// How Delete Permanently reaches a bucket — the
   /// Keychain and `S3ObjectDeleter`; tests pass a stub on a `.invalid` host.
@@ -240,8 +240,7 @@ public final class PinaxAppModel: ObservableObject {
     chooseRunFolder: @escaping @MainActor (String?) -> URL? =
       SourceFolderOpenPanel.chooseRunFolder,
     chooseBackupFile: @escaping @MainActor () -> URL? = BackupOpenPanel.choose,
-    chooseBackupDestination: @escaping @MainActor (String) -> URL? = BackupSavePanel.choose(
-      defaultFilename:),
+    chooseBackupDestination: (@MainActor (String) -> URL?)? = nil,
     credentialExists: (@Sendable (String) throws -> Bool)? = nil,
     deletionRemote: DeletionRemote? = nil,
     keychain: any CredentialStorage = CredentialStore(),
@@ -264,7 +263,17 @@ public final class PinaxAppModel: ObservableObject {
     self.deletionRemote =
       deletionRemote ?? { try CatalogDeletion.keychainRemote($0, keychain: keychain) }
     self.chooseBackupFile = chooseBackupFile
-    self.chooseBackupDestination = chooseBackupDestination
+    if let chooseBackupDestination {
+      self.chooseBackupSave = { filename in
+        chooseBackupDestination(filename).map {
+          BackupSaveChoice(url: $0, includeCompressHistory: true)
+        }
+      }
+    } else {
+      self.chooseBackupSave = { filename in
+        BackupSavePanel.chooseWithOptions(defaultFilename: filename, defaults: defaults)
+      }
+    }
     self.credentialExists = credentialExists ?? { try keychain.load(for: $0) != nil }
     self.defaults = defaults
     self.library = library
@@ -620,15 +629,17 @@ public final class PinaxAppModel: ObservableObject {
     Task { await optimizeModel.runStartupRecovery() }
     // One model behind Settings ▸ Backup, File ▸ Import /
     // Export Catalog Backup… and the empty catalog's Restore from Backup….
+    let localBackupStore = LocalBackupStore()
     let backupModel = BackupModel(
-      creator: CatalogBackupWriter(database: database),
-      restorer: CatalogRestorer(database: database, credentialExists: credentialExists),
+      creator: CatalogBackupWriter(database: database, backupStore: localBackupStore),
+      restorer: CatalogRestorer(
+        database: database, credentialExists: credentialExists, backupStore: localBackupStore),
       chooseBackupFile: chooseBackupFile,
       isBusy: { [weak self] in
         self?.dropZone?.model.cards.contains { $0.phase.isPending } == true
           || self?.usageSync?.isSyncing == true
       },
-      chooseDestination: chooseBackupDestination)
+      chooseSave: chooseBackupSave)
     backupModel.onRestored = { [weak self] in await self?.reloadAfterCatalogRestore() }
     backupCancellable = backupModel.$isCatalogEmpty
       .sink { [weak self, weak galleryModel] empty in
@@ -1057,7 +1068,9 @@ public final class PinaxAppModel: ObservableObject {
       Task { await batch.restoreOriginals() }
     }
     let pruner = LocalBackupPruner(
-      store: model.compressor.store, retention: { compress.retention })
+      store: model.compressor.store,
+      retention: { compress.retention },
+      historyRetention: { compress.historyRetention })
     backupPruner = pruner
     // A test runner builds this model too; its pruner must never reach the
     // person's own backups folder.

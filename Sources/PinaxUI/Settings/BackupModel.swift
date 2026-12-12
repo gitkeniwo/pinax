@@ -11,24 +11,58 @@ public struct BackupResult: Equatable, Sendable {
   public let destination: URL
 }
 
+public struct BackupSaveChoice: Equatable, Sendable {
+  public let url: URL
+  public let includeCompressHistory: Bool
+
+  public init(url: URL, includeCompressHistory: Bool = true) {
+    self.url = url
+    self.includeCompressHistory = includeCompressHistory
+  }
+}
+
 public protocol BackupCreating: Sendable {
   func createBackup(at destination: URL) async throws -> BackupResult
+  func createBackup(at destination: URL, includeCompressHistory: Bool) async throws -> BackupResult
+}
+
+extension BackupCreating {
+  public func createBackup(
+    at destination: URL, includeCompressHistory: Bool
+  ) async throws -> BackupResult {
+    try await createBackup(at: destination)
+  }
 }
 
 public struct CatalogBackupWriter: BackupCreating {
   private let database: DatabasePool
   private let generatedAt: Date?
+  private let backupStore: LocalBackupStore?
 
-  public init(database: DatabasePool, generatedAt: Date? = nil) {
+  public init(
+    database: DatabasePool, generatedAt: Date? = nil, backupStore: LocalBackupStore? = nil
+  ) {
     self.database = database
     self.generatedAt = generatedAt
+    self.backupStore = backupStore
   }
 
   public func createBackup(at destination: URL) async throws -> BackupResult {
+    try await createBackup(at: destination, includeCompressHistory: true)
+  }
+
+  public func createBackup(
+    at destination: URL, includeCompressHistory: Bool
+  ) async throws -> BackupResult {
     let database = database
     let generatedAt = generatedAt
+    let backupStore = backupStore
     return try await Task.detached {
-      let backup = try CatalogBackups.create(from: database, now: generatedAt ?? Date())
+      let manifests: [LocalCompressManifest]? =
+        includeCompressHistory ? backupStore?.allManifests() : nil
+      let historyPayload = (manifests?.isEmpty == false) ? manifests : nil
+      let backup = try CatalogBackups.create(
+        from: database, now: generatedAt ?? Date(), compressHistory: historyPayload)
       let encoder = JSONEncoder()
       encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
       let json = String(decoding: try encoder.encode(backup), as: UTF8.self)
@@ -93,15 +127,18 @@ public struct CatalogRestorer: CatalogRestoring {
   private let database: DatabasePool
   private let credentialExists: @Sendable (String) throws -> Bool
   private let folderExists: @Sendable (String) -> Bool
+  private let backupStore: LocalBackupStore?
 
   public init(
     database: DatabasePool,
     credentialExists: @escaping @Sendable (String) throws -> Bool,
-    folderExists: @escaping @Sendable (String) -> Bool = { CatalogBackups.directoryExists($0) }
+    folderExists: @escaping @Sendable (String) -> Bool = { CatalogBackups.directoryExists($0) },
+    backupStore: LocalBackupStore? = nil
   ) {
     self.database = database
     self.credentialExists = credentialExists
     self.folderExists = folderExists
+    self.backupStore = backupStore
   }
 
   public func isCatalogEmpty() async throws -> Bool {
@@ -131,6 +168,7 @@ public struct CatalogRestorer: CatalogRestoring {
     let database = database
     let credentialExists = credentialExists
     let folderExists = folderExists
+    let backupStore = backupStore
     return try await Task.detached {
       let counts =
         if let confirmed = prepared.preview.replacing {
@@ -142,6 +180,9 @@ public struct CatalogRestorer: CatalogRestoring {
             prepared.backup, into: database,
             sourceName: prepared.preview.fileName, recordRun: true)
         }
+      if let backupStore, let manifests = prepared.backup.compressHistory, !manifests.isEmpty {
+        _ = try? backupStore.importManifests(manifests)
+      }
       let followUps = try CatalogBackups.followUps(
         in: database, credentialExists: credentialExists, folderExists: folderExists)
       return RestoreOutcome(counts: counts, followUps: followUps)
@@ -181,7 +222,7 @@ public final class BackupModel: ObservableObject {
   public var onRestored: (() async -> Void)?
 
   private let creator: BackupCreating
-  private let chooseDestination: @MainActor (String) -> URL?
+  private let chooseSave: @MainActor (String) -> BackupSaveChoice?
   private let restorer: CatalogRestoring?
   private let chooseBackupFile: @MainActor () -> URL?
   private let today: () -> Date
@@ -194,14 +235,33 @@ public final class BackupModel: ObservableObject {
     chooseBackupFile: @escaping @MainActor () -> URL? = { nil },
     today: @escaping () -> Date = Date.init,
     isBusy: @escaping @MainActor () -> Bool = { false },
-    chooseDestination: @escaping @MainActor (String) -> URL?
+    chooseSave: @escaping @MainActor (String) -> BackupSaveChoice?
   ) {
     self.today = today
     self.isBusy = isBusy
     self.creator = creator
     self.restorer = restorer
     self.chooseBackupFile = chooseBackupFile
-    self.chooseDestination = chooseDestination
+    self.chooseSave = chooseSave
+  }
+
+  public convenience init(
+    creator: BackupCreating,
+    restorer: CatalogRestoring? = nil,
+    chooseBackupFile: @escaping @MainActor () -> URL? = { nil },
+    today: @escaping () -> Date = Date.init,
+    isBusy: @escaping @MainActor () -> Bool = { false },
+    chooseDestination: @escaping @MainActor (String) -> URL?
+  ) {
+    self.init(
+      creator: creator,
+      restorer: restorer,
+      chooseBackupFile: chooseBackupFile,
+      today: today,
+      isBusy: isBusy,
+      chooseSave: { filename in
+        chooseDestination(filename).map { BackupSaveChoice(url: $0, includeCompressHistory: true) }
+      })
   }
 
   /// Restore fills an empty catalog, or replaces one after asking twice.
@@ -235,12 +295,13 @@ public final class BackupModel: ObservableObject {
 
   public func create() async {
     guard !isCreating,
-      let destination = chooseDestination(Self.defaultFilename(for: today()))
+      let choice = chooseSave(Self.defaultFilename(for: today()))
     else { return }
     isCreating = true
     defer { isCreating = false }
     do {
-      let result = try await creator.createBackup(at: destination)
+      let result = try await creator.createBackup(
+        at: choice.url, includeCompressHistory: choice.includeCompressHistory)
       notice = "Backed up \(result.assetCount) assets, \(result.projectCount) projects, and \(result.backendCount) backends (\(result.byteCount) bytes)."
     } catch {
       notice = UserFacingErrorMessage.resolve(error)
@@ -292,14 +353,15 @@ public final class BackupModel: ObservableObject {
   /// replaces nothing.
   public func saveThenReplace() async {
     guard restoreStep == .offerSave, pendingRestore != nil, !isCreating,
-      let destination = chooseDestination(Self.beforeRestoreFilename(for: today()))
+      let choice = chooseSave(Self.beforeRestoreFilename(for: today()))
     else { return }
     isCreating = true
     saveBeforeReplacingError = nil
     do {
-      let result = try await creator.createBackup(at: destination)
+      let result = try await creator.createBackup(
+        at: choice.url, includeCompressHistory: choice.includeCompressHistory)
       isCreating = false
-      notice = "Backed up \(result.assetCount) assets, \(result.projectCount) projects, and \(result.backendCount) backends to \(destination.lastPathComponent)."
+      notice = "Backed up \(result.assetCount) assets, \(result.projectCount) projects, and \(result.backendCount) backends to \(choice.url.lastPathComponent)."
     } catch {
       isCreating = false
       saveBeforeReplacingError = UserFacingErrorMessage.resolve(error)
@@ -325,6 +387,7 @@ public final class BackupModel: ObservableObject {
       restoreStep = .confirm
       isCatalogEmpty = outcome.counts.isEmpty
       restoredOutcome = outcome
+      NotificationCenter.default.post(name: .pinaxCompressHistoryChanged, object: nil)
       await onRestored?()
     } catch {
       restoreStep = .confirm
@@ -365,13 +428,52 @@ public final class BackupModel: ObservableObject {
 
 @MainActor
 public enum BackupSavePanel {
-  public static func choose(defaultFilename: String) -> URL? {
+  public static let includeCompressHistoryKey = "pinax.backup.includeCompressHistory"
+
+  public static func includeCompressHistory(defaults: UserDefaults = .standard) -> Bool {
+    defaults.object(forKey: includeCompressHistoryKey) as? Bool ?? true
+  }
+
+  public static func setIncludeCompressHistory(_ value: Bool, defaults: UserDefaults = .standard) {
+    defaults.set(value, forKey: includeCompressHistoryKey)
+  }
+
+  public static func makeAccessoryView(includeCompressHistory: Bool) -> (
+    view: NSView, checkbox: NSButton
+  ) {
+    let checkbox = NSButton(
+      checkboxWithTitle: "Include compress history", target: nil, action: nil)
+    checkbox.state = includeCompressHistory ? .on : .off
+    checkbox.translatesAutoresizingMaskIntoConstraints = false
+    let container = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 32))
+    container.addSubview(checkbox)
+    NSLayoutConstraint.activate([
+      checkbox.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
+      checkbox.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -16),
+      checkbox.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+    ])
+    return (container, checkbox)
+  }
+
+  public static func chooseWithOptions(
+    defaultFilename: String, defaults: UserDefaults = .standard
+  ) -> BackupSaveChoice? {
     let panel = NSSavePanel()
     panel.nameFieldStringValue = defaultFilename
     panel.allowedContentTypes = [.json]
     panel.canCreateDirectories = true
     panel.message = "Save library backup"
-    return panel.runModal() == .OK ? panel.url : nil
+    let (accessory, checkbox) = makeAccessoryView(
+      includeCompressHistory: includeCompressHistory(defaults: defaults))
+    panel.accessoryView = accessory
+    guard panel.runModal() == .OK, let url = panel.url else { return nil }
+    let include = checkbox.state == .on
+    setIncludeCompressHistory(include, defaults: defaults)
+    return BackupSaveChoice(url: url, includeCompressHistory: include)
+  }
+
+  public static func choose(defaultFilename: String) -> URL? {
+    chooseWithOptions(defaultFilename: defaultFilename)?.url
   }
 }
 
