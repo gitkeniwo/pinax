@@ -1214,18 +1214,39 @@ struct ResultCardView: View {
           .dropZoneLayout(.error, card: card.id)
       } else {
         // With nothing to say yet the line is blank but keeps its height, so
-        // every phase is one card height.
-        Text(metaText.isEmpty ? " " : metaText)
-          .foregroundStyle(palette.secondary)
-          .pinaxSecondary()
-          .monospacedDigit()
-          .lineLimit(1)
-          .fixedSize()
-          .help(card.compression?.settingsSummary ?? "")
+        // every phase is one card height. Where the full line is too wide,
+        // the bytes alone; the whole line is in the tooltip.
+        ViewThatFits(in: .horizontal) {
+          metaWords(metaText)
+          metaWords(metaBytesText)
+        }
+        .help(metaHelp)
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .dropZoneLayout(.meta, card: card.id)
+  }
+
+  private func metaWords(_ text: String) -> some View {
+    Text(text.isEmpty ? " " : text)
+      .foregroundStyle(palette.secondary)
+      .pinaxSecondary()
+      .monospacedDigit()
+      .lineLimit(1)
+      .fixedSize()
+  }
+
+  /// The compression settings, after the full line when the card shows
+  /// only its bytes.
+  private var metaHelp: String {
+    [metaBytesText == metaText ? "" : metaText, card.compression?.settingsSummary ?? ""]
+      .filter { !$0.isEmpty }.joined(separator: "\n")
+  }
+
+  /// The meta line without the pixel size: what a narrow card shows.
+  var metaBytesText: String {
+    guard case .done(let outcome) = card.phase else { return metaText }
+    return card.compression?.sizeChange ?? PinaxFormat.fileSize(outcome.byteSize)
   }
 
   /// Pixel size · bytes once the upload has landed, the bytes as before →
@@ -1288,25 +1309,43 @@ struct ResultCardView: View {
   /// pointer), and the project token at its end — the one move control on
   /// the card besides the context menu.
   /// In review the switch takes the buttons' place: there is no link yet.
+  /// Where the card is too narrow for both, the token goes on a line of its
+  /// own below, so the card never grows past the panel.
   private var actionRow: some View {
-    HStack(spacing: M.iconButtonGap) {
-      if model.reviewBatch.contains(card.id) {
-        DropZoneReviewSwitch(card: card, model: model)
-          .padding(.leading, M.actionRowLead)
-          .frame(height: M.iconButtonHeight)
-      } else {
-        let actions = self.actions
-        ForEach(Array(actions.enumerated()), id: \.element.id) { index, action in
-          actionButton(
-            action, alignment: DropZoneHelp.alignment(index: index, count: actions.count))
-            .disabled(!isDone)
-            .dropZoneLayout(.action(action.id), card: card.id)
-        }
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: M.iconButtonGap) {
+        actionControls
+        Spacer(minLength: M.iconButtonGap)
+        projectToken
       }
-      Spacer(minLength: M.iconButtonGap)
-      DropZoneProjectToken(card: card, model: model, canMove: isDone)
-        .dropZoneLayout(.projectToken, card: card.id)
+      VStack(alignment: .leading, spacing: M.textSpacing) {
+        HStack(spacing: M.iconButtonGap) { actionControls }
+        projectToken
+          .padding(.leading, M.actionRowLead)
+      }
     }
+  }
+
+  @ViewBuilder
+  private var actionControls: some View {
+    if model.reviewBatch.contains(card.id) {
+      DropZoneReviewSwitch(card: card, model: model)
+        .padding(.leading, M.actionRowLead)
+        .frame(height: M.iconButtonHeight)
+    } else {
+      let actions = self.actions
+      ForEach(Array(actions.enumerated()), id: \.element.id) { index, action in
+        actionButton(
+          action, alignment: DropZoneHelp.alignment(index: index, count: actions.count))
+          .disabled(!isDone)
+          .dropZoneLayout(.action(action.id), card: card.id)
+      }
+    }
+  }
+
+  private var projectToken: some View {
+    DropZoneProjectToken(card: card, model: model, canMove: isDone)
+      .dropZoneLayout(.projectToken, card: card.id)
   }
 
   func actionButton(_ action: Action, alignment: HorizontalAlignment = .center) -> some View {
