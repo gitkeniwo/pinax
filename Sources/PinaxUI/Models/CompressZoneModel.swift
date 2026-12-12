@@ -1,0 +1,606 @@
+import AppKit
+import CatalogCore
+import Combine
+import Foundation
+import ImageIO
+
+/// The compress drop zone: images dropped on it are compressed where they
+/// are, each original backed up first when it is overwritten or removed,
+/// and every card can put its original back. A drop of more images than
+/// the batch threshold goes to the batch window instead, and the zone keeps
+/// one card for it.
+///
+/// A card holds the file's URL, its sizes and pixel sizes, and a small
+/// thumbnail; never the file's bytes or a decoded image at full size.
+@MainActor
+public final class CompressZoneModel: ObservableObject {
+  /// One dropped image.
+  public struct Card: Identifiable, Equatable {
+    public enum Phase: Equatable {
+      case waiting
+      case compressing
+      /// Compressed, skipped or failed.
+      case done(LocalCompressResult)
+      /// The original is back where it was.
+      case restored
+      /// Restoring was refused or failed; the files are as they were.
+      case notRestored(LocalRestoreOutcome)
+      /// The run's backups were deleted or have expired.
+      case backupExpired
+      /// The copy saved beside the original went to the Trash.
+      case movedToTrash
+
+      public var isPending: Bool { self == .waiting || self == .compressing }
+    }
+
+    public let id: UUID
+    /// The file as it was dropped (and is again after a restore).
+    public var original: URL
+    public var phase: Phase
+    public var thumbnail: CGImage?
+    public var originalBytes: Int
+    /// The last compress result, kept through a restore for the backup
+    /// reference and the sizes.
+    public var result: LocalCompressResult?
+    /// The format last chosen on the pill, for a card whose new copy was
+    /// then skipped.
+    public var requestedOutput: LocalOutputFormat?
+
+    public init(
+      id: UUID = UUID(), original: URL, phase: Phase = .waiting, thumbnail: CGImage? = nil,
+      originalBytes: Int = 0, result: LocalCompressResult? = nil
+    ) {
+      self.id = id
+      self.original = original
+      self.phase = phase
+      self.thumbnail = thumbnail
+      self.originalBytes = originalBytes
+      self.result = result
+    }
+
+    public var filename: String { (file.lastPathComponent) }
+
+    /// The file the card stands for now: the copy once one is written,
+    /// otherwise the original.
+    public var file: URL {
+      if case .done(let result) = phase, result.isCompressed, let output = result.output {
+        return output
+      }
+      return original
+    }
+
+    /// Where its backup is, for restoring or making the copy again.
+    public var backup: LocalBackupRef? { result?.isCompressed == true ? result?.backup : nil }
+
+    public var isCompressed: Bool {
+      if case .done(let result) = phase { return result.isCompressed }
+      return false
+    }
+
+    public var isFailed: Bool {
+      if case .done(let result) = phase, case .failed = result.outcome { return true }
+      return false
+    }
+
+    public static func == (lhs: Card, rhs: Card) -> Bool {
+      lhs.id == rhs.id && lhs.original == rhs.original && lhs.phase == rhs.phase
+        && lhs.thumbnail === rhs.thumbnail && lhs.originalBytes == rhs.originalBytes
+        && lhs.result == rhs.result
+    }
+  }
+
+  /// The card a drop of more than the threshold leaves in the zone.
+  public struct BatchCard: Equatable {
+    public enum State: Equatable {
+      case notStarted
+      case running(done: Int, total: Int)
+      case finished(LocalCompressTotals)
+    }
+
+    public let count: Int
+    public let bytes: Int64
+    public var thumbnails: [CGImage]
+    public var state: State
+
+    public static func == (lhs: BatchCard, rhs: BatchCard) -> Bool {
+      lhs.count == rhs.count && lhs.bytes == rhs.bytes && lhs.state == rhs.state
+        && lhs.thumbnails.count == rhs.thumbnails.count
+        && zip(lhs.thumbnails, rhs.thumbnails).allSatisfy { $0 === $1 }
+    }
+  }
+
+  /// The longest side of a card's thumbnail, in pixels.
+  nonisolated public static let thumbnailPixels = 256
+
+  public let preferences: LocalCompressPreferences
+  public let compressor: LocalCompressor
+  /// Where drops are recorded (one run per day), if anywhere.
+  public var activity: LocalCompressActivity?
+
+  @Published public private(set) var cards: [Card] = []
+  @Published public private(set) var batch: BatchCard?
+
+  @Published public private(set) var isDragActive = false
+  @Published public private(set) var draggedFileURLs: [URL] = []
+  @Published public private(set) var isWindowVisible = false
+  @Published public private(set) var isPresenting = false
+  @Published public private(set) var isPinned = false
+  @Published public private(set) var isShownOnDemand = false
+  public private(set) var isPointerInside = false
+
+  // MARK: Behaviour inputs (pushed by the shell)
+
+  /// Shared with the upload zone: a drag shows the zone only while this
+  /// key is held. nil = ungated.
+  public var dragVisibilityModifier: DropZoneModifier?
+  /// Shared with the upload zone: seconds from the last card settling to
+  /// the panel hiding. 0 = never.
+  public var autoHidesResultsAfter: TimeInterval = 0
+
+  /// Opens the batch window with these files. Until one is wired the zone
+  /// still shows the batch card.
+  public var openBatchWindow: (([URL]) -> Void)?
+  /// Brings the batch window forward (the batch card and Show Window).
+  public var showBatchWindow: (() -> Void)?
+  /// Settings ▸ Drop Zone, from the header menu's Compress Settings….
+  public var onOpenSettings: (() -> Void)?
+
+  // MARK: Seams
+
+  public var fileRevealer: ([URL]) -> Void = { NSWorkspace.shared.activateFileViewerSelecting($0) }
+  public var fileOpener: (URL) -> Void = { NSWorkspace.shared.open($0) }
+  /// Copy puts the file itself on the pasteboard, to paste into the Finder
+  /// or a chat.
+  public var fileCopier: (URL) -> Void = { url in
+    let pasteboard = NSPasteboard.general
+    pasteboard.clearContents()
+    pasteboard.writeObjects([url as NSURL])
+  }
+  public var thumbnailer: @Sendable (URL) -> CGImage? = { url in
+    CompressZoneModel.thumbnail(of: url, maxPixels: CompressZoneModel.thumbnailPixels)
+  }
+  public var autoHideScheduler:
+    @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> @MainActor () -> Void =
+      DropZoneModel.sleepingScheduler
+  /// How long a "Moved to Trash" card stays before it goes.
+  var trashedCardDelay: TimeInterval = 2
+
+  /// Settings ▸ Drop Zone's preview: nothing is compressed, restored,
+  /// revealed or copied.
+  let isPreview: Bool
+
+  /// The runs under way and the cards each has yet to start, in order.
+  private var runs: [UUID: Task<Void, Never>] = [:]
+  private var queued: [UUID: [UUID]] = [:]
+  /// The cards the progress line counts: those added since the zone was
+  /// last idle.
+  private var progressIDs: Set<UUID> = []
+  private var cancelCountdown: (@MainActor () -> Void)?
+
+  public init(
+    preferences: LocalCompressPreferences,
+    compressor: LocalCompressor = LocalCompressor(),
+    activity: LocalCompressActivity? = nil
+  ) {
+    self.preferences = preferences
+    self.compressor = compressor
+    self.activity = activity
+    self.isPreview = false
+  }
+
+  init(preferences: LocalCompressPreferences, preview: Bool) {
+    self.preferences = preferences
+    self.compressor = LocalCompressor(
+      store: LocalBackupStore(
+        root: FileManager.default.temporaryDirectory.appendingPathComponent(
+          "PinaxCompressZonePreview", isDirectory: true)))
+    self.isPreview = preview
+  }
+
+  // MARK: - Drag lifecycle
+
+  public func dragDidChange(fileURLs: [URL], modifiers: NSEvent.ModifierFlags) {
+    let gateSatisfied = dragVisibilityModifier?.isSatisfied(by: modifiers) ?? true
+    let active = !fileURLs.isEmpty && gateSatisfied
+    let wasActive = isDragActive
+    isDragActive = active
+    if fileURLs != draggedFileURLs { draggedFileURLs = fileURLs }
+    if active != wasActive { restartCountdown() }
+    refreshVisibility()
+  }
+
+  public func dragDidEnd() {
+    isDragActive = false
+    draggedFileURLs = []
+    restartCountdown()
+    refreshVisibility()
+  }
+
+  /// The switch went off: the panel goes, whatever kept it up.
+  public func disable() {
+    isDragActive = false
+    draggedFileURLs = []
+    isShownOnDemand = false
+    endPresentation()
+  }
+
+  public func dismiss() {
+    guard !isPreview else { return }
+    isDragActive = false
+    draggedFileURLs = []
+    isShownOnDemand = false
+    endPresentation()
+  }
+
+  public func togglePin() {
+    guard !isPreview else { return }
+    isPinned.toggle()
+    restartCountdown()
+  }
+
+  public func pointerDidEnter() {
+    isPointerInside = true
+    restartCountdown()
+  }
+
+  public func pointerDidExit() {
+    isPointerInside = false
+    restartCountdown()
+  }
+
+  /// Shows the panel as a standing drop target, without a drag.
+  public func revealOnDemand() {
+    isShownOnDemand = true
+    refreshVisibility()
+  }
+
+  private func refreshVisibility() {
+    let visible = isDragActive || isPresenting || isShownOnDemand
+    if visible != isWindowVisible { isWindowVisible = visible }
+  }
+
+  private func endPresentation() {
+    isPresenting = false
+    isPinned = false
+    isPointerInside = false
+    cancelAutoHide()
+    refreshVisibility()
+  }
+
+  private func restartCountdown() {
+    cancelAutoHide()
+    let delay = autoHidesResultsAfter
+    guard delay > 0, isPresenting, !isPinned, !isPointerInside, !isDragActive, !isProcessing
+    else { return }
+    cancelCountdown = autoHideScheduler(delay) { [weak self] in
+      self?.cancelCountdown = nil
+      self?.endPresentation()
+    }
+  }
+
+  private func cancelAutoHide() {
+    cancelCountdown?()
+    cancelCountdown = nil
+  }
+
+  // MARK: - Dropping
+
+  /// What the drag-over and empty states say: where copies go and how
+  /// long originals are kept.
+  public var destinationSummary: String {
+    let place: String =
+      switch preferences.sameFormat {
+      case .replace: "In place"
+      case .beside: "Beside original"
+      case .folder: preferences.sameFormatFolder.map { "To \($0.lastPathComponent)" } ?? "In place"
+      }
+    return "\(place) · originals kept \(LocalCompressPreferences.retentionLabel(preferences.retentionDays))"
+  }
+
+  /// Images arrive. Folders are searched for images; more than the batch
+  /// threshold go to the batch window, fewer become cards and are
+  /// compressed two at a time.
+  public func drop(fileURLs: [URL]) {
+    guard !isPreview else { return }
+    isDragActive = false
+    draggedFileURLs = []
+    guard !fileURLs.isEmpty else {
+      refreshVisibility()
+      return
+    }
+    isPresenting = true
+    refreshVisibility()
+    let excluding = compressor.store.root
+    let threshold = preferences.batchThreshold
+    Task { [weak self] in
+      let files = await Task.detached(priority: .userInitiated) {
+        LocalCompressor.collect(fileURLs, excluding: excluding)
+      }.value
+      guard let self, !files.isEmpty else { return }
+      if files.count > threshold {
+        await self.handOff(files)
+      } else {
+        self.compress(files)
+      }
+    }
+  }
+
+  /// Compresses `files` as new cards, newest first.
+  func compress(_ files: [URL]) {
+    let newCards = files.map { Card(original: $0, originalBytes: Self.fileSize($0)) }
+    let ids = newCards.map(\.id)
+    if !isProcessing { progressIDs = [] }
+    progressIDs.formUnion(ids)
+    cards.insert(contentsOf: newCards, at: 0)
+    let runID = UUID()
+    let starting = min(compressor.concurrency, ids.count)
+    for id in ids.prefix(starting) { setPhase(.compressing, for: id) }
+    queued[runID] = Array(ids.dropFirst(starting))
+    restartCountdown()
+    loadThumbnails(for: newCards)
+    let compressor = self.compressor
+    let settings = preferences.settings
+    let activity = self.activity
+    runs[runID] = Task { [weak self] in
+      _ = await compressor.compress(files, settings: settings, activity: activity) { index, result in
+        Task { @MainActor in self?.finish(ids[index], result, run: runID) }
+      }
+      await MainActor.run { [weak self] in self?.endRun(runID) }
+    }
+  }
+
+  private func finish(_ id: UUID, _ result: LocalCompressResult, run: UUID) {
+    if var queue = queued[run], !queue.isEmpty, !(runs[run]?.isCancelled ?? false) {
+      let next = queue.removeFirst()
+      queued[run] = queue
+      setPhase(.compressing, for: next)
+    }
+    guard let index = cards.firstIndex(where: { $0.id == id }) else { return }
+    cards[index].phase = .done(result)
+    cards[index].result = result
+    restartCountdown()
+  }
+
+  private func endRun(_ run: UUID) {
+    runs[run] = nil
+    // A stopped run's cards that never started go.
+    if let left = queued.removeValue(forKey: run), !left.isEmpty {
+      let gone = Set(left)
+      cards.removeAll { gone.contains($0.id) && $0.phase.isPending }
+      progressIDs.subtract(gone)
+    }
+    restartCountdown()
+  }
+
+  /// Stop All: images not yet started are dropped; the ones under way
+  /// finish.
+  public func stopAll() {
+    for task in runs.values { task.cancel() }
+  }
+
+  private func handOff(_ files: [URL]) async {
+    let thumbnailer = self.thumbnailer
+    let (bytes, thumbnails) = await Task.detached(priority: .userInitiated) {
+      let bytes = files.reduce(Int64(0)) { $0 + Int64(Self.fileSize($1)) }
+      let thumbnails = files.prefix(3).compactMap { thumbnailer($0) }
+      return (bytes, thumbnails)
+    }.value
+    batch = BatchCard(count: files.count, bytes: bytes, thumbnails: thumbnails, state: .notStarted)
+    openBatchWindow?(files)
+  }
+
+  /// The batch window's progress, for its card here.
+  public func updateBatch(_ state: BatchCard.State) {
+    batch?.state = state
+  }
+
+  /// The batch card and its Show Window.
+  public func showBatch() {
+    guard !isPreview else { return }
+    showBatchWindow?()
+  }
+
+  /// Clear All: the cards go (their backups stay, for the backups list);
+  /// the batch window is left as it is.
+  public func clearAll() {
+    guard !isProcessing else { return }
+    cards = []
+    batch = nil
+    progressIDs = []
+  }
+
+  // MARK: - Progress and totals
+
+  public var isProcessing: Bool { cards.contains { $0.phase.isPending } }
+
+  /// `Done 3/9`, and how many of those failed.
+  public var progress: (done: Int, total: Int, failed: Int) {
+    let counted = cards.filter { progressIDs.contains($0.id) }
+    let done = counted.filter { !$0.phase.isPending }
+    return (done.count, counted.count, done.filter(\.isFailed).count)
+  }
+
+  /// Totals over the zone's own cards; the batch card is not counted.
+  public var totals: LocalCompressTotals {
+    var totals = LocalCompressTotals()
+    for card in cards {
+      if case .done(let result) = card.phase {
+        totals.add(result)
+      } else {
+        totals.files += 1
+      }
+    }
+    return totals
+  }
+
+  // MARK: - Card actions
+
+  /// The format pill: the same image again in `output`, from its backup or
+  /// the original.
+  public func setOutput(_ id: UUID, _ output: LocalOutputFormat) {
+    guard !isPreview, let index = cards.firstIndex(where: { $0.id == id }),
+      case .done = cards[index].phase, let ref = cards[index].result?.backup,
+      CompressFormatChoice(cards[index])?.current != output
+    else { return }
+    cards[index].requestedOutput = output
+    var settings = preferences.settings
+    settings.output = output
+    redo(id, ref: ref, settings: settings)
+  }
+
+  /// Compress Again on a restored card, with the settings as they are now.
+  public func compressAgain(_ id: UUID) {
+    guard !isPreview, let card = cards.first(where: { $0.id == id }), card.phase == .restored,
+      let ref = card.result?.backup
+    else { return }
+    redo(id, ref: ref, settings: preferences.settings)
+  }
+
+  private func redo(_ id: UUID, ref: LocalBackupRef, settings: LocalCompressSettings) {
+    if !isProcessing { progressIDs = [] }
+    setPhase(.compressing, for: id)
+    progressIDs.insert(id)
+    let compressor = self.compressor
+    Task { [weak self] in
+      let result = await compressor.redo(ref, settings: settings)
+      await MainActor.run { [weak self] in
+        guard let self, let index = self.cards.firstIndex(where: { $0.id == id }) else { return }
+        self.cards[index].phase = .done(result)
+        if result.backup != nil { self.cards[index].result = result }
+        self.restartCountdown()
+      }
+    }
+  }
+
+  /// Restore Original: the original back, byte for byte; a copy saved
+  /// beside it goes to the Trash.
+  public func restore(_ id: UUID) {
+    guard !isPreview, let card = cards.first(where: { $0.id == id }), let ref = card.backup,
+      let result = card.result
+    else { return }
+    let compressor = self.compressor
+    Task { [weak self] in
+      let restored = await Task.detached(priority: .userInitiated) { compressor.restore(ref) }.value
+      self?.applyRestore(restored.outcome, to: id, result: result)
+    }
+  }
+
+  private func applyRestore(_ outcome: LocalRestoreOutcome, to id: UUID, result: LocalCompressResult) {
+    guard let index = cards.firstIndex(where: { $0.id == id }) else { return }
+    switch outcome {
+    case .restored, .alreadyRestored:
+      cards[index].original = result.source
+      if result.replacedOriginal {
+        cards[index].phase = .restored
+      } else {
+        cards[index].phase = .movedToTrash
+        _ = autoHideScheduler(trashedCardDelay) { [weak self] in
+          self?.cards.removeAll { $0.id == id && $0.phase == .movedToTrash }
+        }
+      }
+    case .backupExpired:
+      cards[index].phase = .backupExpired
+    default:
+      cards[index].phase = .notRestored(outcome)
+    }
+  }
+
+  /// Show in Finder: the copy, or the original when there is none.
+  public func reveal(_ id: UUID) {
+    guard !isPreview, let card = cards.first(where: { $0.id == id }) else { return }
+    fileRevealer([card.file])
+  }
+
+  /// Show Original on a refused restore: the backup, so the person can
+  /// decide; the original itself when nothing was backed up.
+  public func revealOriginal(_ id: UUID) {
+    guard !isPreview, let card = cards.first(where: { $0.id == id }) else { return }
+    var target = card.original
+    if let ref = card.result?.backup,
+      let entry = try? compressor.store.manifest(of: ref.runID).entries.first(where: {
+        $0.index == ref.index
+      }), let path = entry.backupPath, FileManager.default.fileExists(atPath: path)
+    {
+      target = URL(fileURLWithPath: path)
+    }
+    fileRevealer([target])
+  }
+
+  public func copy(_ id: UUID) {
+    guard !isPreview, let card = cards.first(where: { $0.id == id }) else { return }
+    fileCopier(card.file)
+  }
+
+  public func open(_ id: UUID) {
+    guard !isPreview, let card = cards.first(where: { $0.id == id }) else { return }
+    fileOpener(card.file)
+  }
+
+  // MARK: - Helpers
+
+  private func setThumbnail(_ image: CGImage, for id: UUID) {
+    guard let index = cards.firstIndex(where: { $0.id == id }) else { return }
+    cards[index].thumbnail = image
+  }
+
+  private func setPhase(_ phase: Card.Phase, for id: UUID) {
+    guard let index = cards.firstIndex(where: { $0.id == id }) else { return }
+    cards[index].phase = phase
+  }
+
+  private func loadThumbnails(for targets: [Card]) {
+    let thumbnailer = self.thumbnailer
+    let items = targets.map { (id: $0.id, url: $0.original) }
+    Task { [weak self] in
+      await boundedForEach(items, maxConcurrent: 2) { item in
+        let image = await Task.detached(priority: .utility) { thumbnailer(item.url) }.value
+        guard let image else { return }
+        await MainActor.run {
+          self?.setThumbnail(image, for: item.id)
+        }
+      }
+    }
+  }
+
+  /// The format a card's copy is in, as the pill's choices name it.
+  nonisolated static func output(of card: Card) -> LocalOutputFormat? {
+    guard case .done(let result) = card.phase, result.isCompressed else { return nil }
+    return result.changedFormat ? Self.format(ofMime: result.outputFormat) : .keepFormat
+  }
+
+  nonisolated static func format(ofMime mime: String?) -> LocalOutputFormat? {
+    switch mime {
+    case "image/jpeg": .jpeg
+    case "image/png": .png
+    default: nil
+    }
+  }
+
+  nonisolated static func fileSize(_ url: URL) -> Int {
+    (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+  }
+
+  /// A small thumbnail read straight from the file, never the whole image.
+  nonisolated public static func thumbnail(of url: URL, maxPixels: Int) -> CGImage? {
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+    let options: [CFString: Any] = [
+      kCGImageSourceCreateThumbnailFromImageAlways: true,
+      kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+      kCGImageSourceCreateThumbnailWithTransform: true,
+      kCGImageSourceShouldCacheImmediately: true,
+      kCGImageSourceShouldCache: false,
+    ]
+    return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+  }
+
+  // MARK: - Preview
+
+  /// Settings ▸ Drop Zone's preview: these cards and this drag, nothing
+  /// more.
+  func seedPreview(cards: [Card], batch: BatchCard? = nil, draggedFileURLs: [URL]) {
+    self.cards = cards
+    self.batch = batch
+    self.draggedFileURLs = draggedFileURLs
+    self.progressIDs = Set(cards.map(\.id))
+  }
+}

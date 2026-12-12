@@ -9,10 +9,10 @@ private typealias Metrics = DesignMetrics.settings
 /// pills that fit and how many do not.
 struct SettingsFormatsRow: View {
   let title: String
-  let subtitle: String
+  let subtitle: String?
   let formats: Binding<Set<ConvertibleFormat>>
 
-  init(_ title: String, subtitle: String, formats: Binding<Set<ConvertibleFormat>>) {
+  init(_ title: String, subtitle: String?, formats: Binding<Set<ConvertibleFormat>>) {
     self.title = title
     self.subtitle = subtitle
     self.formats = formats

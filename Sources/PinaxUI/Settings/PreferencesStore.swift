@@ -61,6 +61,8 @@ public final class PreferencesStore: ObservableObject {
   private let defaults: UserDefaults
   /// For the current project and Upload into, which go with the library.
   private let library: LibraryDefaults
+  /// The compress drop zone's own settings.
+  public let localCompress: LocalCompressPreferences
 
   @Published public var isDropZoneEnabled: Bool {
     didSet {
@@ -501,6 +503,7 @@ public final class PreferencesStore: ObservableObject {
     self.defaults = defaults
     let library = library ?? LibraryDefaults(defaults)
     self.library = library
+    self.localCompress = LocalCompressPreferences(defaults: defaults)
     _isDropZoneEnabled = Published(
       wrappedValue: defaults.object(forKey: Self.dropZoneEnabledKey) as? Bool ?? true)
     _dropZoneCorner = Published(
