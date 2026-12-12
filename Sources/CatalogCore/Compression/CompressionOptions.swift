@@ -1,5 +1,16 @@
 import Foundation
 
+/// Which encoders `ImageCompressor` writes with.
+public enum CompressionEncoders: String, Hashable, Codable, Sendable {
+  /// mozjpeg's `cjpeg` for JPEG and `oxipng` after PNG quantization, when
+  /// they can be found (see `ExternalTool`); ImageIO otherwise, or when one
+  /// fails. The quality means the same with either.
+  case automatic
+  /// ImageIO only, with the quality handed to it unchanged, as earlier
+  /// versions did. For tests that need the same bytes on every machine.
+  case builtIn
+}
+
 /// How an upload copy is recompressed.
 public struct CompressionOptions: Hashable, Codable, Sendable {
   /// The longest edge of the output in pixels, or `nil` to keep the size.
@@ -14,17 +25,26 @@ public struct CompressionOptions: Hashable, Codable, Sendable {
   /// format left out is uploaded as it is. PNG is different: leaving it out
   /// still shrinks a PNG, but keeps it a PNG.
   public var convertsToJPEG: Set<ConvertibleFormat>
+  /// Which encoders write the copy. Not stored and not part of the
+  /// fingerprint: a copy made by either is an equivalent copy.
+  public var encoders: CompressionEncoders
 
   public init(
     longestEdge: Int? = 2048,
     quality: CompressionQuality = .default,
     removesMetadata: Bool = true,
-    convertsToJPEG: Set<ConvertibleFormat> = ConvertibleFormat.defaults
+    convertsToJPEG: Set<ConvertibleFormat> = ConvertibleFormat.defaults,
+    encoders: CompressionEncoders = .automatic
   ) {
     self.longestEdge = longestEdge
     self.quality = quality
     self.removesMetadata = removesMetadata
     self.convertsToJPEG = convertsToJPEG
+    self.encoders = encoders
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case longestEdge, quality, removesMetadata, convertsToJPEG
   }
 
   public init(from decoder: Decoder) throws {
@@ -35,6 +55,7 @@ public struct CompressionOptions: Hashable, Codable, Sendable {
     convertsToJPEG =
       try values.decodeIfPresent(Set<ConvertibleFormat>.self, forKey: .convertsToJPEG)
       ?? ConvertibleFormat.defaults
+    encoders = .automatic
   }
 
   public static let `default` = CompressionOptions()
