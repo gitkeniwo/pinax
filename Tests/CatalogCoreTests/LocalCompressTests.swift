@@ -700,6 +700,23 @@ struct LocalCompressTests {
           now: origin.addingTimeInterval(8 * day)
         ) == [run.runID])
       #expect(box.store.runs().isEmpty)
+
+      // 1b. With originals when originals were already deleted: kept before age, deleted once older.
+      let file2 = try box.write(try Images.photoJPEG(seed: 210), "a2.jpg")
+      let prunedRun = await box.compressor.compress([file2])
+      try box.store.deleteOriginals(prunedRun.runID, now: origin.addingTimeInterval(1 * day))
+      #expect(
+        box.store.prune(
+          olderThan: 7 * day, historyRetention: .withOriginals,
+          now: origin.addingTimeInterval(6 * day)
+        ).isEmpty)
+      #expect(box.store.runs().map(\.runID) == [prunedRun.runID])
+      #expect(
+        box.store.prune(
+          olderThan: 7 * day, historyRetention: .withOriginals,
+          now: origin.addingTimeInterval(8 * day)
+        ) == [prunedRun.runID])
+      #expect(box.store.runs().isEmpty)
     }
 
     // 2. 1 week: never expires while originals are kept (even when originals age > 1 week);

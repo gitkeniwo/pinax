@@ -319,7 +319,7 @@ struct CompressBackupsRemoveCommand: ParsableCommand {
     let store = LocalBackupStore()
     let removed: [String]
     if let olderThan {
-      removed = store.prune(olderThan: olderThan.seconds)
+      removed = store.prune(olderThan: olderThan.seconds, historyRetention: .withOriginals)
     } else {
       for run in runs { _ = try store.manifest(of: run) }
       for run in runs { try store.delete(run) }
