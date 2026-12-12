@@ -298,12 +298,46 @@ public enum DesignMetrics {
     public static let bracketWidth: CGFloat = 2
     public static let bracketRadius: CGFloat = 14
     public static let bracketInset: CGFloat = 6
-    /// The box illustration: drawn in a 150 × 118 box with a
-    /// 1.6 pt line; the words sit 14 below it.
-    public static let illustrationWidth: CGFloat = 150
-    public static let illustrationHeight: CGFloat = 118
-    public static let illustrationLine: CGFloat = 1.6
+    /// The empty state's art, the zone's tablet; the words sit 14 below it.
     public static let illustrationGap: CGFloat = 14
+    /// The tablet: a flat faceted slab in the zone's colour, drawn in a box
+    /// 100 units wide (100 tall when empty, 196 under a drag) and shown
+    /// 92 pt wide: 92 × 92 empty, 92 × 180 under a drag. Like the photo
+    /// stack it has a 3 pt white rim and the stack's drop shadow (0 6 7,
+    /// black 18 % light, 38 % dark).
+    public static let tabletWidth: CGFloat = 92
+    public static let tabletHeight: CGFloat = 92
+    public static let tabletTallHeight: CGFloat = 180
+    public static let tabletUnits: CGFloat = 100
+    public static let tabletTallUnits: CGFloat = 196
+    public static let tabletRim: CGFloat = 3
+    public static let tabletShadowRadius: CGFloat = 7
+    public static let tabletShadowOffset: CGFloat = 6
+    public static let tabletShadowOpacity: Double = 0.18
+    public static let tabletShadowOpacityDark: Double = 0.38
+    /// The signs, in tablet units before `signScale`: round joins and caps,
+    /// a 4.4 stroke, a 5.8 disc, chevrons 10 either side and 7 high, the
+    /// compress bar 13 either side.
+    public static let signScale: CGFloat = 1.15
+    public static let signStroke: CGFloat = 4.4
+    public static let signDiscRadius: CGFloat = 5.8
+    public static let signChevronHalfWidth: CGFloat = 10
+    public static let signChevronRise: CGFloat = 7
+    public static let signBarHalfLength: CGFloat = 13
+    /// Under a drag: the 150 pt wide art (the tablet 29 in, the photo stack
+    /// over it), 10 above the words. Upload's stack starts 62 down, below
+    /// ● ^^; compress's is centred between the tips of ˅ and ˄.
+    public static let dragArtWidth: CGFloat = 150
+    public static let dragArtGap: CGFloat = 10
+    public static let dragTabletLeading: CGFloat = 29
+    public static let dragUploadStackTop: CGFloat = 62
+    public static let dragCompressStackTop: CGFloat = 37
+    /// A content area shorter than this draws the drag art at 85 %; the
+    /// words keep their size.
+    public static let dragCompactHeight: CGFloat = 290
+    public static let dragCompactScale: CGFloat = 0.85
+    /// A drag entering: the stack drops this far onto the tablet.
+    public static let dragDropDistance: CGFloat = 6
     /// Under a drag, what is already there blurs and fades behind a wash.
     public static let dragBlur: CGFloat = 8
     public static let dragSaturation: Double = 1.1

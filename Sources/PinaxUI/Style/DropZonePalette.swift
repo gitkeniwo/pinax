@@ -49,6 +49,26 @@ public struct DropZonePalette {
   public let rule: Color
   public let buttonFill: Color
   public let primaryButton: Color
+  /// Each zone's own colour: the tablet's glaze and side facet, the drag
+  /// badge, and its glyph in Settings.
+  public let upload: ZoneTone
+  public let compress: ZoneTone
+  /// The signs cut into a tablet, in both appearances.
+  public let tabletSign: Color
+
+  /// One zone's colours. `zone` is its colour (the drag badge, its glyph);
+  /// the tablet is glazed `glazeTop` to `glazeBottom` with its side facet
+  /// in `zoneDeep`.
+  public struct ZoneTone {
+    public let zone: Color
+    public let zoneDeep: Color
+    public let glazeTop: Color
+    public let glazeBottom: Color
+  }
+
+  public func tone(_ kind: DropZoneKind) -> ZoneTone {
+    kind == .upload ? upload : compress
+  }
 
   public static let light = DropZonePalette(
     primary: Color(hex: 0x1d1d1f),
@@ -76,7 +96,14 @@ public struct DropZonePalette {
     tertiary: Color(hex: 0x8e8e93),
     rule: Color.black.opacity(0.10),
     buttonFill: Color.black.opacity(0.06),
-    primaryButton: Color(hex: 0x367f2b))
+    primaryButton: Color(hex: 0x367f2b),
+    upload: ZoneTone(
+      zone: Color(hex: 0x3d7c80), zoneDeep: Color(hex: 0x2a5d60),
+      glazeTop: Color(hex: 0x5c9b9e), glazeBottom: Color(hex: 0x3d7a7d)),
+    compress: ZoneTone(
+      zone: Color(hex: 0xb04a2c), zoneDeep: Color(hex: 0x8c4025),
+      glazeTop: Color(hex: 0xd47c50), glazeBottom: Color(hex: 0xb65832)),
+    tabletSign: Color(hex: 0xf6efe2))
 
   public static let dark = DropZonePalette(
     primary: Color(hex: 0xf5f5f7),
@@ -104,10 +131,36 @@ public struct DropZonePalette {
     tertiary: Color(hex: 0x85858d),
     rule: Color.white.opacity(0.14),
     buttonFill: Color.white.opacity(0.14),
-    primaryButton: Color(hex: 0x367f2b))
+    primaryButton: Color(hex: 0x367f2b),
+    upload: ZoneTone(
+      zone: Color(hex: 0x7db8ba), zoneDeep: Color(hex: 0x224b4d),
+      glazeTop: Color(hex: 0x4d8b8e), glazeBottom: Color(hex: 0x326769)),
+    compress: ZoneTone(
+      zone: Color(hex: 0xe08c66), zoneDeep: Color(hex: 0x72341e),
+      glazeTop: Color(hex: 0xc26d44), glazeBottom: Color(hex: 0x9b4a2b)),
+    tabletSign: Color(hex: 0xf6efe2))
 
   public static func of(_ scheme: ColorScheme) -> DropZonePalette {
     scheme == .dark ? dark : light
+  }
+}
+
+/// The two floating zones: upload to a bucket, compress in place.
+public enum DropZoneKind: CaseIterable, Hashable, Sendable {
+  case upload, compress
+}
+
+extension DropZonePalette {
+  /// A zone's colour for AppKit, following the appearance it is drawn in.
+  public static func nsZone(_ kind: DropZoneKind) -> NSColor {
+    let (light, dark): (UInt32, UInt32) = kind == .upload ? (0x3d7c80, 0x7db8ba) : (0xb04a2c, 0xe08c66)
+    return NSColor(name: nil) { appearance in
+      let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+      let hex = isDark ? dark : light
+      return NSColor(
+        srgbRed: CGFloat((hex >> 16) & 0xff) / 255, green: CGFloat((hex >> 8) & 0xff) / 255,
+        blue: CGFloat(hex & 0xff) / 255, alpha: 1)
+    }
   }
 }
 

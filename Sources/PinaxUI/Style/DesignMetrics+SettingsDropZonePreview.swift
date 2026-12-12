@@ -46,13 +46,13 @@ extension DesignMetrics.settings {
   public static let previewGripCornerInset: CGFloat = 5
   public static let previewGripHoverRadius: CGFloat = 6
 
-  /// Under the desktop: 10 to the size label, 10 to the stage segments,
-  /// 6 to the note.
+  /// Above the desktop: the zone switch, 2 in from its left edge, 8 above
+  /// it; each segment's glyph 13 pt with a 2.6 line in a 24 box.
+  public static let previewZoneSwitchGap: CGFloat = 8
+  public static let previewZoneSwitchLeading: CGFloat = 2
+  public static let previewZoneGlyph: CGFloat = 13
+  public static let previewZoneGlyphLine: CGFloat = 2.6
+  /// Under the desktop: 10 to the size label, 10 to the state segments.
   public static let previewLabelGap: CGFloat = 10
   public static let previewSegmentGap: CGFloat = 10
-  public static let previewNoteGap: CGFloat = 6
-  /// Replay sits this far right of the segments, square at their height
-  /// (this until they are measured).
-  public static let previewReplayGap: CGFloat = 8
-  public static let previewReplayFallbackSide: CGFloat = 22
 }

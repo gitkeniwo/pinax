@@ -7,8 +7,8 @@ private typealias Geometry = DropZonePreviewGeometry
 
 /// Settings ▸ Drop Zone's right column: the real panel on a mini desktop,
 /// following Appearance, Layout, Size, Position and Upload into as they
-/// change; its size, the state it shows, and that it is only a preview.
-/// It never uploads, copies or touches the app's drop zone.
+/// change: the zone it shows above it, its size and the state it shows
+/// below. It never uploads, copies or touches the app's drop zone.
 struct DropZonePreviewColumn: View {
   @ObservedObject var preferences: PreferencesStore
   var projects: [Project]
@@ -19,7 +19,6 @@ struct DropZonePreviewColumn: View {
   @StateObject private var preview = DropZonePreviewController()
   @StateObject private var compressPreview: CompressZonePreviewController
   @Environment(\.colorScheme) private var windowScheme
-  @State private var segmentHeight: CGFloat = Metrics.previewReplayFallbackSide
 
   init(
     preferences: PreferencesStore, projects: [Project], libraryName: String?,
@@ -61,6 +60,10 @@ struct DropZonePreviewColumn: View {
 
   var body: some View {
     VStack(spacing: DesignMetrics.spacing.none) {
+      zoneSwitch
+        .padding(.leading, Metrics.previewZoneSwitchLeading)
+        .frame(width: Geometry.desktop.width, alignment: .leading)
+        .padding(.bottom, Metrics.previewZoneSwitchGap)
       DropZonePreviewDesktop(
         preview: preview, size: size,
         corner: zone == .upload ? preferences.dropZoneCorner : compress.corner,
@@ -79,35 +82,8 @@ struct DropZonePreviewColumn: View {
       Text(Geometry.sizeLabel(for: size))
         .pinaxSettingsPreviewLabel()
         .padding(.top, Metrics.previewLabelGap)
-      HStack(spacing: Metrics.previewReplayGap) {
-        Picker("Preview", selection: stageBinding) {
-          ForEach(zone.stages, id: \.self) { stage in
-            Text(stage.label).tag(stage)
-          }
-        }
-        .labelsHidden()
-        .pickerStyle(.segmented)
-        .fixedSize()
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { segmentHeight = $0 }
-        if zone == .upload {
-          DropZoneReplayButton(side: segmentHeight, isEnabled: preview.canReplay) {
-            preview.replay(projects: projects, projectSlug: projectSlug)
-          }
-        }
-      }
-      .padding(.top, Metrics.previewSegmentGap)
-      Picker("Zone", selection: $zone) {
-        ForEach(DropZonePreviewZone.allCases, id: \.self) { zone in
-          Text(zone.label).tag(zone)
-        }
-      }
-      .labelsHidden()
-      .pickerStyle(.segmented)
-      .fixedSize()
-      .padding(.top, Metrics.previewSegmentGap)
-      Text("Preview only")
-        .pinaxSettingsPreviewNote()
-        .padding(.top, Metrics.previewNoteGap)
+      stateSwitch
+        .padding(.top, Metrics.previewSegmentGap)
     }
     .frame(width: Metrics.previewColumnWidth)
     // With the drop zone off, the preview greys and fades with the form.
@@ -141,49 +117,58 @@ struct DropZonePreviewColumn: View {
     }
   }
 
-  /// Choosing a state, the current one included, shows it from the start.
+  /// Upload | Compress, the same choice as Look ▸ Zone.
+  private var zoneSwitch: some View {
+    PreviewSegments(
+      segments: DropZonePreviewSwitches.zoneSegments,
+      selected: DropZonePreviewZone.allCases.firstIndex(of: zone) ?? 0
+    ) { index in
+      zone = DropZonePreviewZone.allCases[index]
+    }
+    .fixedSize()
+    .accessibilityLabel("Zone")
+  }
+
+  /// The zone's states; choosing one, the shown one included, shows it
+  /// from the start.
+  private var stateSwitch: some View {
+    let stages = zone.stages
+    return PreviewSegments(
+      segments: DropZonePreviewSwitches.stateSegments(for: zone),
+      selected: stages.firstIndex(of: stageBinding.wrappedValue) ?? 0
+    ) { index in
+      stageBinding.wrappedValue = stages[index]
+    }
+    .fixedSize()
+    .accessibilityLabel("Preview")
+  }
+
+  /// Choosing a state shows it from the start; choosing the shown Results
+  /// of the upload zone again plays a batch onto it.
   private var stageBinding: Binding<DropZonePreviewStage> {
     Binding(
       get: { zone == .upload ? preview.stage : compressPreview.stage },
       set: { stage in
-        if zone == .upload { show(stage) } else { compressPreview.show(stage) }
+        if zone == .upload {
+          if Self.replays(choosing: stage, shown: preview.stage) {
+            if preview.canReplay { preview.replay(projects: projects, projectSlug: projectSlug) }
+          } else {
+            show(stage)
+          }
+        } else {
+          compressPreview.show(stage)
+        }
       })
+  }
+
+  /// Results chosen while Results is shown replays; any other choice
+  /// shows that state.
+  static func replays(choosing stage: DropZonePreviewStage, shown: DropZonePreviewStage) -> Bool {
+    stage == .results && shown == .results
   }
 
   private func show(_ stage: DropZonePreviewStage) {
     preview.show(stage, projects: projects, projectSlug: projectSlug)
-  }
-}
-
-/// Replay, right of the state segments: a borderless arrow, square at
-/// the segments' height, with the settings page's hover ground. Waits
-/// while a replay runs.
-struct DropZoneReplayButton: View {
-  let side: CGFloat
-  let isEnabled: Bool
-  let action: () -> Void
-  @State private var hovered = false
-  @Environment(\.colorScheme) private var scheme
-
-  var body: some View {
-    Button(action: action) {
-      Image(systemName: "arrow.counterclockwise")
-        .fontWeight(.bold)
-        .foregroundStyle(.secondary)
-        .frame(width: side, height: side)
-        .background {
-          if hovered && isEnabled {
-            RoundedRectangle(cornerRadius: Metrics.previewGripHoverRadius, style: .continuous)
-              .fill(DropZonePalette.of(scheme).buttonHover)
-          }
-        }
-        .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .disabled(!isEnabled)
-    .onHover { hovered = $0 }
-    .help("Replay")
-    .accessibilityLabel("Replay")
   }
 }
 
