@@ -3,29 +3,77 @@ import CatalogCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The batch window's numbers: 900 wide (at least 760 × 560), 20 in,
-/// rows of 30 pt with a 20 pt thumbnail, the form's columns 16 apart.
+/// The batch window's numbers: 960 × 620 (at least 520 × 420), the
+/// inspector 272 wide and docked from 760 up, table rows of 28 with an
+/// 18 pt thumbnail, grid cells 72–160 (104 by default) 8 apart in a row
+/// and 10 between rows.
 enum BatchCompressMetrics {
-  static let width: CGFloat = 900
-  static let height: CGFloat = 760
-  static let minWidth: CGFloat = 760
-  static let minHeight: CGFloat = 560
-  static let padding: CGFloat = 20
-  static let rowHeight: CGFloat = 30
-  static let headerHeight: CGFloat = 28
-  static let thumbnail: CGFloat = 20
-  static let statusWidth: CGFloat = 20
-  static let typeWidth: CGFloat = 90
-  static let sizeWidth: CGFloat = 90
-  static let formatWidth: CGFloat = 110
-  static let resultSizeWidth: CGFloat = 150
-  static let savedWidth: CGFloat = 130
-  static let dimensionsWidth: CGFloat = 96
-  static let columnGap: CGFloat = 16
+  static let width: CGFloat = 960
+  static let height: CGFloat = 620
+  static let minWidth: CGFloat = 520
+  static let minHeight: CGFloat = 420
+  /// Narrower than this, the inspector undocks and the Type column hides.
+  static let dockedWidth: CGFloat = 760
+  static let inspectorWidth: CGFloat = 272
+  static let inspectorPadding: CGFloat = 12
+  static let sectionGap: CGFloat = 14
+  static let padding: CGFloat = 12
+  static let rowHeight: CGFloat = 28
+  static let headerHeight: CGFloat = 26
+  static let thumbnail: CGFloat = 18
+  static let statusWidth: CGFloat = 16
+  static let typeWidth: CGFloat = 64
+  static let sizeWidth: CGFloat = 68
+  static let formatWidth: CGFloat = 96
+  static let afterWidth: CGFloat = 68
+  static let savedWidth: CGFloat = 116
+  static let dimensionsWidth: CGFloat = 92
+  static let columnGap: CGFloat = 12
   static let rowInset: CGFloat = 12
-  static let progressWidth: CGFloat = 180
+  static let statusBarHeight: CGFloat = 30
+  static let progressWidth: CGFloat = 120
   static let edgeFieldWidth: CGFloat = 72
   static let cardRadius: CGFloat = 10
+  static let overlayShadowRadius: CGFloat = 12
+
+  // Grid
+  static let cellMin: CGFloat = 72
+  static let cellMax: CGFloat = 160
+  static let cellDefault: CGFloat = 104
+  static let cellStep: CGFloat = 8
+  /// Below this the badge shows one value.
+  static let cellCompact: CGFloat = 88
+  static let cellColumnGap: CGFloat = 8
+  static let cellRowGap: CGFloat = 10
+  static let cellRadius: CGFloat = 6
+  static let cellNameGap: CGFloat = 3
+  static let dimmedOpacity: Double = 0.45
+  static let zoomSliderWidth: CGFloat = 96
+
+  /// The cell size the slider sets, kept in range.
+  static func clampedCell(_ size: Double) -> CGFloat {
+    min(max(CGFloat(size), cellMin), cellMax)
+  }
+
+  /// Grid columns for a width: as many cells of `cell` as fit with their
+  /// gaps; the columns then share the width, as in the gallery.
+  static func gridColumns(width: CGFloat, cell: CGFloat) -> (count: Int, width: CGFloat) {
+    let available = max(width, cell)
+    let count = max(1, Int(((available + cellColumnGap) / (cell + cellColumnGap)).rounded(.down)))
+    let cellWidth = (available - cellColumnGap * CGFloat(count - 1)) / CGFloat(count)
+    return (count, cellWidth)
+  }
+}
+
+/// Where the window keeps its choices, apart from the gallery's.
+enum BatchCompressDefaults {
+  static let viewMode = "BatchCompressViewMode"
+  static let cellSize = "BatchCompressGridCellSize"
+}
+
+/// Grid or Table, as the main window's switch.
+enum BatchCompressViewMode: String {
+  case grid, table
 }
 
 /// Colors the board names: the selected row's pale teal and the saving's
@@ -45,22 +93,50 @@ enum BatchCompressPalette {
 
 private typealias Metrics = BatchCompressMetrics
 
-/// The batch window's content: the file table, the settings form while
-/// preparing or adjusting, and the bars along the bottom.
+/// The batch window's content: the files (table or grid) on the left, the
+/// settings inspector on the right, a status bar along the bottom.
+/// Narrower than 760 the inspector undocks: its toolbar toggle shows it
+/// over the files, and Compress moves to the status bar.
 struct BatchCompressView: View {
   @ObservedObject var model: BatchCompressModel
   @State private var isTargeted = false
+  @State private var showsDockedInspector = true
+  @State private var showsOverlayInspector = false
+  @State private var width: CGFloat = Metrics.width
+  @AppStorage(BatchCompressDefaults.viewMode) private var viewMode = BatchCompressViewMode.table
+  @AppStorage(BatchCompressDefaults.cellSize) private var cellSize = Double(Metrics.cellDefault)
+
+  private var isNarrow: Bool { width < Metrics.dockedWidth }
+  private var isDocked: Bool { !isNarrow && showsDockedInspector }
 
   var body: some View {
-    Group {
-      if model.rows.isEmpty && model.phase == .preparing {
-        emptyDropArea
-      } else {
-        content
+    VStack(spacing: 0) {
+      HStack(spacing: 0) {
+        files
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .overlay(alignment: .trailing) {
+            if !isDocked && showsOverlayInspector {
+              BatchInspector(model: model)
+                .frame(width: Metrics.inspectorWidth)
+                .background(PinaxPalette.Settings.window)
+                .overlay(alignment: .leading) { Divider() }
+                .shadow(color: .black.opacity(0.18), radius: Metrics.overlayShadowRadius, x: -2)
+                .transition(.move(edge: .trailing))
+            }
+          }
+        if isDocked {
+          Divider()
+          BatchInspector(model: model)
+            .frame(width: Metrics.inspectorWidth)
+        }
       }
+      Divider()
+      BatchStatusBar(model: model, showsCompress: !isDocked)
     }
     .frame(minWidth: Metrics.minWidth, minHeight: Metrics.minHeight)
     .background(PinaxPalette.Settings.window)
+    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    .onChange(of: isNarrow) { _, narrow in if !narrow { showsOverlayInspector = false } }
     .onDrop(of: [.fileURL], isTargeted: $isTargeted) { providers in
       guard model.phase == .preparing else { return false }
       Task { await model.add(await BatchCompressDrop.urls(from: providers)) }
@@ -69,66 +145,52 @@ struct BatchCompressView: View {
     .sheet(item: $model.restoreReport) { report in
       BatchRestoreReportSheet(report: report) { model.restoreReport = nil }
     }
-  }
-
-  private var content: some View {
-    VStack(spacing: 0) {
-      VStack(alignment: .leading, spacing: Metrics.columnGap) {
-        BatchCompressTable(model: model)
-          .overlay {
-            if isTargeted {
-              RoundedRectangle(cornerRadius: Metrics.cardRadius, style: .continuous)
-                .strokeBorder(PinaxPalette.accentFill, lineWidth: 2)
-            }
+    .navigationTitle("Compress Images")
+    .navigationSubtitle(model.subtitle)
+    .toolbar {
+      ToolbarItemGroup(placement: .primaryAction) {
+        Picker("View mode", selection: $viewMode) {
+          Label("Grid", systemImage: "square.grid.2x2").tag(BatchCompressViewMode.grid)
+          Label("Table", systemImage: "list.bullet.rectangle").tag(BatchCompressViewMode.table)
+        }
+        .pickerStyle(.segmented)
+        .labelStyle(.titleOnly)
+        if viewMode == .grid {
+          BatchZoomControls(cellSize: $cellSize)
+        }
+        Button {
+          if isNarrow {
+            withAnimation(.easeOut(duration: 0.18)) { showsOverlayInspector.toggle() }
+          } else {
+            showsDockedInspector.toggle()
           }
-        if model.phase == .preparing || (model.phase == .finished && model.isAdjusting) {
-          BatchCompressForm(model: model)
-            .disabled(model.isBusy)
+        } label: {
+          Image(systemName: "sidebar.right")
         }
+        .help(inspectorShown ? "Hide Inspector" : "Show Inspector")
+        .accessibilityLabel(inspectorShown ? "Hide Inspector" : "Show Inspector")
       }
-      .padding([.horizontal, .top], Metrics.padding)
-      .padding(.bottom, Metrics.columnGap)
-      footer
     }
   }
 
-  @ViewBuilder private var footer: some View {
-    switch model.phase {
-    case .preparing:
-      Divider()
-      BatchPrepareBar(model: model)
-    case .running:
-      Divider()
-      BatchProgressBar(
-        label: "\(model.progress.done) of \(model.progress.total)",
-        fraction: model.progress.total == 0
-          ? 0 : Double(model.progress.done) / Double(model.progress.total),
-        detail: runningDetail, cancel: model.cancel)
-    case .finished:
-      if model.isAdjusting {
-        Divider()
-        if model.isRedoing {
-          BatchProgressBar(
-            label: "Redoing \(min(model.progress.done + 1, model.progress.total)) of \(model.progress.total)",
-            fraction: model.progress.total == 0
-              ? 0 : Double(model.progress.done) / Double(model.progress.total),
-            detail: nil, cancel: model.cancel)
-        } else {
-          BatchApplyBar(model: model)
+  private var inspectorShown: Bool { isNarrow ? showsOverlayInspector : showsDockedInspector }
+
+  @ViewBuilder private var files: some View {
+    if model.rows.isEmpty && model.phase == .preparing {
+      emptyDropArea
+    } else {
+      Group {
+        switch viewMode {
+        case .table: BatchCompressTable(model: model, isNarrow: isNarrow)
+        case .grid: BatchCompressGrid(model: model, cellSize: Metrics.clampedCell(cellSize))
         }
       }
-      Divider()
-      BatchSummaryBar(model: model)
-      Divider()
-      BatchResultActions(model: model)
+      .overlay {
+        if isTargeted {
+          Rectangle().strokeBorder(PinaxPalette.accentFill, lineWidth: 2)
+        }
+      }
     }
-  }
-
-  /// `38,1 MB → 9,2 MB so far`.
-  private var runningDetail: String? {
-    let totals = model.totals
-    guard totals.compressed > 0 else { return nil }
-    return "\(PinaxFormat.fileSize(totals.bytesBefore)) → \(PinaxFormat.fileSize(totals.bytesAfter)) so far"
   }
 
   private var emptyDropArea: some View {
@@ -147,45 +209,247 @@ struct BatchCompressView: View {
           isTargeted ? PinaxPalette.accentFill : Color.secondary.opacity(0.4),
           style: StrokeStyle(lineWidth: isTargeted ? 2 : 1, dash: [5, 4]))
     }
-    .padding(Metrics.padding)
+    .padding(Metrics.padding * 2)
+  }
+}
+
+// MARK: Toolbar
+
+/// The main window's − slider + group, here setting the grid's cell size
+/// (72–160 pt), kept in its own user default.
+struct BatchZoomControls: View {
+  @Binding var cellSize: Double
+
+  var body: some View {
+    ControlGroupCapsule {
+      Button { step(-1) } label: { Image(systemName: "minus") }
+        .buttonStyle(.borderless)
+        .disabled(cellSize <= Double(Metrics.cellMin))
+        .help("Smaller thumbnails")
+      Slider(value: $cellSize, in: Double(Metrics.cellMin)...Double(Metrics.cellMax))
+        .tint(PinaxPalette.accent)
+        .frame(width: Metrics.zoomSliderWidth)
+        .accessibilityLabel("Thumbnail size")
+      Button { step(1) } label: { Image(systemName: "plus") }
+        .buttonStyle(.borderless)
+        .disabled(cellSize >= Double(Metrics.cellMax))
+        .help("Larger thumbnails")
+    }
+  }
+
+  private func step(_ direction: Double) {
+    cellSize = Double(Metrics.clampedCell(cellSize + direction * Double(Metrics.cellStep)))
+  }
+}
+
+// MARK: Inspector
+
+/// The settings, grouped like Settings, with the phase's two buttons at
+/// the bottom: Reset and Compress N, then Apply to Selection and Apply to
+/// All (greyed until a setting changes).
+struct BatchInspector: View {
+  @ObservedObject var model: BatchCompressModel
+
+  var body: some View {
+    VStack(spacing: 0) {
+      ScrollView {
+        BatchCompressForm(model: model)
+          .disabled(model.isBusy)
+          .padding(Metrics.inspectorPadding)
+      }
+      Divider()
+      HStack(spacing: DesignMetrics.spacing.s) {
+        if model.phase == .finished {
+          Button { model.apply(toSelection: true) } label: { buttonTitle("Apply to Selection") }
+            .disabled(!model.canApplyToSelection)
+          Button { model.apply(toSelection: false) } label: { buttonTitle("Apply to All") }
+            .buttonStyle(.borderedProminent)
+            .tint(PinaxPalette.accentFill)
+            .disabled(!model.canApplyToAll)
+        } else {
+          Button { model.reset() } label: { buttonTitle("Reset") }
+            .disabled(model.isBusy)
+          BatchCompressButton(model: model, fills: true)
+        }
+      }
+      .padding(Metrics.inspectorPadding)
+    }
+  }
+
+  private func buttonTitle(_ title: String) -> some View {
+    Text(title)
+      .lineLimit(1)
+      .minimumScaleFactor(0.8)
+      .frame(maxWidth: .infinity)
+  }
+}
+
+/// Compress N: in the inspector, or at the status bar's end while the
+/// inspector is not docked.
+struct BatchCompressButton: View {
+  @ObservedObject var model: BatchCompressModel
+  let fills: Bool
+
+  static func title(_ count: Int) -> String { "Compress \(count)" }
+
+  var body: some View {
+    Button { model.start() } label: {
+      Text(Self.title(model.rows.count))
+        .lineLimit(1)
+        .frame(maxWidth: fills ? .infinity : nil)
+    }
+    .keyboardShortcut(.defaultAction)
+    .buttonStyle(.borderedProminent)
+    .tint(PinaxPalette.accentFill)
+    .disabled(model.phase != .preparing || model.rows.isEmpty || model.isAdding)
+  }
+}
+
+// MARK: Status bar
+
+/// Along the bottom: `84 images · drop to add more, ⌫ to remove` while
+/// preparing, progress while running, then the summary with Restore
+/// Originals at the end.
+struct BatchStatusBar: View {
+  @ObservedObject var model: BatchCompressModel
+  /// Compress N at the end, while the inspector is not docked.
+  let showsCompress: Bool
+
+  static let prepareHint = " · drop to add more, ⌫ to remove"
+
+  var body: some View {
+    HStack(spacing: DesignMetrics.spacing.s) {
+      leading
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .layoutPriority(-1)
+      Spacer(minLength: DesignMetrics.spacing.s)
+      trailing
+    }
+    .font(.system(size: 11))
+    .controlSize(.small)
+    .padding(.horizontal, Metrics.padding)
+    .frame(height: Metrics.statusBarHeight)
+  }
+
+  @ViewBuilder private var leading: some View {
+    if model.phase == .running || model.isRedoing {
+      HStack(spacing: DesignMetrics.spacing.s) {
+        ProgressView(value: model.progress.total == 0 ? 0 : Double(model.progress.done) / Double(model.progress.total))
+          .progressViewStyle(.linear)
+          .tint(PinaxPalette.accentFill)
+          .frame(width: Metrics.progressWidth)
+        Text(model.isRedoing ? "Redoing \(model.progress.done) of \(model.progress.total)" : "\(model.progress.done) of \(model.progress.total)")
+          .fontWeight(.semibold)
+          .monospacedDigit()
+      }
+    } else if model.phase == .preparing {
+      HStack(spacing: DesignMetrics.spacing.s) {
+        Text(PinaxFormat.count(model.rows.count, singular: "image")).fontWeight(.semibold)
+          + Text(Self.prepareHint).foregroundStyle(.secondary)
+        if model.isAdding { ProgressView().controlSize(.mini) }
+      }
+    } else {
+      Self.summary(model.totals, bytesBefore: model.sourceBytes)
+    }
+  }
+
+  @ViewBuilder private var trailing: some View {
+    if model.phase == .running || model.isRedoing {
+      Button("Cancel", action: model.cancel)
+        .keyboardShortcut(.cancelAction)
+    } else if model.phase == .preparing {
+      if showsCompress { BatchCompressButton(model: model, fills: false) }
+    } else {
+      Button("Restore Originals") { Task { await model.restoreOriginals() } }
+        .disabled(model.restorableRows.isEmpty || model.isBusy)
+    }
+  }
+
+  /// `82 done · 1 failed · 1 skipped · 96,2 MB → 14,7 MB · −85%`.
+  static func summary(_ totals: BatchCompressModel.Totals, bytesBefore: Int64? = nil) -> Text {
+    var text = Text("\(totals.compressed) done").fontWeight(.semibold)
+    func part(_ string: String) {
+      text = text + Text(" · \(string)").foregroundStyle(.secondary)
+    }
+    if totals.failed > 0 { part("\(totals.failed) failed") }
+    if totals.skipped > 0 { part("\(totals.skipped) skipped") }
+    if totals.restored > 0 { part("\(totals.restored) restored") }
+    if totals.compressed > 0 {
+      part(
+        "\(PinaxFormat.fileSize(totals.bytesBefore)) → \(PinaxFormat.fileSize(totals.bytesAfter))")
+      if let percent = totals.percent {
+        text =
+          text + Text(" · ").foregroundStyle(.secondary)
+          + Text(BatchCompressRowView.percentText(percent))
+          .fontWeight(.semibold)
+          .foregroundStyle(percent < 0 ? BatchCompressPalette.saved : .secondary)
+      }
+    }
+    return text.monospacedDigit()
+  }
+}
+
+// MARK: Context menu
+
+/// Show in Finder, Open, Copy, Restore Original: for the selection when
+/// the clicked row or cell is in it, otherwise for that one.
+struct BatchRowMenu: View {
+  @ObservedObject var model: BatchCompressModel
+  let id: BatchCompressRow.ID
+
+  var body: some View {
+    let ids = model.menuTargets(id)
+    Button("Show in Finder") { model.showInFinder(ids) }
+    Button("Open") { model.open(ids) }
+    Button("Copy") { model.copy(ids) }
+    Divider()
+    Button("Restore Original") { Task { await model.restoreOriginals(of: ids) } }
+      .disabled(!model.canRestore(ids))
   }
 }
 
 // MARK: Table
 
-/// The file list as the migration sheet draws its lists: one white
-/// rounded group, hairlines between rows, rows of 30 pt.
+/// The table: rows of 28 with an 18 pt thumbnail; Name takes the width
+/// that is left and truncates in the middle. Results mark only the
+/// exceptions, and the status column goes when there are none.
 struct BatchCompressTable: View {
   @ObservedObject var model: BatchCompressModel
+  /// Below 760: the Type (Format) column hides.
+  let isNarrow: Bool
   @FocusState private var isFocused: Bool
 
   private var showsResults: Bool { model.phase != .preparing }
 
   var body: some View {
-    let shape = RoundedRectangle(cornerRadius: Metrics.cardRadius, style: .continuous)
+    let columns = BatchTableColumns(
+      results: showsResults, status: showsResults && model.hasExceptions, type: !isNarrow)
     VStack(spacing: 0) {
-      header
+      header(columns)
       Divider()
       ScrollViewReader { proxy in
         ScrollView {
           LazyVStack(spacing: 0) {
             ForEach(model.rows) { row in
               BatchCompressRowView(
-                row: row, showsResults: showsResults,
+                row: row, columns: columns,
                 isSelected: model.selection.contains(row.id), thumbnails: model.thumbnails
               )
               .id(row.id)
               .contentShape(Rectangle())
-              .onTapGesture {
-                let flags = NSEvent.modifierFlags
-                model.select(
-                  row.id, command: flags.contains(.command), shift: flags.contains(.shift))
-                isFocused = true
-              }
               .onTapGesture(count: 2) {
                 model.select(row.id)
                 model.openSelected()
               }
+              .simultaneousGesture(
+                TapGesture().onEnded {
+                  let flags = NSEvent.modifierFlags
+                  model.select(
+                    row.id, command: flags.contains(.command), shift: flags.contains(.shift))
+                  isFocused = true
+                })
+              .contextMenu { BatchRowMenu(model: model, id: row.id) }
               Rectangle()
                 .fill(PinaxPalette.Settings.rowDivider)
                 .frame(height: 1)
@@ -199,47 +463,36 @@ struct BatchCompressTable: View {
         }
       }
     }
-    .background(PinaxPalette.Settings.group, in: shape)
-    .clipShape(shape)
-    .overlay(shape.strokeBorder(PinaxPalette.Settings.groupRing, lineWidth: 1))
-    .focusable()
-    .focusEffectDisabled()
-    .focused($isFocused)
-    .onDeleteCommand { model.removeSelected() }
-    .onMoveCommand { direction in
-      switch direction {
-      case .up: model.moveSelection(by: -1)
-      case .down: model.moveSelection(by: 1)
-      default: break
-      }
-    }
-    .onKeyPress(characters: ["a"], phases: .down) { press in
-      guard press.modifiers.contains(.command) else { return .ignored }
-      model.selectAll()
-      return .handled
-    }
+    .background(PinaxPalette.Settings.group)
+    .batchSelectionKeys(model: model, focus: $isFocused, columns: 1)
   }
 
-  private var header: some View {
+  private func header(_ columns: BatchTableColumns) -> some View {
     HStack(spacing: Metrics.columnGap) {
-      if showsResults {
+      if columns.status {
         Color.clear.frame(width: Metrics.statusWidth)
       }
       headerTitle("Name", column: .name)
         .padding(.leading, Metrics.thumbnail + DesignMetrics.spacing.s)
         .frame(maxWidth: .infinity, alignment: .leading)
-      if showsResults {
-        headerTitle("Format", column: nil)
-          .frame(width: Metrics.formatWidth, alignment: .leading)
-        headerTitle("Size", column: .size)
-          .frame(width: Metrics.resultSizeWidth, alignment: .leading)
+      if columns.results {
+        if columns.type {
+          headerTitle("Format", column: nil)
+            .frame(width: Metrics.formatWidth, alignment: .leading)
+        }
+        headerTitle("Size", column: nil)
+          .frame(width: Metrics.sizeWidth, alignment: .trailing)
+        headerTitle("After", column: nil)
+          .frame(width: Metrics.afterWidth, alignment: .trailing)
         headerTitle("Saved", column: nil)
           .frame(width: Metrics.savedWidth, alignment: .trailing)
         headerTitle("Dimensions", column: nil)
           .frame(width: Metrics.dimensionsWidth, alignment: .trailing)
       } else {
-        headerTitle("Type", column: .type)
-          .frame(width: Metrics.typeWidth, alignment: .leading)
+        if columns.type {
+          headerTitle("Type", column: .type)
+            .frame(width: Metrics.typeWidth, alignment: .leading)
+        }
         headerTitle("Size", column: .size)
           .frame(width: Metrics.sizeWidth, alignment: .trailing)
       }
@@ -260,6 +513,7 @@ struct BatchCompressTable: View {
     }
     .font(.system(size: 11))
     .foregroundStyle(.secondary)
+    .lineLimit(1)
     if let column, !showsResults {
       Button { model.sort(by: column) } label: { label.contentShape(Rectangle()) }
         .buttonStyle(.plain)
@@ -269,35 +523,65 @@ struct BatchCompressTable: View {
   }
 }
 
-/// One row: status (once running), thumbnail and name, then the columns.
+/// Which of the table's columns show.
+struct BatchTableColumns: Equatable {
+  /// Format, After, Saved, Dimensions in place of Type.
+  var results: Bool
+  /// The status column: only when some row is an exception.
+  var status: Bool
+  /// Type (preparing) or Format (results); hidden below 760.
+  var type: Bool
+}
+
+/// One row: the status mark (exceptions only), thumbnail and name, then
+/// the columns. Skip and failure reasons go in Saved.
 struct BatchCompressRowView: View {
   let row: BatchCompressRow
-  let showsResults: Bool
+  let columns: BatchTableColumns
   let isSelected: Bool
   let thumbnails: BatchThumbnails
   @State private var image: NSImage?
 
+  /// `−82%`, `+4%`.
+  static func percentText(_ percent: Int) -> String {
+    percent < 0 ? "−\(-percent)%" : "+\(percent)%"
+  }
+
+  /// The Saved column's words for a row that was not compressed; nil for
+  /// one that was (it shows the percentage) or is waiting.
+  static func reason(_ status: BatchCompressRow.Status) -> String? {
+    switch status {
+    case .skipped(let reason): return reason
+    case .failed(let message): return message
+    case .restored: return "Original restored"
+    case .notStarted: return "Not started"
+    case .working: return "Compressing…"
+    case .waiting, .compressed: return nil
+    }
+  }
+
   var body: some View {
     HStack(spacing: Metrics.columnGap) {
-      if showsResults {
+      if columns.status {
         BatchStatusIcon(status: row.status)
           .frame(width: Metrics.statusWidth)
       }
       HStack(spacing: DesignMetrics.spacing.s) {
         thumbnail
         Text(row.name)
-          .font(.system(size: 12, design: .monospaced))
           .lineLimit(1)
           .truncationMode(.middle)
           .help(row.current.path)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
-      if showsResults {
+      if columns.results {
         resultColumns
       } else {
-        Text(row.sourceType)
-          .foregroundStyle(.secondary)
-          .frame(width: Metrics.typeWidth, alignment: .leading)
+        if columns.type {
+          Text(row.sourceType)
+            .foregroundStyle(.secondary)
+            .frame(width: Metrics.typeWidth, alignment: .leading)
+        }
         Text(PinaxFormat.fileSize(Int64(row.sourceBytes)))
           .monospacedDigit()
           .frame(width: Metrics.sizeWidth, alignment: .trailing)
@@ -324,261 +608,272 @@ struct BatchCompressRowView: View {
       }
     }
     .frame(width: Metrics.thumbnail, height: Metrics.thumbnail)
-    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-  }
-
-  private var isPending: Bool {
-    switch row.status {
-    case .waiting, .working, .notStarted: return true
-    default: return false
-    }
+    .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
   }
 
   @ViewBuilder private var resultColumns: some View {
-    Text(row.formatText)
-      .foregroundStyle(isPending ? .secondary : .primary)
+    if columns.type {
+      Text(row.formatText)
+        .lineLimit(1)
+        .frame(width: Metrics.formatWidth, alignment: .leading)
+    }
+    Text(PinaxFormat.fileSize(Int64(row.sourceBytes)))
+      .foregroundStyle(.secondary)
+      .monospacedDigit()
       .lineLimit(1)
-      .frame(width: Metrics.formatWidth, alignment: .leading)
-    sizeText
-      .lineLimit(1)
-      .truncationMode(.tail)
-      .frame(width: Metrics.resultSizeWidth, alignment: .leading)
+      .frame(width: Metrics.sizeWidth, alignment: .trailing)
+    Group {
+      if row.status == .compressed {
+        Text(PinaxFormat.fileSize(Int64(row.outputBytes ?? row.sourceBytes)))
+          .fontWeight(.semibold)
+      } else {
+        Text("")
+      }
+    }
+    .monospacedDigit()
+    .lineLimit(1)
+    .frame(width: Metrics.afterWidth, alignment: .trailing)
     savedText
       .lineLimit(1)
+      .truncationMode(.tail)
       .frame(width: Metrics.savedWidth, alignment: .trailing)
     Text(PinaxFormat.dimensions(width: row.pixelSize?.width, height: row.pixelSize?.height) ?? "")
       .foregroundStyle(.secondary)
       .monospacedDigit()
+      .lineLimit(1)
       .frame(width: Metrics.dimensionsWidth, alignment: .trailing)
   }
 
-  @ViewBuilder private var sizeText: some View {
-    let before = PinaxFormat.fileSize(Int64(row.sourceBytes))
-    switch row.status {
-    case .working:
-      Text("Compressing…").foregroundStyle(.secondary)
-    case .compressed:
-      let after = PinaxFormat.fileSize(Int64(row.outputBytes ?? row.sourceBytes))
-      (Text("\(before) → ") + Text(after).fontWeight(.semibold)).monospacedDigit()
-    case .failed(let message):
-      Text(message).foregroundStyle(PinaxPalette.red).help(message)
-    case .waiting, .notStarted:
-      Text(before).foregroundStyle(.secondary).monospacedDigit()
-    case .skipped, .restored:
-      Text(before).monospacedDigit()
-    }
-  }
-
   @ViewBuilder private var savedText: some View {
-    switch row.status {
-    case .compressed:
-      if let percent = row.percent {
-        Text(percent < 0 ? "−\(-percent)%" : "+\(percent)%")
-          .fontWeight(.semibold)
-          .monospacedDigit()
-          .foregroundStyle(percent < 0 ? BatchCompressPalette.saved : .secondary)
-      }
-    case .skipped(let reason):
-      Text(reason).font(.system(size: 12)).foregroundStyle(.secondary)
-    case .restored:
-      Text("Original restored").font(.system(size: 12)).foregroundStyle(.secondary)
-    case .notStarted:
-      Text("Not started").font(.system(size: 12)).foregroundStyle(.secondary)
-    default:
-      EmptyView()
+    if let percent = row.percent {
+      Text(Self.percentText(percent))
+        .fontWeight(.semibold)
+        .monospacedDigit()
+        .foregroundStyle(percent < 0 ? BatchCompressPalette.saved : .secondary)
+    } else if let reason = Self.reason(row.status) {
+      Text(reason)
+        .font(.system(size: 12))
+        .foregroundStyle(row.isFailed ? PinaxPalette.red : .secondary)
+        .help(reason)
     }
   }
 }
 
-/// Waiting ring, spinner, done check, skipped dash, failed cross, restored.
+/// The status column's marks, for the exceptions only: grey for skipped
+/// and not started, the failed colour for failed, a spinner while working.
 struct BatchStatusIcon: View {
   let status: BatchCompressRow.Status
 
   var body: some View {
     switch status {
-    case .waiting, .notStarted:
-      Image(systemName: "circle").foregroundStyle(.tertiary)
     case .working:
       ProgressView().controlSize(.mini).tint(PinaxPalette.accentFill)
-    case .compressed:
-      Image(systemName: "checkmark.circle.fill").foregroundStyle(BatchCompressPalette.saved)
-    case .skipped:
+    case .skipped, .notStarted:
       Image(systemName: "minus.circle.fill").foregroundStyle(.secondary)
     case .failed:
       Image(systemName: "xmark.circle.fill").foregroundStyle(PinaxPalette.red)
-    case .restored:
-      Image(systemName: "arrow.uturn.backward.circle.fill").foregroundStyle(PinaxPalette.accentFill)
+    case .waiting, .compressed, .restored:
+      Color.clear
     }
   }
 }
 
-// MARK: Bars
+// MARK: Grid
 
-/// Preparing: `84 files · drop to add more, select and ⌫ to remove`,
-/// Reset, Cancel, Compress 84 Images.
-struct BatchPrepareBar: View {
+/// The grid: cells 72–160 pt as the zoom sets, 8 apart in a row and 10
+/// between rows, the columns sharing the width as in the gallery. Zooming
+/// keeps the top-left visible cell in place.
+struct BatchCompressGrid: View {
   @ObservedObject var model: BatchCompressModel
+  let cellSize: CGFloat
+  @State private var topID: BatchCompressRow.ID?
+  @State private var columnCount = 1
+  @FocusState private var isFocused: Bool
 
   var body: some View {
-    HStack(spacing: DesignMetrics.spacing.s) {
-      Text(PinaxFormat.count(model.rows.count, singular: "file")).fontWeight(.semibold)
-        + Text(" · drop to add more, select and ⌫ to remove").foregroundStyle(.secondary)
-      if model.isAdding { ProgressView().controlSize(.small) }
-      Spacer()
-      Button("Reset") { model.reset() }
-      Button("Cancel") { NSApp.keyWindow?.performClose(nil) }
-        .keyboardShortcut(.cancelAction)
-      Button("Compress \(PinaxFormat.count(model.rows.count, singular: "Image"))") { model.start() }
-        .keyboardShortcut(.defaultAction)
-        .buttonStyle(.borderedProminent)
-        .tint(PinaxPalette.accentFill)
-        .disabled(model.rows.isEmpty || model.isAdding)
-    }
-    .padding(.horizontal, Metrics.padding)
-    .padding(.vertical, DesignMetrics.spacing.m)
-  }
-}
-
-/// A run or an Apply in progress: `31 of 84`, a bar, a detail, Cancel.
-struct BatchProgressBar: View {
-  let label: String
-  let fraction: Double
-  let detail: String?
-  let cancel: () -> Void
-
-  var body: some View {
-    HStack(spacing: DesignMetrics.spacing.s) {
-      ProgressView().controlSize(.small)
-      Text(label).fontWeight(.semibold).monospacedDigit()
-      ProgressView(value: fraction)
-        .progressViewStyle(.linear)
-        .tint(PinaxPalette.accentFill)
-        .frame(width: Metrics.progressWidth)
-      if let detail {
-        Text(detail).foregroundStyle(.secondary).monospacedDigit()
+    GeometryReader { proxy in
+      let layout = Metrics.gridColumns(width: proxy.size.width - Metrics.padding * 2, cell: cellSize)
+      ScrollViewReader { scroller in
+        ScrollView {
+          LazyVGrid(
+            columns: Array(
+              repeating: GridItem(.fixed(layout.width), spacing: Metrics.cellColumnGap, alignment: .top),
+              count: layout.count),
+            alignment: .leading, spacing: Metrics.cellRowGap
+          ) {
+            ForEach(model.rows) { row in
+              BatchGridCell(
+                row: row, side: layout.width, isSelected: model.selection.contains(row.id),
+                phase: model.phase, thumbnails: model.thumbnails
+              )
+              .id(row.id)
+              .contentShape(Rectangle())
+              .onTapGesture(count: 2) {
+                model.select(row.id)
+                model.openSelected()
+              }
+              .simultaneousGesture(
+                TapGesture().onEnded {
+                  let flags = NSEvent.modifierFlags
+                  model.select(
+                    row.id, command: flags.contains(.command), shift: flags.contains(.shift))
+                  isFocused = true
+                })
+              .contextMenu { BatchRowMenu(model: model, id: row.id) }
+            }
+          }
+          .scrollTargetLayout()
+          .padding(Metrics.padding)
+        }
+        .scrollPosition(id: $topID, anchor: .topLeading)
+        .onChange(of: cellSize) { _, _ in
+          guard let id = topID else { return }
+          var transaction = Transaction()
+          transaction.disablesAnimations = true
+          withTransaction(transaction) { scroller.scrollTo(id, anchor: .topLeading) }
+        }
+        .onChange(of: model.selection) { _, selection in
+          if selection.count == 1, let id = selection.first { scroller.scrollTo(id) }
+        }
       }
-      Spacer()
-      Button("Cancel", action: cancel)
-        .keyboardShortcut(.cancelAction)
+      .onAppear { columnCount = layout.count }
+      .onChange(of: layout.count) { _, count in columnCount = count }
     }
-    .padding(.horizontal, Metrics.padding)
-    .padding(.vertical, DesignMetrics.spacing.m)
+    .background(PinaxPalette.Settings.group)
+    .batchSelectionKeys(model: model, focus: $isFocused, columns: columnCount)
   }
 }
 
-/// Adjusting: what changed and for which rows, Apply to Selection, Apply
-/// to All.
-struct BatchApplyBar: View {
-  @ObservedObject var model: BatchCompressModel
+/// One cell: the square thumbnail with its badge at the lower left, the
+/// name on one line under it. Skipped and failed cells are dimmed and say
+/// why; the failed badge takes the failed colour.
+struct BatchGridCell: View {
+  let row: BatchCompressRow
+  let side: CGFloat
+  let isSelected: Bool
+  let phase: BatchCompressModel.Phase
+  let thumbnails: BatchThumbnails
+  @State private var image: NSImage?
+
+  /// The badge: `1,4 MB · PNG` before, `250 kB · −82%` after, or the
+  /// reason. Below 88 pt one value: the size before, the percentage after.
+  static func badge(_ row: BatchCompressRow, compact: Bool) -> String {
+    let size = PinaxFormat.fileSize(Int64(row.sourceBytes))
+    switch row.status {
+    case .compressed:
+      let after = PinaxFormat.fileSize(Int64(row.outputBytes ?? row.sourceBytes))
+      guard let percent = row.percent else { return after }
+      let saved = BatchCompressRowView.percentText(percent)
+      return compact ? saved : "\(after) · \(saved)"
+    case .skipped(let reason), .failed(let reason):
+      return reason
+    case .working:
+      return compact ? size : "Compressing…"
+    case .notStarted:
+      return compact ? size : "Not started"
+    case .waiting, .restored:
+      return compact ? size : "\(size) · \(row.sourceType)"
+    }
+  }
+
+  private var isDimmed: Bool {
+    switch row.status {
+    case .skipped, .failed, .notStarted: return true
+    default: return false
+    }
+  }
 
   var body: some View {
-    HStack(spacing: DesignMetrics.spacing.s) {
-      Text(model.changeSummary)
-        .foregroundStyle(model.canApplyToAll || model.canApplyToSelection ? .primary : .secondary)
+    VStack(alignment: .leading, spacing: Metrics.cellNameGap) {
+      thumbnail
+      Text(row.name)
+        .font(.system(size: side < Metrics.cellCompact ? 10 : 11))
         .lineLimit(1)
-        .truncationMode(.tail)
-      Spacer()
-      Button("Apply to Selection") { model.apply(toSelection: true) }
-        .disabled(!model.canApplyToSelection)
-      Button("Apply to All") { model.apply(toSelection: false) }
-        .buttonStyle(.borderedProminent)
-        .tint(PinaxPalette.accentFill)
-        .disabled(!model.canApplyToAll)
+        .truncationMode(.middle)
+        .frame(width: side, alignment: .leading)
+        .help(row.current.path)
     }
-    .padding(.horizontal, Metrics.padding)
-    .padding(.vertical, DesignMetrics.spacing.m)
+    .task(id: row.source) {
+      image = thumbnails.cached(row.source, size: .cell)
+      if image == nil { image = await thumbnails.load(row.source, size: .cell) }
+    }
   }
-}
 
-/// Results: `82 done · 2 skipped · 96,2 MB → 14,7 MB · −85%`, as the
-/// Optimize report's status line, and Adjust Settings….
-struct BatchSummaryBar: View {
-  @ObservedObject var model: BatchCompressModel
+  private var thumbnail: some View {
+    let shape = RoundedRectangle(cornerRadius: Metrics.cellRadius, style: .continuous)
+    return Color.secondary.opacity(0.12)
+      .overlay {
+        if let image {
+          Image(nsImage: image)
+            .resizable()
+            .aspectRatio(contentMode: .fill)
+        }
+      }
+      .frame(width: side, height: side)
+      .clipShape(shape)
+      .opacity(isDimmed ? Metrics.dimmedOpacity : 1)
+      .overlay(alignment: .bottomLeading) { badge.padding(DesignMetrics.spacing.xs) }
+      .overlay {
+        if row.status == .working {
+          ProgressView().controlSize(.small)
+        }
+      }
+      .overlay {
+        if isSelected {
+          shape.strokeBorder(PinaxPalette.accentFill, lineWidth: 2.5)
+        }
+      }
+  }
 
-  var body: some View {
-    let totals = model.totals
-    HStack(spacing: DesignMetrics.spacing.s) {
-      Image(systemName: totals.failed > 0 ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
-        .foregroundStyle(totals.failed > 0 ? PinaxPalette.red : BatchCompressPalette.saved)
-      Self.summary(totals)
+  @ViewBuilder private var badge: some View {
+    let text = Self.badge(row, compact: side < Metrics.cellCompact)
+    if row.isFailed {
+      Text(text)
+        .font(.caption2.weight(.semibold))
+        .foregroundStyle(.white)
         .lineLimit(1)
-      Spacer()
-      Button {
-        model.isAdjusting.toggle()
-      } label: {
-        Label(model.isAdjusting ? "Hide Settings" : "Adjust Settings…", systemImage: "slider.horizontal.3")
-      }
-      .disabled(model.isRedoing)
-    }
-    .padding(.horizontal, Metrics.padding)
-    .padding(.vertical, DesignMetrics.spacing.m)
-  }
-
-  static func summary(_ totals: BatchCompressModel.Totals) -> Text {
-    var text = Text("\(totals.compressed) done").fontWeight(.semibold)
-    func part(_ string: String) {
-      text = text + Text(" · \(string)").foregroundStyle(.secondary)
-    }
-    if totals.skipped > 0 { part("\(totals.skipped) skipped") }
-    if totals.failed > 0 { part("\(totals.failed) failed") }
-    if totals.restored > 0 { part("\(totals.restored) restored") }
-    if totals.compressed > 0 {
-      part(
-        "\(PinaxFormat.fileSize(totals.bytesBefore)) → \(PinaxFormat.fileSize(totals.bytesAfter))")
-      if let percent = totals.percent {
-        text =
-          text + Text(" · ").foregroundStyle(.secondary)
-          + Text(percent < 0 ? "−\(-percent)%" : "+\(percent)%")
-          .fontWeight(.semibold)
-          .foregroundStyle(percent < 0 ? BatchCompressPalette.saved : .secondary)
-      }
-    }
-    return text.monospacedDigit()
-  }
-}
-
-/// The selected rows' Show in Finder, Open, Copy on the left; the whole
-/// batch's Restore Originals, Show Backups in Finder, Delete Backups… on
-/// the right.
-struct BatchResultActions: View {
-  @ObservedObject var model: BatchCompressModel
-
-  var body: some View {
-    let hasSelection = !model.selection.isEmpty
-    HStack(spacing: DesignMetrics.spacing.s) {
-      Button("Show in Finder") { model.showSelectedInFinder() }
-        .disabled(!hasSelection)
-      Button("Open") { model.openSelected() }
-        .disabled(!hasSelection)
-      Button("Copy") { model.copySelected() }
-        .disabled(!hasSelection)
-      Spacer()
-      Button("Restore Originals") { Task { await model.restoreOriginals() } }
-        .disabled(model.restorableRows.isEmpty || model.isBusy)
-      Button("Show Backups in Finder") { model.showBackupsInFinder() }
-        .disabled(model.backupFolders.isEmpty)
-      Button("Delete Backups…") { confirmDelete() }
-        .disabled(model.backupFolders.isEmpty || model.isBusy)
-    }
-    .padding(.horizontal, Metrics.padding)
-    .padding(.vertical, DesignMetrics.spacing.m)
-  }
-
-  private func confirmDelete() {
-    let alert = NSAlert()
-    alert.messageText = "Delete This Batch's Backups?"
-    alert.informativeText = "The compressed files stay. Their originals can no longer be restored."
-    alert.addButton(withTitle: "Delete Backups")
-    alert.addButton(withTitle: "Cancel")
-    alert.buttons.first?.hasDestructiveAction = true
-    let handle: (NSApplication.ModalResponse) -> Void = { response in
-      if response == .alertFirstButtonReturn { model.deleteBackups() }
-    }
-    if let window = NSApp.keyWindow {
-      alert.beginSheetModal(for: window, completionHandler: handle)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 3)
+        .background(PinaxPalette.red, in: RoundedRectangle(cornerRadius: DesignMetrics.radius.chip))
+        .frame(maxWidth: side - DesignMetrics.spacing.xs * 2, alignment: .leading)
+        .help(text)
     } else {
-      handle(alert.runModal())
+      Text(text)
+        .monospacedDigit()
+        .gridCornerLabel(weight: .semibold)
+        .frame(maxWidth: side - DesignMetrics.spacing.xs * 2, alignment: .leading)
+        .help(text)
     }
+  }
+}
+
+// MARK: Keys
+
+extension View {
+  /// The table's and grid's keys: arrows move the selection (by a row of
+  /// cells up and down in the grid), ⌘A selects all, ⌫ removes.
+  func batchSelectionKeys(
+    model: BatchCompressModel, focus: FocusState<Bool>.Binding, columns: Int
+  ) -> some View {
+    self
+      .focusable()
+      .focusEffectDisabled()
+      .focused(focus)
+      .onDeleteCommand { model.removeSelected() }
+      .onMoveCommand { direction in
+        switch direction {
+        case .up: model.moveSelection(by: -max(columns, 1))
+        case .down: model.moveSelection(by: max(columns, 1))
+        case .left where columns > 1: model.moveSelection(by: -1)
+        case .right where columns > 1: model.moveSelection(by: 1)
+        default: break
+        }
+      }
+      .onKeyPress(characters: ["a"], phases: .down) { press in
+        guard press.modifiers.contains(.command) else { return .ignored }
+        model.selectAll()
+        return .handled
+      }
   }
 }
 

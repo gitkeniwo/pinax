@@ -438,12 +438,51 @@ import UniformTypeIdentifiers
     #expect(handed.count == 3)
     #expect(model.cards.isEmpty)
     #expect(model.batch?.state == .notStarted)
-    #expect(CompressBatchCardView.lines(try #require(model.batch)).state == "Not started")
+    let notStarted = CompressBatchCardView.lines(try #require(model.batch))
+    #expect(notStarted.state == "Not started")
+    #expect(notStarted.detail.hasSuffix(" · 3 JPEG"))
+    #expect(model.batch?.folder?.standardizedFileURL == folder.standardizedFileURL)
     model.updateBatch(.running(done: 1, total: 3))
-    #expect(CompressBatchCardView.lines(try #require(model.batch)).state == "Compressing 1 of 3")
+    let running = CompressBatchCardView.lines(try #require(model.batch))
+    #expect(running.state == "Compressing 1 of 3")
+    #expect(!running.detail.contains("·"))
     model.showBatch()
     #expect(shown == 1)
     #expect(model.totals.files == 0, "the batch card is not counted")
+    var restored = 0
+    model.restoreBatchOriginals = { restored += 1 }
+    model.restoreBatch()
+    #expect(restored == 0, "nothing to restore while running")
+    model.removeBatch()
+    #expect(model.batch != nil, "a running batch's card stays")
+    var totals = LocalCompressTotals()
+    totals.compressed = 2
+    totals.skipped = 1
+    totals.bytesBefore = 3_000_000
+    totals.bytesAfter = 480_000
+    model.updateBatch(.finished(totals))
+    let done = CompressBatchCardView.lines(try #require(model.batch))
+    #expect(done.state.hasSuffix(" · −84%"))
+    #expect(done.detail == "2 compressed · 1 skipped")
+    model.restoreBatch()
+    #expect(restored == 1)
+    model.removeBatch()
+    #expect(model.batch == nil)
+    #expect(handed.allSatisfy { FileManager.default.fileExists(atPath: $0.path) }, "Remove leaves the files")
+  }
+
+  @Test("The batch card's icons follow its state")
+  func batchCardIcons() {
+    typealias Card = CompressBatchCardView
+    #expect(Card.specs.map(\.help) == ["Show Window", "Restore Originals", "Show in Finder", "Remove"])
+    let enabled = { (state: CompressZoneModel.BatchCard.State) in
+      Card.specs.filter { Card.isEnabled($0, state: state) }.map(\.id)
+    }
+    #expect(enabled(.notStarted) == [Card.showWindow.id, Card.remove.id])
+    #expect(enabled(.running(done: 1, total: 2)) == [Card.showWindow.id, Card.reveal.id])
+    #expect(enabled(.finished(LocalCompressTotals())).count == 4)
+    let files = ["a.jpg", "b.JPG", "c.png", "d.jpeg"].map { URL(fileURLWithPath: "/tmp/\($0)") }
+    #expect(CompressZoneModel.BatchCard.formats(of: files) == "3 JPEG, 1 PNG")
   }
 
   @Test("Stop All drops the images not yet started and keeps the finished ones")

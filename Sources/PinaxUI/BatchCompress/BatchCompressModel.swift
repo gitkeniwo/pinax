@@ -342,7 +342,16 @@ public final class BatchCompressModel: ObservableObject {
   /// Restore Originals: every copy goes back to its original. All
   /// restored, the rows say so; any refused, the result sheet lists them.
   public func restoreOriginals() async {
-    let targets = restorableRows
+    await restore(restorableRows)
+  }
+
+  /// Restore Original on the context menu: the rows it acts on.
+  public func restoreOriginals(of ids: [BatchCompressRow.ID]) async {
+    let wanted = Set(ids)
+    await restore(restorableRows.filter { wanted.contains($0.id) })
+  }
+
+  private func restore(_ targets: [BatchCompressRow]) async {
     guard !targets.isEmpty, !isBusy else { return }
     isRestoring = true
     defer { isRestoring = false }
@@ -512,24 +521,70 @@ public final class BatchCompressModel: ObservableObject {
 
   // MARK: Selected rows
 
+  /// The rows a context menu on `id` acts on: the selection when the
+  /// clicked row is part of it, otherwise that row alone.
+  public func menuTargets(_ id: BatchCompressRow.ID) -> [BatchCompressRow.ID] {
+    selection.contains(id) ? rows.filter { selection.contains($0.id) }.map(\.id) : [id]
+  }
+
+  /// Restore Original on the context menu is offered for these rows.
+  public func canRestore(_ ids: [BatchCompressRow.ID]) -> Bool {
+    guard !isBusy else { return false }
+    let wanted = Set(ids)
+    return restorableRows.contains { wanted.contains($0.id) }
+  }
+
+  private func urls(_ ids: [BatchCompressRow.ID]) -> [URL] {
+    let wanted = Set(ids)
+    return rows.filter { wanted.contains($0.id) }.map(\.current)
+  }
+
   /// Show in Finder for the selection.
-  public func showSelectedInFinder() {
-    let urls = selectedRows.map(\.current)
+  public func showSelectedInFinder() { showInFinder(selectedRows.map(\.id)) }
+
+  public func showInFinder(_ ids: [BatchCompressRow.ID]) {
+    let urls = urls(ids)
     guard !urls.isEmpty else { return }
     NSWorkspace.shared.activateFileViewerSelecting(urls)
   }
 
-  public func openSelected() {
-    for url in selectedRows.map(\.current) { NSWorkspace.shared.open(url) }
+  public func openSelected() { open(selectedRows.map(\.id)) }
+
+  public func open(_ ids: [BatchCompressRow.ID]) {
+    for url in urls(ids) { NSWorkspace.shared.open(url) }
   }
 
   /// Copy: the files themselves, as Finder copies them.
-  public func copySelected() {
-    let urls = selectedRows.map(\.current)
+  public func copySelected() { copy(selectedRows.map(\.id)) }
+
+  public func copy(_ ids: [BatchCompressRow.ID]) {
+    let urls = urls(ids)
     guard !urls.isEmpty else { return }
     let pasteboard = NSPasteboard.general
     pasteboard.clearContents()
     pasteboard.writeObjects(urls as [NSURL])
+  }
+
+  // MARK: Showing
+
+  /// Rows that get a mark in the status column: skipped, failed, not
+  /// started, and the ones being worked on. Compressed rows get none.
+  public var hasExceptions: Bool {
+    rows.contains { row in
+      switch row.status {
+      case .skipped, .failed, .notStarted, .working: return true
+      default: return false
+      }
+    }
+  }
+
+  /// The batch's total size before compressing.
+  public var sourceBytes: Int64 { rows.reduce(0) { $0 + Int64($1.sourceBytes) } }
+
+  /// The window's subtitle: `84 images · 96,2 MB`.
+  public var subtitle: String {
+    guard !rows.isEmpty else { return "No images" }
+    return "\(PinaxFormat.count(rows.count, singular: "image")) · \(PinaxFormat.fileSize(sourceBytes))"
   }
 
   public func showBackupsInFinder() {
@@ -551,30 +606,48 @@ private enum BatchEvent: Sendable {
   case run(String)
 }
 
-/// Small row thumbnails, read from each file's own preview at 2× the row's
-/// 20 pt and kept in a bounded cache.
+/// Thumbnails read from each file's own preview and kept in bounded
+/// caches: small ones for the table's rows, larger ones for the grid.
 @MainActor
 public final class BatchThumbnails {
-  private let cache: NSCache<NSURL, NSImage> = {
+  /// The two sizes kept: the table row's and the grid's largest cell, at 2×.
+  public enum Size: Sendable {
+    case row, cell
+
+    var pixels: Int { self == .row ? 48 : 320 }
+  }
+
+  private let rowCache: NSCache<NSURL, NSImage> = {
     let cache = NSCache<NSURL, NSImage>()
     cache.countLimit = 400
     return cache
   }()
 
+  private let cellCache: NSCache<NSURL, NSImage> = {
+    let cache = NSCache<NSURL, NSImage>()
+    cache.totalCostLimit = 96 * 1024 * 1024
+    return cache
+  }()
+
   nonisolated static let pixelSize = 48
 
-  public func cached(_ url: URL) -> NSImage? { cache.object(forKey: url as NSURL) }
+  private func cache(_ size: Size) -> NSCache<NSURL, NSImage> { size == .row ? rowCache : cellCache }
 
-  public func load(_ url: URL) async -> NSImage? {
-    if let image = cached(url) { return image }
-    let cgImage = await Task.detached(priority: .utility) { Self.thumbnail(url) }.value
+  public func cached(_ url: URL, size: Size = .row) -> NSImage? {
+    cache(size).object(forKey: url as NSURL)
+  }
+
+  public func load(_ url: URL, size: Size = .row) async -> NSImage? {
+    if let image = cached(url, size: size) { return image }
+    let pixels = size.pixels
+    let cgImage = await Task.detached(priority: .utility) { Self.thumbnail(url, pixels: pixels) }.value
     guard let cgImage else { return nil }
     let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width / 2, height: cgImage.height / 2))
-    cache.setObject(image, forKey: url as NSURL)
+    cache(size).setObject(image, forKey: url as NSURL, cost: cgImage.width * cgImage.height * 4)
     return image
   }
 
-  nonisolated static func thumbnail(_ url: URL) -> CGImage? {
+  nonisolated static func thumbnail(_ url: URL, pixels: Int = pixelSize) -> CGImage? {
     autoreleasepool {
       guard
         let source = CGImageSourceCreateWithURL(
@@ -586,7 +659,7 @@ public final class BatchThumbnails {
           kCGImageSourceCreateThumbnailFromImageIfAbsent: true,
           kCGImageSourceCreateThumbnailWithTransform: true,
           kCGImageSourceShouldCacheImmediately: true,
-          kCGImageSourceThumbnailMaxPixelSize: pixelSize,
+          kCGImageSourceThumbnailMaxPixelSize: pixels,
         ] as CFDictionary)
     }
   }

@@ -76,9 +76,13 @@ public final class BatchCompressWindows: NSObject, NSWindowDelegate {
     window.isReleasedWhenClosed = false
     window.contentMinSize = NSSize(
       width: BatchCompressMetrics.minWidth, height: BatchCompressMetrics.minHeight)
-    let hosting = NSHostingView(rootView: BatchCompressView(model: model))
-    hosting.sizingOptions = []
-    window.contentView = hosting
+    window.toolbarStyle = .unified
+    // SwiftUI draws the toolbar (Grid | Table, zoom, the inspector toggle)
+    // and the title with its `84 images · 96,2 MB` subtitle.
+    let controller = NSHostingController(rootView: BatchCompressView(model: model))
+    controller.sizingOptions = []
+    controller.sceneBridgingOptions = [.title, .toolbars]
+    window.contentViewController = controller
     window.setContentSize(
       NSSize(width: BatchCompressMetrics.width, height: BatchCompressMetrics.height))
     window.delegate = self

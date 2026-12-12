@@ -124,6 +124,23 @@ public struct BatchCompressParameters: Hashable, Sendable {
     }
   }
 
+  /// The inspector's pop-up: `Replace`, `Beside original`, a folder.
+  static func sameFormatShortTitle(_ value: SameFormat) -> String {
+    switch value {
+    case .replace: return "Replace"
+    case .besideOriginal: return "Beside original"
+    case .folder(let url): return url.lastPathComponent
+    }
+  }
+
+  static func changedFormatShortTitle(_ value: ChangedFormat) -> String {
+    switch value {
+    case .besideOriginal: return "Beside original"
+    case .replace: return "Replace"
+    case .folder(let url): return url.lastPathComponent
+    }
+  }
+
   static func changedFormatTitle(_ value: ChangedFormat) -> String {
     switch value {
     case .besideOriginal: return "Save beside original"
