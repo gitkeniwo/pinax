@@ -181,9 +181,18 @@ import Testing
       window.contentView = host
       window.orderFront(nil)
       defer { window.orderOut(nil) }
-      try await Task.sleep(for: .milliseconds(300))
-      let page = try #require(
-        scrollViews(in: host).max { $0.frame.width < $1.frame.width }, "\(tab)")
+      // The toolbar makes the bar the band's height on one layout pass, and
+      // the page's scroll view grows under it and takes its inset on a later
+      // one; a busy runner can take a while to reach it.
+      var found = scrollViews(in: host).max { $0.frame.width < $1.frame.width }
+      let deadline = Date().addingTimeInterval(5)
+      while (found?.contentInsets.top ?? 0) != band, Date() < deadline {
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        found = scrollViews(in: host).max { $0.frame.width < $1.frame.width }
+      }
+      let page = try #require(found, "\(tab)")
       // At rest the content begins at the band's lower edge.
       #expect(page.contentInsets.top == band, "\(tab)")
       #expect(page.contentView.bounds.origin.y == -band, "\(tab)")
