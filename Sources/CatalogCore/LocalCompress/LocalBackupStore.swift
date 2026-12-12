@@ -572,7 +572,9 @@ public struct LocalBackupStore: Sendable {
           continue
         }
         guard let duration = historyRetention.duration else { continue }
-        if let prunedAt = run.prunedAt {
+        if historyRetention == .withOriginals {
+          if run.createdAt < cutoff, (try? delete(run.runID)) != nil { changed.append(run.runID) }
+        } else if let prunedAt = run.prunedAt {
           if now.timeIntervalSince(prunedAt) >= duration {
             if (try? delete(run.runID)) != nil { changed.append(run.runID) }
           }
