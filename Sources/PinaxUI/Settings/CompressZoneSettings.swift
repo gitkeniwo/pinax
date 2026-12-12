@@ -52,6 +52,9 @@ struct CompressZoneSettings: View {
     .disabled(!preferences.isEnabled)
     .opacity(preferences.isEnabled ? 1 : Metrics.disabledOpacity)
     .task(id: preferences.retentionDays) { await loadBackups() }
+    .onReceive(NotificationCenter.default.publisher(for: .pinaxCompressBackupsChanged)) { _ in
+      Task { await loadBackups() }
+    }
   }
 
   private var compress: some View {
@@ -205,9 +208,9 @@ struct CompressZoneSettings: View {
   private func loadBackups() async {
     let root = LocalBackupStore().root
     let runs = await Task.detached(priority: .utility) {
-      LocalBackupStore(root: root).runs()
+      CompressBackupsModel.listed(LocalBackupStore(root: root).runs())
     }.value
-    backups = (runs.count, runs.reduce(0) { $0 + $1.bytes })
+    backups = (runs.count, runs.reduce(0) { $0 + $1.backupBytes })
   }
 
   static func runFolderPanel() -> URL? {

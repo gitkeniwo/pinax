@@ -32,8 +32,8 @@ public enum CompressChangedFormatChoice: String, CaseIterable, Sendable {
   }
 }
 
-/// The compress drop zone's settings: its switch and corner, the batch
-/// threshold, where copies go, the image settings and how long originals
+/// The compress drop zone's settings: its switch, corner and look (size,
+/// layout, appearance), the batch threshold, where copies go, the image settings and how long originals
 /// are kept. Machine-local, in `UserDefaults`, apart from every project's
 /// upload settings.
 @MainActor
@@ -51,6 +51,15 @@ public final class LocalCompressPreferences: ObservableObject {
   private static let convertsKey = prefix + "convertsToJPEG"
   private static let keepsMetadataKey = prefix + "keepsMetadata"
   private static let retentionDaysKey = prefix + "retentionDays"
+  private static let appearanceKey = prefix + "appearance"
+  private static let layoutKey = prefix + "layout"
+  private static let widthKey = prefix + "width"
+  private static let heightKey = prefix + "height"
+  /// The upload zone's look, which the compress zone starts from.
+  private static let uploadAppearanceKey = "pinax.dropZone.appearance"
+  private static let uploadLayoutKey = "pinax.dropZone.layout"
+  private static let uploadWidthKey = "pinax.dropZone.width"
+  private static let uploadHeightKey = "pinax.dropZone.height"
 
   public static let thresholdRange = 2...500
   public static let defaultThreshold = 30
@@ -134,12 +143,54 @@ public final class LocalCompressPreferences: ObservableObject {
     didSet { if oldValue != retentionDays { defaults.set(retentionDays, forKey: Self.retentionDaysKey) } }
   }
 
+  @Published public var appearance: DropZoneAppearance {
+    didSet {
+      guard oldValue != appearance else { return }
+      defaults.set(appearance.rawValue, forKey: Self.appearanceKey)
+      lookChanged.send()
+    }
+  }
+
+  @Published public var layout: DropZoneLayout {
+    didSet {
+      guard oldValue != layout else { return }
+      defaults.set(layout.rawValue, forKey: Self.layoutKey)
+      lookChanged.send()
+    }
+  }
+
+  /// The panel's size, always inside `DropZoneSize`'s ranges.
+  @Published public private(set) var size: CGSize {
+    didSet {
+      guard oldValue != size else { return }
+      defaults.set(Double(size.width), forKey: Self.widthKey)
+      defaults.set(Double(size.height), forKey: Self.heightKey)
+      lookChanged.send()
+      placementChanged.send()
+    }
+  }
+
+  public func setSize(_ size: CGSize) {
+    let clamped = DropZoneSize.clamped(size)
+    if clamped != self.size { self.size = clamped }
+  }
+
+  public func resetSize() {
+    setSize(DropZoneSize.defaultSize)
+  }
+
   /// The shell's reaction to the switch.
   public var onEnabledChange: ((Bool) -> Void)?
 
   private let placementChanged = ChangeEvent()
+  private let lookChanged = ChangeEvent()
 
-  /// The switch or the corner changed: both zones are placed again, since
+  /// Size, layout or appearance changed.
+  func observeLook(_ handler: @escaping @MainActor () -> Void) -> AnyCancellable {
+    lookChanged.observe(handler)
+  }
+
+  /// The switch, the corner or the size changed: both zones are placed again, since
   /// two on one side share its height.
   func observePlacement(_ handler: @escaping @MainActor () -> Void) -> AnyCancellable {
     placementChanged.observe(handler)
@@ -182,6 +233,34 @@ public final class LocalCompressPreferences: ObservableObject {
     let days = defaults.object(forKey: Self.retentionDaysKey) as? Int ?? Self.defaultRetentionDays
     _retentionDays = Published(
       wrappedValue: Self.retentionChoices.contains(days) ? days : Self.defaultRetentionDays)
+    // Until set, the look is the upload zone's as it is now.
+    func string(_ key: String, else fallback: String) -> String {
+      defaults.string(forKey: key) ?? defaults.string(forKey: fallback) ?? ""
+    }
+    func number(_ key: String, else fallback: String, default value: CGFloat) -> Double {
+      defaults.object(forKey: key) as? Double ?? defaults.object(forKey: fallback) as? Double
+        ?? Double(value)
+    }
+    _appearance = Published(
+      wrappedValue: DropZoneAppearance(
+        rawValue: string(Self.appearanceKey, else: Self.uploadAppearanceKey)) ?? .system)
+    _layout = Published(
+      wrappedValue: DropZoneLayout(rawValue: string(Self.layoutKey, else: Self.uploadLayoutKey))
+        ?? .list)
+    _size = Published(
+      wrappedValue: DropZoneSize.clamped(
+        CGSize(
+          width: number(
+            Self.widthKey, else: Self.uploadWidthKey, default: DropZoneSize.defaultSize.width),
+          height: number(
+            Self.heightKey, else: Self.uploadHeightKey, default: DropZoneSize.defaultSize.height))))
+    // Kept from then on, so a later change to the upload zone stays its own.
+    if defaults.object(forKey: Self.widthKey) == nil {
+      defaults.set(appearance.rawValue, forKey: Self.appearanceKey)
+      defaults.set(layout.rawValue, forKey: Self.layoutKey)
+      defaults.set(Double(size.width), forKey: Self.widthKey)
+      defaults.set(Double(size.height), forKey: Self.heightKey)
+    }
   }
 
   static func clampedThreshold(_ value: Int) -> Int {

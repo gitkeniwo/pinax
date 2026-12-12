@@ -7,7 +7,7 @@ import Testing
 @testable import PinaxUI
 
 /// A fresh temporary folder for the images, the backups and the Trash.
-private struct BatchSandbox {
+struct BatchSandbox {
   let root: URL
   let images: URL
   let originals: URL
@@ -46,7 +46,7 @@ private struct BatchSandbox {
 }
 
 /// A noisy photo saved at full quality: it always shrinks at 85.
-private func noisyJPEG(width: Int = 640, height: Int = 480, seed: UInt32 = 1) throws -> Data {
+func noisyJPEG(width: Int = 640, height: Int = 480, seed: UInt32 = 1) throws -> Data {
   let context = try #require(
     CGContext(
       data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,

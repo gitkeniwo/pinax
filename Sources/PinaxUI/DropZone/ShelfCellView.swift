@@ -150,14 +150,16 @@ struct ShelfCellView: View {
   /// menu's), as in List.
   private var actionBar: some View {
     HStack(spacing: M.iconButtonGap) {
-      ForEach(ResultCardView.actions(card.id, model)) { action in
+      let actions = ResultCardView.actions(card.id, model)
+      ForEach(Array(actions.enumerated()), id: \.element.id) { index, action in
         Button(action: action.perform) {
           Image(systemName: action.symbol)
         }
         .buttonStyle(
           DropZoneIconButtonStyle(
             width: M.shelfBarButtonWidth, height: M.shelfBarButtonHeight, onImage: true))
-        .help(action.help)
+        .dropZoneHelp(
+          action.help, alignment: DropZoneHelp.alignment(index: index, count: actions.count))
         .accessibilityLabel(action.help)
       }
     }

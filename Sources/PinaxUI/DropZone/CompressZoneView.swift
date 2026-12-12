@@ -206,7 +206,7 @@ struct CompressZoneView: View {
         Image(systemName: model.isPinned ? "pin.fill" : "pin")
       }
       .buttonStyle(DropZoneIconButtonStyle())
-      .help(model.isPinned ? "Unpin" : "Pin")
+      .dropZoneHelp(model.isPinned ? "Unpin" : "Pin", below: true)
       .accessibilityLabel(model.isPinned ? "Unpin" : "Pin")
       Button {
         model.dismiss()
@@ -214,7 +214,7 @@ struct CompressZoneView: View {
         Image(systemName: "xmark.circle.fill")
       }
       .buttonStyle(DropZoneIconButtonStyle())
-      .help("Close")
+      .dropZoneHelp("Close", alignment: .trailing, below: true)
       .accessibilityLabel("Close")
     }
   }

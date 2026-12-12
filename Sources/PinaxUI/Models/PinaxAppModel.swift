@@ -61,6 +61,8 @@ public final class PinaxAppModel: ObservableObject {
   private(set) var backupPruner: LocalBackupPruner?
   /// Settings ▸ Drop Zone ▸ Show Backups…; the backups sheet sets it.
   public var onShowCompressBackups: (() -> Void)?
+  /// The Backups sheet over Settings, while it is open.
+  @Published public var compressBackups: CompressBackupsModel?
   /// The Projects settings pane's model. Absent until the catalog opens
   /// (and forever if it failed to) — the pane says so instead of guessing.
   @Published public private(set) var projectSettings: ProjectSettingsModel?
@@ -69,6 +71,9 @@ public final class PinaxAppModel: ObservableObject {
   @Published public private(set) var backup: BackupModel?
   /// Compress Images windows (menu bar ▸ Compress Images…, ⇧⌘K).
   public let batchCompress = BatchCompressWindows()
+  /// The batch the compress zone handed over last, and its files.
+  private var zoneBatch: (model: BatchCompressModel, files: [URL])?
+  private var zoneBatchWatch: AnyCancellable?
   @Published public private(set) var usageSync: UsageSyncModel?
   @Published public private(set) var backends: BackendsModel?
   /// Whether there is a backend, mirrored from the backends list for the
@@ -1018,14 +1023,67 @@ public final class PinaxAppModel: ObservableObject {
       preferences: preferences.localCompress,
       activity: LocalCompressActivity(database: database, mode: .daily))
     model.onOpenSettings = { [weak self] in self?.openDropZoneSettings() }
-    compressZone = CompressZoneController(model: model, preferences: preferences, hub: dragHub)
     let compress = preferences.localCompress
+    let compressor = model.compressor
+    onShowCompressBackups = { [weak self] in
+      let backups = CompressBackupsModel(
+        compressor: compressor, retentionDays: { compress.retentionDays })
+      backups.onChange = {
+        NotificationCenter.default.post(name: .pinaxCompressBackupsChanged, object: nil)
+      }
+      self?.compressBackups = backups
+    }
+    compressZone = CompressZoneController(model: model, preferences: preferences, hub: dragHub)
+    batchCompress.defaults = { compress.settings }
+    model.openBatchWindow = { [weak self, weak model] files in
+      guard let self, let model else { return }
+      self.handOffBatch(files, from: model)
+    }
+    model.showBatchWindow = { [weak self, weak model] in
+      guard let self, let model, let batch = self.zoneBatch else { return }
+      if !self.batchCompress.reveal(batch.model) { self.handOffBatch(batch.files, from: model) }
+    }
     let pruner = LocalBackupPruner(
       store: model.compressor.store, retention: { compress.retention })
     backupPruner = pruner
     // A test runner builds this model too; its pruner must never reach the
     // person's own backups folder.
     if !DropZoneLayoutCapture.isEnabled { pruner.start() }
+  }
+
+  /// A drop of more than the threshold on the compress zone: the batch
+  /// window opens with the files, ready to start, and the zone's batch card
+  /// follows it.
+  private func handOffBatch(_ files: [URL], from zone: CompressZoneModel) {
+    let batch = batchCompress.open(urls: files)
+    zoneBatch = (batch, files)
+    zoneBatchWatch = batch.objectWillChange
+      .receive(on: RunLoop.main)
+      .sink { [weak zone, weak batch] _ in
+        guard let zone, let batch else { return }
+        zone.updateBatch(Self.batchCardState(batch))
+      }
+    zone.updateBatch(Self.batchCardState(batch))
+  }
+
+  /// The zone's batch card for the batch window's state.
+  static func batchCardState(_ batch: BatchCompressModel) -> CompressZoneModel.BatchCard.State {
+    switch batch.phase {
+    case .preparing:
+      return .notStarted
+    case .running:
+      return .running(done: batch.progress.done, total: batch.progress.total)
+    case .finished:
+      let totals = batch.totals
+      var result = LocalCompressTotals()
+      result.files = batch.rows.count
+      result.compressed = totals.compressed
+      result.skipped = totals.skipped
+      result.failed = totals.failed
+      result.bytesBefore = totals.bytesBefore
+      result.bytesAfter = totals.bytesAfter
+      return .finished(result)
+    }
   }
 
   /// Selects Settings ▸ Drop Zone and brings the Settings window forward.

@@ -58,7 +58,13 @@ public struct LocalBackupRun: Hashable, Sendable {
   public let restorable: Int
   /// Bytes of the run's folder, clones counted whole.
   public let bytes: Int64
+  /// Bytes of the originals' copies alone, in `filesFolder`.
+  public let backupBytes: Int64
   public let folder: URL
+
+  /// Where the copies of the originals are; a run that left every
+  /// original in place has none.
+  public var filesFolder: URL { LocalBackupStore.filesFolder(in: folder) }
 }
 
 public enum LocalBackupError: Error, Equatable, CustomStringConvertible {
@@ -146,7 +152,7 @@ public struct LocalBackupStore: Sendable {
   /// and reads the copy back. Throws, leaving no copy, unless it hashes to
   /// `sha256`.
   func backUp(_ original: URL, runID: String, index: Int, sha256: String) throws -> URL {
-    let folder = folder(of: runID).appendingPathComponent("files", isDirectory: true)
+    let folder = Self.filesFolder(in: folder(of: runID))
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     let backup = folder.appendingPathComponent("\(index)-\(original.lastPathComponent)")
     try? FileManager.default.removeItem(at: backup)
@@ -190,9 +196,14 @@ public struct LocalBackupStore: Sendable {
         backups: written.filter(\.hasBackup).count,
         restorable: written.filter { $0.restoredAt == nil }.count,
         bytes: Self.size(of: folder(of: name)),
+        backupBytes: Self.size(of: Self.filesFolder(in: folder(of: name))),
         folder: folder(of: name))
     }
     .sorted { $0.createdAt > $1.createdAt || $0.createdAt == $1.createdAt && $0.runID > $1.runID }
+  }
+
+  static func filesFolder(in runFolder: URL) -> URL {
+    runFolder.appendingPathComponent("files", isDirectory: true)
   }
 
   /// Deletes one run's folder: its backups and its manifest.

@@ -209,6 +209,10 @@ public enum DesignMetrics {
     public static let iconButtonWidth: CGFloat = 30
     public static let iconButtonHeight: CGFloat = 28
     public static let iconButtonRadius: CGFloat = 7
+    /// The panels' in-panel button help: its distance from the button
+    /// and its side padding.
+    public static let helpGap: CGFloat = 4
+    public static let helpPadding: CGFloat = 6
     public static let iconButtonGap: CGFloat = 2
     public static let actionRowLead: CGFloat = 6
     /// The header's framed project pill.
@@ -255,6 +259,8 @@ public enum DesignMetrics {
     public static let shelfBarPadding: CGFloat = 3
     public static let shelfBarRadius: CGFloat = 10
     public static let shelfBarButtonWidth: CGFloat = 28
+    /// The compress shelf's four buttons in a cell at the narrowest panel.
+    public static let shelfBarButtonNarrowWidth: CGFloat = 24
     public static let shelfBarButtonHeight: CGFloat = 24
     public static let shelfBarScrim: Double = 0.5
     /// Review: the Shelf's switch sits in a glass capsule 6 pt inside the
