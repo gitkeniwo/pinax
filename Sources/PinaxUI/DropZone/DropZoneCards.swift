@@ -1,5 +1,6 @@
 import AppKit
 import CatalogCore
+import QuartzCore
 import SwiftUI
 
 // What List cards and Shelf cells share — the status drawn on the
@@ -459,10 +460,18 @@ struct StatusThumbnail: View {
       // A new phase cross-fades the status; the card itself stays put.
       .animation(DropZonePanelMotion.status(reducesMotion: reducesMotion), value: status.kind)
       .onChange(of: status.kind, initial: true) { _, kind in
-        if kind == .uploading, uploadStart == nil { uploadStart = Date() }
+        if kind == .uploading {
+          if uploadStart == nil { uploadStart = Date() }
+        } else if kind != .uploaded {
+          uploadStart = nil
+          ringFinished = false
+        }
       }
       .task(id: card.landedAt) {
-        guard let landedAt = card.landedAt else { return }
+        guard let landedAt = card.landedAt else {
+          ringFinished = false
+          return
+        }
         let left = UploadRing.finishTime - Date().timeIntervalSince(landedAt)
         if left > 0 { try? await Task.sleep(nanoseconds: UInt64(left * 1_000_000_000)) }
         if !Task.isCancelled { ringFinished = true }
@@ -554,29 +563,21 @@ struct StatusThumbnail: View {
   private var ring: some View {
     let fresh = status.kind == .uploaded && card.landedAt != nil && !ringFinished
     if status.kind == .waiting || status.kind == .uploading || fresh {
-      let shape = UploadRingShape(radius: radius + M.ringOutset)
-      Group {
+      let mode: StatusRingMode =
         if status.kind == .waiting {
-          shape.stroke(palette.track, lineWidth: M.ringWidth)
-        } else if reducesMotion {
-          // Still: the whole ring while uploading; gone once landed.
-          if status.kind == .uploading {
-            shape.stroke(palette.uploading, lineWidth: M.ringWidth)
-          }
+          .waiting
+        } else if status.kind == .uploading {
+          .uploading(startedAt: uploadStart)
         } else {
-          TimelineView(.animation) { context in
-            let ring = UploadRing.at(
-              context.date, startedAt: uploadStart, landedAt: fresh ? card.landedAt : nil)
-            ZStack {
-              shape.stroke(palette.track, lineWidth: M.ringWidth)
-              shape.trim(from: 0, to: ring.fill)
-                .stroke(
-                  palette.uploading, style: StrokeStyle(lineWidth: M.ringWidth, lineCap: .round))
-            }
-            .opacity(ring.opacity)
-          }
+          .landing(startedAt: uploadStart, landedAt: card.landedAt!)
         }
-      }
+      StatusRingView(
+        radius: radius + M.ringOutset,
+        mode: mode,
+        reducesMotion: reducesMotion,
+        trackColor: palette.track,
+        activeColor: palette.uploading
+      )
       .padding(-M.ringOutset)
       .allowsHitTesting(false)
     }
@@ -587,20 +588,14 @@ struct StatusThumbnail: View {
   @ViewBuilder
   private var compressingRing: some View {
     if status.kind == .compressing {
-      let shape = UploadRingShape(radius: radius + M.ringOutset)
       let pitch = knob > M.knobList ? M.ringDotPitchLarge : M.ringDotPitch
-      GeometryReader { proxy in
-        // A whole number of dots, so none bunch up where the path closes.
-        let spacing = shape.dotSpacing(in: proxy.size, near: pitch)
-        TimelineView(.animation(paused: reducesMotion)) { context in
-          shape.stroke(
-            palette.uploading,
-            style: StrokeStyle(
-              lineWidth: M.ringWidth, lineCap: .round, dash: [0, spacing],
-              dashPhase: reducesMotion
-                ? 0 : CompressingRing.phase(at: context.date, spacing: spacing)))
-        }
-      }
+      StatusRingView(
+        radius: radius + M.ringOutset,
+        mode: .compressing(dotPitch: pitch),
+        reducesMotion: reducesMotion,
+        trackColor: palette.track,
+        activeColor: palette.uploading
+      )
       .padding(-M.ringOutset)
       .allowsHitTesting(false)
     }
@@ -664,6 +659,8 @@ enum UploadRing {
   static let ceiling: Double = 0.92
   /// Seconds for the fill to cover about 63 % of the way to the ceiling.
   static let pace: Double = 2.5
+  /// Total duration of the ease-out Core Animation stroke fill toward `ceiling`.
+  static let fillDuration: Double = 12.0
   static let closeTime: Double = 0.25
   static let fadeTime: Double = 0.8
   static var finishTime: Double { closeTime + fadeTime }
@@ -716,6 +713,504 @@ struct UploadRingShape: Shape {
     let length = 2 * (size.width - 2 * r) + 2 * (size.height - 2 * r) + 2 * .pi * r
     guard length > 0, pitch > 0 else { return pitch }
     return length / max((length / pitch).rounded(), 1)
+  }
+}
+
+/// What a `StatusRingView` draws and animates on the Core Animation render server.
+enum StatusRingMode: Equatable {
+  case waiting
+  case uploading(startedAt: Date?)
+  case landing(startedAt: Date?, landedAt: Date)
+  case compressing(dotPitch: CGFloat)
+}
+
+/// Hosts `StatusRingNSView` so upload, landing-fade, and compressing rings
+/// run on Core Animation layers without invalidating SwiftUI layout per frame.
+struct StatusRingView: NSViewRepresentable {
+  let radius: CGFloat
+  let mode: StatusRingMode
+  let reducesMotion: Bool
+  let trackColor: Color
+  let activeColor: Color
+
+  func makeNSView(context: Context) -> StatusRingNSView {
+    let view = StatusRingNSView()
+    apply(to: view, context: context)
+    return view
+  }
+
+  func updateNSView(_ nsView: StatusRingNSView, context: Context) {
+    apply(to: nsView, context: context)
+  }
+
+  func sizeThatFits(_ proposal: ProposedViewSize, nsView: StatusRingNSView, context: Context)
+    -> CGSize?
+  {
+    proposal.replacingUnspecifiedDimensions()
+  }
+
+  private func apply(to view: StatusRingNSView, context: Context) {
+    let env = context.environment
+    view.configure(
+      radius: radius,
+      mode: mode,
+      reducesMotion: reducesMotion,
+      trackColor: trackColor.resolve(in: env).cgColor,
+      activeColor: activeColor.resolve(in: env).cgColor)
+  }
+}
+
+/// Core Animation `CAShapeLayer`-backed status ring.
+///
+/// Uses top-left flipped view coordinates so `UploadRingShape.path(in:)` traces
+/// clockwise from 12 o'clock identically to SwiftUI. Automatically pauses and
+/// removes animations whenever Reduce Motion is enabled, the view is hidden,
+/// or the host `NSWindow` is missing, hidden, closing, or occluded.
+final class StatusRingNSView: NSView {
+  static let uploadStrokeEndKey = "pinax.statusRing.uploadStrokeEnd"
+  static let landingOpacityKey = "pinax.statusRing.landingOpacity"
+  static let compressingDashPhaseKey = "pinax.statusRing.compressingDashPhase"
+
+  private enum AppliedAnimationState: Equatable {
+    case idle
+    case uploading(startedAt: Date)
+    case landing(startedAt: Date?, landedAt: Date)
+    case compressing(spacing: CGFloat)
+  }
+
+  let containerLayer = CALayer()
+  let trackLayer = CAShapeLayer()
+  let activeLayer = CAShapeLayer()
+
+  private var radius: CGFloat = 0
+  private var mode: StatusRingMode = .waiting
+  private var reducesMotion = false
+  private var trackColor: CGColor = NSColor.clear.cgColor
+  private var activeColor: CGColor = NSColor.clear.cgColor
+  private var lastLayoutSize: CGSize = .zero
+  private var currentDotSpacing: CGFloat = 0
+  private var fallbackUploadStart: Date?
+  private var appliedAnimationState: AppliedAnimationState = .idle
+  private var isWindowClosing = false
+  private weak var observedWindow: NSWindow?
+  nonisolated(unsafe) private var visibilityObservation: NSKeyValueObservation?
+
+  override var isFlipped: Bool { true }
+
+  override init(frame frameRect: NSRect) {
+    super.init(frame: frameRect)
+    wantsLayer = true
+    let lineWidth = DesignMetrics.dropZone.ringWidth
+    containerLayer.allowsGroupOpacity = true
+
+    trackLayer.fillColor = nil
+    trackLayer.lineWidth = lineWidth
+    trackLayer.strokeStart = 0
+    trackLayer.strokeEnd = 1
+
+    activeLayer.fillColor = nil
+    activeLayer.lineWidth = lineWidth
+    activeLayer.lineCap = .round
+    activeLayer.strokeStart = 0
+    activeLayer.strokeEnd = 1
+
+    containerLayer.addSublayer(trackLayer)
+    containerLayer.addSublayer(activeLayer)
+    layer?.addSublayer(containerLayer)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+  deinit {
+    NotificationCenter.default.removeObserver(self)
+    visibilityObservation?.invalidate()
+  }
+
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+  var hasActiveAnimations: Bool {
+    !(activeLayer.animationKeys() ?? []).isEmpty
+      || !(containerLayer.animationKeys() ?? []).isEmpty
+  }
+
+  var canAnimate: Bool {
+    guard !reducesMotion, !isHiddenOrHasHiddenAncestor, !isWindowClosing, let window else {
+      return false
+    }
+    return window.isVisible && window.occlusionState.contains(.visible)
+  }
+
+  func configure(
+    radius: CGFloat,
+    mode: StatusRingMode,
+    reducesMotion: Bool,
+    trackColor: CGColor,
+    activeColor: CGColor
+  ) {
+    let radiusChanged = self.radius != radius
+    let pitchChanged: Bool =
+      switch (self.mode, mode) {
+      case (.compressing(let oldPitch), .compressing(let newPitch)): oldPitch != newPitch
+      case (.compressing, _), (_, .compressing): true
+      default: false
+      }
+
+    self.radius = radius
+    self.mode = mode
+    self.reducesMotion = reducesMotion
+    self.trackColor = trackColor
+    self.activeColor = activeColor
+
+    if case .uploading(let startedAt) = mode {
+      if let startedAt {
+        fallbackUploadStart = startedAt
+      } else if fallbackUploadStart == nil {
+        fallbackUploadStart = Date()
+      }
+    } else if case .waiting = mode {
+      fallbackUploadStart = nil
+    } else if case .compressing = mode {
+      fallbackUploadStart = nil
+    }
+
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    trackLayer.strokeColor = trackColor
+    activeLayer.strokeColor = activeColor
+    if radiusChanged || pitchChanged {
+      updateGeometry()
+    }
+    CATransaction.commit()
+
+    syncAnimationState()
+  }
+
+  override func layout() {
+    super.layout()
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    containerLayer.frame = bounds
+    trackLayer.frame = containerLayer.bounds
+    activeLayer.frame = containerLayer.bounds
+    if bounds.size != lastLayoutSize {
+      lastLayoutSize = bounds.size
+      updateGeometry()
+    }
+    CATransaction.commit()
+    syncAnimationState()
+  }
+
+  override func viewDidChangeBackingProperties() {
+    super.viewDidChangeBackingProperties()
+    updateContentsScale()
+  }
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    observeWindow(window)
+    updateContentsScale()
+    syncAnimationState()
+  }
+
+  override func viewDidHide() {
+    super.viewDidHide()
+    syncAnimationState()
+  }
+
+  override func viewDidUnhide() {
+    super.viewDidUnhide()
+    syncAnimationState()
+  }
+
+  private func updateContentsScale() {
+    let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    layer?.contentsScale = scale
+    containerLayer.contentsScale = scale
+    trackLayer.contentsScale = scale
+    activeLayer.contentsScale = scale
+    CATransaction.commit()
+  }
+
+  private func observeWindow(_ newWindow: NSWindow?) {
+    if observedWindow !== newWindow {
+      NotificationCenter.default.removeObserver(self)
+      visibilityObservation?.invalidate()
+      visibilityObservation = nil
+      observedWindow = newWindow
+      isWindowClosing = false
+
+      if let newWindow {
+        NotificationCenter.default.addObserver(
+          self,
+          selector: #selector(windowOcclusionDidChange),
+          name: NSWindow.didChangeOcclusionStateNotification,
+          object: newWindow)
+        NotificationCenter.default.addObserver(
+          self,
+          selector: #selector(windowWillClose),
+          name: NSWindow.willCloseNotification,
+          object: newWindow)
+        visibilityObservation = newWindow.observe(\.isVisible, options: [.new]) {
+          [weak self] window, _ in
+          MainActor.assumeIsolated {
+            guard let self else { return }
+            if window.isVisible { self.isWindowClosing = false }
+            self.syncAnimationState()
+          }
+        }
+      }
+    }
+  }
+
+  @objc private func windowOcclusionDidChange(_ notification: Notification) {
+    if let window, window.isVisible { isWindowClosing = false }
+    syncAnimationState()
+  }
+
+  @objc private func windowWillClose(_ notification: Notification) {
+    isWindowClosing = true
+    syncAnimationState()
+  }
+
+  private func updateGeometry() {
+    guard bounds.width > 0, bounds.height > 0 else {
+      trackLayer.path = nil
+      activeLayer.path = nil
+      currentDotSpacing = 0
+      return
+    }
+    let shape = UploadRingShape(radius: radius)
+    let cgPath = shape.path(in: bounds).cgPath
+    trackLayer.path = cgPath
+    activeLayer.path = cgPath
+    if case .compressing(let pitch) = mode {
+      currentDotSpacing = shape.dotSpacing(in: bounds.size, near: pitch)
+    } else {
+      currentDotSpacing = 0
+    }
+  }
+
+  private func syncAnimationState() {
+    let desired = desiredAnimationState()
+    if desired == appliedAnimationState && desired != .idle {
+      return
+    }
+
+    let previousPresentationFill = currentUploadPresentationFill(for: desired)
+
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+
+    removeRingAnimations()
+
+    switch mode {
+    case .waiting:
+      applyWaitingState()
+    case .uploading(let startedAt):
+      applyUploadingState(startedAt: startedAt, desired: desired)
+    case .landing(let startedAt, let landedAt):
+      applyLandingState(
+        startedAt: startedAt, landedAt: landedAt, desired: desired,
+        previousPresentationFill: previousPresentationFill)
+    case .compressing:
+      applyCompressingState(desired: desired)
+    }
+
+    CATransaction.commit()
+  }
+
+  private func desiredAnimationState() -> AppliedAnimationState {
+    guard canAnimate, bounds.width > 0, bounds.height > 0 else { return .idle }
+    switch mode {
+    case .waiting:
+      return .idle
+    case .uploading(let startedAt):
+      return .uploading(startedAt: startedAt ?? fallbackUploadStart ?? Date())
+    case .landing(let startedAt, let landedAt):
+      return .landing(startedAt: startedAt, landedAt: landedAt)
+    case .compressing:
+      return currentDotSpacing > 0 ? .compressing(spacing: currentDotSpacing) : .idle
+    }
+  }
+
+  private func currentUploadPresentationFill(for desired: AppliedAnimationState) -> Double? {
+    guard case .landing = desired,
+      activeLayer.animation(forKey: Self.uploadStrokeEndKey) != nil,
+      let presentation = activeLayer.presentation()
+    else { return nil }
+    return min(max(Double(presentation.strokeEnd), 0), 1)
+  }
+
+  private func applyWaitingState() {
+    containerLayer.opacity = 1
+    trackLayer.isHidden = false
+    activeLayer.isHidden = true
+    appliedAnimationState = .idle
+  }
+
+  private func applyUploadingState(startedAt: Date?, desired: AppliedAnimationState) {
+    let start = startedAt ?? fallbackUploadStart ?? Date()
+    containerLayer.opacity = 1
+    activeLayer.isHidden = false
+    activeLayer.lineCap = .round
+    activeLayer.lineDashPattern = nil
+    activeLayer.lineDashPhase = 0
+    guard !reducesMotion else {
+      trackLayer.isHidden = true
+      activeLayer.strokeEnd = 1
+      appliedAnimationState = .idle
+      return
+    }
+    trackLayer.isHidden = false
+    let elapsed = max(Date().timeIntervalSince(start), 0)
+    guard desired != .idle else {
+      activeLayer.strokeEnd = CGFloat(UploadRing.fill(after: elapsed))
+      appliedAnimationState = .idle
+      return
+    }
+    activeLayer.strokeEnd = CGFloat(UploadRing.ceiling)
+    if elapsed < UploadRing.fillDuration {
+      let nowLayer = activeLayer.convertTime(CACurrentMediaTime(), from: nil)
+      let animation = CABasicAnimation(keyPath: "strokeEnd")
+      animation.fromValue = 0.0
+      animation.toValue = UploadRing.ceiling
+      animation.duration = UploadRing.fillDuration
+      animation.beginTime = nowLayer - elapsed
+      animation.timingFunction = CAMediaTimingFunction(controlPoints: 0.15, 0.70, 0.30, 1.0)
+      animation.fillMode = .both
+      animation.isRemovedOnCompletion = false
+      activeLayer.add(animation, forKey: Self.uploadStrokeEndKey)
+    }
+    appliedAnimationState = desired
+  }
+
+  private func applyLandingState(
+    startedAt: Date?,
+    landedAt: Date,
+    desired: AppliedAnimationState,
+    previousPresentationFill: Double?
+  ) {
+    activeLayer.lineCap = .round
+    activeLayer.lineDashPattern = nil
+    activeLayer.lineDashPhase = 0
+    guard !reducesMotion else {
+      containerLayer.opacity = 0
+      trackLayer.isHidden = true
+      activeLayer.isHidden = true
+      appliedAnimationState = .idle
+      return
+    }
+    let now = Date()
+    let since = max(now.timeIntervalSince(landedAt), 0)
+    if since >= UploadRing.finishTime {
+      containerLayer.opacity = 0
+      trackLayer.isHidden = false
+      activeLayer.isHidden = false
+      activeLayer.strokeEnd = 1
+      appliedAnimationState = .idle
+      return
+    }
+    guard desired != .idle else {
+      let snapshot = UploadRing.at(now, startedAt: startedAt, landedAt: landedAt)
+      trackLayer.isHidden = false
+      activeLayer.isHidden = false
+      activeLayer.strokeEnd = CGFloat(snapshot.fill)
+      containerLayer.opacity = Float(snapshot.opacity)
+      appliedAnimationState = .idle
+      return
+    }
+    trackLayer.isHidden = false
+    activeLayer.isHidden = false
+    let reached =
+      previousPresentationFill
+      ?? startedAt.map { UploadRing.fill(after: landedAt.timeIntervalSince($0)) }
+      ?? 1
+    let nowLayer = containerLayer.convertTime(CACurrentMediaTime(), from: nil)
+    let landTime = nowLayer - since
+
+    activeLayer.strokeEnd = 1
+    if reached < 1 && since < UploadRing.closeTime {
+      let closeAnimation = CABasicAnimation(keyPath: "strokeEnd")
+      closeAnimation.fromValue = reached
+      closeAnimation.toValue = 1.0
+      closeAnimation.duration = UploadRing.closeTime
+      closeAnimation.beginTime = landTime
+      closeAnimation.timingFunction = CAMediaTimingFunction(name: .linear)
+      closeAnimation.fillMode = .both
+      closeAnimation.isRemovedOnCompletion = false
+      activeLayer.add(closeAnimation, forKey: Self.uploadStrokeEndKey)
+    }
+
+    containerLayer.opacity = 0
+    let fadeAnimation = CABasicAnimation(keyPath: "opacity")
+    fadeAnimation.fromValue = Float(1.0)
+    fadeAnimation.toValue = Float(0.0)
+    fadeAnimation.duration = UploadRing.fadeTime
+    fadeAnimation.beginTime = landTime + UploadRing.closeTime
+    fadeAnimation.timingFunction = CAMediaTimingFunction(name: .linear)
+    fadeAnimation.fillMode = .both
+    fadeAnimation.isRemovedOnCompletion = false
+    containerLayer.add(fadeAnimation, forKey: Self.landingOpacityKey)
+    appliedAnimationState = desired
+  }
+
+  private func applyCompressingState(desired: AppliedAnimationState) {
+    containerLayer.opacity = 1
+    trackLayer.isHidden = true
+    activeLayer.isHidden = false
+    activeLayer.strokeEnd = 1
+    activeLayer.lineCap = .round
+    if currentDotSpacing > 0 {
+      activeLayer.lineDashPattern = [0, NSNumber(value: Double(currentDotSpacing))]
+    } else {
+      activeLayer.lineDashPattern = nil
+    }
+    guard case .compressing(let spacing) = desired else {
+      activeLayer.lineDashPhase = 0
+      appliedAnimationState = .idle
+      return
+    }
+    activeLayer.lineDashPhase = 0
+    let cycleDuration = Double(spacing) / CompressingRing.speed
+    let initialPhase = CompressingRing.phase(at: Date(), spacing: spacing)
+    let phaseOffset = Double(-initialPhase) / CompressingRing.speed
+    let nowLayer = activeLayer.convertTime(CACurrentMediaTime(), from: nil)
+    let animation = CABasicAnimation(keyPath: "lineDashPhase")
+    animation.fromValue = 0.0
+    animation.toValue = -Double(spacing)
+    animation.duration = cycleDuration
+    animation.beginTime = nowLayer - phaseOffset
+    animation.repeatCount = .infinity
+    animation.timingFunction = CAMediaTimingFunction(name: .linear)
+    animation.isRemovedOnCompletion = true
+    activeLayer.add(animation, forKey: Self.compressingDashPhaseKey)
+    appliedAnimationState = desired
+  }
+
+  private func removeRingAnimations() {
+    activeLayer.removeAnimation(forKey: Self.uploadStrokeEndKey)
+    activeLayer.removeAnimation(forKey: Self.compressingDashPhaseKey)
+    containerLayer.removeAnimation(forKey: Self.landingOpacityKey)
+  }
+}
+
+/// Drives the 30-second relative timestamp update on landed cards while the
+/// panel is visible, and avoids scheduling periodic wakeups when hidden.
+struct DropZoneStatusTimeline<Content: View>: View {
+  let isPaused: Bool
+  @ViewBuilder let content: (Date) -> Content
+
+  var body: some View {
+    if isPaused {
+      content(Date())
+    } else {
+      TimelineView(.periodic(from: .now, by: 30)) { context in
+        content(context.date)
+      }
+    }
   }
 }
 
@@ -1218,8 +1713,8 @@ struct ResultCardView: View {
         .lineLimit(1)
         .help(warning.tooltip)
       } else {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-          DropZoneCardStatus(card: card, now: context.date, linkHealth: model.linkHealth)
+        DropZoneStatusTimeline(isPaused: state.isPanelHidden) { now in
+          DropZoneCardStatus(card: card, now: now, linkHealth: model.linkHealth)
             .listWords(saving: palette.done)
             .foregroundStyle(palette.secondary)
             .pinaxSecondary()

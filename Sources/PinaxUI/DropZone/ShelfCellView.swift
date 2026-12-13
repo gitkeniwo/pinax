@@ -137,9 +137,9 @@ struct ShelfCellView: View {
           model.onOpenBackendSettings?(warning.backendSlug)
         }
       } else {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
+        DropZoneStatusTimeline(isPaused: state.isPanelHidden) { now in
           let current = DropZoneCardStatus(
-            card: card, now: context.date, linkHealth: model.linkHealth)
+            card: card, now: now, linkHealth: model.linkHealth)
           // The sizes do not fit a cell: they are in the tooltip. Beside a
           // long project name even the time gives way to the percentage.
           ViewThatFits(in: .horizontal) {

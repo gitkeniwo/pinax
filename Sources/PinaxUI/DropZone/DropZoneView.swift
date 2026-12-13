@@ -429,6 +429,9 @@ final class DropZoneViewState: ObservableObject {
   /// controller: the upload arc stands still and the fresh-upload glow
   /// goes without fading.
   @Published var reducesMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+  /// True while a panel host's window is ordered out so periodic status
+  /// timelines avoid firing in the background.
+  @Published var isPanelHidden = false
   /// Each card's status motion as drawn (`DropZoneMotionKey`); like
   /// `layoutFrames`, for a test only.
   var motions: [UUID: DropZoneMotion] = [:]

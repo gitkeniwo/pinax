@@ -402,19 +402,14 @@ struct CompressStatusThumbnail: View {
   @ViewBuilder
   private var compressingRing: some View {
     if kind == .compressing {
-      let shape = UploadRingShape(radius: radius + M.ringOutset)
       let pitch = knob > M.knobList ? M.ringDotPitchLarge : M.ringDotPitch
-      GeometryReader { proxy in
-        let spacing = shape.dotSpacing(in: proxy.size, near: pitch)
-        TimelineView(.animation(paused: reducesMotion)) { context in
-          shape.stroke(
-            palette.uploading,
-            style: StrokeStyle(
-              lineWidth: M.ringWidth, lineCap: .round, dash: [0, spacing],
-              dashPhase: reducesMotion
-                ? 0 : CompressingRing.phase(at: context.date, spacing: spacing)))
-        }
-      }
+      StatusRingView(
+        radius: radius + M.ringOutset,
+        mode: .compressing(dotPitch: pitch),
+        reducesMotion: reducesMotion,
+        trackColor: palette.track,
+        activeColor: palette.uploading
+      )
       .padding(-M.ringOutset)
       .allowsHitTesting(false)
     }

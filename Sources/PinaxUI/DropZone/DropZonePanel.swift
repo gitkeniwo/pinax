@@ -242,6 +242,7 @@ final class DropZonePanelHost {
     self.onPointerExit = onPointerExit
     self.onPointerActivity = onPointerActivity
     self.maxHeight = maxHeight
+    viewState.isPanelHidden = true
     lookCancellable = look.observe { [weak self] in
       self?.applyLook()
     }
@@ -288,6 +289,7 @@ final class DropZonePanelHost {
 
   func refresh(visible: Bool, reviewing: Bool) {
     if visible {
+      viewState.isPanelHidden = false
       let panel = ensurePanel()
       let screen = targetScreen()
       let screenID = screen?.displayID
@@ -309,7 +311,11 @@ final class DropZonePanelHost {
       if reviewing, !wasReviewing { panel.makeKey() }
       wasReviewing = reviewing
     } else {
-      if let panel, panel.isVisible, !isHiding { disappear(panel) }
+      if let panel, panel.isVisible, !isHiding {
+        disappear(panel)
+      } else if panel == nil || panel?.isVisible == false {
+        viewState.isPanelHidden = true
+      }
       panel?.allowsBecomingKey = false
       wasReviewing = false
       placedScreenID = nil
@@ -349,6 +355,7 @@ final class DropZonePanelHost {
     guard !viewState.reducesMotion else {
       panel.orderOut(nil)
       panel.alphaValue = 1
+      viewState.isPanelHidden = true
       windowChanges.append(.disappeared(animated: false))
       return
     }
@@ -365,6 +372,7 @@ final class DropZonePanelHost {
         self.isHiding = false
         panel.orderOut(nil)
         panel.alphaValue = 1
+        self.viewState.isPanelHidden = true
       }
     }
     windowChanges.append(.disappeared(animated: true))
