@@ -23,7 +23,7 @@ extension ExternalsModel {
   /// The original's facts for a loaded row; nil until loaded, or
   /// for an image cached before they were recorded.
   public func imageInfo(_ row: ExternalReference) -> RemoteImageInfo? {
-    if case let .loaded(_, info)? = preview(row) { return info }
+    if case let .loaded(info)? = thumbnailStates[row.rawURL] { return info }
     return nil
   }
 
@@ -36,11 +36,11 @@ extension ExternalsModel {
     var hostBytes: [String: Int64] = [:]
     var largeHosts = Set<String>()
     for row in summary.images {
-      guard case .loaded? = preview(row) else {
+      guard case let .loaded(info)? = thumbnailStates[row.rawURL] else {
         notLoaded += 1
         continue
       }
-      guard let info = imageInfo(row) else { continue }
+      guard let info else { continue }
       total = (total ?? 0) + info.bytes
       let host = URL(string: row.rawURL)?.host?.lowercased() ?? "No Host"
       hostBytes[host, default: 0] += info.bytes

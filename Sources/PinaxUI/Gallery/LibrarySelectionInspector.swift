@@ -57,7 +57,9 @@ struct LibrarySelectionHero: View {
     ) {
       ForEach(rows) { row in
         tile {
-          ThumbnailView(item: row.item, cache: model.thumbnails, contentMode: .fill, confined: true)
+          ThumbnailView(
+            item: row.item, cache: model.thumbnails, contentMode: .fill, confined: true,
+            tier: .compact)
         }
       }
       if layout.more > 0 {

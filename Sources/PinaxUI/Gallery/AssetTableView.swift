@@ -34,7 +34,7 @@ struct AssetTableView: View {
         // add `thumbnailInset` around it (measured).
         if !row.isUsageReference {
           let side = model.tableRowHeight - DesignMetrics.table.thumbnailInset
-          ThumbnailView(item: row.item, cache: model.thumbnails)
+          ThumbnailView(item: row.item, cache: model.thumbnails, tier: .compact)
             .frame(width: side, height: side)
             .clipShape(
               RoundedRectangle(

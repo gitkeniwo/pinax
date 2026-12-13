@@ -283,6 +283,114 @@ import Testing
     await cache.invalidateMemoryCache()
     #expect(cache.peekMemoryImage(for: sha) == nil)
   }
+
+  @Test("2-tier decoding keeps 512px on disk, stores 256px for compact, and upgrades in place to 512px")
+  func twoTierDecodingAndInPlaceUpgrade() async throws {
+    let directory = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let jpeg = try #require(makeJPEGData(width: 1024, height: 768))
+    let fetches = CounterBox()
+    let cache = ThumbnailCache(cacheDirectory: directory, fetcher: { _ in
+      fetches.increment()
+      return jpeg
+    })
+    let sha = String(repeating: "22", count: 32)
+    let req = request(sha)
+
+    // 1. Compact request fetches once, persists 512px on disk, and keeps <=256px in memory.
+    weak var compactWeak: AnyObject?
+    let compactDims: (Int, Int) = try await {
+      let compact = try #require(try await cache.image(for: req, tier: .compact))
+      compactWeak = compact
+      #expect(fetches.value == 1)
+      #expect(cache.peekMemoryImage(for: sha, tier: .compact) === compact)
+      #expect(cache.peekMemoryImage(for: sha, tier: .full) == nil)
+      let hit = await cache.cachedImage(for: req, tier: .compact)
+      #expect(hit === compact)
+      return (compact.width, compact.height)
+    }()
+    #expect(max(compactDims.0, compactDims.1) <= ThumbnailTier.compact.maxPixelSize)
+    #expect(compactDims.0 == 256)
+    #expect(compactDims.1 == 192)
+
+    // On-disk JPEG must still be 512px so zooming or QuickLook never re-downloads.
+    let diskImage = try #require(ThumbnailCache.decode(cache.fileURL(for: req)))
+    #expect(max(diskImage.width, diskImage.height) == ThumbnailCache.maxPixelSize)
+    #expect(diskImage.width == 512)
+    #expect(diskImage.height == 384)
+
+    // 2. Full request upgrades from disk without contacting the fetcher and replaces compact in place.
+    let full = try #require(try await cache.image(for: req, tier: .full))
+    #expect(fetches.value == 1)
+    #expect(full.width == 512)
+    #expect(full.height == 384)
+    #expect(cache.peekMemoryImage(for: sha, tier: .full) === full)
+    // A .full cached image satisfies .compact requests immediately with the exact same instance.
+    #expect(cache.peekMemoryImage(for: sha, tier: .compact) === full)
+    #expect(await cache.cachedImage(for: req, tier: .compact) === full)
+    // The superseded compact CGImage is no longer pinned by ThumbnailCache.
+    #expect(compactWeak == nil)
+  }
+
+  @Test("Concurrent compact and full requests coalesce once and deliver full pixels")
+  func concurrentCompactAndFullCoalesce() async throws {
+    let directory = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let jpeg = try #require(makeJPEGData(width: 1024, height: 512))
+    let fetches = CounterBox()
+    let gate = AsyncGateBox()
+    let cache = ThumbnailCache(cacheDirectory: directory, fetcher: { _ in
+      fetches.increment()
+      await gate.wait()
+      return jpeg
+    })
+    let sha = String(repeating: "33", count: 32)
+    let req = request(sha)
+
+    let compactTask = Task { try await cache.image(for: req, tier: .compact) }
+    await gate.waitUntilWaiting()
+    let fullTask = Task { try await cache.image(for: req, tier: .full) }
+    await Task.yield()
+
+    await gate.open()
+    let compactResult = try #require(try await compactTask.value)
+    let fullResult = try #require(try await fullTask.value)
+
+    #expect(fetches.value == 1)
+    #expect(fullResult.width == 512)
+    #expect(fullResult.height == 256)
+    #expect(compactResult === fullResult)
+    #expect(cache.peekMemoryImage(for: sha, tier: .full) === fullResult)
+  }
+}
+
+private actor AsyncGateBox {
+  private var isOpen = false
+  private var waiters: [CheckedContinuation<Void, Never>] = []
+  private var waitingSignal: CheckedContinuation<Void, Never>?
+
+  func waitUntilWaiting() async {
+    if !waiters.isEmpty { return }
+    await withCheckedContinuation { waitingSignal = $0 }
+  }
+
+  func wait() async {
+    if isOpen { return }
+    await withCheckedContinuation { continuation in
+      waiters.append(continuation)
+      waitingSignal?.resume()
+      waitingSignal = nil
+    }
+  }
+
+  func open() {
+    isOpen = true
+    let pending = waiters
+    waiters.removeAll()
+    for waiter in pending {
+      waiter.resume()
+    }
+  }
 }
 
 private actor ConcurrentCounter {

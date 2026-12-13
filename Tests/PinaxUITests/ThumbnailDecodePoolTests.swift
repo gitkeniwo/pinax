@@ -114,28 +114,28 @@ import Testing
     #expect(gate.entered == total)
   }
 
-  @Test("Memory entries carry their pixel cost under a 256 MB ceiling")
+  @Test("Memory entries carry their pixel cost under a 64 MB ceiling")
   func memoryCostIsCharged() async throws {
     let directory = makeTempDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let cache = ThumbnailCache(cacheDirectory: directory)
-    #expect(cache.memoryTotalCostLimit == 256 * 1024 * 1024)
-    #expect(ThumbnailCache.memoryCountLimit == 512)
+    #expect(cache.memoryTotalCostLimit == 64 * 1024 * 1024)
+    #expect(ThumbnailCache.memoryCountLimit == 256)
 
     let jpeg = try #require(makeJPEGData(width: 512, height: 512))
     let image = try #require(ThumbnailCache.thumbnail(from: jpeg))
     #expect(ThumbnailCache.memoryCost(of: image) == image.bytesPerRow * image.height)
     #expect(ThumbnailCache.memoryCost(of: image) >= 1024 * 1024)
 
-    // 300 entries of at least 1 MB each: under the count limit, over the cost
-    // ceiling, so only a charged cost can evict any of them.
-    let stored = 300
+    // 80 entries of at least 1 MB each: under the count limit (256), over the
+    // cost ceiling (64 MB), so only a charged cost can evict any of them.
+    let stored = 80
     for index in 1...stored {
       _ = await cache.store(data: jpeg, for: request(index))
     }
     let resident = (1...stored).filter { cache.peekMemoryImage(for: request($0).sha256) != nil }
     #expect(resident.count < stored)
-    #expect(resident.count <= 256)
+    #expect(resident.count <= 64)
   }
 
   @Test("Immediate decoding leaves the pixels exactly as the lazy decode made them")
@@ -166,6 +166,49 @@ import Testing
     let cache = ThumbnailCache(cacheDirectory: directory, fetcher: { _ in jpeg })
     let loaded = try #require(try await cache.image(for: request(7)))
     #expect(Pixels(loaded) == Pixels(lazyThumb))
+  }
+
+  @Test("A full memory hit satisfies compact without invoking the decode pool; grid tiers match column thresholds")
+  func fullHitSatisfiesCompactWithoutDecode() async throws {
+    let directory = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let jpeg = try #require(makeJPEGData(width: 800, height: 600))
+    let decodes = ActiveCounter()
+    let cache = ThumbnailCache(
+      cacheDirectory: directory,
+      fetcher: { _ in jpeg },
+      maxConcurrentDownloads: 2,
+      decodeConcurrency: 2,
+      beforeDecode: {
+        decodes.enter()
+        decodes.leave()
+      }
+    )
+
+    let req = request(10)
+    let full = try #require(try await cache.image(for: req, tier: .full))
+    #expect(decodes.total == 1)
+
+    let compact = try #require(await cache.cachedImage(for: req, tier: .compact))
+    #expect(compact === full)
+    #expect(decodes.total == 1)
+
+    // Invalidate memory, reload compact from disk (1 decode), then upgrade to full (1 decode).
+    await cache.invalidateMemoryCache()
+    let compactFromDisk = try #require(await cache.cachedImage(for: req, tier: .compact))
+    #expect(max(compactFromDisk.width, compactFromDisk.height) == 256)
+    #expect(decodes.total == 2)
+
+    let upgraded = try #require(await cache.cachedImage(for: req, tier: .full))
+    #expect(max(upgraded.width, upgraded.height) == 512)
+    #expect(decodes.total == 3)
+
+    #expect(ThumbnailTier.forGrid(columns: 2) == .full)
+    #expect(ThumbnailTier.forGrid(columns: 3) == .full)
+    #expect(ThumbnailTier.forGrid(columns: 4) == .full)
+    #expect(ThumbnailTier.forGrid(columns: 5) == .compact)
+    #expect(ThumbnailTier.forGrid(columns: 6) == .compact)
+    #expect(ThumbnailTier.forGrid(columns: 8) == .compact)
   }
 }
 

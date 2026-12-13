@@ -100,6 +100,11 @@ public enum GridThumbnailSizing: String, CaseIterable, Sendable {
 /// `contentMode` defaults to `.fill` (grid cells crop to their footprint);
 /// the inspector passes `.fit` so the preview shows the whole image.
 struct ThumbnailView: View {
+  private struct LoadKey: Equatable {
+    let sha256: String
+    let tier: ThumbnailTier
+  }
+
   let item: CatalogAssetItem
   let cache: ThumbnailCache
   var contentMode: ContentMode = .fill
@@ -111,24 +116,31 @@ struct ThumbnailView: View {
   /// cells confine; the inspector does not (it wants the fitted picture's
   /// own size).
   var confined = false
+  var tier: ThumbnailTier = .full
 
   @State private var image: CGImage?
+  @State private var loadedSHA256: String?
 
   init(
     item: CatalogAssetItem, cache: ThumbnailCache, contentMode: ContentMode = .fill,
-    confined: Bool = false
+    confined: Bool = false, tier: ThumbnailTier = .full
   ) {
     self.item = item
     self.cache = cache
     self.contentMode = contentMode
     self.confined = confined
+    self.tier = tier
     // Seed from the in-memory cache so a rebuilt cell's first committed
     // frame already draws the image. Without the seed, measured:
     // 4 rebuilt cells flashed the placeholder across one 2↔3 column
     // reflow with every image already cached. The State initializer only
     // takes effect for a new identity, so this cannot fight the task's
     // loads for an existing one; a miss is a miss and `.task` loads it.
-    _image = State(initialValue: cache.peekMemoryImage(for: item.asset.sha256))
+    let seeded =
+      cache.peekMemoryImage(for: item.asset.sha256, tier: tier)
+      ?? (tier > .compact ? cache.peekMemoryImage(for: item.asset.sha256, tier: .compact) : nil)
+    _image = State(initialValue: seeded)
+    _loadedSHA256 = State(initialValue: item.asset.sha256)
   }
 
   @ViewBuilder
@@ -155,24 +167,35 @@ struct ThumbnailView: View {
       }
     }
     .clipped()
-    .task(id: item.asset.sha256) {
+    .task(id: LoadKey(sha256: item.asset.sha256, tier: tier)) {
       // The view can outlive its item (same row identity, new asset): never
-      // keep the previous asset's picture while the new one loads.
-      image = cache.peekMemoryImage(for: item.asset.sha256)
+      // keep the previous asset's picture while the new one loads. When only
+      // `tier` upgrades on the same asset, keep the compact frame visible
+      // until the 512px decode finishes so zooming in never flashes a placeholder.
+      if loadedSHA256 != item.asset.sha256 {
+        image =
+          cache.peekMemoryImage(for: item.asset.sha256, tier: tier)
+          ?? (tier > .compact ? cache.peekMemoryImage(for: item.asset.sha256, tier: .compact) : nil)
+        loadedSHA256 = item.asset.sha256
+      }
       let timing = SwitchTiming.thumbnailStarted()
       defer { SwitchTiming.thumbnailFinished(timing) }
+      if let hit = cache.peekMemoryImage(for: item.asset.sha256, tier: tier) {
+        image = hit
+        return
+      }
       let request = ThumbnailRequest(
         sha256: item.asset.sha256,
         sourceURL: URL(string: item.url) ?? URL(fileURLWithPath: "/dev/null"),
         backendSlug: item.backend.slug,
         objectKey: item.asset.key
       )
-      if let cached = await cache.cachedImage(for: request) {
+      if let cached = await cache.cachedImage(for: request, tier: tier) {
         image = cached
         return
       }
       do {
-        if let loaded = try await cache.image(for: request) {
+        if let loaded = try await cache.image(for: request, tier: tier) {
           image = loaded
         }
       } catch is CancellationError {
@@ -197,6 +220,7 @@ struct AssetGridCell: View {
   /// keeps the date; `.files` writes "Line N" and marks an image the file
   /// already used with "same as above".
   var usageCaption: UsageGridCaption = .none
+  var thumbnailTier: ThumbnailTier = .full
 
   private var sourceCaption: SourceCaption? {
     SourceCaption.make(
@@ -388,7 +412,7 @@ struct AssetGridCell: View {
         }
       }
       .overlay {
-        ThumbnailView(item: row.item, cache: cache, confined: true)
+        ThumbnailView(item: row.item, cache: cache, confined: true, tier: thumbnailTier)
       }
       .overlay { metadataScrim }
       .overlay(alignment: .topTrailing) {

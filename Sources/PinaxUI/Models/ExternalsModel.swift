@@ -45,9 +45,13 @@ public final class ExternalsModel: ObservableObject {
   @Published public private(set) var viewModes: [ExternalDomain: GalleryModel.ViewMode] = [
     .yours: .grid, .other: .table,
   ]
-  /// Your Domains' remote thumbnails by URL, as values — loading,
-  /// the image, or why there is none. Other Domains never gets an entry.
-  @Published public private(set) var thumbnailStates: [String: ExternalThumbnail] = [:]
+  /// Your Domains' remote thumbnail status by URL — lightweight state only
+  /// (no `CGImage` references), so `ThumbnailCache` eviction and memory-cache
+  /// invalidation reclaim pixel buffers immediately.
+  @Published public private(set) var thumbnailStates: [String: ExternalThumbnailState] = [:]
+  /// Bumped when the app returns from background so mounted views rehydrate
+  /// evicted thumbnails from the intact on-disk cache.
+  @Published private(set) var thumbnailReloadEpoch: UInt = 0
   /// The grouped list's open groups per half; nil until the user opens or
   /// closes one, when only the first is open.
   @Published var expandedGroups: [ExternalDomain: Set<String>] = [:]
@@ -182,9 +186,14 @@ public final class ExternalsModel: ObservableObject {
   private var cachedGroups: [ExternalGroup]?
   private final class InFlightThumbnailLoad {
     var task: Task<Void, Never>?
-    var waiters: [UUID: CheckedContinuation<ExternalThumbnail, Never>] = [:]
+    var tier: ThumbnailTier
+    var waiters: [UUID: CheckedContinuation<ExternalThumbnailState, Never>] = [:]
     var persistentWaiters = 0
-    var finishedResult: ExternalThumbnail?
+    var finishedResult: ExternalThumbnailState?
+
+    init(tier: ThumbnailTier) {
+      self.tier = tier
+    }
   }
   private var inFlightThumbnails: [String: InFlightThumbnailLoad] = [:]
 
@@ -257,14 +266,15 @@ public final class ExternalsModel: ObservableObject {
         domain = count(.yours) == 0 ? .other : .yours
       }
       // A failure is not kept: the next appearance asks again, as the
-      // gallery's cells do.
-      thumbnailStates = thumbnailStates.filter {
-        if case .failed = $0.value { return false }
-        return true
-      }
+      // gallery's cells do. Also prune URLs absent from the latest scan.
       let ids = Set(result.references.map(\.id))
       selection = selection.filter(ids.contains)
       let urls = Set(result.references.map(\.rawURL))
+      thumbnailStates = thumbnailStates.filter { key, value in
+        guard urls.contains(key) else { return false }
+        if case .failed = value { return false }
+        return true
+      }
       importFailures = importFailures.filter { urls.contains($0.key) }
       migrationFailures = migrationFailures.filter { urls.contains($0.key) }
     } catch {
@@ -366,12 +376,62 @@ public final class ExternalsModel: ObservableObject {
     expandedGroups[domain] = open
   }
 
+  /// Notifies mounted Externals views when `ThumbnailCache` memory was cleared
+  /// so they drop any held `CGImage` values without re-decoding while hidden.
+  func handleMemoryCacheCleared() {
+    guard thumbnailStates.values.contains(where: { if case .loaded = $0 { true } else { false } })
+    else { return }
+    objectWillChange.send()
+  }
+
+  /// Triggers visible Externals cells to rehydrate evicted thumbnails from disk
+  /// when returning to foreground.
+  func reloadThumbnailsIfNeeded() {
+    guard thumbnailStates.values.contains(where: { if case .loaded = $0 { true } else { false } })
+    else { return }
+    thumbnailReloadEpoch &+= 1
+  }
+
+  private func resolveThumbnail(
+    rawURL: String, defaultWhenAbsent: ExternalThumbnail?, tier: ThumbnailTier
+  ) -> ExternalThumbnail? {
+    guard let state = thumbnailStates[rawURL] else { return defaultWhenAbsent }
+    switch state {
+    case .loading:
+      return .loading
+    case let .failed(reason):
+      return .failed(reason)
+    case let .loaded(info):
+      guard let image = thumbnails?.peekMemoryImage(for: Self.urlKey(rawURL), tier: tier) else {
+        return .loading
+      }
+      return .loaded(image, info)
+    }
+  }
+
   /// A cell's or a row's image: Your Domains through the gallery's
   /// pipeline; for Other Domains only what a Load asked for, else nil
   /// — the placeholder, nothing asked of the host.
-  public func thumbnail(_ row: ExternalReference) -> ExternalThumbnail? {
-    guard row.domain == .yours else { return thumbnailStates[row.rawURL] }
-    return thumbnailStates[row.rawURL] ?? .loading
+  public func thumbnail(
+    _ row: ExternalReference, tier: ThumbnailTier = .full
+  ) -> ExternalThumbnail? {
+    resolveThumbnail(
+      rawURL: row.rawURL,
+      defaultWhenAbsent: row.domain == .yours ? .loading : nil,
+      tier: tier)
+  }
+
+  /// Display helper that falls back to `.compact` while upgrading to `.full`
+  /// so zooming in never flashes a placeholder during the 1ms disk decode.
+  func displayThumbnail(_ row: ExternalReference, tier: ThumbnailTier) -> ExternalThumbnail? {
+    let primary = row.domain == .yours ? thumbnail(row, tier: tier) : preview(row, tier: tier)
+    if tier > .compact, case .loading = primary,
+      case let .loaded(info)? = thumbnailStates[row.rawURL],
+      let compact = thumbnails?.peekMemoryImage(for: Self.urlKey(row.rawURL), tier: .compact)
+    {
+      return .loaded(compact, info)
+    }
+    return primary
   }
 
   /// Asks the gallery's cache for a Your Domains row's image, once per URL
@@ -380,25 +440,47 @@ public final class ExternalsModel: ObservableObject {
     load(row, allowingOther: false)
   }
 
-  /// Cancellable async loader used by SwiftUI `.task(id: row.rawURL)` so
+  /// Cancellable async loader used by SwiftUI `.task(id:)` so
   /// scrolled-away cells cancel unneeded requests unless another visible cell
-  /// is still awaiting the same URL.
-  public func loadThumbnailTask(_ row: ExternalReference) async {
-    guard row.domain == .yours, let thumbnails, let url = Self.webURL(row) else { return }
+  /// is still awaiting the same URL, and evicted cache entries rehydrate from disk.
+  public func loadThumbnailTask(_ row: ExternalReference, tier: ThumbnailTier = .full) async {
+    guard let thumbnails, let url = Self.webURL(row) else { return }
     let rawURL = row.rawURL
+    let key = Self.urlKey(rawURL)
     if let state = thumbnailStates[rawURL] {
-      if case .failed = state {
-        // Already failed; retry below unless already in flight.
-      } else if case .loading = state, inFlightThumbnails[rawURL] != nil {
-        // Join the in-flight load below.
-      } else {
-        return
+      switch state {
+      case .failed:
+        guard row.domain == .yours else { return }
+      case .loading:
+        guard row.domain == .yours, inFlightThumbnails[rawURL] != nil else { return }
+      case let .loaded(existingInfo):
+        if thumbnails.peekMemoryImage(for: key, tier: tier) != nil {
+          return
+        }
+        let request = Self.thumbnailRequest(url, rawURL: rawURL)
+        if await thumbnails.cachedImage(for: request, tier: tier) != nil {
+          if existingInfo == nil, let info = await thumbnails.cachedInfo(for: request) {
+            thumbnailStates[rawURL] = .loaded(info)
+          } else {
+            objectWillChange.send()
+          }
+          return
+        }
+        guard row.domain == .yours else {
+          thumbnailStates[rawURL] = nil
+          return
+        }
+        thumbnailStates[rawURL] = nil
       }
+    } else {
+      guard row.domain == .yours else { return }
     }
-    let entry = startOrJoinThumbnailLoad(url: url, rawURL: rawURL, thumbnails: thumbnails)
+    let entry = startOrJoinThumbnailLoad(
+      url: url, rawURL: rawURL, thumbnails: thumbnails, tier: tier)
     let waiterID = UUID()
-    let state: ExternalThumbnail = await withTaskCancellationHandler {
-      await withCheckedContinuation { (continuation: CheckedContinuation<ExternalThumbnail, Never>) in
+    let state: ExternalThumbnailState = await withTaskCancellationHandler {
+      await withCheckedContinuation {
+        (continuation: CheckedContinuation<ExternalThumbnailState, Never>) in
         if Task.isCancelled {
           continuation.resume(returning: .loading)
         } else if let done = entry.finishedResult {
@@ -416,25 +498,32 @@ public final class ExternalsModel: ObservableObject {
     if thumbnailStates[rawURL] == .loading && state != .loading {
       thumbnailStates[rawURL] = state
     }
+    if case .loaded = state, thumbnails.peekMemoryImage(for: key, tier: tier) == nil {
+      let request = Self.thumbnailRequest(url, rawURL: rawURL)
+      if await thumbnails.cachedImage(for: request, tier: tier) != nil {
+        objectWillChange.send()
+      }
+    }
   }
 
   private func startOrJoinThumbnailLoad(
-    url: URL, rawURL: String, thumbnails: ThumbnailCache
+    url: URL, rawURL: String, thumbnails: ThumbnailCache, tier: ThumbnailTier
   ) -> InFlightThumbnailLoad {
     if let existing = inFlightThumbnails[rawURL] {
+      if tier > existing.tier { existing.tier = tier }
       return existing
     }
     thumbnailStates[rawURL] = .loading
     let request = Self.thumbnailRequest(url, rawURL: rawURL)
-    let entry = InFlightThumbnailLoad()
+    let entry = InFlightThumbnailLoad(tier: tier)
     inFlightThumbnails[rawURL] = entry
     entry.task = Task<Void, Never> { [weak self] in
-      let state: ExternalThumbnail
+      let state: ExternalThumbnailState
       do {
         // The original's facts come back with the image, from this
         // one request or the record a past one left.
-        let load = try await thumbnails.load(for: request)
-        state = load.map { .loaded($0.image, $0.info) } ?? .failed("Not an image")
+        let load = try await thumbnails.load(for: request, tier: tier)
+        state = load.map { .loaded($0.info) } ?? .failed("Not an image")
       } catch is CancellationError {
         state = .loading
       } catch {
@@ -462,7 +551,7 @@ public final class ExternalsModel: ObservableObject {
   }
 
   private func finishThumbnailLoad(
-    rawURL: String, entry: InFlightThumbnailLoad, state: ExternalThumbnail
+    rawURL: String, entry: InFlightThumbnailLoad, state: ExternalThumbnailState
   ) {
     entry.finishedResult = state
     if inFlightThumbnails[rawURL] === entry {
@@ -489,9 +578,11 @@ public final class ExternalsModel: ObservableObject {
 
   /// The inspector's preview: Your Domains reads its thumbnail state;
   /// Other Domains reads one only after `loadPreview` asked for it.
-  public func preview(_ row: ExternalReference) -> ExternalThumbnail? {
-    if row.domain == .yours { return thumbnail(row) }
-    return thumbnailStates[row.rawURL]
+  public func preview(
+    _ row: ExternalReference, tier: ThumbnailTier = .full
+  ) -> ExternalThumbnail? {
+    if row.domain == .yours { return thumbnail(row, tier: tier) }
+    return resolveThumbnail(rawURL: row.rawURL, defaultWhenAbsent: nil, tier: tier)
   }
 
   /// Starts `row`'s request; false when it was not asked (another half,
@@ -500,6 +591,7 @@ public final class ExternalsModel: ObservableObject {
   @discardableResult
   func load(
     _ row: ExternalReference, allowingOther: Bool,
+    tier: ThumbnailTier = .full,
     finished: (@MainActor (Bool) -> Void)? = nil
   ) -> Bool {
     guard (row.domain == .yours || allowingOther), let thumbnails, let url = Self.webURL(row)
@@ -510,7 +602,8 @@ public final class ExternalsModel: ObservableObject {
       // be retried by the inspector's button.
       if case .failed = state {} else { return false }
     }
-    let entry = startOrJoinThumbnailLoad(url: url, rawURL: rawURL, thumbnails: thumbnails)
+    let entry = startOrJoinThumbnailLoad(
+      url: url, rawURL: rawURL, thumbnails: thumbnails, tier: tier)
     entry.persistentWaiters += 1
     let waiterID = UUID()
     Task { @MainActor [weak self] in
@@ -720,7 +813,15 @@ public final class ExternalsModel: ObservableObject {
   }
 }
 
-/// A remote thumbnail's state, read as a value.
+/// Lightweight status stored by `ExternalsModel.thumbnailStates` without
+/// strongly retaining `CGImage` pixels.
+public enum ExternalThumbnailState: Equatable, Sendable {
+  case loading
+  case loaded(RemoteImageInfo? = nil)
+  case failed(String)
+}
+
+/// A remote thumbnail's resolved state for rendering, read as a value.
 public enum ExternalThumbnail: Equatable {
   case loading
   /// The image, and its original's bytes, pixels and type when the

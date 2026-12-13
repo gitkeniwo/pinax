@@ -221,7 +221,8 @@ struct NotInLibraryTableView: View {
             item: item,
             backendSlug: model.activeBackend?.slug ?? model.selectedBackendSlug ?? "",
             cache: model.thumbnails,
-            confined: true)
+            confined: true,
+            tier: .compact)
             .frame(width: side, height: side)
             .background(
               PinaxPalette.band,
@@ -293,11 +294,17 @@ struct NotInLibraryTableView: View {
 // MARK: - Thumbnail Loader
 
 struct BucketThumbnailView: View {
+  private struct LoadKey: Equatable {
+    let key: String
+    let tier: ThumbnailTier
+  }
+
   let item: NotInLibraryObject
   let backendSlug: String
   let cache: ThumbnailCache?
   var contentMode: ContentMode = .fill
   var confined = true
+  var tier: ThumbnailTier = .full
 
   @State private var image: CGImage?
 
@@ -306,14 +313,16 @@ struct BucketThumbnailView: View {
     backendSlug: String,
     cache: ThumbnailCache?,
     contentMode: ContentMode = .fill,
-    confined: Bool = true
+    confined: Bool = true,
+    tier: ThumbnailTier = .full
   ) {
     self.item = item
     self.backendSlug = backendSlug
     self.cache = cache
     self.contentMode = contentMode
     self.confined = confined
-    _image = State(initialValue: cache?.peekMemoryImage(for: item.thumbnailCacheKey))
+    self.tier = tier
+    _image = State(initialValue: cache?.peekMemoryImage(for: item.thumbnailCacheKey, tier: tier))
   }
 
   var body: some View {
@@ -325,23 +334,23 @@ struct BucketThumbnailView: View {
       }
     }
     .clipped()
-    .task(id: item.thumbnailCacheKey) {
+    .task(id: LoadKey(key: item.thumbnailCacheKey, tier: tier)) {
       guard let cache else {
         image = nil
         return
       }
-      image = cache.peekMemoryImage(for: item.thumbnailCacheKey)
+      image = cache.peekMemoryImage(for: item.thumbnailCacheKey, tier: tier)
       let request = ThumbnailRequest(
         sha256: item.thumbnailCacheKey,
         sourceURL: URL(string: item.url) ?? URL(fileURLWithPath: "/dev/null"),
         backendSlug: backendSlug.isEmpty ? nil : backendSlug,
         objectKey: item.key)
-      if let cached = await cache.cachedImage(for: request) {
+      if let cached = await cache.cachedImage(for: request, tier: tier) {
         image = cached
         return
       }
       do {
-        if let loaded = try await cache.image(for: request) {
+        if let loaded = try await cache.image(for: request, tier: tier) {
           image = loaded
         }
       } catch is CancellationError {

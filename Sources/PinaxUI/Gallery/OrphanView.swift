@@ -111,7 +111,8 @@ struct OrphanView: View {
           isSelected: model.selectedIDs.contains(row.id),
           quickLook: model.quickLook,
           tier: SourceTier(columns: model.gridColumns),
-          hover: hover)
+          hover: hover,
+          thumbnailTier: ThumbnailTier.forGrid(columns: model.gridColumns))
           .onTapGesture { model.clickCell(row) }
           .assetContextMenu(model: model, row: row)
           .background(
