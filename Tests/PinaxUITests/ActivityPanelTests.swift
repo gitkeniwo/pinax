@@ -296,6 +296,50 @@ import Testing
     #expect(!model.activityPanel.isOpen)
   }
 
+  @Test("Polling pauses when setVisible(false) is called and resumes on setVisible(true) while open")
+  func pollingPausesWhenHiddenAndResumesWhenVisible() async {
+    let reader = CountingReader()
+    let panel = ActivityPanelModel(reader: reader, pollInterval: .milliseconds(10))
+
+    panel.setOpen(true)
+    let startDeadline = Date().addingTimeInterval(15)
+    while reader.calls < 3, Date() < startDeadline { await wait(0.01) }
+    #expect(reader.calls >= 3)
+
+    // Hiding pauses polling without altering isOpen.
+    panel.setVisible(false)
+    #expect(panel.isOpen)
+    #expect(!panel.isVisible)
+    await wait(0.05)
+    let pausedCalls = reader.calls
+    await wait(0.15)
+    #expect(reader.calls == pausedCalls)
+
+    // Reappearing while isOpen == true resumes polling.
+    panel.setVisible(true)
+    #expect(panel.isVisible)
+    let resumeDeadline = Date().addingTimeInterval(15)
+    while reader.calls < pausedCalls + 3, Date() < resumeDeadline { await wait(0.01) }
+    #expect(reader.calls >= pausedCalls + 3)
+
+    // Hiding while closed, then reopening while hidden must not poll until visible.
+    panel.setOpen(false)
+    panel.setVisible(false)
+    await wait(0.05)
+    let closedCalls = reader.calls
+    panel.setOpen(true)
+    await wait(0.15)
+    #expect(reader.calls == closedCalls)
+
+    // Showing when closed must not poll.
+    panel.setOpen(false)
+    await wait(0.05)
+    let stillClosedCalls = reader.calls
+    panel.setVisible(true)
+    await wait(0.15)
+    #expect(reader.calls == stillClosedCalls)
+  }
+
   // MARK: Run List Filter
 
   @Test("Run list filter labels, tooltips, and filtered empty-state copy")

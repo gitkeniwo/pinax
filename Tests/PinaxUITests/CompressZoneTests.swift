@@ -297,23 +297,51 @@ import UniformTypeIdentifiers
         of: URL(fileURLWithPath: "/a.png"), convertsToJPEG: ConvertibleFormat.defaults) == "PNG → JPEG")
   }
 
-  @Test("The format comes from the file's bytes: a JPEG named x.jpg.jpg is a JPEG, a PNG named .jpg is a PNG")
+  @Test("Card status uses sourceMime when present and falls back to extension without disk access")
+  func cardStatusUsesSourceMimeWithoutDiskIO() {
+    let missingJPEG = URL(fileURLWithPath: "/nonexistent/disguised.jpg")
+    let fallbackCard = CompressZoneModel.Card(
+      original: missingJPEG, phase: .waiting, originalBytes: 640_000, sourceMime: nil)
+    let fallbackStatus = CompressCardStatus(
+      fallbackCard, retentionDays: 3, convertsToJPEG: ConvertibleFormat.defaults)
+    #expect(fallbackStatus.meta.hasSuffix(" · JPEG"))
+
+    let detectedCard = CompressZoneModel.Card(
+      original: missingJPEG, phase: .compressing, originalBytes: 640_000, sourceMime: "image/png")
+    let detectedStatus = CompressCardStatus(
+      detectedCard, retentionDays: 3, convertsToJPEG: ConvertibleFormat.defaults)
+    #expect(detectedStatus.meta.hasSuffix(" · PNG → JPEG"))
+  }
+
+  @Test("The format comes from the file's bytes off-main: a JPEG named x.jpg.jpg is a JPEG, a PNG named .jpg is a PNG")
   func formatFromContent() async throws {
     let box = try Box()
     defer { box.remove() }
     let jpeg = try box.photo("x.jpg.jpg", seed: 5, type: .jpeg)
     let png = try box.photo("y.jpg", seed: 6, type: .png)
-    #expect(
-      CompressCardStatus.expectedFormat(of: jpeg, convertsToJPEG: ConvertibleFormat.defaults)
-        == "JPEG")
+    // Without sourceMime, expectedFormat falls back to extension (never reading disk).
     #expect(
       CompressCardStatus.expectedFormat(of: png, convertsToJPEG: ConvertibleFormat.defaults)
+        == "JPEG")
+    #expect(
+      CompressCardStatus.expectedFormat(
+        of: png, sourceMime: "image/png", convertsToJPEG: ConvertibleFormat.defaults)
         == "PNG → JPEG")
     let model = box.model()
-    model.drop(fileURLs: [jpeg])
-    await waitUntil { model.cards.first.map { if case .done = $0.phase { true } else { false } } == true }
-    let card = try #require(model.cards.first)
-    #expect(card.result?.sourceFormat == "image/jpeg")
+    model.drop(fileURLs: [jpeg, png])
+    await waitUntil {
+      model.cards.count == 2
+        && model.cards.allSatisfy {
+          if case .done = $0.phase { return $0.sourceMime != nil }
+          return false
+        }
+    }
+    let jpegCard = try #require(model.cards.first { $0.original == jpeg })
+    let pngCard = try #require(model.cards.first { $0.original == png })
+    #expect(jpegCard.sourceMime == "image/jpeg")
+    #expect(jpegCard.result?.sourceFormat == "image/jpeg")
+    #expect(pngCard.sourceMime == "image/png")
+    #expect(pngCard.result?.sourceFormat == "image/png")
   }
 
   @Test("Shown from the menu bar, the compress zone hides the delay after the last interaction unless pinned")

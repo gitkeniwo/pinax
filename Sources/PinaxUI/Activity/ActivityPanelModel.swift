@@ -272,8 +272,10 @@ public final class ActivityPanelModel: ObservableObject {
   /// Show Changes…'s unified diff for a migration preview; non-nil
   /// presents the sheet.
   @Published public var changesDiff: String?
-  /// Polling runs only while this is true.
+  /// Polling runs only while this and `isVisible` are true.
   @Published public private(set) var isOpen = false
+  /// Whether the gallery window is visible; polling pauses when closed without changing `isOpen`.
+  public private(set) var isVisible = true
 
   private let reader: RunLogReading?
   private let pollInterval: Duration
@@ -307,9 +309,21 @@ public final class ActivityPanelModel: ObservableObject {
   public func setOpen(_ open: Bool) {
     guard open != isOpen else { return }
     isOpen = open
+    updatePolling()
+  }
+
+  /// Pauses polling while the gallery window is hidden and resumes it when visible again
+  /// (only if `isOpen` is true), without altering `isOpen`.
+  public func setVisible(_ visible: Bool) {
+    guard visible != isVisible else { return }
+    isVisible = visible
+    updatePolling()
+  }
+
+  private func updatePolling() {
     pollTask?.cancel()
     pollTask = nil
-    guard open, reader != nil else { return }
+    guard isOpen, isVisible, reader != nil else { return }
     let interval = pollInterval
     pollTask = Task { [weak self] in
       while !Task.isCancelled {
@@ -332,11 +346,11 @@ public final class ActivityPanelModel: ObservableObject {
     runWarningsOnly = warningsOnly
     self.showPreviews = showPreviews
     suppressFilterRefresh = false
-    if isOpen { scheduleFilterRefresh() }
+    if isOpen, isVisible { scheduleFilterRefresh() }
   }
 
   private func scheduleFilterRefresh() {
-    guard !suppressFilterRefresh, isOpen, reader != nil else { return }
+    guard !suppressFilterRefresh, isOpen, isVisible, reader != nil else { return }
     filterRefreshTask?.cancel()
     filterRefreshTask = Task { [weak self] in
       await self?.refresh()
@@ -364,7 +378,7 @@ public final class ActivityPanelModel: ObservableObject {
     runWarningsOnly = false
     showPreviews = true
     suppressFilterRefresh = false
-    if isOpen { scheduleFilterRefresh() }
+    if isOpen, isVisible { scheduleFilterRefresh() }
   }
 
   /// Active-state label in the bottom bar's run-list filter control, or `nil` when unfiltered.
