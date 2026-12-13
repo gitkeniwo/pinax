@@ -13,7 +13,7 @@ import UniformTypeIdentifiers
 /// work on files in a temporary folder (backups too), never the person's
 /// own folders.
 @MainActor
-@Suite(.serialized) struct CompressZoneTests {
+@Suite(.serialized, .timeLimit(.minutes(3))) struct CompressZoneTests {
   // MARK: Placement
 
   /// 1512 × 982 with a 24 pt menu bar.

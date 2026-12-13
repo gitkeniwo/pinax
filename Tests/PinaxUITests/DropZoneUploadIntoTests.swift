@@ -13,7 +13,7 @@ import Testing
 ///
 /// Serialized: the panels are real windows (LayoutStabilityTests).
 @MainActor
-@Suite(.serialized) struct DropZoneUploadIntoTests {
+@Suite(.serialized, .timeLimit(.minutes(3))) struct DropZoneUploadIntoTests {
   // MARK: - Property 8: Upload into
 
   @Test("A fixed project is where each appearance starts; the panel's choice never reaches the current project; No Project likewise; back to Current Project mirrors again; kept across a restart")

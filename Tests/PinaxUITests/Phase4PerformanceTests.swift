@@ -7,7 +7,7 @@ import GRDB
 import SwiftUI
 import Testing
 
-@Suite(.serialized) struct Phase4PerformanceTests {
+@Suite(.serialized, .timeLimit(.minutes(3))) struct Phase4PerformanceTests {
   private func makeTempDir(_ prefix: String) throws -> URL {
     let dir = FileManager.default.temporaryDirectory
       .appendingPathComponent("pinaxui-p4-\(prefix)-\(UUID().uuidString)", isDirectory: true)

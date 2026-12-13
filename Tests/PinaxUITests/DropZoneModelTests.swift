@@ -7,7 +7,7 @@ import PinaxUI
 import Testing
 
 @MainActor
-@Suite struct DropZoneModelTests {
+@Suite(.timeLimit(.minutes(3))) struct DropZoneModelTests {
   @Test("A drop creates one card per file and uploads into the selected project")
   func dropUploadsEveryFile() async throws {
     let service = StubUploadService()
@@ -893,7 +893,7 @@ private final class CountingPasteboard: DragPasteboardReading, @unchecked Sendab
 /// × hides at once and unpins. Every countdown runs on `FakeClock` — no test
 /// here waits in real time for the timer (uploads still settle on their own).
 @MainActor
-@Suite struct DropZoneStayTests {
+@Suite(.timeLimit(.minutes(3))) struct DropZoneStayTests {
   @Test("The countdown starts when the last upload ends, and hides the panel N seconds later")
   func countdownFromLastUpload() async throws {
     let clock = FakeClock()
@@ -1125,7 +1125,7 @@ private final class ReleaseGate: @unchecked Sendable {
 /// computed purely from the *current* visible frame (these tests), and the
 /// controller re-runs it when screens change (the controller tests above).
 /// A cached origin can never survive this shape.
-@Suite struct DropZonePlacementTests {
+@Suite(.timeLimit(.minutes(3))) struct DropZonePlacementTests {
   /// A realistic docked frame: 1440×900 display with menu bar and Dock.
   private let visible = NSRect(x: 40, y: 25, width: 1360, height: 850)
   private let panel = CGSize(width: 340, height: 420)

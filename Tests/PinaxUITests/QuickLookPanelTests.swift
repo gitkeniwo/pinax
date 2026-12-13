@@ -176,7 +176,7 @@ func quickLookKey(_ characters: String, _ keyCode: UInt16) -> NSEvent {
 /// the thumbnail entry, says so in its title, and puts the sentence in the
 /// status bar's error slot.
 @MainActor
-@Suite struct QuickLookPanelTests {
+@Suite(.timeLimit(.minutes(3))) struct QuickLookPanelTests {
   @Test("A failed original is titled unavailable and its sentence reaches the status bar")
   func failedOriginal() async throws {
     // `toggleQuickLookFromCommand` reads `NSApp.currentEvent`; the hosted

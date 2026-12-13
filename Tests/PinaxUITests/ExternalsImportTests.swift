@@ -11,7 +11,7 @@ import Testing
 /// menu, sheet or window is opened: the menu, the sheet and the marks are
 /// read as the model's values.
 @MainActor
-@Suite struct ExternalsImportTests {
+@Suite(.timeLimit(.minutes(3))) struct ExternalsImportTests {
   static let prefix = "https://img.pinax.invalid"
   static let host = "img.pinax.invalid"
 

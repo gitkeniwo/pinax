@@ -13,7 +13,7 @@ import Testing
 /// The reload is held by a GRDB barrier, so "before the rows arrive" is a
 /// real state of the running model, not a guess about timing.
 @MainActor
-@Suite(.serialized) struct SwitchCommitTests {
+@Suite(.serialized, .timeLimit(.minutes(3))) struct SwitchCommitTests {
   typealias Place = NavigationHistory.Place
 
   /// What the centre column, the jump bar and the title area draw.

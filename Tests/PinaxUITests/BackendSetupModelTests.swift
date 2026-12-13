@@ -142,7 +142,7 @@ func fillSetupForm(_ setup: BackendSetupModel, bucket: String = "blog-images") {
 }
 
 @MainActor
-@Suite struct BackendSetupModelTests {
+@Suite(.timeLimit(.minutes(3))) struct BackendSetupModelTests {
   private func withSetup(
     _ body: (BackendSetupModel, StubBackendSetup, MemoryKeychain, DatabasePool) async throws -> Void
   ) async throws {

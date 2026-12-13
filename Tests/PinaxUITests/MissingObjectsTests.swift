@@ -5,7 +5,7 @@ import GRDB
 import Testing
 
 @MainActor
-@Suite struct MissingObjectsTests {
+@Suite(.timeLimit(.minutes(3))) struct MissingObjectsTests {
   // MARK: - Helpers
 
   private func makeRemovable(

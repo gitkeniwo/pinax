@@ -10,7 +10,7 @@ import Testing
 /// state on `GalleryModel`, recent-upload mapping, and the app model's
 /// shell actions. AppKit objects are constructed, never rendered.
 @MainActor
-@Suite struct AppLifecycleTests {
+@Suite(.timeLimit(.minutes(3))) struct AppLifecycleTests {
   // MARK: - Dock policy predicate
 
   @Test("Only scene windows count as real windows")

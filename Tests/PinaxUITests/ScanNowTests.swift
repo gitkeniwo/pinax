@@ -11,7 +11,7 @@ import Testing
 /// chooser is a script and never opens a panel; no menu, popover, sheet or
 /// modal is opened and nothing is clicked.
 @MainActor
-@Suite struct ScanNowTests {
+@Suite(.timeLimit(.minutes(3))) struct ScanNowTests {
   // MARK: - Property 1: Sources edits reach meta and read back
 
   @Test("+, field edits, Locate… and − write meta through the model, and a reopened catalog reads the same")
