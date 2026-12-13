@@ -1,3 +1,4 @@
+// lint-allow-file: grid-no-cell-hover one completion-list row each, no asset cells
 import AppKit
 import CatalogCore
 import SwiftUI

@@ -1,3 +1,4 @@
+// lint-allow-file: grid-no-cell-hover one Used In row each, no asset cells
 import AppKit
 import SwiftUI
 
