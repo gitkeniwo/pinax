@@ -271,6 +271,10 @@ public struct GalleryView: View {
         category: RunCategory(rawValue: storedActivityRunCategory),
         warningsOnly: storedActivityRunWarningsOnly,
         showPreviews: storedActivityRunShowPreviews)
+      model.activityPanel.setVisible(true)
+    }
+    .onDisappear {
+      model.activityPanel.setVisible(false)
     }
     .onChange(of: model.isActivityPanelOpen) { _, open in storedActivityPanelOpen = open }
     .onChange(of: model.activityPanel.runCategory) { _, category in
