@@ -158,6 +158,8 @@ public final class CompressZoneModel: ObservableObject {
   public var showBatchWindow: (() -> Void)?
   /// The batch card's Restore Originals.
   public var restoreBatchOriginals: (() -> Void)?
+  /// Called when the batch card is removed or cleared from the zone.
+  public var onBatchCleared: (() -> Void)?
   /// Settings ▸ Drop Zone, from the header menu's Compress Settings….
   public var onOpenSettings: (() -> Void)?
 
@@ -458,8 +460,10 @@ public final class CompressZoneModel: ObservableObject {
   public func removeBatch() {
     guard !isPreview else { return }
     if case .running = batch?.state { return }
+    let hadBatch = batch != nil
     batch = nil
     refreshVisibility()
+    if hadBatch { onBatchCleared?() }
   }
 
   /// A finished card's ×: the card leaves the zone. Its file, its backup
@@ -476,9 +480,11 @@ public final class CompressZoneModel: ObservableObject {
   /// the batch window is left as it is.
   public func clearAll() {
     guard !isProcessing else { return }
+    let hadBatch = batch != nil
     cards = []
     batch = nil
     progressIDs = []
+    if hadBatch { onBatchCleared?() }
   }
 
   // MARK: - Progress and totals

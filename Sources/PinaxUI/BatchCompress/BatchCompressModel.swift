@@ -224,9 +224,11 @@ public final class BatchCompressModel: ObservableObject {
     work?.cancel()
   }
 
-  /// The window closed: anything running stops after the files in hand.
+  /// The window closed: anything running stops after the files in hand, and
+  /// cached thumbnails are freed while rows and backup runs stay for restore.
   public func close() {
     work?.cancel()
+    thumbnails.clear()
   }
 
   /// The engine's work, apart from the task that shows its results, so a
@@ -685,6 +687,11 @@ public final class BatchThumbnails {
 
   public func cached(_ url: URL, size: Size = .row) -> NSImage? {
     cache(size).object(forKey: url as NSURL)
+  }
+
+  public func clear() {
+    rowCache.removeAllObjects()
+    cellCache.removeAllObjects()
   }
 
   public func load(_ url: URL, size: Size = .row) async -> NSImage? {

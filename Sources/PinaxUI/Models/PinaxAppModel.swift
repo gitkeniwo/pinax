@@ -1067,6 +1067,10 @@ public final class PinaxAppModel: ObservableObject {
       guard let batch = self?.zoneBatch?.model else { return }
       Task { await batch.restoreOriginals() }
     }
+    model.onBatchCleared = { [weak self] in
+      self?.zoneBatch = nil
+      self?.zoneBatchWatch = nil
+    }
     let pruner = LocalBackupPruner(
       store: model.compressor.store,
       retention: { compress.retention },

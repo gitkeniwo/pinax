@@ -564,6 +564,80 @@ import UniformTypeIdentifiers
     #expect(handed.allSatisfy { FileManager.default.fileExists(atPath: $0.path) }, "Remove leaves the files")
   }
 
+  @Test("removeBatch() and clearAll() invoke onBatchCleared and release zoneBatch in PinaxAppModel")
+  func batchClearedReleasesZoneBatch() async throws {
+    let box = try Box()
+    defer { box.remove() }
+    box.preferences.batchThreshold = 2
+    let model = box.model()
+    var clearedCount = 0
+    model.onBatchCleared = { clearedCount += 1 }
+    let files = try (0..<3).map { try box.photo("cb-\($0).jpg", seed: UInt64(50 + $0)) }
+
+    // Calling removeBatch or clearAll when batch is already nil does not fire onBatchCleared.
+    model.removeBatch()
+    model.clearAll()
+    #expect(clearedCount == 0)
+
+    model.drop(fileURLs: files)
+    await waitUntil { model.batch != nil }
+    model.updateBatch(.running(done: 0, total: 3))
+    model.removeBatch()
+    #expect(clearedCount == 0, "running batch stays, callback does not fire")
+
+    model.updateBatch(.finished(LocalCompressTotals()))
+    model.removeBatch()
+    #expect(model.batch == nil)
+    #expect(clearedCount == 1)
+
+    model.drop(fileURLs: files)
+    await waitUntil { model.batch != nil }
+    model.clearAll()
+    #expect(model.batch == nil)
+    #expect(clearedCount == 2)
+
+    // PinaxAppModel wiring: zoneBatch stays alive after the batch window closes, then
+    // is released when removeBatch() or clearAll() clears the zone's batch card.
+    let (database, dbDir) = try makeUITestDatabase()
+    defer { try? FileManager.default.removeItem(at: dbDir) }
+    let suite = "compress-zone-app-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defaults.removePersistentDomain(forName: suite)
+    let app = PinaxAppModel(dockIcon: inertDockIcon, defaults: defaults, databaseOpener: { database })
+    await app.start()
+    app.batchCompress.makeCompressor = { LocalCompressor(store: box.store) }
+    let zone = try #require(app.compressZone?.model)
+    zone.preferences.batchThreshold = 2
+
+    func openCloseAndTrackBatch() async throws -> WeakBatchBox {
+      zone.drop(fileURLs: files)
+      await waitUntil { zone.batch != nil && app.batchCompress.models.count == 1 }
+      let batchModel = try #require(app.batchCompress.models.first)
+      let weakBox = WeakBatchBox(batchModel)
+      await waitUntil { !batchModel.isAdding }
+      autoreleasepool {
+        if let window = NSApp.windows.first(where: { $0.delegate === app.batchCompress }) {
+          window.close()
+        }
+      }
+      await waitUntil { app.batchCompress.models.isEmpty }
+      return weakBox
+    }
+
+    let firstBatch = try await openCloseAndTrackBatch()
+    // After the window closes, zoneBatch still retains the model for Restore Originals.
+    #expect(firstBatch.value != nil)
+    zone.removeBatch()
+    await waitUntil { firstBatch.value == nil }
+    #expect(firstBatch.value == nil)
+
+    let secondBatch = try await openCloseAndTrackBatch()
+    #expect(secondBatch.value != nil)
+    zone.clearAll()
+    await waitUntil { secondBatch.value == nil }
+    #expect(secondBatch.value == nil)
+  }
+
   @Test("The batch card's icons follow its state")
   func batchCardIcons() {
     typealias Card = CompressBatchCardView
@@ -897,4 +971,10 @@ private enum Footprint {
 @MainActor
 private final class CompressFramesBox {
   var frames: [DropZoneLayoutKey.Part: CGRect] = [:]
+}
+
+@MainActor
+private final class WeakBatchBox {
+  weak var value: BatchCompressModel?
+  init(_ value: BatchCompressModel) { self.value = value }
 }
