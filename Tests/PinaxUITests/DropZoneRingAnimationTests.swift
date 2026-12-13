@@ -18,7 +18,7 @@ import Testing
 
   @Test("Upload and landing rings attach Core Animation strokeEnd/opacity animations and respect Reduce Motion")
   func uploadAndLandingRingAnimations() async throws {
-    let state = DropZoneViewState()
+    let state = motionState()
     let directory = makeDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let model = DropZoneModel.preview(directory: directory)
@@ -102,7 +102,7 @@ import Testing
 
   @Test("Compressing rings in both Upload and Compress thumbnails animate lineDashPhase and respect Reduce Motion")
   func compressingRingAnimationsBothZones() async throws {
-    let state = DropZoneViewState()
+    let state = motionState()
     let uploadCard = DropZoneModel.UploadCard(
       filename: "a.png",
       fileURL: URL(fileURLWithPath: "/pinax-ring/a.png"),
@@ -154,7 +154,7 @@ import Testing
 
   @Test("Ring animations pause/remove when window is hidden, occluded, hidden ancestor, or detached, and resume cleanly")
   func windowVisibilityAndOcclusionPauseAndResume() async throws {
-    let state = DropZoneViewState()
+    let state = motionState()
     let compressCard = CompressZoneModel.Card(
       original: URL(fileURLWithPath: "/pinax-ring/c.png"),
       phase: .compressing,
@@ -210,7 +210,7 @@ import Testing
 
   @Test("Animating rings trigger zero NSHostingView.layout() passes per frame")
   func zeroPerFrameHostingLayoutDuringAnimation() async throws {
-    let state = DropZoneViewState()
+    let state = motionState()
     let directory = makeDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let model = DropZoneModel.preview(directory: directory)
@@ -379,6 +379,14 @@ import Testing
   }
 
   // MARK: - Helpers
+
+  /// A view state with motion on. `DropZoneViewState` reads the host's Reduce
+  /// Motion setting, which is on for CI runners; animation tests decide it themselves.
+  private func motionState() -> DropZoneViewState {
+    let state = DropZoneViewState()
+    state.reducesMotion = false
+    return state
+  }
 
   private func makeDirectory() -> URL {
     FileManager.default.temporaryDirectory
