@@ -437,4 +437,102 @@ import Testing
     #expect(svgRes.result == .skipped(.unsupportedFormat))
     #expect(svgRes.traits == nil)
   }
+
+  // MARK: - HasAlpha shortcut
+
+  enum AlphaSource: String, CaseIterable, CustomTestStringConvertible {
+    case pngRGBA, pngGrayAlpha, pngIndexedTRNS, tiffAlpha, heicAlpha, bmp32Alpha, gifTransparentIndex
+
+    var testDescription: String { rawValue }
+  }
+
+  /// A 64 × 64 image whose left quarter is fully transparent.
+  private func transparentRGBA() throws -> CGImage {
+    try F.image(width: 64, height: 64, alphaInfo: .premultipliedLast) { x, y in
+      x < 16 ? (0, 0, 0, 0) : (200 + x % 40, 40 + y, 90, 255)
+    }
+  }
+
+  private func grayAlphaImage() throws -> CGImage {
+    let width = 64, height = 64
+    var bytes = [UInt8](repeating: 0, count: width * height * 2)
+    for y in 0..<height {
+      for x in 0..<width {
+        let o = (y * width + x) * 2
+        let alpha: UInt8 = x < 16 ? 0 : 255
+        bytes[o] = x < 16 ? 0 : UInt8(80 + (x + y) % 100)
+        bytes[o + 1] = alpha
+      }
+    }
+    let provider = CGDataProvider(data: Data(bytes) as CFData)!
+    return try #require(
+      CGImage(
+        width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 16,
+        bytesPerRow: width * 2, space: CGColorSpaceCreateDeviceGray(),
+        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+        provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+  }
+
+  private func indexedTRNSPNG() throws -> Data {
+    let width = 64, height = 64
+    let palette: [IndexedImage.Color] = [
+      .init(r: 0, g: 0, b: 0, a: 0), .init(r: 220, g: 30, b: 30, a: 255),
+      .init(r: 30, g: 30, b: 220, a: 255),
+    ]
+    var indices = [UInt8]()
+    for y in 0..<height {
+      for x in 0..<width { indices.append(x < 16 ? 0 : (y < 32 ? 1 : 2)) }
+    }
+    let image = IndexedImage(width: width, height: height, palette: palette, indices: indices)
+    return try #require(IndexedPNGWriter.encode(image, profile: .sRGB))
+  }
+
+  private func alphaSourceData(_ kind: AlphaSource) throws -> Data? {
+    switch kind {
+    case .pngRGBA: return try F.png(transparentRGBA())
+    case .pngGrayAlpha: return try F.png(grayAlphaImage())
+    case .pngIndexedTRNS: return try indexedTRNSPNG()
+    case .tiffAlpha: return try F.encode([transparentRGBA()], type: "public.tiff")
+    case .heicAlpha:
+      guard F.canEncodeHEIC else { return nil }
+      return try F.heic(transparentRGBA())
+    case .bmp32Alpha: return try F.encode([transparentRGBA()], type: "com.microsoft.bmp")
+    case .gifTransparentIndex: return try F.gif([transparentRGBA()])
+    }
+  }
+
+  @Test(arguments: AlphaSource.allCases)
+  func transparentSourcesAreNeverTreatedAsOpaque(_ kind: AlphaSource) throws {
+    guard let data = try alphaSourceData(kind) else { return }  // no HEIC encoder here
+    let properties = F.properties(of: data)
+    #expect(properties[kCGImagePropertyHasAlpha] as? Bool == true, "\(kind): ImageIO omitted HasAlpha")
+
+    if kind == .gifTransparentIndex {
+      // GIF is not a convertible format: never decoded for traits, never turned into JPEG.
+      #expect(properties[kCGImagePropertyHasAlpha] as? Bool == true)
+      #expect(ImageCompressor.traits(of: data) == .init(format: nil))
+      #expect(
+        ImageCompressor.compressWithTraits(data, options: CompressionOptions(encoders: .builtIn)).result
+          == .skipped(.unsupportedFormat))
+      return
+    }
+    let traits = try #require(ImageCompressor.traits(of: data))
+    #expect(traits.isTransparent, "\(kind): traits(of:) read a transparent image as opaque")
+
+    let outcome = ImageCompressor.compressWithTraits(
+      data, options: CompressionOptions(longestEdge: nil, encoders: .builtIn))
+    #expect(outcome.traits?.isTransparent == true, "\(kind): compress read it as opaque")
+    if let copy = outcome.result.compressedImage {
+      #expect(copy.mime != "image/jpeg", "\(kind): transparency lost to JPEG")
+    }
+  }
+
+  @Test func alphaChannelWithOnlyOpaquePixelsReadsOpaque() throws {
+    let image = try F.image(width: 64, height: 64, alphaInfo: .premultipliedLast) { x, y in
+      (200 + x % 40, 40 + y, 90, 255)
+    }
+    let data = try F.png(image)
+    #expect(F.properties(of: data)[kCGImagePropertyHasAlpha] as? Bool == true)
+    #expect(ImageCompressor.traits(of: data) == .init(format: .png, isTransparent: false))
+  }
 }
