@@ -120,9 +120,19 @@ enum ExternalEncoding {
     let tiff = 10
     let header = [UInt8]("Exif\0\0".utf8)
     guard segment.count > tiff + 8, [UInt8](segment[4..<tiff]) == header else { return }
-    var bytes = [UInt8](segment)
+    setExifPixelSize(in: &segment, tiffOffset: tiff, width: width, height: height)
+  }
+
+  /// Sets PixelXDimension and PixelYDimension in raw TIFF-formatted EXIF bytes
+  /// starting at `tiffOffset` (10 for JPEG APP1, 0 for PNG `eXIf`). Anything
+  /// else is left alone.
+  static func setExifPixelSize(
+    in data: inout Data, tiffOffset: Int, width: Int, height: Int
+  ) {
+    guard data.count > tiffOffset + 8 else { return }
+    var bytes = [UInt8](data)
     let bigEndian: Bool
-    switch (bytes[tiff], bytes[tiff + 1]) {
+    switch (bytes[tiffOffset], bytes[tiffOffset + 1]) {
     case (0x4D, 0x4D): bigEndian = true
     case (0x49, 0x49): bigEndian = false
     default: return
@@ -137,6 +147,7 @@ enum ExternalEncoding {
       return value
     }
     func write(_ at: Int, _ size: Int, _ value: Int) {
+      guard at >= 0, at + size <= bytes.count else { return }
       for index in 0..<size {
         let shift = 8 * (bigEndian ? size - 1 - index : index)
         bytes[at + index] = UInt8((value >> shift) & 0xFF)
@@ -144,10 +155,10 @@ enum ExternalEncoding {
     }
     /// The entries of the IFD at `offset` (from the TIFF header).
     func entries(at offset: Int) -> [Int] {
-      guard let count = read(tiff + offset, 2), count < 1000 else { return [] }
-      return (0..<count).map { tiff + offset + 2 + $0 * 12 }
+      guard let count = read(tiffOffset + offset, 2), count < 1000 else { return [] }
+      return (0..<count).map { tiffOffset + offset + 2 + $0 * 12 }
     }
-    guard let firstIFD = read(tiff + 4, 4) else { return }
+    guard let firstIFD = read(tiffOffset + 4, 4) else { return }
     guard
       let exifPointer = entries(at: firstIFD).first(where: { read($0, 2) == 0x8769 }),
       let exifIFD = read(exifPointer + 8, 4)
@@ -166,7 +177,7 @@ enum ExternalEncoding {
         continue
       }
     }
-    segment = Data(bytes)
+    data = Data(bytes)
   }
 
   // MARK: - PNG

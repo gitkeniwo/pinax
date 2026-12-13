@@ -111,9 +111,31 @@ public enum ImageCompressor {
     encoders: Encoders? = nil,
     notSmallerSize: ((Int) -> Void)?
   ) -> CompressionResult {
+    compressCore(
+      data, options: options, rules: rules, encoders: encoders, notSmallerSize: notSmallerSize,
+      extractTraits: false
+    ).result
+  }
+
+  /// `compress` together with the source's format and transparency traits so
+  /// callers such as review mode do not need to re-parse or re-decode the bytes.
+  static func compressWithTraits(
+    _ data: Data, options: CompressionOptions, rules: FormatRules = .default,
+    encoders: Encoders? = nil
+  ) -> (result: CompressionResult, traits: SourceTraits?) {
+    compressCore(
+      data, options: options, rules: rules, encoders: encoders, notSmallerSize: nil,
+      extractTraits: true)
+  }
+
+  private static func compressCore(
+    _ data: Data, options: CompressionOptions, rules: FormatRules,
+    encoders: Encoders?, notSmallerSize: ((Int) -> Void)?,
+    extractTraits: Bool
+  ) -> (result: CompressionResult, traits: SourceTraits?) {
     let encoders = encoders ?? Encoders(options.encoders)
     if looksLikeMarkup(data) {
-      return .skipped(.unsupportedFormat)
+      return (.skipped(.unsupportedFormat), nil)
     }
 
     let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
@@ -121,15 +143,18 @@ public enum ImageCompressor {
       let source = CGImageSourceCreateWithData(data as CFData, sourceOptions),
       let typeIdentifier = CGImageSourceGetType(source) as String?
     else {
-      return .skipped(.unreadable)
+      return (.skipped(.unreadable), nil)
     }
 
     let frameCount = CGImageSourceGetCount(source)
     if frameCount == 0 {
-      return .skipped(.unreadable)
+      return (.skipped(.unreadable), nil)
     }
+    let convertibleFormat = SourceFormat(typeIdentifier: typeIdentifier)
+      .flatMap { ConvertibleFormat(mime: $0.mime) }
     if frameCount > 1 {
-      return .skipped(.animated)
+      let traits = extractTraits ? SourceTraits(format: convertibleFormat, isAnimated: true) : nil
+      return (.skipped(.animated), traits)
     }
 
     // JPEG and PNG are always read. The rest are read only to convert them,
@@ -137,9 +162,23 @@ public enum ImageCompressor {
     guard let format = SourceFormat(typeIdentifier: typeIdentifier),
       format.canStayInFormat
         || !rules.keepsFormat
-          && ConvertibleFormat(mime: format.mime).map(options.convertsToJPEG.contains) == true
+          && convertibleFormat.map(options.convertsToJPEG.contains) == true
     else {
-      return .skipped(.unsupportedFormat)
+      let traits: SourceTraits?
+      if extractTraits {
+        if let convertibleFormat {
+          let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, sourceOptions)
+            as? [CFString: Any]
+          traits = sourceTraits(
+            of: source, format: convertibleFormat, properties: properties,
+            sourceOptions: sourceOptions)
+        } else {
+          traits = SourceTraits(format: nil)
+        }
+      } else {
+        traits = nil
+      }
+      return (.skipped(.unsupportedFormat), traits)
     }
 
     guard
@@ -149,17 +188,7 @@ public enum ImageCompressor {
       let storedHeight = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
       storedWidth > 0, storedHeight > 0
     else {
-      return .skipped(.unreadable)
-    }
-
-    var decodedPNG: CGImage?
-    var isTransparent = false
-    if format != .jpeg {
-      guard let fullImage = CGImageSourceCreateImageAtIndex(source, 0, sourceOptions) else {
-        return .skipped(.unreadable)
-      }
-      isTransparent = hasTransparentPixels(fullImage)
-      if format == .png { decodedPNG = fullImage }
+      return (.skipped(.unreadable), nil)
     }
 
     let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
@@ -169,15 +198,42 @@ public enum ImageCompressor {
 
     let sourceLongest = max(storedWidth, storedHeight)
     let targetLongest = max(1, min(options.longestEdge ?? sourceLongest, sourceLongest))
+
+    var decodedPNG: CGImage?
+    var isTransparent = false
+    // ImageIO only sets kCGImagePropertyHasAlpha to true when an alpha channel
+    // is present (and omits it when absent), so non-true guarantees opaque.
+    if format != .jpeg && (properties[kCGImagePropertyHasAlpha] as? Bool) == true {
+      let check: (isTransparent: Bool, reusablePNG: CGImage?)? = {
+        guard let fullImage = CGImageSourceCreateImageAtIndex(source, 0, sourceOptions) else {
+          return nil
+        }
+        let transparent = hasTransparentPixels(fullImage)
+        let reusable: CGImage? =
+          if format == .png,
+            orientation == 1,
+            targetLongest == sourceLongest,
+            fullImage.width == storedWidth,
+            fullImage.height == storedHeight
+          {
+            fullImage
+          } else {
+            nil
+          }
+        return (transparent, reusable)
+      }()
+      guard let check else {
+        return (.skipped(.unreadable), nil)
+      }
+      isTransparent = check.isTransparent
+      decodedPNG = check.reusablePNG
+    }
+
     let decoded: CGImage?
-    if let fullPNG = decodedPNG,
-      orientation == 1,
-      targetLongest == sourceLongest,
-      fullPNG.width == storedWidth,
-      fullPNG.height == storedHeight
-    {
+    if let fullPNG = decodedPNG {
       // Avoid a second PNG decode when no downscale or orientation transform is needed.
       decoded = fullPNG
+      decodedPNG = nil
     } else {
       let thumbnailOptions: [CFString: Any] = [
         kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -188,8 +244,12 @@ public enum ImageCompressor {
       decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary)
     }
     guard let decoded else {
-      return .skipped(.unreadable)
+      return (.skipped(.unreadable), nil)
     }
+    let traits =
+      extractTraits
+      ? SourceTraits(format: convertibleFormat, isTransparent: isTransparent)
+      : nil
     let metadata = options.removesMetadata ? nil : properties
     let sourceByteSize = data.count
 
@@ -241,22 +301,22 @@ public enum ImageCompressor {
         let encoded = encodeJPEG(
           image, quality: options.quality, sourceProperties: metadata, encoders: encoders)
       else {
-        return .skipped(.unreadable)
+        return (.skipped(.unreadable), traits)
       }
       candidates.append(
         compressed(encoded, mime: outputMime, fileExtension: outputExtension, image: image))
     }
 
     guard let smallest = candidates.min(by: { $0.byteSize < $1.byteSize }) else {
-      return .skipped(tooManyColors ? .tooManyColors : .unreadable)
+      return (.skipped(tooManyColors ? .tooManyColors : .unreadable), traits)
     }
     if format.compressesOnlyWhenSmaller && !rules.keepsAnySize
       && !savesEnough(sourceByteSize: data.count, outputByteSize: smallest.byteSize)
     {
       notSmallerSize?(smallest.byteSize)
-      return .skipped(.notSmaller)
+      return (.skipped(.notSmaller), traits)
     }
-    return .compressed(smallest)
+    return (.compressed(smallest), traits)
   }
 
   /// What image bytes are, as far as converting them goes.
@@ -286,7 +346,29 @@ public enum ImageCompressor {
     let format = SourceFormat(typeIdentifier: typeIdentifier)
       .flatMap { ConvertibleFormat(mime: $0.mime) }
     if frameCount > 1 { return SourceTraits(format: format, isAnimated: true) }
-    guard format != nil else { return SourceTraits(format: nil) }
+    guard let format else { return SourceTraits(format: nil) }
+    let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, sourceOptions)
+      as? [CFString: Any]
+    return sourceTraits(
+      of: source, format: format, properties: properties, sourceOptions: sourceOptions)
+  }
+
+  /// Determines transparency for a `ConvertibleFormat`, skipping full pixel
+  /// decode whenever `properties` shows no alpha channel.
+  private static func sourceTraits(
+    of source: CGImageSource,
+    format: ConvertibleFormat,
+    properties: [CFString: Any]?,
+    sourceOptions: CFDictionary
+  ) -> SourceTraits? {
+    if let properties,
+      let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+      let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+      width > 0, height > 0,
+      (properties[kCGImagePropertyHasAlpha] as? Bool) != true
+    {
+      return SourceTraits(format: format, isTransparent: false)
+    }
     guard let image = CGImageSourceCreateImageAtIndex(source, 0, sourceOptions) else { return nil }
     return SourceTraits(format: format, isTransparent: hasTransparentPixels(image))
   }
@@ -661,27 +743,17 @@ public enum ImageCompressor {
     {
       space = sourceSpace
     }
-    func makeContext(_ space: CGColorSpace) -> CGContext? {
-      CGContext(
-        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-        space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-    }
-    guard let context = makeContext(space) ?? makeContext(sRGB), let pixels = context.data else {
-      return .failed
-    }
-    space = context.colorSpace ?? sRGB
-    context.setBlendMode(.copy)
-    context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-
-    // CGContext rows run from the top, as PNG's do.
-    let bytes = UnsafePointer(pixels.bindMemory(to: UInt8.self, capacity: context.bytesPerRow * height))
     guard
-      let result = PNGQuantizer.quantize(
-        pixels: bytes, width: width, height: height, bytesPerRow: context.bytesPerRow,
+      let quantized = quantizePixels(
+        of: image, width: width, height: height, targetSpace: space,
         minimumPSNR: minimumPSNR(for: quality))
     else {
+      return .failed
+    }
+    guard let result = quantized.result else {
       return .tooManyColors
     }
+    space = quantized.colorSpace
 
     let profile: IndexedPNGWriter.ColorProfile?
     if space.name == CGColorSpace.sRGB {
@@ -702,6 +774,64 @@ public enum ImageCompressor {
     return .encoded(png)
   }
 
+  /// Quantizes `image` directly from its backing bytes when it is already
+  /// 8-bit premultiplied RGBA in a non-extended RGB color space, falling back
+  /// to a `CGContext` redraw otherwise.
+  private static func quantizePixels(
+    of image: CGImage,
+    width: Int,
+    height: Int,
+    targetSpace: CGColorSpace,
+    minimumPSNR: Double
+  ) -> (result: PNGQuantizer.Result?, colorSpace: CGColorSpace)? {
+    guard width > 0, height > 0 else { return nil }
+    let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+    let byteOrder = image.bitmapInfo.intersection(.byteOrderMask)
+    if let sourceSpace = image.colorSpace,
+      sourceSpace.model == .rgb,
+      !CGColorSpaceUsesExtendedRange(sourceSpace),
+      sourceSpace.name == CGColorSpace.sRGB || sourceSpace.copyICCData() != nil,
+      image.bitsPerComponent == 8,
+      image.bitsPerPixel == 32,
+      image.alphaInfo == .premultipliedLast,
+      !image.bitmapInfo.contains(.floatComponents),
+      byteOrder == .byteOrderDefault || byteOrder == .byteOrder32Big,
+      let cfData = image.dataProvider?.data,
+      let base = CFDataGetBytePtr(cfData)
+    {
+      let bytesPerRow = image.bytesPerRow
+      if bytesPerRow >= width * 4,
+        CFDataGetLength(cfData) >= (height - 1) * bytesPerRow + width * 4
+      {
+        let result = PNGQuantizer.quantize(
+          pixels: base, width: width, height: height, bytesPerRow: bytesPerRow,
+          minimumPSNR: minimumPSNR)
+        return (result, sourceSpace)
+      }
+    }
+
+    func makeContext(_ space: CGColorSpace) -> CGContext? {
+      CGContext(
+        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+        space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    }
+    guard let context = makeContext(targetSpace) ?? makeContext(sRGB), let pixels = context.data
+    else {
+      return nil
+    }
+    let space = context.colorSpace ?? sRGB
+    context.setBlendMode(.copy)
+    context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+    // CGContext rows run from the top, as PNG's do.
+    let bytes = UnsafePointer(
+      pixels.bindMemory(to: UInt8.self, capacity: context.bytesPerRow * height))
+    let result = PNGQuantizer.quantize(
+      pixels: bytes, width: width, height: height, bytesPerRow: context.bytesPerRow,
+      minimumPSNR: minimumPSNR)
+    return (result, space)
+  }
+
   /// `png` after `oxipng -o 2` when `encoders` has it and that makes it
   /// smaller; `png` itself otherwise. Only ever given a quantized PNG: on a
   /// large true-color PNG oxipng takes seconds and hundreds of megabytes.
@@ -717,7 +847,8 @@ public enum ImageCompressor {
   }
 
   /// The `eXIf` and XMP `iTXt` chunks ImageIO writes for the same fields as
-  /// the JPEG path, taken from a blank PNG of the same size.
+  /// the JPEG path, taken from a 1×1 blank PNG with EXIF pixel dimensions
+  /// patched to `width` × `height`.
   static func pngMetadataChunks(
     width: Int, height: Int, sourceProperties: [CFString: Any]
   ) -> [IndexedPNGWriter.Chunk] {
@@ -727,15 +858,24 @@ public enum ImageCompressor {
     let output = NSMutableData()
     guard
       let context = CGContext(
-        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+        data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 0,
         space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue),
       let blank = context.makeImage(),
       let destination = CGImageDestinationCreateWithData(output, "public.png" as CFString, 1, nil)
     else { return [] }
     CGImageDestinationAddImage(destination, blank, properties as CFDictionary)
     guard CGImageDestinationFinalize(destination) else { return [] }
-    return IndexedPNGWriter.chunks(of: output as Data).filter {
-      $0.type == "eXIf" || $0.type == "iTXt"
+    return IndexedPNGWriter.chunks(of: output as Data).compactMap { chunk in
+      switch chunk.type {
+      case "eXIf":
+        var patched = chunk.data
+        ExternalEncoding.setExifPixelSize(in: &patched, tiffOffset: 0, width: width, height: height)
+        return IndexedPNGWriter.Chunk(type: "eXIf", data: patched)
+      case "iTXt":
+        return chunk
+      default:
+        return nil
+      }
     }
   }
 }

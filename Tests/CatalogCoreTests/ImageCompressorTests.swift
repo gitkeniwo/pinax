@@ -377,4 +377,162 @@ import Testing
     let decodedP3 = try #require(F.decoded(p3Copy.data))
     #expect(decodedP3.colorSpace?.name == CGColorSpace.displayP3)
   }
+
+  @Test("HasAlpha fast-path skips full decode for opaque images while preserving traits and downscaling")
+  func hasAlphaFastPathAndCompressWithTraits() throws {
+    // 1. Opaque RGB PNG (no alpha channel -> HasAlpha omitted) with and without downscale + orientation.
+    let photo = try F.photo(width: 900, height: 600, noise: 12, alphaInfo: .noneSkipLast)
+    let opaquePNG = try F.encode([photo], type: "public.png", properties: [kCGImagePropertyOrientation: 6])
+    #expect(ImageCompressor.traits(of: opaquePNG) == .init(format: .png, isTransparent: false))
+    let scaledOpaque = try compressed(
+      opaquePNG, CompressionOptions(longestEdge: 600, quality: 80, encoders: .builtIn))
+    #expect(scaledOpaque.width == 400 && scaledOpaque.height == 600)
+    #expect(scaledOpaque.sourceWidth == 600 && scaledOpaque.sourceHeight == 900)
+    #expect(scaledOpaque.mime == "image/jpeg")
+
+    // 2. Opaque TIFF & BMP (no alpha channel).
+    let tiff = try F.encode([photo], type: "public.tiff")
+    let bmp = try F.encode([photo], type: "com.microsoft.bmp")
+    #expect(ImageCompressor.traits(of: tiff) == .init(format: .tiff, isTransparent: false))
+    #expect(ImageCompressor.traits(of: bmp) == .init(format: .bmp, isTransparent: false))
+
+    // 3. Opaque HEIC (no alpha channel) when supported.
+    if F.canEncodeHEIC {
+      let heic = try F.heic(photo)
+      #expect(ImageCompressor.traits(of: heic) == .init(format: .heic, isTransparent: false))
+      let heicResult = ImageCompressor.compressWithTraits(
+        heic, options: CompressionOptions(longestEdge: 600, encoders: .builtIn))
+      #expect(heicResult.traits == .init(format: .heic, isTransparent: false))
+      #expect(heicResult.result.compressedImage?.mime == "image/jpeg")
+    }
+
+    // 4. Transparent PNG downscaled (releases fullImage before creating thumbnail).
+    let iconPNG = try F.png(try F.icon(size: 600))
+    #expect(ImageCompressor.traits(of: iconPNG) == .init(format: .png, isTransparent: true))
+    let iconResult = ImageCompressor.compressWithTraits(
+      iconPNG, options: CompressionOptions(longestEdge: 300, encoders: .builtIn))
+    #expect(iconResult.traits == .init(format: .png, isTransparent: true))
+    #expect(iconResult.result.compressedImage?.width == 300)
+    #expect(iconResult.result.compressedImage?.height == 300)
+    #expect(iconResult.result.compressedImage?.mime == "image/png")
+
+    // 5. Skipped unsupported format (TIFF excluded from convertsToJPEG) still yields traits.
+    let keptTiff = ImageCompressor.compressWithTraits(
+      tiff, options: CompressionOptions(convertsToJPEG: [], encoders: .builtIn))
+    #expect(keptTiff.result == .skipped(.unsupportedFormat))
+    #expect(keptTiff.traits == .init(format: .tiff, isTransparent: false))
+
+    // 6. JPEG, animated GIF, and SVG traits via compressWithTraits match traits(of:).
+    let jpeg = try photoJPEG(width: 200, height: 150)
+    #expect(
+      ImageCompressor.compressWithTraits(jpeg, options: CompressionOptions(encoders: .builtIn)).traits
+        == ImageCompressor.traits(of: jpeg))
+    let frame = try F.image(width: 32, height: 32) { _, _ in (200, 50, 50, 255) }
+    let gif = try F.gif([frame, frame])
+    let gifRes = ImageCompressor.compressWithTraits(gif, options: CompressionOptions(encoders: .builtIn))
+    #expect(gifRes.result == .skipped(.animated))
+    #expect(gifRes.traits == ImageCompressor.traits(of: gif))
+    let svg = Data("<svg/>".utf8)
+    let svgRes = ImageCompressor.compressWithTraits(svg, options: CompressionOptions(encoders: .builtIn))
+    #expect(svgRes.result == .skipped(.unsupportedFormat))
+    #expect(svgRes.traits == nil)
+  }
+
+  // MARK: - HasAlpha shortcut
+
+  enum AlphaSource: String, CaseIterable, CustomTestStringConvertible {
+    case pngRGBA, pngGrayAlpha, pngIndexedTRNS, tiffAlpha, heicAlpha, bmp32Alpha, gifTransparentIndex
+
+    var testDescription: String { rawValue }
+  }
+
+  /// A 64 × 64 image whose left quarter is fully transparent.
+  private func transparentRGBA() throws -> CGImage {
+    try F.image(width: 64, height: 64, alphaInfo: .premultipliedLast) { x, y in
+      x < 16 ? (0, 0, 0, 0) : (200 + x % 40, 40 + y, 90, 255)
+    }
+  }
+
+  private func grayAlphaImage() throws -> CGImage {
+    let width = 64, height = 64
+    var bytes = [UInt8](repeating: 0, count: width * height * 2)
+    for y in 0..<height {
+      for x in 0..<width {
+        let o = (y * width + x) * 2
+        let alpha: UInt8 = x < 16 ? 0 : 255
+        bytes[o] = x < 16 ? 0 : UInt8(80 + (x + y) % 100)
+        bytes[o + 1] = alpha
+      }
+    }
+    let provider = CGDataProvider(data: Data(bytes) as CFData)!
+    return try #require(
+      CGImage(
+        width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 16,
+        bytesPerRow: width * 2, space: CGColorSpaceCreateDeviceGray(),
+        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+        provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+  }
+
+  private func indexedTRNSPNG() throws -> Data {
+    let width = 64, height = 64
+    let palette: [IndexedImage.Color] = [
+      .init(r: 0, g: 0, b: 0, a: 0), .init(r: 220, g: 30, b: 30, a: 255),
+      .init(r: 30, g: 30, b: 220, a: 255),
+    ]
+    var indices = [UInt8]()
+    for y in 0..<height {
+      for x in 0..<width { indices.append(x < 16 ? 0 : (y < 32 ? 1 : 2)) }
+    }
+    let image = IndexedImage(width: width, height: height, palette: palette, indices: indices)
+    return try #require(IndexedPNGWriter.encode(image, profile: .sRGB))
+  }
+
+  private func alphaSourceData(_ kind: AlphaSource) throws -> Data? {
+    switch kind {
+    case .pngRGBA: return try F.png(transparentRGBA())
+    case .pngGrayAlpha: return try F.png(grayAlphaImage())
+    case .pngIndexedTRNS: return try indexedTRNSPNG()
+    case .tiffAlpha: return try F.encode([transparentRGBA()], type: "public.tiff")
+    case .heicAlpha:
+      guard F.canEncodeHEIC else { return nil }
+      return try F.heic(transparentRGBA())
+    case .bmp32Alpha: return try F.encode([transparentRGBA()], type: "com.microsoft.bmp")
+    case .gifTransparentIndex: return try F.gif([transparentRGBA()])
+    }
+  }
+
+  @Test(arguments: AlphaSource.allCases)
+  func transparentSourcesAreNeverTreatedAsOpaque(_ kind: AlphaSource) throws {
+    guard let data = try alphaSourceData(kind) else { return }  // no HEIC encoder here
+    let properties = F.properties(of: data)
+    #expect(properties[kCGImagePropertyHasAlpha] as? Bool == true, "\(kind): ImageIO omitted HasAlpha")
+
+    if kind == .gifTransparentIndex {
+      // GIF is not a convertible format: never decoded for traits, never turned into JPEG.
+      #expect(properties[kCGImagePropertyHasAlpha] as? Bool == true)
+      #expect(ImageCompressor.traits(of: data) == .init(format: nil))
+      #expect(
+        ImageCompressor.compressWithTraits(data, options: CompressionOptions(encoders: .builtIn)).result
+          == .skipped(.unsupportedFormat))
+      return
+    }
+    let traits = try #require(ImageCompressor.traits(of: data))
+    #expect(traits.isTransparent, "\(kind): traits(of:) read a transparent image as opaque")
+
+    let outcome = ImageCompressor.compressWithTraits(
+      data, options: CompressionOptions(longestEdge: nil, encoders: .builtIn))
+    #expect(outcome.traits?.isTransparent == true, "\(kind): compress read it as opaque")
+    if let copy = outcome.result.compressedImage {
+      #expect(copy.mime != "image/jpeg", "\(kind): transparency lost to JPEG")
+    }
+  }
+
+  @Test func alphaChannelWithOnlyOpaquePixelsReadsOpaque() throws {
+    let image = try F.image(width: 64, height: 64, alphaInfo: .premultipliedLast) { x, y in
+      (200 + x % 40, 40 + y, 90, 255)
+    }
+    let data = try F.png(image)
+    #expect(F.properties(of: data)[kCGImagePropertyHasAlpha] as? Bool == true)
+    #expect(ImageCompressor.traits(of: data) == .init(format: .png, isTransparent: false))
+  }
 }

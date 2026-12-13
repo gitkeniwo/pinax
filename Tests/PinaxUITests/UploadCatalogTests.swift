@@ -260,6 +260,55 @@ import Testing
       #expect(again.compression == nil)
       #expect(again.originalReason == .inLibrary)
       #expect(again.sourceWidth == 3000)
+      #expect(again.traits == .init(format: nil))
+    }
+  }
+
+  @Test("prepareForReview reuses compression traits across opaque, transparent, skipped, and reused copies")
+  func reviewTraitsAcrossFormatsAndReuse() async throws {
+    try await withUploadDatabase { database in
+      try CatalogConfiguration.setCompression(slug: "blog", in: database) {
+        $0.isEnabled = true
+        $0.options.longestEdge = 600
+      }
+      let catalog = UploadCatalog(
+        database: database,
+        credentialsLoader: { _ in BackendCredentials(accessKeyID: "key", secretAccessKey: "secret") },
+        uploaderFactory: { _, _ in RecordingUploader() }
+      )
+
+      // 1. Opaque PNG converted to JPEG.
+      let opaquePNG = try #require(makeSolidPNG(width: 400, height: 300, alpha: 1.0))
+      let opaqueURL = try writeTempFile(opaquePNG, ext: "png")
+      defer { try? FileManager.default.removeItem(at: opaqueURL) }
+      let opaqueReview = try await catalog.prepareForReview(opaqueURL, projectSlug: "blog")
+      #expect(opaqueReview.traits == .init(format: .png, isTransparent: false))
+
+      // 2. Transparent PNG stays PNG (or skips as not smaller) with isTransparent == true.
+      let clearPNG = try #require(makeSolidPNG(width: 100, height: 100, alpha: 0.4))
+      let clearURL = try writeTempFile(clearPNG, ext: "png")
+      defer { try? FileManager.default.removeItem(at: clearURL) }
+      let clearReview = try await catalog.prepareForReview(clearURL, projectSlug: "blog")
+      #expect(clearReview.traits == .init(format: .png, isTransparent: true))
+
+      // 3. Reused compressed copy of a TIFF still reports source traits.
+      let tiff = try #require(makeTIFFData(width: 200, height: 150))
+      let tiffURL = try writeTempFile(tiff, ext: "tiff")
+      defer { try? FileManager.default.removeItem(at: tiffURL) }
+      let firstTiff = try await catalog.prepareForReview(tiffURL, projectSlug: "blog")
+      #expect(firstTiff.traits == .init(format: .tiff, isTransparent: false))
+      #expect(firstTiff.compression?.mime == "image/jpeg")
+      _ = try await catalog.upload(firstTiff, useOriginal: false)
+
+      let reusedTiff = try await catalog.prepareForReview(tiffURL, projectSlug: "blog")
+      #expect(reusedTiff.compression != nil)
+      #expect(reusedTiff.traits == .init(format: .tiff, isTransparent: false))
+
+      // 4. Skipped TIFF when excluded from convertsToJPEG still reports TIFF traits.
+      let skippedTiff = try await catalog.prepareForReview(
+        tiffURL, projectSlug: "blog", convertsToJPEG: [])
+      #expect(skippedTiff.compression == nil)
+      #expect(skippedTiff.traits == .init(format: .tiff, isTransparent: false))
     }
   }
 
@@ -329,15 +378,48 @@ import Testing
     return CGImageDestinationFinalize(destination) ? data as Data : nil
   }
 
+  private func makeSolidPNG(width: Int, height: Int, alpha: CGFloat) -> Data? {
+    let alphaInfo: CGImageAlphaInfo = alpha < 1.0 ? .premultipliedLast : .noneSkipLast
+    guard
+      let context = CGContext(
+        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: alphaInfo.rawValue)
+    else { return nil }
+    context.setFillColor(CGColor(srgbRed: 0.2, green: 0.5, blue: 0.8, alpha: alpha))
+    context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    return encodeTestImage(context.makeImage(), type: "public.png")
+  }
+
+  private func makeTIFFData(width: Int, height: Int) -> Data? {
+    guard
+      let context = CGContext(
+        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!,
+        bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+    else { return nil }
+    context.setFillColor(CGColor(srgbRed: 0.1, green: 0.6, blue: 0.3, alpha: 1.0))
+    context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    return encodeTestImage(context.makeImage(), type: "public.tiff")
+  }
+
+  private func encodeTestImage(_ image: CGImage?, type: String) -> Data? {
+    let data = NSMutableData()
+    guard let image,
+      let destination = CGImageDestinationCreateWithData(data, type as CFString, 1, nil)
+    else { return nil }
+    CGImageDestinationAddImage(destination, image, nil)
+    return CGImageDestinationFinalize(destination) ? data as Data : nil
+  }
+
   private func withUploadDatabase(_ body: (DatabasePool) async throws -> Void) async throws {
     let (database, directory) = try makeUITestDatabase()
     defer { try? FileManager.default.removeItem(at: directory) }
     try await body(database)
   }
 
-  private func writeTempFile(_ data: Data) throws -> URL {
+  private func writeTempFile(_ data: Data, ext: String = "jpg") throws -> URL {
     let url = FileManager.default.temporaryDirectory
-      .appendingPathComponent("pinax-upload-\(UUID().uuidString).jpg")
+      .appendingPathComponent("pinax-upload-\(UUID().uuidString).\(ext)")
     try data.write(to: url, options: .atomic)
     return url
   }

@@ -126,6 +126,8 @@ public struct PreparedUpload: Sendable {
   /// What the compressor made of the original; nil when it was not run
   /// (no options, or the catalog already has a match).
   public let compression: CompressionResult?
+  /// The source's format and transparency traits when requested during `prepare`.
+  public let sourceTraits: ImageCompressor.SourceTraits?
   /// The original's bytes; nil when a match made reading them unnecessary.
   let sourceData: Data?
 
