@@ -25,6 +25,21 @@ public enum DropZoneStacking {
       visibleFrame: visibleFrame, margin: margin)
   }
 
+  /// The tallest a zone can be left at: where it shares a side with the
+  /// other zone, a height that no longer fits beside it snaps to half the
+  /// side on release, so a drag stops at the larger of what fits and that
+  /// half. Otherwise the Settings maximum.
+  public static func maxHeight(
+    ownCorner: DropZoneCorner, otherCorner: DropZoneCorner?, otherHeight: CGFloat,
+    visibleFrame: NSRect, margin: CGFloat = DropZonePlacement.margin
+  ) -> CGFloat {
+    let limit = CGFloat(DropZoneSize.heightRange.upperBound)
+    guard let otherCorner, otherCorner.isRight == ownCorner.isRight else { return limit }
+    let fitting = visibleFrame.height - 2 * margin - gap - otherHeight
+    let half = max(0, (visibleFrame.height - 3 * gap) / 2)
+    return min(limit, max(fitting, half))
+  }
+
   /// - Parameter compress: the compress zone's corner, nil while it is off.
   public static func frames(
     upload: DropZoneCorner, compress: DropZoneCorner?, uploadSize: CGSize, compressSize: CGSize,

@@ -301,6 +301,44 @@ import Testing
     #expect(!model.isWindowVisible)
   }
 
+  @Test("A drag stops at the height the release would snap to; edges show resize cursors")
+  func resizeLimitsAndCursors() async throws {
+    let visible = NSRect(x: 0, y: 0, width: 1512, height: 958)
+    // Alone, or on another side: the Settings maximum.
+    #expect(
+      DropZoneStacking.maxHeight(
+        ownCorner: .bottomLeft, otherCorner: nil, otherHeight: 420, visibleFrame: visible) == 800)
+    #expect(
+      DropZoneStacking.maxHeight(
+        ownCorner: .bottomLeft, otherCorner: .bottomRight, otherHeight: 800, visibleFrame: visible)
+        == 800)
+    // Sharing a side: what fits beside the other, or half the side, whichever is more.
+    #expect(
+      DropZoneStacking.maxHeight(
+        ownCorner: .topRight, otherCorner: .bottomRight, otherHeight: 420, visibleFrame: visible)
+        == 958 - 2 * DropZonePlacement.margin - DropZoneStacking.gap - 420)
+    #expect(
+      DropZoneStacking.maxHeight(
+        ownCorner: .topRight, otherCorner: .bottomRight, otherHeight: 800, visibleFrame: visible)
+        == 461.0)
+
+    let model = makeModel(service: StubUploadService())
+    let controller = DropZoneController(
+      model: model, preferences: PreferencesStore(defaults: try makeDefaults()))
+    model.revealOnDemand()
+    await waitUntil { controller.panelContentView?.window != nil }
+    let window = try #require(controller.panelContentView?.window)
+    #expect(window.contentMaxSize.height <= 800 && window.contentMaxSize.width == 560)
+
+    // Eight strips, one cursor each, inside the panel.
+    let view = try #require(controller.panelContentView)
+    view.updateTrackingAreas()
+    let strips = view.trackingAreas.filter { $0.options.contains(.cursorUpdate) }
+    #expect(strips.count == 8)
+    #expect(strips.allSatisfy { view.bounds.contains($0.rect) })
+    controller.setEnabled(false)
+  }
+
   @Test("The controller hides a revealed panel when the zone is disabled")
   func controllerDisableHidesRevealedPanel() async throws {
     let model = makeModel(service: StubUploadService())
@@ -442,7 +480,7 @@ import Testing
     #expect(!patient.cards.isEmpty)
   }
 
-  @Test("A panel revealed on demand hides after the delay like any other, unless pinned or hovered")
+  @Test("A panel revealed on demand hides the delay after the last interaction, unless pinned")
   func autoHideCoversOnDemandZone() async throws {
     let model = makeModel(service: StubUploadService())
     let clock = FakeClock()
@@ -464,12 +502,17 @@ import Testing
     clock.advance(by: 30)
     #expect(!model.isWindowVisible)
 
+    // It hides the delay after the last interaction, the pointer over it or not.
     model.revealOnDemand()
+    clock.advance(by: 20)
     model.pointerDidEnter()
-    clock.advance(by: 60)
+    clock.advance(by: 20)
+    model.pointerDidInteract()
+    clock.advance(by: 20)
+    model.pointerDidInteract()
+    clock.advance(by: 29)
     #expect(model.isWindowVisible)
-    model.pointerDidExit()
-    clock.advance(by: 30)
+    clock.advance(by: 1)
     #expect(!model.isWindowVisible)
   }
 
@@ -891,17 +934,20 @@ private final class CountingPasteboard: DragPasteboardReading, @unchecked Sendab
     #expect(model.isWindowVisible, "the pointer leaving is not a hide either")
   }
 
-  @Test("The pointer inside pauses the countdown; leaving restarts it from the top")
-  func pointerPausesCountdown() async throws {
+  @Test("Each interaction with the panel restarts the idle countdown from the top")
+  func interactionRestartsCountdown() async throws {
     let clock = FakeClock()
     let model = try await settledModel(clock: clock, delay: 30)
     clock.advance(by: 20)
     model.pointerDidEnter()
-    clock.advance(by: 3600)
+    clock.advance(by: 29)
+    #expect(model.isWindowVisible, "restarted from 30, not resumed from 10")
+    model.pointerDidInteract()
+    clock.advance(by: 29)
     #expect(model.isWindowVisible)
     model.pointerDidExit()
     clock.advance(by: 29)
-    #expect(model.isWindowVisible, "restarted from 30, not resumed from 10")
+    #expect(model.isWindowVisible)
     clock.advance(by: 1)
     #expect(!model.isWindowVisible)
   }

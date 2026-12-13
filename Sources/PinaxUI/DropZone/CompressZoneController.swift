@@ -46,6 +46,13 @@ public final class CompressZoneController {
       },
       onPointerEnter: { [weak model] in model?.pointerDidEnter() },
       onPointerExit: { [weak model] in model?.pointerDidExit() },
+      onPointerActivity: { [weak model] in model?.pointerDidInteract() },
+      maxHeight: { visibleFrame in
+        DropZoneStacking.maxHeight(
+          ownCorner: compress.corner,
+          otherCorner: preferences.isDropZoneEnabled ? preferences.dropZoneCorner : nil,
+          otherHeight: preferences.dropZoneSize.height, visibleFrame: visibleFrame)
+      },
       extraPlacementEvents: [compress.observePlacement])
     hub.register(
       self,
