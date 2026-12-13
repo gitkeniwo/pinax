@@ -235,6 +235,22 @@ import Testing
     #expect(preview.canReplay)
   }
 
+  @Test("DropZonePanel stays stationary, non-cycling, and non-activating across Spaces")
+  @MainActor func panelSpaceAndFocusIsolation() {
+    let panel = DropZonePanel(contentView: NSView(), size: DropZonePanel.defaultSize)
+    #expect(panel.styleMask.contains(.nonactivatingPanel))
+    #expect(panel.level == .floating)
+    #expect(
+      panel.collectionBehavior.isSuperset(of: [
+        .canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle,
+      ]))
+    #expect(!panel.isFloatingPanel)
+    #expect(!panel.hidesOnDeactivate)
+    #expect(panel.becomesKeyOnlyIfNeeded)
+    #expect(!panel.canBecomeKey)
+    #expect(!panel.canBecomeMain)
+  }
+
   // MARK: - Helpers
 
   private func makeDirectory() -> URL {
