@@ -174,10 +174,15 @@ struct BatchThumbnailsTests {
     let row = try #require(await thumbnails.load(file, size: .row))
     let cell = try #require(await thumbnails.load(file, size: .cell))
 
-    let rowRep = try #require(row.representations.first)
-    let cellRep = try #require(cell.representations.first)
-    #expect(max(rowRep.pixelsWide, rowRep.pixelsHigh) == 48)
-    #expect(max(cellRep.pixelsWide, cellRep.pixelsHigh) == 320)
+    // The loader always decodes at 48 / 320 px and labels the image at half
+    // that in points. Check the decoder's pixels and the point size directly:
+    // NSImage representations re-report pixel sizes per screen scale.
+    let rowPixels = try #require(BatchThumbnails.thumbnail(file, pixels: BatchThumbnails.Size.row.pixels))
+    let cellPixels = try #require(BatchThumbnails.thumbnail(file, pixels: BatchThumbnails.Size.cell.pixels))
+    #expect(max(rowPixels.width, rowPixels.height) == 48)
+    #expect(max(cellPixels.width, cellPixels.height) == 320)
+    #expect(row.size == NSSize(width: 24, height: 18))
+    #expect(cell.size == NSSize(width: 160, height: 120))
     #expect(thumbnails.cached(file, size: .row) === row)
     #expect(thumbnails.cached(file, size: .cell) === cell)
   }
