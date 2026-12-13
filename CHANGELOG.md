@@ -6,6 +6,20 @@ Entries marked **Upgrade note** need action before or after upgrading.
 
 ## Unreleased
 
+## 0.4.4 — 2026-12-13
+
+### Changed
+- The zones are more compact: smaller headers, cards and bottom bars fit more in the same panel, and each card stays on one line as its format pill shortens to “→ JPEG”. Compress Again and Show Original are icons.
+- A finished card, and a finished batch, takes a ✕ on hover, also in the context menu, that removes it from the zone.
+- A card's format is read from the file itself, so a renamed file shows the format it really holds.
+- A zone is resized by dragging its edge; the corner grip is gone and the edges show resize cursors. A zone stops at the height that fits beside the other one.
+- An unpinned zone hides after the configured delay however it was shown, from the menu bar or ⌘⇧D included, and each interaction with it starts the delay over.
+- Settings pages keep their content below the title band at every window size.
+
+### Fixed
+- The Drop Zone and Compress Zone panels no longer flash or jump when you switch Spaces or apps.
+- Show Original in Finder brings Finder to the front.
+
 ## 0.4.3 — 2026-12-12
 
 ### Added
