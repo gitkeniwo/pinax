@@ -362,6 +362,14 @@ extension DropZoneCardStatus {
     return words
   }
 
+  /// A reviewed card's words on a narrow List card: the copy's size alone,
+  /// without the size it came from (`412 kB · −87%`).
+  func reviewShortWords(saving: Color, unsent: Color = .secondary) -> Text? {
+    guard let review else { return nil }
+    return Self.reviewWords(
+      review, lead: review.shelfLead, saving: saving, unsent: unsent, format: false)
+  }
+
   /// The Shelf's word as drawn: `shelfText`, or with `short` only the
   /// percentage, for a cell too narrow for both.
   func shelfWords(saving: Color, unsent: Color = .secondary, short: Bool = false) -> Text {
@@ -808,18 +816,28 @@ extension View {
 struct DropZoneIconButtonStyle: ButtonStyle {
   var width: CGFloat = DesignMetrics.dropZone.iconButtonWidth
   var height: CGFloat = DesignMetrics.dropZone.iconButtonHeight
+  var radius: CGFloat = DesignMetrics.dropZone.iconButtonRadius
   /// Over an image (the Shelf bar): white symbols on a dark scrim.
   var onImage = false
 
+  /// The header's pin and close: a little taller than a card's buttons.
+  static var header: DropZoneIconButtonStyle {
+    DropZoneIconButtonStyle(
+      height: DesignMetrics.dropZone.headerButtonHeight,
+      radius: DesignMetrics.dropZone.headerButtonRadius)
+  }
+
   func makeBody(configuration: Configuration) -> some View {
     HoverGround(
-      configuration: configuration, width: width, height: height, onImage: onImage)
+      configuration: configuration, width: width, height: height, radius: radius,
+      onImage: onImage)
   }
 
   private struct HoverGround: View {
     let configuration: Configuration
     let width: CGFloat
     let height: CGFloat
+    let radius: CGFloat
     let onImage: Bool
     @State private var hovered = false
     @Environment(\.isEnabled) private var isEnabled
@@ -840,7 +858,7 @@ struct DropZoneIconButtonStyle: ButtonStyle {
         .frame(width: width, height: height)
         .background(
           active ? palette.buttonHover : Color.clear,
-          in: RoundedRectangle(cornerRadius: DesignMetrics.dropZone.iconButtonRadius))
+          in: RoundedRectangle(cornerRadius: radius))
         .opacity(isEnabled ? (configuration.isPressed ? 0.6 : 1) : 0.4)
         .contentShape(Rectangle())
         .animation(.easeOut(duration: DropZoneIconMotion.fade), value: active)
@@ -961,8 +979,8 @@ struct DropZoneProjectToken: View {
 }
 
 /// The card's context menu — copy, look, Copy All Links; Show in Library
-/// and Show Original in Finder; then Projects ▸, and Retry on a failed
-/// card. Shared by List and Shelf.
+/// and Show Original in Finder; then Projects ▸, Retry on a failed card,
+/// and Remove from Zone on a finished one. Shared by List and Shelf.
 struct DropZoneCardContextMenu: View {
   let card: DropZoneModel.UploadCard
   @ObservedObject var model: DropZoneModel
@@ -993,6 +1011,10 @@ struct DropZoneCardContextMenu: View {
     .disabled(!canMove)
     if case .failed = card.phase {
       Button(retry.help, action: retry.perform)
+    }
+    if DropZoneModel.canRemove(card) && !model.reviewBatch.contains(card.id) {
+      Divider()
+      Button(DropZoneRemoveButton.help) { model.removeCard(card.id) }
     }
   }
 }
@@ -1069,13 +1091,15 @@ struct ResultCardView: View {
           imageSize: card.thumbnail.map { CGSize(width: $0.width, height: $0.height) })
       }
       .dropZoneLayout(.thumbnail, card: card.id)
-      VStack(alignment: .leading, spacing: M.textSpacing) {
+      VStack(alignment: .leading, spacing: M.cardLineSpacing) {
         Text(card.filename)
           .fontWeight(.semibold)
           .pinaxBody()
           .lineLimit(1)
           .truncationMode(.middle)
           .help(card.fileURL.path)
+          // Room for the × at all times, so nothing moves when it shows.
+          .padding(.trailing, M.removeButtonSize)
           .dropZoneLayout(.filename, card: card.id)
         Group {
           statusLine
@@ -1088,8 +1112,8 @@ struct ResultCardView: View {
           .padding(.leading, -M.actionRowLead)
           .dropZoneLayout(.buttons, card: card.id)
       }
+      .frame(maxWidth: .infinity, alignment: .leading)
       .dropZoneLayout(.text, card: card.id)
-      Spacer(minLength: 0)
     }
     .padding(M.cardPadding)
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1106,12 +1130,27 @@ struct ResultCardView: View {
           radius: hovered ? M.cardHoverShadowRadius : M.cardShadowRadius,
           y: hovered ? M.cardHoverShadowOffset : M.cardShadowOffset)
     }
+    .overlay(alignment: .topTrailing) {
+      if hovered && canRemove {
+        DropZoneRemoveButton { model.removeCard(card.id) }
+          .padding(M.removeButtonInset)
+          .dropZoneLayout(.remove, card: card.id)
+      }
+    }
     .onHover { hovered = $0 }
     .contextMenu {
       DropZoneCardContextMenu(
         card: card, model: model, actions: actions, retry: retryAction, canMove: isDone)
     }
+    .accessibilityAction(named: DropZoneRemoveButton.help) {
+      if canRemove { model.removeCard(card.id) }
+    }
     .dropZoneLayout(.card, card: card.id)
+  }
+
+  /// Uploaded or failed, and not in a review: the × shows under the pointer.
+  private var canRemove: Bool {
+    DropZoneModel.canRemove(card) && !model.reviewBatch.contains(card.id)
   }
 
   private var status: DropZoneCardStatus {
@@ -1144,19 +1183,16 @@ struct ResultCardView: View {
       }
       .lineLimit(1)
     } else if status.kind == .review {
+      // One line always: where it does not fit, the pill shortens to
+      // `→ JPEG`, then the size the copy came from goes.
       let choice = card.prepared.flatMap(DropZoneConvertChoice.init(prepared:))
-      HStack(spacing: 0) {
-        let words = status.listWords(
-          saving: palette.done, unsent: palette.tertiary, format: choice == nil)
-        (choice == nil ? words : Text("\(words) · "))
-          .foregroundStyle(palette.secondary)
-          .pinaxSecondary()
-          .monospacedDigit()
-          .lineLimit(1)
-          .help(status.listText)
-        if let choice {
-          DropZoneConvertPill(card: card, choice: choice, model: model)
-        }
+      let full = status.listWords(
+        saving: palette.done, unsent: palette.tertiary, format: choice == nil)
+      let short = status.reviewShortWords(saving: palette.done, unsent: palette.tertiary) ?? full
+      ViewThatFits(in: .horizontal) {
+        reviewLine(full, choice: choice, shortPill: false)
+        reviewLine(full, choice: choice, shortPill: true)
+        reviewLine(short, choice: choice, shortPill: true)
       }
     } else if status.kind == .uploaded {
       if let warning = status.linkWarning {
@@ -1197,6 +1233,22 @@ struct ResultCardView: View {
         .pinaxSecondary()
         .lineLimit(1)
         .help(status.help ?? "")
+    }
+  }
+
+  private func reviewLine(_ words: Text, choice: DropZoneConvertChoice?, shortPill: Bool)
+    -> some View
+  {
+    HStack(spacing: 0) {
+      (choice == nil ? words : Text("\(words) · "))
+        .foregroundStyle(palette.secondary)
+        .pinaxSecondary()
+        .monospacedDigit()
+        .lineLimit(1)
+        .help(status.listText)
+      if let choice {
+        DropZoneConvertPill(card: card, choice: choice, model: model, short: shortPill)
+      }
     }
   }
 
@@ -1313,13 +1365,13 @@ struct ResultCardView: View {
   /// own below, so the card never grows past the panel.
   private var actionRow: some View {
     ViewThatFits(in: .horizontal) {
-      HStack(spacing: M.iconButtonGap) {
+      HStack(spacing: M.cardButtonGap) {
         actionControls
         Spacer(minLength: M.iconButtonGap)
         projectToken
       }
-      VStack(alignment: .leading, spacing: M.textSpacing) {
-        HStack(spacing: M.iconButtonGap) { actionControls }
+      VStack(alignment: .leading, spacing: M.cardLineSpacing) {
+        HStack(spacing: M.cardButtonGap) { actionControls }
         projectToken
           .padding(.leading, M.actionRowLead)
       }
@@ -1356,5 +1408,40 @@ struct ResultCardView: View {
     .dropZoneHelp(action.help, alignment: alignment)
     .accessibilityLabel(action.help)
     .fixedSize()
+  }
+}
+
+/// A finished card's ×, shown under the pointer at its top-right corner
+/// (on the Shelf, the thumbnail's): the header close button's glyph, help
+/// "Remove from Zone". It takes the card out of the zone only.
+struct DropZoneRemoveButton: View {
+  /// On a Shelf thumbnail: on the hover bar's dark glass.
+  var onImage = false
+  let action: () -> Void
+  @Environment(\.colorScheme) private var colorScheme
+
+  static let help = "Remove from Zone"
+  private typealias M = DesignMetrics.dropZone
+
+  var body: some View {
+    Button(action: action) {
+      Image(systemName: "xmark.circle.fill")
+        .font(.system(size: M.removeGlyphSize))
+    }
+    .buttonStyle(
+      DropZoneIconButtonStyle(
+        width: M.removeButtonSize, height: M.removeButtonSize,
+        radius: onImage ? M.removeButtonSize / 2 : M.iconButtonRadius, onImage: onImage)
+    )
+    .background {
+      if onImage {
+        Circle().fill(.ultraThinMaterial)
+          .overlay(Circle().fill(Color.black.opacity(M.shelfBarScrim)))
+      }
+    }
+    .environment(\.colorScheme, onImage ? .dark : colorScheme)
+    .dropZoneHelp(Self.help, alignment: .trailing)
+    .accessibilityLabel(Self.help)
+    .transition(.opacity)
   }
 }

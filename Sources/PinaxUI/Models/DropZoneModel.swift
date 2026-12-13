@@ -281,7 +281,7 @@ public final class DropZoneModel: ObservableObject {
   public var onShowInLibrary: ((LibraryTarget) -> Void)?
   /// Show Original in Finder's seam: production reveals in Finder; tests
   /// hand in a spy.
-  public var fileRevealer: ([URL]) -> Void = { NSWorkspace.shared.activateFileViewerSelecting($0) }
+  public var fileRevealer: ([URL]) -> Void = DropZoneModel.revealInFinder
 
   /// The countdown's clock seam: schedules `action` after the delay and
   /// returns its cancel. Production sleeps a task; tests hand in a fake
@@ -449,8 +449,8 @@ public final class DropZoneModel: ObservableObject {
     restartCountdown()
   }
 
-  /// The panel's tracking area. Entering pauses the countdown; leaving
-  /// restarts it from the top.
+  /// The panel's tracking area. Entering and leaving restart the idle
+  /// countdown from the top.
   public func pointerDidEnter() {
     isPointerInside = true
     restartCountdown()
@@ -458,6 +458,13 @@ public final class DropZoneModel: ObservableObject {
 
   public func pointerDidExit() {
     isPointerInside = false
+    restartCountdown()
+  }
+
+  /// Any interaction with the panel (moving, clicking, scrolling, dragging
+  /// in) starts the idle countdown over: the zone hides the configured time
+  /// after the last one.
+  public func pointerDidInteract() {
     restartCountdown()
   }
 
@@ -516,6 +523,8 @@ public final class DropZoneModel: ObservableObject {
   /// all three visibility causes simply OR together.
   public func revealOnDemand() {
     isShownOnDemand = true
+    // Hides after the configured delay like any shown panel.
+    restartCountdown()
     refreshVisibility()
   }
 
@@ -664,6 +673,24 @@ public final class DropZoneModel: ObservableObject {
   public var reviewSummary: ReviewSummary { ReviewSummary(cards: reviewCards) }
 
   // MARK: - Uploads
+
+  /// A finished card's ×: an uploaded or failed card leaves the zone. The
+  /// image stays in the library and the catalog; nothing is deleted. A card
+  /// still uploading or in review stays (Cancel is for those).
+  public func removeCard(_ id: UUID) {
+    guard !isPreview, let card = cards.first(where: { $0.id == id }),
+      Self.canRemove(card), !reviewBatch.contains(id)
+    else { return }
+    cards.removeAll { $0.id == id }
+  }
+
+  /// Uploaded and failed cards are finished; every other phase is not.
+  public static func canRemove(_ card: UploadCard) -> Bool {
+    switch card.phase {
+    case .done, .failed: true
+    default: false
+    }
+  }
 
   /// The cards of permanently deleted images go; an
   /// upload still in flight keeps its card.
@@ -1043,13 +1070,13 @@ public final class DropZoneModel: ObservableObject {
   }
 
   /// (Re)starts the countdown from the top when it may run, and cancels it
-  /// otherwise. It runs only while presenting, unpinned, with the pointer
-  /// outside, no drag live, and no card still pending (it starts when the
-  /// last upload ends, done or failed).
+  /// otherwise. It runs while the panel is shown, unpinned, with no drag
+  /// live and no card still pending (it starts when the last upload ends,
+  /// done or failed); each pointer interaction starts it over.
   private func restartCountdown() {
     cancelAutoHide()
     let delay = autoHidesResultsAfter
-    guard delay > 0, isPresenting, !isPinned, !isPointerInside, !isDragActive,
+    guard delay > 0, isPresenting || isShownOnDemand, !isPinned, !isDragActive,
       !cards.contains(where: { $0.phase.isPending }), reviewBatch.isEmpty
     else { return }
     cancelCountdown = autoHideScheduler(delay) { [weak self] in
@@ -1064,9 +1091,17 @@ public final class DropZoneModel: ObservableObject {
   }
 
   private func autoHideFired() {
-    // Ends the presentation, never the user's standing target: a panel
-    // revealed on demand (⌘⇧D) survives it.
+    // Whatever showed the panel goes with it, a reveal on demand included.
+    isShownOnDemand = false
     endPresentation()
+  }
+
+  /// Selects the files in Finder and brings it forward. The zones' panels
+  /// do not activate the app, so selecting alone leaves Finder behind.
+  public static func revealInFinder(_ urls: [URL]) {
+    NSWorkspace.shared.activateFileViewerSelecting(urls)
+    NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder")
+      .first?.activate(options: [.activateAllWindows])
   }
 
   nonisolated public static func sleepingScheduler(

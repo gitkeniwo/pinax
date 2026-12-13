@@ -60,7 +60,7 @@ struct CompressZoneView: View {
       }
       header
         .frame(height: M.headerHeight)
-        .padding(M.panelInset)
+        .dropZoneHeaderInsets()
         .accessibilitySortPriority(1)
         .zIndex(4)
     }
@@ -97,11 +97,11 @@ struct CompressZoneView: View {
   }
 
   private func belowHeader(@ViewBuilder _ content: () -> some View) -> some View {
-    VStack(spacing: DesignMetrics.spacing.s) {
+    VStack(spacing: M.headerGap) {
       Color.clear.frame(height: M.headerHeight)
       content()
     }
-    .padding(M.panelInset)
+    .dropZoneContentInsets()
   }
 
   @ViewBuilder
@@ -109,14 +109,15 @@ struct CompressZoneView: View {
     if isEmpty {
       emptyState
     } else {
-      VStack(spacing: DesignMetrics.spacing.s) {
+      // No gap above the footer: the list scrolls up to its rule.
+      VStack(spacing: DesignMetrics.spacing.none) {
         switch state.layout {
         case .list: list
         case .shelf: shelf
         }
         CompressZoneFooter(model: model)
           .padding(.horizontal, -M.panelInset)
-          .padding(.bottom, -M.panelInset)
+          .padding(.bottom, -M.panelBottomInset)
       }
     }
   }
@@ -157,7 +158,7 @@ struct CompressZoneView: View {
 
   private var list: some View {
     ScrollView {
-      LazyVStack(spacing: DesignMetrics.spacing.s) {
+      LazyVStack(spacing: M.listGap) {
         if let batch = model.batch {
           CompressBatchCardView(batch: batch, model: model, state: state)
         }
@@ -167,8 +168,11 @@ struct CompressZoneView: View {
         }
       }
       .animation(motion.cardShift(reducesMotion: reducesMotion), value: model.cards.map(\.id))
+      // Room for a hovered card's shadow; the cards keep their width.
+      .padding(.horizontal, M.cardHoverShadowRadius)
     }
     .scrollIndicators(.hidden)
+    .padding(.horizontal, -M.cardHoverShadowRadius)
     .frame(maxHeight: .infinity)
   }
 
@@ -198,14 +202,14 @@ struct CompressZoneView: View {
   }
 
   private var header: some View {
-    HStack(spacing: DesignMetrics.spacing.s) {
+    HStack(spacing: M.headerSpacing) {
       quickMenu
       Button {
         model.togglePin()
       } label: {
         Image(systemName: model.isPinned ? "pin.fill" : "pin")
       }
-      .buttonStyle(DropZoneIconButtonStyle())
+      .buttonStyle(DropZoneIconButtonStyle.header)
       .dropZoneHelp(model.isPinned ? "Unpin" : "Pin", below: true)
       .accessibilityLabel(model.isPinned ? "Unpin" : "Pin")
       Button {
@@ -213,7 +217,7 @@ struct CompressZoneView: View {
       } label: {
         Image(systemName: "xmark.circle.fill")
       }
-      .buttonStyle(DropZoneIconButtonStyle())
+      .buttonStyle(DropZoneIconButtonStyle.header)
       .dropZoneHelp("Close", alignment: .trailing, below: true)
       .accessibilityLabel("Close")
     }
@@ -336,8 +340,7 @@ struct CompressZoneFooter: View {
           .buttonStyle(ReviewButtonStyle(isPrimary: false))
       }
     }
-    .padding(.top, M.reviewBarTop)
-    .padding([.horizontal, .bottom], M.panelInset)
+    .dropZoneBarInsets()
     .frame(maxWidth: .infinity, alignment: .leading)
     .overlay(alignment: .top) {
       Rectangle().fill(palette.rule).frame(height: M.reviewBarRule)

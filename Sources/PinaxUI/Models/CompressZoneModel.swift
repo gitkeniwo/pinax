@@ -163,7 +163,7 @@ public final class CompressZoneModel: ObservableObject {
 
   // MARK: Seams
 
-  public var fileRevealer: ([URL]) -> Void = { NSWorkspace.shared.activateFileViewerSelecting($0) }
+  public var fileRevealer: ([URL]) -> Void = DropZoneModel.revealInFinder
   public var fileOpener: (URL) -> Void = { NSWorkspace.shared.open($0) }
   /// Copy puts the file itself on the pasteboard, to paste into the Finder
   /// or a chat.
@@ -264,9 +264,28 @@ public final class CompressZoneModel: ObservableObject {
     restartCountdown()
   }
 
+  /// Any interaction with the panel (moving, clicking, scrolling, dragging
+  /// in) starts the idle countdown over: the zone hides the configured time
+  /// after the last one.
+  public func pointerDidInteract() {
+    restartCountdown()
+  }
+
   /// Shows the panel as a standing drop target, without a drag.
   public func revealOnDemand() {
     isShownOnDemand = true
+    // Hides after the configured delay like any shown panel.
+    restartCountdown()
+    refreshVisibility()
+  }
+
+  /// Shows the panel as a presentation: it hides after the configured
+  /// delay like one a drag brought, unless pinned or the pointer is over
+  /// it or work is under way. Menu bar ▸ Show Compress Zone.
+  public func presentFromMenuBar() {
+    isShownOnDemand = false
+    isPresenting = true
+    restartCountdown()
     refreshVisibility()
   }
 
@@ -286,10 +305,11 @@ public final class CompressZoneModel: ObservableObject {
   private func restartCountdown() {
     cancelAutoHide()
     let delay = autoHidesResultsAfter
-    guard delay > 0, isPresenting, !isPinned, !isPointerInside, !isDragActive, !isProcessing
+    guard delay > 0, isPresenting || isShownOnDemand, !isPinned, !isDragActive, !isProcessing
     else { return }
     cancelCountdown = autoHideScheduler(delay) { [weak self] in
       self?.cancelCountdown = nil
+      self?.isShownOnDemand = false
       self?.endPresentation()
     }
   }
@@ -440,6 +460,16 @@ public final class CompressZoneModel: ObservableObject {
     if case .running = batch?.state { return }
     batch = nil
     refreshVisibility()
+  }
+
+  /// A finished card's ×: the card leaves the zone. Its file, its backup
+  /// and its history entry stay as they are; the totals are counted again.
+  /// A card still waiting or compressing stays (Stop All is for those).
+  public func remove(_ id: UUID) {
+    guard !isPreview, let card = cards.first(where: { $0.id == id }), !card.phase.isPending
+    else { return }
+    cards.removeAll { $0.id == id }
+    progressIDs.remove(id)
   }
 
   /// Clear All: the cards go (their backups stay, for the backups list);

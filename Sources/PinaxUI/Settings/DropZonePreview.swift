@@ -410,15 +410,6 @@ enum DropZonePreviewGeometry {
     }
     return CGRect(origin: origin, size: size)
   }
-
-  /// A grip drag: what moved on screen, in the panel's own points, added
-  /// to the size the drag began at. The store clamps it.
-  static func resized(from start: CGSize, by translation: CGSize, scale: CGFloat) -> CGSize {
-    let scale = scale > 0 ? scale : 1
-    return CGSize(
-      width: (start.width + translation.width / scale).rounded(),
-      height: (start.height + translation.height / scale).rounded())
-  }
 }
 
 /// The preview's model and surface state, owned by the page: made when the

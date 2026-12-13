@@ -67,7 +67,6 @@ struct DropZonePreviewColumn: View {
       DropZonePreviewDesktop(
         preview: preview, size: size,
         corner: zone == .upload ? preferences.dropZoneCorner : compress.corner,
-        resize: { zone == .upload ? preferences.setDropZoneSize($0) : compress.setSize($0) },
         compress: zone == .compress ? compressPreview : nil
       )
       .environment(\.colorScheme, scheme)
@@ -173,13 +172,11 @@ struct DropZonePreviewColumn: View {
 }
 
 /// The mini desktop: a fixed wallpaper, a thin menu bar, and the real
-/// panel at its corner, shrunk evenly when it does not fit, with its
-/// resize grip.
+/// panel at its corner, shrunk evenly when it does not fit.
 struct DropZonePreviewDesktop: View {
   @ObservedObject var preview: DropZonePreviewController
   let size: CGSize
   let corner: DropZoneCorner
-  let resize: (CGSize) -> Void
   /// Set, the compress zone is drawn instead.
   var compress: CompressZonePreviewController?
   @Environment(\.colorScheme) private var scheme
@@ -192,10 +189,6 @@ struct DropZonePreviewDesktop: View {
       menuBar
       panel(scale: scale, frame: frame)
         .offset(x: frame.minX, y: frame.minY)
-      DropZonePreviewGrip(size: size, scale: scale, resize: resize)
-        .offset(
-          x: frame.maxX - Metrics.previewGripCornerInset - DesignMetrics.dropZone.gripSize,
-          y: frame.maxY - Metrics.previewGripCornerInset - DesignMetrics.dropZone.gripSize)
     }
     .frame(width: Geometry.desktop.width, height: Geometry.desktop.height, alignment: .topLeading)
     .clipShape(RoundedRectangle(cornerRadius: Metrics.previewDesktopRadius, style: .continuous))
@@ -295,73 +288,5 @@ struct DropZonePreviewWallpaper: View {
     .position(x: center.x * size.width, y: center.y * size.height)
     .frame(width: size.width, height: size.height, alignment: .topLeading)
     .allowsHitTesting(false)
-  }
-}
-
-/// The panel's resize grip, drawn like the app's: three short diagonals.
-/// It stays 16 pt when the panel is shrunk; dragging it changes Size by
-/// what moved on screen over the shrink.
-struct DropZonePreviewGrip: View {
-  let size: CGSize
-  let scale: CGFloat
-  let resize: (CGSize) -> Void
-  @Environment(\.colorScheme) private var scheme
-  @State private var hovered = false
-  @State private var dragStart: (size: CGSize, scale: CGFloat)?
-
-  var body: some View {
-    let palette = DropZonePalette.of(scheme)
-    let side = DesignMetrics.dropZone.gripSize
-    GripLines()
-      .stroke(
-        hovered ? palette.primary : Color(nsColor: .tertiaryLabelColor),
-        style: StrokeStyle(lineWidth: DesignMetrics.dropZone.gripLine, lineCap: .round))
-      .frame(width: side, height: side)
-      .background {
-        if hovered {
-          RoundedRectangle(cornerRadius: Metrics.previewGripHoverRadius, style: .continuous)
-            .fill(palette.buttonHover)
-        }
-      }
-      .contentShape(Rectangle())
-      .onHover { inside in
-        guard inside != hovered else { return }
-        hovered = inside
-        if inside { Self.cursor.push() } else { NSCursor.pop() }
-      }
-      .onDisappear {
-        if hovered { NSCursor.pop() }
-      }
-      .gesture(
-        DragGesture(minimumDistance: 0, coordinateSpace: .global)
-          .onChanged { drag in
-            let start = dragStart ?? (size, scale)
-            dragStart = start
-            resize(
-              Geometry.resized(from: start.size, by: drag.translation, scale: start.scale))
-          }
-          .onEnded { _ in dragStart = nil })
-      .accessibilityLabel("Resize")
-  }
-
-  private static var cursor: NSCursor {
-    if #available(macOS 15.0, *) {
-      return .frameResize(position: .bottomRight, directions: .all)
-    }
-    return .crosshair
-  }
-
-  private struct GripLines: Shape {
-    func path(in rect: CGRect) -> Path {
-      let inset = DesignMetrics.dropZone.gripInset
-      let reach = rect.width - 2 * inset
-      var path = Path()
-      for step in 1...3 {
-        let length = reach * CGFloat(step) / 3
-        path.move(to: CGPoint(x: rect.maxX - inset, y: rect.maxY - inset - length))
-        path.addLine(to: CGPoint(x: rect.maxX - inset - length, y: rect.maxY - inset))
-      }
-      return path
-    }
   }
 }

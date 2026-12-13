@@ -43,8 +43,6 @@ extension DesignMetrics.settings {
 
   /// The resize grip: the real panel's 16 pt grip, unscaled, 5 in from
   /// the panel's corner; its hover ground's radius.
-  public static let previewGripCornerInset: CGFloat = 5
-  public static let previewGripHoverRadius: CGFloat = 6
 
   /// Above the desktop: the zone switch, 2 in from its left edge, 8 above
   /// it; each segment's glyph 13 pt with a 2.6 line in a 24 box.

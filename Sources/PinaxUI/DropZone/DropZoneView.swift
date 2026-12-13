@@ -178,7 +178,7 @@ public struct DropZoneView: View {
     case .header:
       header
         .frame(height: DesignMetrics.dropZone.headerHeight)
-        .padding(DesignMetrics.dropZone.panelInset)
+        .dropZoneHeaderInsets()
         // Drawn last, read first.
         .accessibilitySortPriority(1)
     }
@@ -186,11 +186,11 @@ public struct DropZoneView: View {
 
   /// The content area: the panel inset all round, below the header's slot.
   private func belowHeader(@ViewBuilder _ content: () -> some View) -> some View {
-    VStack(spacing: DesignMetrics.spacing.s) {
+    VStack(spacing: DesignMetrics.dropZone.headerGap) {
       Color.clear.frame(height: DesignMetrics.dropZone.headerHeight)
       content()
     }
-    .padding(DesignMetrics.dropZone.panelInset)
+    .dropZoneContentInsets()
   }
 
   @ViewBuilder
@@ -198,7 +198,8 @@ public struct DropZoneView: View {
     if model.cards.isEmpty {
       emptyStateContent
     } else {
-      VStack(spacing: DesignMetrics.spacing.s) {
+      // No gap above the review bar: the list scrolls up to its rule.
+      VStack(spacing: DesignMetrics.spacing.none) {
         switch state.layout {
         case .list: cardsList
         case .shelf: shelf
@@ -207,7 +208,7 @@ public struct DropZoneView: View {
           DropZoneReviewBar(model: model, handlesKeys: !isPreview)
             // Edge to edge, down to the panel's bottom.
             .padding(.horizontal, -DesignMetrics.dropZone.panelInset)
-            .padding(.bottom, -DesignMetrics.dropZone.panelInset)
+            .padding(.bottom, -DesignMetrics.dropZone.panelBottomInset)
             .dropZoneLayout(.reviewBar)
             .transition(motion.reviewBarTransition)
         }
@@ -219,7 +220,7 @@ public struct DropZoneView: View {
   }
 
   private var header: some View {
-    HStack(spacing: DesignMetrics.spacing.s) {
+    HStack(spacing: DesignMetrics.dropZone.headerSpacing) {
       projectPicker
       // Pinned, the panel never hides on its own (this run only).
       Button {
@@ -227,7 +228,7 @@ public struct DropZoneView: View {
       } label: {
         Image(systemName: model.isPinned ? "pin.fill" : "pin")
       }
-      .buttonStyle(DropZoneIconButtonStyle())
+      .buttonStyle(DropZoneIconButtonStyle.header)
       .dropZoneHelp(model.isPinned ? "Unpin" : "Pin", below: true)
       .accessibilityLabel(model.isPinned ? "Unpin" : "Pin")
       .dropZoneLayout(.action("Pin"))
@@ -236,7 +237,7 @@ public struct DropZoneView: View {
       } label: {
         Image(systemName: "xmark.circle.fill")
       }
-      .buttonStyle(DropZoneIconButtonStyle())
+      .buttonStyle(DropZoneIconButtonStyle.header)
       .dropZoneHelp("Close", alignment: .trailing, below: true)
       .accessibilityLabel("Close")
       .dropZoneLayout(.action("Close"))
@@ -338,15 +339,18 @@ public struct DropZoneView: View {
 
   private var cardsList: some View {
     ScrollView {
-      LazyVStack(spacing: DesignMetrics.spacing.s) {
+      LazyVStack(spacing: DesignMetrics.dropZone.listGap) {
         ForEach(Array(model.cards.enumerated()), id: \.element.id) { index, card in
           ResultCardView(card: card, model: model, state: state)
             .transition(motion.cardTransition(index: index, reducesMotion: reducesMotion))
         }
       }
       .animation(motion.cardShift(reducesMotion: reducesMotion), value: model.cards.map(\.id))
+      // Room for a hovered card's shadow; the cards keep their width.
+      .padding(.horizontal, DesignMetrics.dropZone.cardHoverShadowRadius)
     }
     .scrollIndicators(.hidden)
+    .padding(.horizontal, -DesignMetrics.dropZone.cardHoverShadowRadius)
     .frame(maxHeight: .infinity)
   }
 
@@ -493,7 +497,7 @@ struct DropZoneLayoutKey: PreferenceKey {
   enum Role: Hashable {
     case card, thumbnail, text, buttons, filename, statusLayer, statusText, meta, error, retry
     case moveError, emptyState, dropOverlay, panel, preview, projectPicker, projectToken, shelfBar
-    case viewfinder, scroll, reviewBar, reviewSwitch, convertPill
+    case viewfinder, scroll, reviewBar, reviewSwitch, convertPill, remove
     case action(String)
   }
 
