@@ -10,6 +10,9 @@ public struct DockIcon: Identifiable, Hashable, Sendable {
 
   /// The image set in the app's asset catalog; nil for the bundle icon.
   public var assetName: String? { isBundle ? nil : "DockIcon-\(id)" }
+
+  /// The 128 px preview image set in the app's asset catalog; nil for the bundle icon.
+  public var previewAssetName: String? { isBundle ? nil : "DockIconPreview-\(id)" }
 }
 
 /// The icons on offer, in `Design/AppIcon/dock-icons.json` order. The list

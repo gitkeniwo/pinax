@@ -188,11 +188,21 @@ struct DockIconPicker: View {
     .accessibilityAddTraits(isSelected ? .isSelected : [])
   }
 
-  /// The bundle icon is the app's own; the others are its asset images
-  /// (absent outside the app, where the app's icon stands in).
+  /// The bundle icon is the app's own; the others are its 128 px preview
+  /// asset images (absent outside the app, where the app's icon stands in),
+  /// avoiding decoding the 1024 px Dock icon assets into permanent CoreUI surfaces.
   private func thumbnail(_ icon: DockIcon) -> NSImage {
-    let own = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
-    guard let asset = icon.assetName else { return own }
-    return NSImage(named: asset) ?? own
+    Self.thumbnail(for: icon)
+  }
+
+  static func thumbnail(
+    for icon: DockIcon,
+    namedImage: (String) -> NSImage? = { NSImage(named: $0) },
+    bundleIcon: () -> NSImage = { NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath) }
+  ) -> NSImage {
+    guard let asset = icon.previewAssetName, let image = namedImage(asset) else {
+      return bundleIcon()
+    }
+    return image
   }
 }

@@ -301,4 +301,43 @@ struct BatchCompressModelTests {
       #expect(try Data(contentsOf: row.source) == jpeg)
     }
   }
+
+  @Test("close() clears cached thumbnails while keeping rows and runIDs intact for restore")
+  func closeClearsThumbnailsKeepsRestoreState() async throws {
+    let box = try BatchSandbox()
+    defer { box.remove() }
+    let originals = try (1...2).map { try noisyJPEG(seed: UInt32($0)) }
+    let urls = try originals.enumerated().map { try box.write($1, "thumb-\($0).jpg") }
+    let model = box.model()
+    await model.add(urls)
+    model.start()
+    await waitUntil { model.phase == .finished }
+
+    for url in urls {
+      _ = await model.thumbnails.load(url, size: .row)
+      _ = await model.thumbnails.load(url, size: .cell)
+      #expect(model.thumbnails.cached(url, size: .row) != nil)
+      #expect(model.thumbnails.cached(url, size: .cell) != nil)
+    }
+
+    let expectedRows = model.rows.count
+    let expectedRuns = model.runIDs
+    #expect(expectedRows == 2)
+    #expect(!expectedRuns.isEmpty)
+
+    model.close()
+
+    for url in urls {
+      #expect(model.thumbnails.cached(url, size: .row) == nil)
+      #expect(model.thumbnails.cached(url, size: .cell) == nil)
+    }
+    #expect(model.rows.count == expectedRows)
+    #expect(model.runIDs == expectedRuns)
+
+    await model.restoreOriginals()
+    #expect(model.rows.allSatisfy { $0.status == .restored })
+    for (url, data) in zip(urls, originals) {
+      #expect(try Data(contentsOf: url) == data)
+    }
+  }
 }

@@ -201,17 +201,100 @@ import Testing
 
     let folder = repositoryRoot.appendingPathComponent(
       "PinaxApp/PinaxApp/Assets.xcassets/DockIcons", isDirectory: true)
+    let expected = DockIconCatalog.icons.compactMap(\.assetName).map { "\($0).imageset" }
+    try verifyAssetFolder(folder, expectedSetNames: expected, expectedPixels: 1024)
+  }
+
+  @Test("Every selectable icon has a 128 px preview image set in DockIconPreviews")
+  func previewAssetsMatchAndAre128px() throws {
+    let folder = repositoryRoot.appendingPathComponent(
+      "PinaxApp/PinaxApp/Assets.xcassets/DockIconPreviews", isDirectory: true)
+    let expected = DockIconCatalog.icons.compactMap(\.previewAssetName).map { "\($0).imageset" }
+    try verifyAssetFolder(folder, expectedSetNames: expected, expectedPixels: 128)
+  }
+
+  @Test("DockIconPicker requests 128 px DockIconPreview assets and never the 1024 px DockIcon assets")
+  func pickerUsesPreviewAssets() throws {
+    let fallback = NSImage(size: NSSize(width: 32, height: 32))
+    let previewsFolder = repositoryRoot.appendingPathComponent(
+      "PinaxApp/PinaxApp/Assets.xcassets/DockIconPreviews", isDirectory: true)
+
+    for icon in DockIconCatalog.icons {
+      var requestedNames: [String] = []
+      var fallbackCount = 0
+
+      if icon.isBundle {
+        #expect(icon.assetName == nil)
+        #expect(icon.previewAssetName == nil)
+        let image = DockIconPicker.thumbnail(
+          for: icon,
+          namedImage: { name in
+            requestedNames.append(name)
+            return nil
+          },
+          bundleIcon: {
+            fallbackCount += 1
+            return fallback
+          })
+        #expect(requestedNames.isEmpty)
+        #expect(fallbackCount == 1)
+        #expect(image === fallback)
+        continue
+      }
+
+      let assetName = try #require(icon.assetName)
+      let previewAssetName = try #require(icon.previewAssetName)
+      #expect(previewAssetName == "DockIconPreview-\(icon.id)")
+      #expect(previewAssetName != assetName)
+
+      let previewPNG = previewsFolder
+        .appendingPathComponent("\(previewAssetName).imageset", isDirectory: true)
+        .appendingPathComponent("\(icon.id).png")
+      let previewImage = try #require(NSImage(contentsOf: previewPNG))
+      let rep = try #require(previewImage.representations.first)
+      #expect(rep.pixelsWide == 128)
+      #expect(rep.pixelsHigh == 128)
+
+      let chosen = DockIconPicker.thumbnail(
+        for: icon,
+        namedImage: { name in
+          requestedNames.append(name)
+          return name == previewAssetName ? previewImage : nil
+        },
+        bundleIcon: {
+          fallbackCount += 1
+          return fallback
+        })
+      #expect(requestedNames == [previewAssetName])
+      #expect(!requestedNames.contains(assetName))
+      #expect(fallbackCount == 0)
+      #expect(chosen === previewImage)
+
+      let missed = DockIconPicker.thumbnail(
+        for: icon,
+        namedImage: { _ in nil },
+        bundleIcon: {
+          fallbackCount += 1
+          return fallback
+        })
+      #expect(fallbackCount == 1)
+      #expect(missed === fallback)
+    }
+  }
+
+  private func verifyAssetFolder(
+    _ folder: URL, expectedSetNames: [String], expectedPixels: Int
+  ) throws {
     let sets = try FileManager.default.contentsOfDirectory(atPath: folder.path)
       .filter { $0.hasSuffix(".imageset") }
-    let expected = DockIconCatalog.icons.compactMap(\.assetName).map { "\($0).imageset" }
-    #expect(!expected.isEmpty)
-    #expect(Set(sets) == Set(expected), "\(sets.sorted())")
+    #expect(!expectedSetNames.isEmpty)
+    #expect(Set(sets) == Set(expectedSetNames), "\(sets.sorted())")
 
     struct ImageSet: Decodable {
       struct Image: Decodable { let filename: String? }
       let images: [Image]
     }
-    for name in expected {
+    for name in expectedSetNames {
       let set = folder.appendingPathComponent(name, isDirectory: true)
       let contents = try JSONDecoder().decode(
         ImageSet.self, from: Data(contentsOf: set.appendingPathComponent("Contents.json")))
@@ -223,8 +306,8 @@ import Testing
         let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil), "\(name)/\(file)")
         let properties = try #require(
           CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
-        #expect(properties[kCGImagePropertyPixelWidth] as? Int == 1024, "\(name)/\(file)")
-        #expect(properties[kCGImagePropertyPixelHeight] as? Int == 1024, "\(name)/\(file)")
+        #expect(properties[kCGImagePropertyPixelWidth] as? Int == expectedPixels, "\(name)/\(file)")
+        #expect(properties[kCGImagePropertyPixelHeight] as? Int == expectedPixels, "\(name)/\(file)")
       }
     }
   }
