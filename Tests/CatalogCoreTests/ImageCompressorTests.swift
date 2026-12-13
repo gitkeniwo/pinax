@@ -377,4 +377,64 @@ import Testing
     let decodedP3 = try #require(F.decoded(p3Copy.data))
     #expect(decodedP3.colorSpace?.name == CGColorSpace.displayP3)
   }
+
+  @Test("HasAlpha fast-path skips full decode for opaque images while preserving traits and downscaling")
+  func hasAlphaFastPathAndCompressWithTraits() throws {
+    // 1. Opaque RGB PNG (no alpha channel -> HasAlpha omitted) with and without downscale + orientation.
+    let photo = try F.photo(width: 900, height: 600, noise: 12, alphaInfo: .noneSkipLast)
+    let opaquePNG = try F.encode([photo], type: "public.png", properties: [kCGImagePropertyOrientation: 6])
+    #expect(ImageCompressor.traits(of: opaquePNG) == .init(format: .png, isTransparent: false))
+    let scaledOpaque = try compressed(
+      opaquePNG, CompressionOptions(longestEdge: 600, quality: 80, encoders: .builtIn))
+    #expect(scaledOpaque.width == 400 && scaledOpaque.height == 600)
+    #expect(scaledOpaque.sourceWidth == 600 && scaledOpaque.sourceHeight == 900)
+    #expect(scaledOpaque.mime == "image/jpeg")
+
+    // 2. Opaque TIFF & BMP (no alpha channel).
+    let tiff = try F.encode([photo], type: "public.tiff")
+    let bmp = try F.encode([photo], type: "com.microsoft.bmp")
+    #expect(ImageCompressor.traits(of: tiff) == .init(format: .tiff, isTransparent: false))
+    #expect(ImageCompressor.traits(of: bmp) == .init(format: .bmp, isTransparent: false))
+
+    // 3. Opaque HEIC (no alpha channel) when supported.
+    if F.canEncodeHEIC {
+      let heic = try F.heic(photo)
+      #expect(ImageCompressor.traits(of: heic) == .init(format: .heic, isTransparent: false))
+      let heicResult = ImageCompressor.compressWithTraits(
+        heic, options: CompressionOptions(longestEdge: 600, encoders: .builtIn))
+      #expect(heicResult.traits == .init(format: .heic, isTransparent: false))
+      #expect(heicResult.result.compressedImage?.mime == "image/jpeg")
+    }
+
+    // 4. Transparent PNG downscaled (releases fullImage before creating thumbnail).
+    let iconPNG = try F.png(try F.icon(size: 600))
+    #expect(ImageCompressor.traits(of: iconPNG) == .init(format: .png, isTransparent: true))
+    let iconResult = ImageCompressor.compressWithTraits(
+      iconPNG, options: CompressionOptions(longestEdge: 300, encoders: .builtIn))
+    #expect(iconResult.traits == .init(format: .png, isTransparent: true))
+    #expect(iconResult.result.compressedImage?.width == 300)
+    #expect(iconResult.result.compressedImage?.height == 300)
+    #expect(iconResult.result.compressedImage?.mime == "image/png")
+
+    // 5. Skipped unsupported format (TIFF excluded from convertsToJPEG) still yields traits.
+    let keptTiff = ImageCompressor.compressWithTraits(
+      tiff, options: CompressionOptions(convertsToJPEG: [], encoders: .builtIn))
+    #expect(keptTiff.result == .skipped(.unsupportedFormat))
+    #expect(keptTiff.traits == .init(format: .tiff, isTransparent: false))
+
+    // 6. JPEG, animated GIF, and SVG traits via compressWithTraits match traits(of:).
+    let jpeg = try photoJPEG(width: 200, height: 150)
+    #expect(
+      ImageCompressor.compressWithTraits(jpeg, options: CompressionOptions(encoders: .builtIn)).traits
+        == ImageCompressor.traits(of: jpeg))
+    let frame = try F.image(width: 32, height: 32) { _, _ in (200, 50, 50, 255) }
+    let gif = try F.gif([frame, frame])
+    let gifRes = ImageCompressor.compressWithTraits(gif, options: CompressionOptions(encoders: .builtIn))
+    #expect(gifRes.result == .skipped(.animated))
+    #expect(gifRes.traits == ImageCompressor.traits(of: gif))
+    let svg = Data("<svg/>".utf8)
+    let svgRes = ImageCompressor.compressWithTraits(svg, options: CompressionOptions(encoders: .builtIn))
+    #expect(svgRes.result == .skipped(.unsupportedFormat))
+    #expect(svgRes.traits == nil)
+  }
 }

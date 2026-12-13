@@ -213,13 +213,15 @@ public final class UploadPipeline: Sendable {
   public func prepare(
     fileURL: URL,
     compression: CompressionOptions? = nil,
-    force: Bool = false
+    force: Bool = false,
+    includeSourceTraits: Bool = false
   ) async throws -> PreparedUpload {
     let backendID = try checkedBackendID()
     let preflight = try readPreflight(for: fileURL)
     return try prepare(
       fileURL: fileURL, preflightSHA256: preflight.sha256, prefetchedData: preflight.data,
-      backendID: backendID, compression: compression, force: force)
+      backendID: backendID, compression: compression, force: force,
+      includeSourceTraits: includeSourceTraits)
   }
 
   private func readPreflight(for fileURL: URL) throws -> (sha256: String, data: Data?) {
@@ -238,20 +240,33 @@ public final class UploadPipeline: Sendable {
     prefetchedData: Data?,
     backendID: Int64,
     compression options: CompressionOptions?,
-    force: Bool
+    force: Bool,
+    includeSourceTraits: Bool = false
   ) throws -> PreparedUpload {
-    func prepared(_ sha256: String, _ match: PreparedUpload.Match?, _ data: Data?)
-      -> PreparedUpload
-    {
+    func prepared(
+      _ sha256: String, _ match: PreparedUpload.Match?, _ data: Data?,
+      traits: ImageCompressor.SourceTraits? = nil
+    ) -> PreparedUpload {
       var result: CompressionResult?
+      var resolvedTraits = traits
       // A match is reused as it is, so there is nothing to compress unless
       // `force` sends the bytes again; an original is never compressed then.
       if let data, let options, match == nil || (force && !match.isOriginal) {
-        result = ImageCompressor.compress(data, options: options)
+        if includeSourceTraits {
+          let (compression, sourceTraits) = ImageCompressor.compressWithTraits(
+            data, options: options)
+          result = compression
+          resolvedTraits = sourceTraits
+        } else {
+          result = ImageCompressor.compress(data, options: options)
+        }
+      } else if includeSourceTraits, resolvedTraits == nil {
+        resolvedTraits = sourceTraits(
+          for: match, fileURL: fileURL, inMemoryData: data ?? prefetchedData)
       }
       return PreparedUpload(
         fileURL: fileURL, sourceSHA256: sha256, compressionOptions: options, force: force,
-        match: match, compression: result, sourceData: data)
+        match: match, compression: result, sourceTraits: resolvedTraits, sourceData: data)
     }
     var sha256 = preflightSHA256
     var match = try catalogMatch(backendID: backendID, sourceSHA256: sha256, options: options)
@@ -271,6 +286,25 @@ public final class UploadPipeline: Sendable {
       }
     }
     return prepared(sha256, match, data)
+  }
+
+  private func sourceTraits(
+    for match: PreparedUpload.Match?,
+    fileURL: URL,
+    inMemoryData: Data?
+  ) -> ImageCompressor.SourceTraits? {
+    if case .compressedCopy(let asset) = match,
+      asset.mime == "image/jpeg",
+      let sourceMime = UploadCompressionFacts(asset: asset)?.sourceMime
+    {
+      // A compressed JPEG copy never comes from an animated or transparent source.
+      return ImageCompressor.SourceTraits(format: ConvertibleFormat(mime: sourceMime))
+    }
+    if let inMemoryData {
+      return ImageCompressor.traits(of: inMemoryData)
+    }
+    return (try? Data(contentsOf: fileURL, options: .mappedIfSafe))
+      .flatMap(ImageCompressor.traits(of:))
   }
 
   /// Finishes a prepared upload. With `useOriginal`, or when compression

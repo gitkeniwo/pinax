@@ -263,7 +263,8 @@ public struct UploadCatalog: DropZoneService {
     {
       options.convertsToJPEG = formats
     }
-    let prepared = try await pipeline.prepare(fileURL: fileURL, compression: options)
+    let prepared = try await pipeline.prepare(
+      fileURL: fileURL, compression: options, includeSourceTraits: true)
     // A copy the library already holds was not made again; a dry run of its
     // reuse reads its sizes back without linking anything.
     var reused: CardCompression?
@@ -271,11 +272,10 @@ public struct UploadCatalog: DropZoneService {
       let outcome = try await pipeline.upload(prepared, useOriginal: false, dryRun: true)
       reused = CardCompression(outcome: outcome)
     }
-    let traits = (try? Data(contentsOf: fileURL, options: .mappedIfSafe))
-      .flatMap(ImageCompressor.traits(of:))
     return PreparedDrop(
       pipeline: pipeline, upload: prepared, projectSlug: projectSlug,
-      compressesByDefault: projectOptions != nil, reusedCopy: reused, traits: traits)
+      compressesByDefault: projectOptions != nil, reusedCopy: reused,
+      traits: prepared.sourceTraits)
   }
 
   private func makePipeline(projectSlug: String?) throws -> (UploadPipeline, Project?) {
