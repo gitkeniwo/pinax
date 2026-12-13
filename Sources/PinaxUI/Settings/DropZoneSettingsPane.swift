@@ -153,8 +153,8 @@ struct DropZoneSettingsPane: View {
           SettingsRowSwitch("Copy links when a batch finishes", isOn: $preferences.copiesURLsOnUpload)
         }
         SettingsRowDivider()
-        SettingsRow("Hide the panel after uploads finish") {
-          SettingsMenuPicker("Hide the panel after uploads finish", selection: $preferences.dropZoneAutoHideSeconds) {
+        SettingsRow("Hide when idle for") {
+          SettingsMenuPicker("Hide when idle for", selection: $preferences.dropZoneAutoHideSeconds) {
             ForEach(DropZoneAutoHide.choices, id: \.self) { seconds in
               Text(DropZoneAutoHide.label(seconds)).tag(seconds)
             }

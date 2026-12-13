@@ -264,6 +264,13 @@ public final class CompressZoneModel: ObservableObject {
     restartCountdown()
   }
 
+  /// Any interaction with the panel (moving, clicking, scrolling, dragging
+  /// in) starts the idle countdown over: the zone hides the configured time
+  /// after the last one.
+  public func pointerDidInteract() {
+    restartCountdown()
+  }
+
   /// Shows the panel as a standing drop target, without a drag.
   public func revealOnDemand() {
     isShownOnDemand = true
@@ -298,7 +305,7 @@ public final class CompressZoneModel: ObservableObject {
   private func restartCountdown() {
     cancelAutoHide()
     let delay = autoHidesResultsAfter
-    guard delay > 0, isPresenting || isShownOnDemand, !isPinned, !isPointerInside, !isDragActive, !isProcessing
+    guard delay > 0, isPresenting || isShownOnDemand, !isPinned, !isDragActive, !isProcessing
     else { return }
     cancelCountdown = autoHideScheduler(delay) { [weak self] in
       self?.cancelCountdown = nil

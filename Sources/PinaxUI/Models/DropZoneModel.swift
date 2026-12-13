@@ -449,8 +449,8 @@ public final class DropZoneModel: ObservableObject {
     restartCountdown()
   }
 
-  /// The panel's tracking area. Entering pauses the countdown; leaving
-  /// restarts it from the top.
+  /// The panel's tracking area. Entering and leaving restart the idle
+  /// countdown from the top.
   public func pointerDidEnter() {
     isPointerInside = true
     restartCountdown()
@@ -458,6 +458,13 @@ public final class DropZoneModel: ObservableObject {
 
   public func pointerDidExit() {
     isPointerInside = false
+    restartCountdown()
+  }
+
+  /// Any interaction with the panel (moving, clicking, scrolling, dragging
+  /// in) starts the idle countdown over: the zone hides the configured time
+  /// after the last one.
+  public func pointerDidInteract() {
     restartCountdown()
   }
 
@@ -1045,13 +1052,13 @@ public final class DropZoneModel: ObservableObject {
   }
 
   /// (Re)starts the countdown from the top when it may run, and cancels it
-  /// otherwise. It runs only while presenting, unpinned, with the pointer
-  /// outside, no drag live, and no card still pending (it starts when the
-  /// last upload ends, done or failed).
+  /// otherwise. It runs while the panel is shown, unpinned, with no drag
+  /// live and no card still pending (it starts when the last upload ends,
+  /// done or failed); each pointer interaction starts it over.
   private func restartCountdown() {
     cancelAutoHide()
     let delay = autoHidesResultsAfter
-    guard delay > 0, isPresenting || isShownOnDemand, !isPinned, !isPointerInside, !isDragActive,
+    guard delay > 0, isPresenting || isShownOnDemand, !isPinned, !isDragActive,
       !cards.contains(where: { $0.phase.isPending }), reviewBatch.isEmpty
     else { return }
     cancelCountdown = autoHideScheduler(delay) { [weak self] in

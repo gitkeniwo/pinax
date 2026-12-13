@@ -300,7 +300,7 @@ import UniformTypeIdentifiers
     #expect(card.result?.sourceFormat == "image/jpeg")
   }
 
-  @Test("Shown from the menu bar, the compress zone hides after the delay unless pinned or hovered")
+  @Test("Shown from the menu bar, the compress zone hides the delay after the last interaction unless pinned")
   func menuBarShowAutoHides() throws {
     let box = try Box()
     defer { box.remove() }
@@ -335,10 +335,10 @@ import UniformTypeIdentifiers
 
     let (hovered, hoveredClock) = make()
     hovered.presentFromMenuBar()
+    // The pointer over the panel does not hold it: the last interaction starts the delay.
     hovered.pointerDidEnter()
-    fire(hoveredClock)
+    hovered.pointerDidInteract()
     #expect(hovered.isWindowVisible)
-    hovered.pointerDidExit()
     fire(hoveredClock)
     #expect(!hovered.isWindowVisible)
 

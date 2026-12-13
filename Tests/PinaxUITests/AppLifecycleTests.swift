@@ -346,7 +346,7 @@ import Testing
     let pane = try #require(firstView(in: settings.body, typePrefix: "DropZoneSettingsPane") as? any View)
     let picker = try #require(firstView(in: openedBody(pane), typePrefix: "Picker<Text, Int,"))
     let mirror = Mirror(reflecting: picker)
-    #expect("\(try #require(mirror.descendant("label")))".contains("\"Hide the panel after uploads finish\""))
+    #expect("\(try #require(mirror.descendant("label")))".contains("\"Hide when idle for\""))
     let selection = try #require(mirror.descendant("selection", 0) as? Binding<Int>)
     let forEach = try #require(mirror.descendant("content") as? any IntForEach)
     // Each row as the picker shows it: its visible label and its tag.

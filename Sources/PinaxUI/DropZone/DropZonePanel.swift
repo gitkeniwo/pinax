@@ -102,6 +102,13 @@ public final class DropZoneController: ObservableObject {
       },
       onPointerEnter: { [weak model] in model?.pointerDidEnter() },
       onPointerExit: { [weak model] in model?.pointerDidExit() },
+      onPointerActivity: { [weak model] in model?.pointerDidInteract() },
+      maxHeight: { visibleFrame in
+        DropZoneStacking.maxHeight(
+          ownCorner: preferences.dropZoneCorner,
+          otherCorner: compress.isEnabled ? compress.corner : nil,
+          otherHeight: compress.size.height, visibleFrame: visibleFrame)
+      },
       extraPlacementEvents: [compress.observePlacement])
     hub.register(
       self,
@@ -182,12 +189,17 @@ final class DropZonePanelHost {
   private let content: @MainActor (DropZoneViewState) -> NSView
   private let onPointerEnter: @MainActor () -> Void
   private let onPointerExit: @MainActor () -> Void
+  private let onPointerActivity: @MainActor () -> Void
+  /// The tallest this zone can stand: the Settings range, or less where
+  /// two zones share a side and the snap on release would shrink it.
+  private let maxHeight: @MainActor (NSRect) -> CGFloat
   private(set) var panel: DropZonePanel?
   private var lookCancellable: AnyCancellable?
   private var placementCancellables: [AnyCancellable] = []
   private var screenObserver: (any NSObjectProtocol)?
   private var reduceMotionObserver: (any NSObjectProtocol)?
   private var resizeObserver: (any NSObjectProtocol)?
+  private var resizeStartObserver: (any NSObjectProtocol)?
   private(set) var applyLookCount = 0
   private(set) var placementCheckCount = 0
   /// The display the visible panel was last placed on. With "follow cursor"
@@ -213,6 +225,8 @@ final class DropZonePanelHost {
     content: @escaping @MainActor (DropZoneViewState) -> NSView,
     onPointerEnter: @escaping @MainActor () -> Void,
     onPointerExit: @escaping @MainActor () -> Void,
+    onPointerActivity: @escaping @MainActor () -> Void,
+    maxHeight: @escaping @MainActor (NSRect) -> CGFloat,
     extraPlacementEvents: [(@escaping @MainActor () -> Void) -> AnyCancellable] = []
   ) {
     self.preferences = preferences
@@ -222,6 +236,8 @@ final class DropZonePanelHost {
     self.content = content
     self.onPointerEnter = onPointerEnter
     self.onPointerExit = onPointerExit
+    self.onPointerActivity = onPointerActivity
+    self.maxHeight = maxHeight
     lookCancellable = look.observe { [weak self] in
       self?.applyLook()
     }
@@ -257,6 +273,9 @@ final class DropZonePanelHost {
     }
     if let reduceMotionObserver {
       NSWorkspace.shared.notificationCenter.removeObserver(reduceMotionObserver)
+    }
+    if let resizeStartObserver {
+      NotificationCenter.default.removeObserver(resizeStartObserver)
     }
     if let resizeObserver {
       NotificationCenter.default.removeObserver(resizeObserver)
@@ -378,9 +397,16 @@ final class DropZonePanelHost {
       contentView: PointerTrackingView(
         content: hosting, size: size,
         onEnter: onPointerEnter,
-        onExit: onPointerExit),
+        onExit: onPointerExit, onActivity: onPointerActivity),
       size: size)
     self.panel = panel
+    updateSizeLimits()
+    // The other zone may have changed size since: limit again as a drag starts.
+    resizeStartObserver = NotificationCenter.default.addObserver(
+      forName: NSWindow.willStartLiveResizeNotification, object: panel, queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in self?.updateSizeLimits() }
+    }
     // A live resize from an edge ends here.
     resizeObserver = NotificationCenter.default.addObserver(
       forName: NSWindow.didEndLiveResizeNotification, object: panel, queue: .main
@@ -426,8 +452,19 @@ final class DropZonePanelHost {
     return frame(visibleFrame).size
   }
 
+  /// Stops a drag at the limit the release would snap to, so the panel
+  /// never grows past it and back.
+  func updateSizeLimits() {
+    guard let panel, let visibleFrame = (panel.screen ?? targetScreen())?.visibleFrame else { return }
+    let limit = max(
+      DropZoneSize.heightRange.lowerBound,
+      min(DropZoneSize.heightRange.upperBound, maxHeight(visibleFrame)))
+    panel.contentMaxSize = CGSize(width: DropZoneSize.widthRange.upperBound, height: limit)
+  }
+
   private func position(_ panel: DropZonePanel, on screen: NSScreen?) {
     guard let visibleFrame = screen?.visibleFrame else { return }
+    updateSizeLimits()
     let target = frame(visibleFrame)
     if !panel.inLiveResize, panel.contentLayoutRect.size != target.size {
       panel.setContentSize(target.size)
@@ -461,19 +498,27 @@ final class DropZonePanelHost {
   }
 }
 
-/// Hosts the zone and reports the pointer entering and leaving the panel —
-/// the countdown pauses while it is inside. `.activeAlways`
-/// because the panel never becomes key.
+/// Hosts the zone and reports the pointer: entering and leaving, and every
+/// interaction inside (moving, clicking, scrolling, dragging), which the
+/// idle countdown counts from. `.activeAlways` because the panel never
+/// becomes key. Its edges and corners, where the panel resizes, show the
+/// matching resize cursor.
 private final class PointerTrackingView: NSView {
+  /// The strip along each edge, in points, where a drag resizes the panel.
+  static let edgeThickness: CGFloat = 5
+
   private let onEnter: @MainActor () -> Void
   private let onExit: @MainActor () -> Void
+  private let onActivity: @MainActor () -> Void
+  private var eventMonitor: Any?
 
   init(
     content: NSView, size: CGSize, onEnter: @escaping @MainActor () -> Void,
-    onExit: @escaping @MainActor () -> Void
+    onExit: @escaping @MainActor () -> Void, onActivity: @escaping @MainActor () -> Void
   ) {
     self.onEnter = onEnter
     self.onExit = onExit
+    self.onActivity = onActivity
     super.init(frame: NSRect(origin: .zero, size: size))
     // The lowest layer blends with what is behind the panel.
     if GlassSupport.panelUsesBehindWindowMaterial {
@@ -489,15 +534,103 @@ private final class PointerTrackingView: NSView {
     addTrackingArea(
       NSTrackingArea(
         rect: .zero,
-        options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+        options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
         owner: self))
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+  deinit {
+    if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
+  }
+
   override func mouseEntered(with event: NSEvent) { onEnter() }
   override func mouseExited(with event: NSEvent) { onExit() }
+  override func mouseMoved(with event: NSEvent) { onActivity() }
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
+    eventMonitor = nil
+    guard window != nil else { return }
+    // Clicks, scrolls and drags land in the content views; watch them here.
+    eventMonitor = NSEvent.addLocalMonitorForEvents(
+      matching: [.leftMouseDown, .rightMouseDown, .leftMouseDragged, .scrollWheel]
+    ) { [weak self] event in
+      if let self, let window = self.window, event.window === window {
+        MainActor.assumeIsolated { self.onActivity() }
+      }
+      return event
+    }
+  }
+
+  // MARK: Resize cursors
+
+  enum Edge: CaseIterable {
+    case left, right, top, bottom, topLeft, topRight, bottomLeft, bottomRight
+  }
+
+  /// Where each edge or corner strip lies, in this view's coordinates.
+  static func strip(_ edge: Edge, in bounds: NSRect) -> NSRect {
+    let t = edgeThickness
+    switch edge {
+    case .left: return NSRect(x: 0, y: t, width: t, height: bounds.height - 2 * t)
+    case .right: return NSRect(x: bounds.maxX - t, y: t, width: t, height: bounds.height - 2 * t)
+    case .bottom: return NSRect(x: t, y: 0, width: bounds.width - 2 * t, height: t)
+    case .top: return NSRect(x: t, y: bounds.maxY - t, width: bounds.width - 2 * t, height: t)
+    case .bottomLeft: return NSRect(x: 0, y: 0, width: t, height: t)
+    case .bottomRight: return NSRect(x: bounds.maxX - t, y: 0, width: t, height: t)
+    case .topLeft: return NSRect(x: 0, y: bounds.maxY - t, width: t, height: t)
+    case .topRight: return NSRect(x: bounds.maxX - t, y: bounds.maxY - t, width: t, height: t)
+    }
+  }
+
+  static func cursor(for edge: Edge) -> NSCursor {
+    if #available(macOS 15.0, *) {
+      let position: NSCursor.FrameResizePosition =
+        switch edge {
+        case .left: .left
+        case .right: .right
+        case .top: .top
+        case .bottom: .bottom
+        case .topLeft: .topLeft
+        case .topRight: .topRight
+        case .bottomLeft: .bottomLeft
+        case .bottomRight: .bottomRight
+        }
+      return .frameResize(position: position, directions: .all)
+    }
+    switch edge {
+    case .left, .right: return .resizeLeftRight
+    case .top, .bottom: return .resizeUpDown
+    default: return .crosshair
+    }
+  }
+
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    for area in trackingAreas where area.options.contains(.cursorUpdate) {
+      removeTrackingArea(area)
+    }
+    for (index, edge) in Edge.allCases.enumerated() {
+      addTrackingArea(
+        NSTrackingArea(
+          rect: Self.strip(edge, in: bounds),
+          options: [.cursorUpdate, .activeAlways],
+          owner: self, userInfo: ["edge": index]))
+    }
+  }
+
+  override func cursorUpdate(with event: NSEvent) {
+    guard let index = event.trackingArea?.userInfo?["edge"] as? Int,
+      Edge.allCases.indices.contains(index)
+    else {
+      super.cursorUpdate(with: event)
+      return
+    }
+    Self.cursor(for: Edge.allCases[index]).set()
+  }
 }
 
 private extension NSScreen {
