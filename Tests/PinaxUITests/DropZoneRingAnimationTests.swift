@@ -11,6 +11,11 @@ import Testing
 /// clean pause/removal when Reduce Motion is on or the window is hidden/occluded.
 @MainActor
 @Suite(.serialized) struct DropZoneRingAnimationTests {
+  /// Headless CI windows never report `.visible` occlusion, so tests decide it.
+  private var occlusion: OcclusionStub { OcclusionStub.shared }
+
+  init() { OcclusionStub.shared.set(visible: true) }
+
   @Test("Upload and landing rings attach Core Animation strokeEnd/opacity animations and respect Reduce Motion")
   func uploadAndLandingRingAnimations() async throws {
     let state = DropZoneViewState()
@@ -33,8 +38,7 @@ import Testing
     defer { window.orderOut(nil) }
 
     await spin(until: {
-      window.occlusionState.contains(.visible)
-        && ringViews(in: host).first?.hasActiveAnimations == true
+      ringViews(in: host).first?.hasActiveAnimations == true
     })
     let initialRingView = try #require(ringViews(in: host).first)
     #expect(initialRingView.hasActiveAnimations)
@@ -120,8 +124,7 @@ import Testing
     defer { window.orderOut(nil) }
 
     await spin(until: {
-      window.occlusionState.contains(.visible)
-        && ringViews(in: uploadHost).count == 2
+      ringViews(in: uploadHost).count == 2
         && ringViews(in: uploadHost).allSatisfy(\.hasActiveAnimations)
     })
     let rings = ringViews(in: uploadHost)
@@ -170,8 +173,7 @@ import Testing
     defer { window.orderOut(nil) }
 
     await spin(until: {
-      window.occlusionState.contains(.visible)
-        && ringViews(in: host).first?.hasActiveAnimations == true
+      ringViews(in: host).first?.hasActiveAnimations == true
     })
     let ring = try #require(ringViews(in: host).first)
     #expect(ring.hasActiveAnimations)
@@ -180,32 +182,17 @@ import Testing
     window.orderOut(nil)
     #expect(!window.isVisible)
     #expect(!ring.hasActiveAnimations)
-    await spin(until: { !window.occlusionState.contains(.visible) })
-
     // Re-showing resumes animations cleanly.
     window.orderFrontRegardless()
-    await spin(until: { window.occlusionState.contains(.visible) && ring.hasActiveAnimations })
+    await spin(until: { ring.hasActiveAnimations })
     #expect(ring.hasActiveAnimations)
 
-    // 2. Occluding the window with an opaque higher-level window removes animations.
-    let cover = NSPanel(
-      contentRect: panelFrame.insetBy(dx: -20, dy: -20),
-      styleMask: [.nonactivatingPanel, .borderless],
-      backing: .buffered,
-      defer: false)
-    cover.level = .statusBar
-    cover.isOpaque = true
-    cover.backgroundColor = .black
-    cover.orderFrontRegardless()
-    defer { cover.orderOut(nil) }
-
-    await spin(until: { !window.occlusionState.contains(.visible) && !ring.hasActiveAnimations })
-    #expect(!window.occlusionState.contains(.visible))
+    // 2. Occlusion reported by the window server removes animations.
+    occlusion.set(visible: false, notify: window)
     #expect(!ring.hasActiveAnimations)
 
-    // Uncovering restores occlusionState.visible and resumes animations.
-    cover.orderOut(nil)
-    await spin(until: { window.occlusionState.contains(.visible) && ring.hasActiveAnimations })
+    // Uncovering resumes animations.
+    occlusion.set(visible: true, notify: window)
     #expect(ring.hasActiveAnimations)
 
     // 3. Hiding an ancestor view removes animations; unhiding resumes.
@@ -253,8 +240,7 @@ import Testing
     defer { window.orderOut(nil) }
 
     await spin(until: {
-      window.occlusionState.contains(.visible)
-        && ringViews(in: host).count == 2
+      ringViews(in: host).count == 2
         && ringViews(in: host).allSatisfy(\.hasActiveAnimations)
     })
     // Allow initial SwiftUI/AppKit layout pass to settle.
@@ -441,6 +427,21 @@ import Testing
       try? await Task.sleep(nanoseconds: 10_000_000)
     }
     pumpRunLoop(until: Date().addingTimeInterval(0.02))
+  }
+}
+
+/// Routes `StatusRingNSView.windowIsUnoccluded` to a test-controlled flag.
+private final class OcclusionStub: @unchecked Sendable {
+  static let shared = OcclusionStub()
+  private var visible = true
+
+  func set(visible: Bool, notify window: NSWindow? = nil) {
+    self.visible = visible
+    StatusRingNSView.windowIsUnoccluded = { [self] _ in self.visible }
+    if let window {
+      NotificationCenter.default.post(
+        name: NSWindow.didChangeOcclusionStateNotification, object: window)
+    }
   }
 }
 

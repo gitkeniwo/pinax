@@ -838,7 +838,14 @@ final class StatusRingNSView: NSView {
     guard !reducesMotion, !isHiddenOrHasHiddenAncestor, !isWindowClosing, let window else {
       return false
     }
-    return window.isVisible && window.occlusionState.contains(.visible)
+    return window.isVisible && Self.windowIsUnoccluded(window)
+  }
+
+  /// Whether the window is reported as on-screen by the window server. Tests
+  /// replace this so headless runners, whose windows never report `.visible`,
+  /// can drive occlusion deterministically.
+  nonisolated(unsafe) static var windowIsUnoccluded: (NSWindow) -> Bool = {
+    $0.occlusionState.contains(.visible)
   }
 
   func configure(
