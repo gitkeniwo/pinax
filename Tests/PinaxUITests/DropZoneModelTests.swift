@@ -82,6 +82,23 @@ import Testing
     #expect(model.isWindowVisible)
   }
 
+  @Test("The × takes a finished card out of the zone and nothing else")
+  func removeFinishedCard() async throws {
+    let service = StubUploadService()
+    service.uploadHandler = { url in
+      if url.lastPathComponent.contains("bad") {
+        throw UploadPipelineError.unsupportedFileType(url.lastPathComponent)
+      }
+      return StubUploadService.outcome(filename: url.lastPathComponent)
+    }
+    let model = makeModel(service: service)
+    model.drop(fileURLs: [URL(fileURLWithPath: "/tmp/good.png"), URL(fileURLWithPath: "/tmp/bad.png")])
+    await waitUntil { model.cards.allSatisfy { !$0.phase.isPending } }
+    #expect(model.cards.allSatisfy(DropZoneModel.canRemove))
+    for card in model.cards { model.removeCard(card.id) }
+    #expect(model.cards.isEmpty)
+  }
+
   @Test("A large drop keeps uploads bounded and every item settles")
   func largeDropStaysBounded() async throws {
     let service = StubUploadService()

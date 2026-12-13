@@ -92,8 +92,7 @@ struct DropZoneReviewBar: View {
         }
       }
     }
-    .padding(.top, M.reviewBarTop)
-    .padding([.horizontal, .bottom], M.panelInset)
+    .dropZoneBarInsets()
     .frame(maxWidth: .infinity, alignment: .leading)
     .overlay(alignment: .top) {
       Rectangle().fill(palette.rule).frame(height: M.reviewBarRule)
@@ -147,7 +146,7 @@ struct DropZoneReviewBar: View {
   }
 }
 
-/// Cancel and Upload: 24 pt high, a light ground; Upload in its deep green
+/// Cancel and Upload: 22 pt high, a light ground; Upload in its deep green
 /// with white words.
 struct ReviewButtonStyle: ButtonStyle {
   let isPrimary: Bool

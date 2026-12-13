@@ -244,7 +244,8 @@ private struct MenuBarHome: View {
         .help("Settings")
         .accessibilityLabel("Settings")
     }
-    .buttonStyle(DropZoneIconButtonStyle())
+    // The menu bar panel keeps its own 30 × 28 buttons.
+    .buttonStyle(DropZoneIconButtonStyle(width: 30, height: 28, radius: 7))
     .padding(.horizontal, DesignMetrics.menuBarLibrary.headerInset)
   }
 

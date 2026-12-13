@@ -238,6 +238,9 @@ import UniformTypeIdentifiers
     let choice = try! #require(CompressFormatChoice(card))
     #expect(choice.label == "PNG → JPEG")
     #expect(choice.shelfLabel == "PNG→JPG")
+    // Too narrow for the full pill: `→ JPEG`, the full words in its help.
+    #expect(choice.shortLabel == "→ JPEG")
+    #expect(choice.shortHelp == "PNG → JPEG · Change Format")
     let items = choice.items(placement: .default)
     #expect(items.map(\.title) == ["Convert to JPEG", "Keep PNG"])
     #expect(items.map(\.note) == ["Saved beside the PNG", "Replaces the original"])
@@ -273,6 +276,19 @@ import UniformTypeIdentifiers
     let failed = status(.done(result(.failed("You don’t have permission to save the file."), output: nil)))
     #expect(failed.line == "Couldn’t compress" && failed.meta == "Can’t write to this folder.")
     #expect(CompressCardActions.specs(for: failed).map(\.id) == ["reveal"])
+    // After a restore its icon takes Restore's place, so the row stays one line.
+    #expect(
+      CompressCardActions.specs(for: status(.restored)).map(\.id)
+        == ["compressAgain", "reveal", "copy", "open"])
+    #expect(
+      CompressCardActions.specs(for: status(.notRestored(.outputChanged))).first?.help
+        == "Show Original")
+    // The × is for finished cards only.
+    #expect(CompressCardActions.canRemove(failed))
+    #expect(CompressCardActions.canRemove(status(.restored)))
+    #expect(!CompressCardActions.canRemove(status(.waiting)))
+    #expect(!CompressCardActions.canRemove(status(.compressing)))
+    #expect(CompressCardActions.remove.help == "Remove from Zone")
     #expect(status(.waiting).line == "Waiting")
     #expect(status(.backupExpired).meta == "Backups are kept for 3 days.")
     #expect(status(.notRestored(.outputChanged)).meta == "The file changed after compressing.")
@@ -390,7 +406,17 @@ import UniformTypeIdentifiers
     // Compress Again makes the copy anew from the backup.
     model.compressAgain(card.id)
     await waitUntil { model.cards.first?.isCompressed == true }
-    #expect(try Data(contentsOf: a).count < original.count)
+    let compressed = try Data(contentsOf: a)
+    #expect(compressed.count < original.count)
+
+    // The ×: the card leaves the zone; the file and its history stay.
+    model.remove(card.id)
+    #expect(model.cards.isEmpty)
+    #expect(model.totals.files == 0)
+    #expect(try Data(contentsOf: a) == compressed)
+    #expect(
+      try RunLog.runs(query: RunQuery(category: .library), in: database)
+        .filter { $0.kind == .localCompressDaily }.count == 1)
   }
 
   @Test("A file compressed before is left alone: Already compressed")
@@ -536,13 +562,17 @@ import UniformTypeIdentifiers
   @Test("The batch card's icons follow its state")
   func batchCardIcons() {
     typealias Card = CompressBatchCardView
-    #expect(Card.specs.map(\.help) == ["Show Window", "Restore Originals", "Show in Finder", "Remove"])
+    // Remove is the card's ×, not a fourth icon.
+    #expect(Card.specs.map(\.help) == ["Show Window", "Restore Originals", "Show in Finder"])
     let enabled = { (state: CompressZoneModel.BatchCard.State) in
       Card.specs.filter { Card.isEnabled($0, state: state) }.map(\.id)
     }
-    #expect(enabled(.notStarted) == [Card.showWindow.id, Card.remove.id])
+    #expect(enabled(.notStarted) == [Card.showWindow.id])
     #expect(enabled(.running(done: 1, total: 2)) == [Card.showWindow.id, Card.reveal.id])
-    #expect(enabled(.finished(LocalCompressTotals())).count == 4)
+    #expect(enabled(.finished(LocalCompressTotals())).count == 3)
+    #expect(Card.canRemove(.notStarted))
+    #expect(!Card.canRemove(.running(done: 1, total: 2)))
+    #expect(Card.canRemove(.finished(LocalCompressTotals())))
     let files = ["a.jpg", "b.JPG", "c.png", "d.jpeg"].map { URL(fileURLWithPath: "/tmp/\($0)") }
     #expect(CompressZoneModel.BatchCard.formats(of: files) == "3 JPEG, 1 PNG")
   }
@@ -641,6 +671,19 @@ import UniformTypeIdentifiers
     for (part, buttons) in frames where part.role == .buttons {
       let card = try #require(frames[.init(card: part.card, role: .card)])
       #expect(buttons.maxX <= card.maxX)
+      // The pill shortens instead of taking a line of its own.
+      #expect(buttons.height <= DesignMetrics.dropZone.iconButtonHeight + 0.5, "\(buttons)")
+    }
+  }
+
+  @Test("At the default width a List card is about 90 pt and cards sit 6 pt apart")
+  func listCardHeight() async throws {
+    let frames = try await hostCompressZone(width: DropZonePanel.defaultSize.width, layout: .list)
+    let cards = frames.filter { $0.key.role == .card }.values.sorted { $0.minY < $1.minY }
+    #expect(cards.count == 4)
+    for card in cards { #expect(abs(card.height - 90) <= 2, "\(card)") }
+    for (upper, lower) in zip(cards, cards.dropFirst()) {
+      #expect(abs(lower.minY - upper.maxY - DesignMetrics.dropZone.listGap) < 0.5)
     }
   }
 

@@ -41,7 +41,13 @@ struct ShelfCellView: View {
         if hovered { actionBar }
       }
       .overlay(alignment: .topTrailing) {
-        if model.reviewBatch.contains(card.id) { reviewSwitch }
+        if model.reviewBatch.contains(card.id) {
+          reviewSwitch
+        } else if hovered && DropZoneModel.canRemove(card) {
+          DropZoneRemoveButton(onImage: true) { model.removeCard(card.id) }
+            .padding(M.reviewSwitchInset)
+            .dropZoneLayout(.remove, card: card.id)
+        }
       }
       .overlay(alignment: .topLeading) {
         if model.reviewBatch.contains(card.id),
@@ -78,6 +84,11 @@ struct ShelfCellView: View {
       DropZoneCardContextMenu(
         card: card, model: model, actions: ResultCardView.actions(card.id, model),
         retry: ResultCardView.retryAction(card.id, model), canMove: isDone)
+    }
+    .accessibilityAction(named: DropZoneRemoveButton.help) {
+      if DropZoneModel.canRemove(card) && !model.reviewBatch.contains(card.id) {
+        model.removeCard(card.id)
+      }
     }
     .dropZoneLayout(.card, card: card.id)
   }

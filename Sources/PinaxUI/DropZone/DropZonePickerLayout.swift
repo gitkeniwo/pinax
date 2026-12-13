@@ -51,3 +51,27 @@ struct DropZonePickerLayout: Layout {
     place(3, x: end, width: widths.library, anchor: .trailing)
   }
 }
+
+extension View {
+  /// The header's place in a zone panel: 8 pt below the top, 10 pt from
+  /// the sides.
+  func dropZoneHeaderInsets() -> some View {
+    padding(.top, DesignMetrics.dropZone.panelTopInset)
+      .padding(.horizontal, DesignMetrics.dropZone.panelInset)
+  }
+
+  /// The content area's: the header's insets, and 8 pt above the bottom.
+  func dropZoneContentInsets() -> some View {
+    dropZoneHeaderInsets()
+      .padding(.bottom, DesignMetrics.dropZone.panelBottomInset)
+  }
+
+  /// A bottom bar's: 8 pt above and below, the total 12 pt in, the buttons
+  /// 10 pt from the edge.
+  func dropZoneBarInsets() -> some View {
+    padding(.top, DesignMetrics.dropZone.reviewBarTop)
+      .padding(.bottom, DesignMetrics.dropZone.reviewBarBottom)
+      .padding(.leading, DesignMetrics.dropZone.reviewBarLeading)
+      .padding(.trailing, DesignMetrics.dropZone.panelInset)
+  }
+}

@@ -212,6 +212,17 @@ struct CompressFormatChoice: Equatable {
     }
   }
 
+  /// The List's pill where the full label does not fit: `→ JPEG`, or the
+  /// label itself when the format stayed.
+  var shortLabel: String {
+    guard let arrow = label.range(of: "→") else { return label }
+    return String(label[arrow.lowerBound...])
+  }
+
+  /// The shortened pill's help: the full label, then what it does.
+  static let changeFormat = "Change Format"
+  var shortHelp: String { "\(label) · \(Self.changeFormat)" }
+
   /// The Shelf's, which has less room: `PNG→JPG`.
   var shelfLabel: String {
     label.replacingOccurrences(of: " → ", with: "→").replacingOccurrences(of: "JPEG", with: "JPG")
@@ -258,10 +269,25 @@ enum CompressCardActions {
   static let reveal = DropZoneCardActionSpec(id: "reveal", symbol: "folder", help: "Show in Finder")
   static let copy = DropZoneCardActionSpec(id: "copy", symbol: "doc.on.doc", help: "Copy")
   static let open = DropZoneCardActionSpec(id: "open", symbol: "arrow.up.forward.square", help: "Open")
+  /// After a restore, Restore's place: make the copy again, or (when the
+  /// restore failed) show the original.
+  static let compressAgain = DropZoneCardActionSpec(
+    id: "compressAgain", symbol: "arrow.clockwise", help: "Compress Again")
+  static let showOriginal = DropZoneCardActionSpec(
+    id: "showOriginal", symbol: "doc.viewfinder", help: "Show Original")
+  /// The finished card's ×: out of the zone only.
+  static let remove = DropZoneCardActionSpec(
+    id: "remove", symbol: "xmark.circle.fill", help: "Remove from Zone")
 
-  /// A failed card keeps only Show in Finder.
+  /// A failed card keeps only Show in Finder. A restored card has Compress
+  /// Again in Restore's place; one whose restore failed, Show Original.
   static func specs(for status: CompressCardStatus) -> [DropZoneCardActionSpec] {
-    status.kind == .failed ? [reveal] : [restore, reveal, copy, open]
+    switch status.kind {
+    case .failed: [reveal]
+    case .restored: [compressAgain, reveal, copy, open]
+    case .notRestored: [showOriginal, reveal, copy, open]
+    default: [restore, reveal, copy, open]
+    }
   }
 
   static func isEnabled(
@@ -272,12 +298,19 @@ enum CompressCardActions {
     return true
   }
 
+  /// Finished cards (compressed, skipped, failed, restored or not) can
+  /// leave the zone; one still waiting or compressing cannot.
+  static func canRemove(_ status: CompressCardStatus) -> Bool { !status.isPending }
+
   @MainActor
   static func perform(_ spec: DropZoneCardActionSpec, card: UUID, model: CompressZoneModel) {
     switch spec.id {
     case restore.id: model.restore(card)
+    case compressAgain.id: model.compressAgain(card)
+    case showOriginal.id: model.revealOriginal(card)
     case reveal.id: model.reveal(card)
     case copy.id: model.copy(card)
+    case remove.id: model.remove(card)
     default: model.open(card)
     }
   }
@@ -423,13 +456,15 @@ struct CompressCardView: View {
           imageSize: card.thumbnail.map { CGSize(width: $0.width, height: $0.height) })
       }
       .dropZoneLayout(.thumbnail, card: card.id)
-      VStack(alignment: .leading, spacing: M.textSpacing) {
+      VStack(alignment: .leading, spacing: M.cardLineSpacing) {
         Text(card.filename)
           .fontWeight(.semibold)
           .pinaxBody()
           .lineLimit(1)
           .truncationMode(.middle)
           .help(card.file.path)
+          // Room for the × at all times, so nothing moves when it shows.
+          .padding(.trailing, M.removeButtonSize)
         CompressStatusLine(status: status)
         Text(status.meta.isEmpty ? " " : status.meta)
           .foregroundStyle(status.metaTone == .failed ? palette.failed : palette.secondary)
@@ -442,8 +477,8 @@ struct CompressCardView: View {
           .padding(.leading, -M.actionRowLead)
           .dropZoneLayout(.buttons, card: card.id)
       }
+      .frame(maxWidth: .infinity, alignment: .leading)
       .dropZoneLayout(.text, card: card.id)
-      Spacer(minLength: 0)
     }
     .padding(M.cardPadding)
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -460,26 +495,36 @@ struct CompressCardView: View {
           radius: hovered ? M.cardHoverShadowRadius : M.cardShadowRadius,
           y: hovered ? M.cardHoverShadowOffset : M.cardShadowOffset)
     }
+    .overlay(alignment: .topTrailing) {
+      if hovered && CompressCardActions.canRemove(status) {
+        DropZoneRemoveButton { model.remove(card.id) }
+          .padding(M.removeButtonInset)
+          .dropZoneLayout(.remove, card: card.id)
+      }
+    }
     .opacity(status.kind == .trashed ? M.reviewDimmedOpacity : 1)
     .onHover { hovered = $0 }
     .contextMenu { CompressCardContextMenu(card: card, status: status, model: model) }
     .accessibilityElement(children: .contain)
+    .accessibilityAction(named: CompressCardActions.remove.help) {
+      if CompressCardActions.canRemove(status) { model.remove(card.id) }
+    }
   }
 
-  /// The icons with the pill or button at their end; where the card is
-  /// too narrow for both, the pill goes on a line of its own below, so the
-  /// card never grows past the panel.
+  /// The icons with the format pill at their end, on one line: where the
+  /// pill does not fit it shortens to `→ JPEG`, and the card never grows
+  /// past the panel.
   private func actionRow(_ status: CompressCardStatus) -> some View {
     ViewThatFits(in: .horizontal) {
-      HStack(spacing: M.iconButtonGap) {
+      HStack(spacing: M.cardButtonGap) {
         actionButtons(status)
         Spacer(minLength: M.iconButtonGap)
-        trailing(status)
+        trailing(status, short: false)
       }
-      VStack(alignment: .leading, spacing: M.textSpacing) {
-        HStack(spacing: M.iconButtonGap) { actionButtons(status) }
-        trailing(status)
-          .padding(.leading, M.actionRowLead)
+      HStack(spacing: M.cardButtonGap) {
+        actionButtons(status)
+        Spacer(minLength: M.iconButtonGap)
+        trailing(status, short: true)
       }
     }
   }
@@ -502,18 +547,12 @@ struct CompressCardView: View {
   }
 
   @ViewBuilder
-  private func trailing(_ status: CompressCardStatus) -> some View {
+  private func trailing(_ status: CompressCardStatus, short: Bool) -> some View {
     switch status.kind {
     case .compressed, .skipped:
       if let choice = CompressFormatChoice(card) {
-        CompressFormatPill(card: card, choice: choice, model: model, shelf: false)
+        CompressFormatPill(card: card, choice: choice, model: model, shelf: false, short: short)
       }
-    case .restored:
-      Button("Compress Again") { model.compressAgain(card.id) }
-        .buttonStyle(ReviewButtonStyle(isPrimary: false))
-    case .notRestored:
-      Button("Show Original") { model.revealOriginal(card.id) }
-        .buttonStyle(ReviewButtonStyle(isPrimary: false))
     default:
       EmptyView()
     }
@@ -557,9 +596,13 @@ struct CompressFormatPill: View {
   let choice: CompressFormatChoice
   @ObservedObject var model: CompressZoneModel
   let shelf: Bool
+  /// The List's pill where the full label does not fit: `→ JPEG`.
+  var short = false
   @Environment(\.colorScheme) private var colorScheme
 
   private typealias M = DesignMetrics.dropZone
+
+  private var shortens: Bool { short && choice.shortLabel != choice.label }
 
   var body: some View {
     Menu {
@@ -592,7 +635,7 @@ struct CompressFormatPill: View {
         .environment(\.colorScheme, .dark)
       } else {
         HStack(spacing: M.tokenGap) {
-          Text(choice.label).lineLimit(1)
+          Text(shortens ? choice.shortLabel : choice.label).lineLimit(1)
           Image(systemName: "chevron.down").imageScale(.small)
         }
         .foregroundStyle(DropZonePalette.of(colorScheme).secondary)
@@ -604,7 +647,7 @@ struct CompressFormatPill: View {
     .menuIndicator(.hidden)
     .modifier(PillStyle(shelf: shelf))
     .fixedSize()
-    .help(choice.label)
+    .help(shortens ? choice.shortHelp : choice.label)
     .accessibilityLabel("\(choice.label) \(card.filename)")
   }
 
@@ -620,7 +663,8 @@ struct CompressFormatPill: View {
   }
 }
 
-/// The card's context menu: the same four actions as its buttons.
+/// The card's context menu: the same four actions as its buttons, then
+/// Remove from Zone on a finished card.
 struct CompressCardContextMenu: View {
   let card: CompressZoneModel.Card
   let status: CompressCardStatus
@@ -630,6 +674,10 @@ struct CompressCardContextMenu: View {
     ForEach(CompressCardActions.specs(for: status)) { spec in
       Button(spec.help) { CompressCardActions.perform(spec, card: card.id, model: model) }
         .disabled(!CompressCardActions.isEnabled(spec, card: card, status: status))
+    }
+    if CompressCardActions.canRemove(status) {
+      Divider()
+      Button(CompressCardActions.remove.help) { model.remove(card.id) }
     }
   }
 }
@@ -674,6 +722,13 @@ struct CompressShelfCell: View {
           actionBar(status).dropZoneLayout(.shelfBar, card: card.id)
         }
       }
+      .overlay(alignment: .topTrailing) {
+        if hovered && CompressCardActions.canRemove(status) {
+          DropZoneRemoveButton(onImage: true) { model.remove(card.id) }
+            .padding(M.reviewSwitchInset)
+            .dropZoneLayout(.remove, card: card.id)
+        }
+      }
       Text(card.filename)
         .fontWeight(.semibold)
         .foregroundStyle(palette.primary)
@@ -689,6 +744,9 @@ struct CompressShelfCell: View {
     .opacity(status.kind == .trashed ? M.reviewDimmedOpacity : 1)
     .onHover { hovered = $0 }
     .contextMenu { CompressCardContextMenu(card: card, status: status, model: model) }
+    .accessibilityAction(named: CompressCardActions.remove.help) {
+      if CompressCardActions.canRemove(status) { model.remove(card.id) }
+    }
   }
 
   @ViewBuilder
@@ -770,17 +828,22 @@ struct CompressBatchCardView: View {
   static let restore = DropZoneCardActionSpec(
     id: "restore", symbol: CompressCardActions.restore.symbol, help: "Restore Originals")
   static let reveal = CompressCardActions.reveal
-  static let remove = DropZoneCardActionSpec(id: "remove", symbol: "xmark", help: "Remove")
-  static let specs = [showWindow, restore, reveal, remove]
+  static let specs = [showWindow, restore, reveal]
 
-  /// Not started: Restore and Show in Finder grey. Running: Restore and
-  /// Remove grey. Done: all four.
+  /// Not started: Restore and Show in Finder grey. Running: Restore grey.
+  /// Done: all three.
   static func isEnabled(_ spec: DropZoneCardActionSpec, state: CompressZoneModel.BatchCard.State) -> Bool {
     switch state {
     case .notStarted: return spec != restore && spec != reveal
-    case .running: return spec != restore && spec != remove
+    case .running: return spec != restore
     case .finished: return true
     }
+  }
+
+  /// The × on hover: not while the batch runs (that is the window's).
+  static func canRemove(_ state: CompressZoneModel.BatchCard.State) -> Bool {
+    if case .running = state { return false }
+    return true
   }
 
   /// The second and third lines.
@@ -809,11 +872,12 @@ struct CompressBatchCardView: View {
     let lines = Self.lines(batch)
     HStack(alignment: .top, spacing: M.cardGap) {
       stack
-      VStack(alignment: .leading, spacing: M.textSpacing) {
+      VStack(alignment: .leading, spacing: M.cardLineSpacing) {
         Text(batch.count == 1 ? "1 image" : "\(batch.count) images")
           .fontWeight(.semibold)
           .pinaxBody()
           .lineLimit(1)
+          .padding(.trailing, M.removeButtonSize)
         stateLine(lines.state)
         Text(lines.detail)
           .foregroundStyle(palette.secondary)
@@ -822,10 +886,10 @@ struct CompressBatchCardView: View {
           .lineLimit(1)
           .truncationMode(.tail)
           .help(lines.detail)
-        HStack(spacing: M.iconButtonGap) { actionButtons }
+        HStack(spacing: M.cardButtonGap) { actionButtons }
           .padding(.leading, -M.actionRowLead)
       }
-      Spacer(minLength: 0)
+      .frame(maxWidth: .infinity, alignment: .leading)
     }
     .padding(M.cardPadding)
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -841,10 +905,19 @@ struct CompressBatchCardView: View {
           radius: hovered ? M.cardHoverShadowRadius : M.cardShadowRadius,
           y: hovered ? M.cardHoverShadowOffset : M.cardShadowOffset)
     }
+    .overlay(alignment: .topTrailing) {
+      if hovered && Self.canRemove(batch.state) {
+        DropZoneRemoveButton { model.removeBatch() }
+          .padding(M.removeButtonInset)
+      }
+    }
     .contentShape(Rectangle())
     .onTapGesture { model.showBatch() }
     .onHover { hovered = $0 }
     .accessibilityElement(children: .contain)
+    .accessibilityAction(named: CompressCardActions.remove.help) {
+      if Self.canRemove(batch.state) { model.removeBatch() }
+    }
   }
 
   /// The second line: `38 MB → 6,1 MB · −84%`, the saving in the done
@@ -887,8 +960,7 @@ struct CompressBatchCardView: View {
     switch spec.id {
     case Self.showWindow.id: model.showBatch()
     case Self.restore.id: model.restoreBatch()
-    case Self.reveal.id: model.revealBatchFolder()
-    default: model.removeBatch()
+    default: model.revealBatchFolder()
     }
   }
 

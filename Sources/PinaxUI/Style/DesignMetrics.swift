@@ -1,4 +1,5 @@
 import CoreGraphics
+import SwiftUI
 
 /// Every number a view lays out with comes from here, so that "12" means the
 /// same gap everywhere and changing it is one edit.
@@ -185,42 +186,64 @@ public enum DesignMetrics {
     /// The panel's own glass shape and its 1 pt highlight rim.
     public static let panelRadius: CGFloat = 22
     public static let rimWidth: CGFloat = 1
-    /// The space between the panel's edge and its header and content.
-    public static let panelInset: CGFloat = 12
+    /// The space between the panel's sides and its header and content; the
+    /// header sits `panelTopInset` below the top edge, and content with no
+    /// bar under it stops `panelBottomInset` above the bottom.
+    public static let panelInset: CGFloat = 10
+    public static let panelTopInset: CGFloat = 8
+    public static let panelBottomInset: CGFloat = 8
+    /// The header's row of pill and buttons: its gap, and the gap from it to
+    /// the list.
+    public static let headerSpacing: CGFloat = 6
+    public static let headerGap: CGFloat = 6
     /// List: a card's thumbnail, its rounding, the card's own
     /// rounding, inner padding and the gap between thumbnail and text.
     public static let thumbnail: CGFloat = 54
     public static let thumbnailRadius: CGFloat = 9
     public static let cardRadius: CGFloat = 14
-    public static let cardPadding: CGFloat = 10
+    /// A List card's inner padding: 8 round, 10 at the trailing edge.
+    public static let cardPadding = EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 10)
     public static let cardGap: CGFloat = 10
+    /// The gap between List cards.
+    public static let listGap: CGFloat = 6
     /// Shelf: two columns of 112 pt thumbnails.
-    public static let shelfColumnGap: CGFloat = 12
-    public static let shelfRowGap: CGFloat = 10
+    public static let shelfColumnGap: CGFloat = 10
+    public static let shelfRowGap: CGFloat = 8
     public static let shelfThumbnail: CGFloat = 112
     public static let shelfThumbnailRadius: CGFloat = 12
-    /// The gap between a card's text lines (canvas 3 pt).
+    /// The gap between lines of text: 3 pt in the empty state and on the
+    /// Shelf, 2 pt in a List card.
     public static let textSpacing: CGFloat = 3
+    public static let cardLineSpacing: CGFloat = 2
     /// The gap between the meta text and the project token.
     public static let metaSpacing: CGFloat = 6
-    /// Icon buttons (header and card): 30 × 28 with a 7 pt hover ground,
-    /// set 2 pt apart; the card's row starts 6 pt left so the first
-    /// symbol lines up with the text above it.
-    public static let iconButtonWidth: CGFloat = 30
-    public static let iconButtonHeight: CGFloat = 28
-    public static let iconButtonRadius: CGFloat = 7
+    /// Icon buttons: a card's are 28 × 24 with a 6 pt hover ground, the
+    /// header's 28 × 26 with a 7 pt one, set 2 pt apart; the card's row
+    /// starts 6 pt left so the first symbol lines up with the text above it.
+    public static let iconButtonWidth: CGFloat = 28
+    public static let iconButtonHeight: CGFloat = 24
+    public static let iconButtonRadius: CGFloat = 6
+    public static let headerButtonHeight: CGFloat = 26
+    public static let headerButtonRadius: CGFloat = 7
+    /// A finished card's remove button: a 20 pt square 6 pt inside its
+    /// top-right corner with a 15 pt glyph; the name keeps its width clear.
+    public static let removeButtonSize: CGFloat = 20
+    public static let removeButtonInset: CGFloat = 6
+    public static let removeGlyphSize: CGFloat = 15
     /// The panels' in-panel button help: its distance from the button
     /// and its side padding.
     public static let helpGap: CGFloat = 4
     public static let helpPadding: CGFloat = 6
     public static let iconButtonGap: CGFloat = 2
+    /// A card's icon row: its 28 pt buttons sit edge to edge.
+    public static let cardButtonGap: CGFloat = 0
     public static let actionRowLead: CGFloat = 6
     /// The header's framed project pill.
-    public static let pillHeight: CGFloat = 30
+    public static let pillHeight: CGFloat = 26
     /// The header's row: the pill's height, so the content area below it is
     /// the same whether or not the header floats over a drag's scrim.
-    public static let headerHeight: CGFloat = 30
-    public static let pillRadius: CGFloat = 9
+    public static let headerHeight: CGFloat = 26
+    public static let pillRadius: CGFloat = 8
     public static let pillPadding: CGFloat = 10
     /// The library's name in the pill: at most this share of it, and no
     /// narrower than this for a project's sake.
@@ -270,12 +293,16 @@ public enum DesignMetrics {
     /// The Shelf's convert pill: as tall as the switch's capsule.
     public static let shelfPillHeight: CGFloat = 21
     public static let shelfPillPadding: CGFloat = 8
-    /// Review's bottom bar: a hairline, 10 pt, the total, 8 pt, a 24 pt
-    /// row of buttons, then the panel's own inset.
-    public static let reviewBarTop: CGFloat = 10
-    public static let reviewBarGap: CGFloat = 8
+    /// The bottom bars: a hairline, 8 pt, then the total, 6 pt and a 22 pt
+    /// row of buttons (Review, 60 pt), or the total beside one button (the
+    /// compress zone, 38 pt), then 8 pt. The total starts 12 pt in, the
+    /// buttons end 10 pt in.
+    public static let reviewBarTop: CGFloat = 8
+    public static let reviewBarBottom: CGFloat = 8
+    public static let reviewBarLeading: CGFloat = 12
+    public static let reviewBarGap: CGFloat = 6
     public static let reviewBarRule: CGFloat = 0.5
-    public static let reviewButtonHeight: CGFloat = 24
+    public static let reviewButtonHeight: CGFloat = 22
     public static let reviewButtonRadius: CGFloat = 6
     public static let reviewButtonPadding: CGFloat = 10
     public static let reviewPairPadding: CGFloat = 8

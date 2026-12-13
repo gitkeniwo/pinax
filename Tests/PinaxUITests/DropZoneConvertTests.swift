@@ -82,6 +82,8 @@ import Testing
       model.cards[0].prepared.flatMap(DropZoneConvertChoice.init(prepared:)))
     #expect(choice.listLabel == "WEBP → JPEG")
     #expect(choice.shelfLabel == "WEBP→JPG")
+    #expect(choice.shortLabel == "→ JPEG")
+    #expect(choice.shortHelp == "WEBP → JPEG · Change Format")
 
     // Compress off: the pill is off too, and a choice is not taken.
     model.setCompresses(id, false)

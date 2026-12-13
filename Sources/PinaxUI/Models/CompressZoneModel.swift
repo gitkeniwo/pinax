@@ -452,6 +452,16 @@ public final class CompressZoneModel: ObservableObject {
     refreshVisibility()
   }
 
+  /// A finished card's ×: the card leaves the zone. Its file, its backup
+  /// and its history entry stay as they are; the totals are counted again.
+  /// A card still waiting or compressing stays (Stop All is for those).
+  public func remove(_ id: UUID) {
+    guard !isPreview, let card = cards.first(where: { $0.id == id }), !card.phase.isPending
+    else { return }
+    cards.removeAll { $0.id == id }
+    progressIDs.remove(id)
+  }
+
   /// Clear All: the cards go (their backups stay, for the backups list);
   /// the batch window is left as it is.
   public func clearAll() {

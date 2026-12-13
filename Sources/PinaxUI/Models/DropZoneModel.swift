@@ -665,6 +665,24 @@ public final class DropZoneModel: ObservableObject {
 
   // MARK: - Uploads
 
+  /// A finished card's ×: an uploaded or failed card leaves the zone. The
+  /// image stays in the library and the catalog; nothing is deleted. A card
+  /// still uploading or in review stays (Cancel is for those).
+  public func removeCard(_ id: UUID) {
+    guard !isPreview, let card = cards.first(where: { $0.id == id }),
+      Self.canRemove(card), !reviewBatch.contains(id)
+    else { return }
+    cards.removeAll { $0.id == id }
+  }
+
+  /// Uploaded and failed cards are finished; every other phase is not.
+  public static func canRemove(_ card: UploadCard) -> Bool {
+    switch card.phase {
+    case .done, .failed: true
+    default: false
+    }
+  }
+
   /// The cards of permanently deleted images go; an
   /// upload still in flight keeps its card.
   public func removeCards(for sha256s: Set<String>) {

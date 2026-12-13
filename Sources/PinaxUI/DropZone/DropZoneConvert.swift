@@ -31,6 +31,15 @@ struct DropZoneConvertChoice: Equatable {
   /// The List's pill: "HEIC → JPEG", or "WEBP".
   var listLabel: String { formatChange ?? format.rawValue.uppercased() }
 
+  /// The List's pill on a narrow card: "→ JPEG", or the label as it is.
+  var shortLabel: String {
+    guard let arrow = listLabel.range(of: "→") else { return listLabel }
+    return String(listLabel[arrow.lowerBound...])
+  }
+
+  /// The shortened pill's help: the full label, then what it does.
+  var shortHelp: String { "\(listLabel) · Change Format" }
+
   /// The Shelf's, which has less room: "HEIC→JPG".
   var shelfLabel: String {
     listLabel.replacingOccurrences(of: " → ", with: "→")
@@ -99,15 +108,19 @@ struct DropZoneConvertPill: View {
   let card: DropZoneModel.UploadCard
   let choice: DropZoneConvertChoice
   @ObservedObject var model: DropZoneModel
+  /// On a narrow card: "→ JPEG".
+  var short = false
   @Environment(\.colorScheme) private var colorScheme
 
   private typealias M = DesignMetrics.dropZone
+
+  private var shortens: Bool { short && choice.shortLabel != choice.listLabel }
 
   var body: some View {
     let enabled = DropZoneConvertChoice.isEnabled(card)
     DropZoneConvertMenu(card: card, choice: choice, model: model) {
       HStack(spacing: M.tokenGap) {
-        Text(choice.listLabel)
+        Text(shortens ? choice.shortLabel : choice.listLabel)
           .lineLimit(1)
         Image(systemName: "chevron.down")
           .imageScale(.small)
@@ -122,7 +135,7 @@ struct DropZoneConvertPill: View {
     .padding(.vertical, -M.tokenPaddingV)
     .disabled(!enabled)
     .opacity(enabled ? 1 : M.reviewDimmedOpacity)
-    .help(choice.listLabel)
+    .help(shortens ? choice.shortHelp : choice.listLabel)
     .accessibilityLabel("\(choice.listLabel) \(card.filename)")
     .dropZoneLayout(.convertPill, card: card.id)
   }
