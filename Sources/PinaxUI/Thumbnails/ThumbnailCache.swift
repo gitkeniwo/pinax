@@ -69,6 +69,21 @@ public struct RemoteImageInfo: Codable, Equatable, Sendable {
   }
 }
 
+public enum ThumbnailTier: Int, Sendable, Comparable {
+  case compact = 256
+  case full = 512
+
+  public var maxPixelSize: Int { rawValue }
+
+  public static func < (lhs: ThumbnailTier, rhs: ThumbnailTier) -> Bool {
+    lhs.rawValue < rhs.rawValue
+  }
+
+  public static func forGrid(columns: Int) -> ThumbnailTier {
+    columns >= 5 ? .compact : .full
+  }
+}
+
 /// A thumbnail and, when its original came through a Load, the original's
 /// facts; nil for an entry cached before them.
 public struct ThumbnailLoad: Sendable {
@@ -116,14 +131,24 @@ public actor ThumbnailCache {
   /// Upper bound on the decoded pixels held in memory; each entry costs
   /// `bytesPerRow × height`. The entry count limit stays as well — whichever
   /// is reached first evicts.
-  static let memoryCostLimit = 256 * 1024 * 1024
-  static let memoryCountLimit = 512
+  static let memoryCostLimit = 64 * 1024 * 1024
+  static let memoryCountLimit = 256
   static let defaultDecodeConcurrency = 3
   static var recommendedDecodeConcurrency: Int {
     min(6, max(3, ProcessInfo.processInfo.activeProcessorCount / 2))
   }
   static let defaultDiskCapacity: Int64 = 512 * 1024 * 1024
   static let maxInfoCount = 2048
+
+  private final class MemoryEntry: NSObject, @unchecked Sendable {
+    let image: CGImage
+    let tier: ThumbnailTier
+
+    init(image: CGImage, tier: ThumbnailTier) {
+      self.image = image
+      self.tier = tier
+    }
+  }
 
   private final class InfoBox: NSObject, @unchecked Sendable {
     let info: RemoteImageInfo
@@ -143,11 +168,13 @@ public actor ThumbnailCache {
 
   private final class CoalescedFetch {
     var wantsInfo: Bool
+    var tier: ThumbnailTier
     var waiters: [CoalescedWaiter] = []
     var task: Task<Void, Never>?
 
-    init(wantsInfo: Bool) {
+    init(wantsInfo: Bool, tier: ThumbnailTier) {
       self.wantsInfo = wantsInfo
+      self.tier = tier
     }
   }
 
@@ -161,7 +188,7 @@ public actor ThumbnailCache {
   /// `NSCache` is documented thread-safe, and isolating it would force the
   /// reflow peek (below) through an actor hop it cannot afford; the unsafe
   /// opt-out is exactly this one constant, whose every use is a cache call.
-  private nonisolated(unsafe) let memory = NSCache<NSString, CGImage>()
+  private nonisolated(unsafe) let memory = NSCache<NSString, MemoryEntry>()
   /// Bounded cache of the originals' facts by request key; on disk beside each
   /// thumbnail as `<sha>.json`, so a cache hit has them without a request.
   private let infos = NSCache<NSString, InfoBox>()
@@ -227,8 +254,14 @@ public actor ThumbnailCache {
 
   nonisolated var memoryTotalCostLimit: Int { memory.totalCostLimit }
 
-  private func remember(_ image: CGImage, for sha256: String) {
-    memory.setObject(image, forKey: sha256 as NSString, cost: Self.memoryCost(of: image))
+  private func remember(_ image: CGImage, for sha256: String, tier: ThumbnailTier = .full) {
+    if let existing = memory.object(forKey: sha256 as NSString), existing.tier > tier {
+      return
+    }
+    memory.setObject(
+      MemoryEntry(image: image, tier: tier),
+      forKey: sha256 as NSString,
+      cost: Self.memoryCost(of: image))
   }
 
   public static let defaultFetcher: ThumbnailFetcher = { url in
@@ -241,15 +274,20 @@ public actor ThumbnailCache {
     directory.appendingPathComponent(request.cachePathComponent)
   }
 
-  public func cachedImage(for request: ThumbnailRequest) async -> CGImage? {
-    if let hit = memory.object(forKey: request.sha256 as NSString) {
-      return hit
+  public func cachedImage(
+    for request: ThumbnailRequest, tier: ThumbnailTier = .full
+  ) async -> CGImage? {
+    if let hit = memory.object(forKey: request.sha256 as NSString), hit.tier >= tier {
+      return hit.image
     }
     let url = fileURL(for: request)
     guard FileManager.default.fileExists(atPath: url.path),
-      let image = try? await decodePool.run({ Self.decode(url) })
+      let image = try? await decodePool.run({ Self.decode(url, tier: tier) })
     else { return nil }
-    remember(image, for: request.sha256)
+    if let existing = memory.object(forKey: request.sha256 as NSString), existing.tier >= tier {
+      return existing.image
+    }
+    remember(image, for: request.sha256, tier: tier)
     return image
   }
 
@@ -260,8 +298,13 @@ public actor ThumbnailCache {
   /// `await`. `NSCache` is documented thread-safe, so this reads it without
   /// hopping the actor; it must not block, touch disk, or download — a miss
   /// is a miss and the async path stays the only loader.
-  public nonisolated func peekMemoryImage(for sha256: String) -> CGImage? {
-    memory.object(forKey: sha256 as NSString)
+  public nonisolated func peekMemoryImage(
+    for sha256: String, tier: ThumbnailTier = .full
+  ) -> CGImage? {
+    guard let hit = memory.object(forKey: sha256 as NSString), hit.tier >= tier else {
+      return nil
+    }
+    return hit.image
   }
 
   /// Quick Look needs a file URL synchronously for its first frame. Normal
@@ -271,7 +314,7 @@ public actor ThumbnailCache {
   public nonisolated func previewFileURL(for request: ThumbnailRequest) -> URL? {
     let destination = fileURL(for: request)
     if FileManager.default.fileExists(atPath: destination.path) { return destination }
-    guard let image = memory.object(forKey: request.sha256 as NSString) else { return nil }
+    guard let image = memory.object(forKey: request.sha256 as NSString)?.image else { return nil }
     Self.writeAtomically(image, to: destination)
     return FileManager.default.fileExists(atPath: destination.path) ? destination : nil
   }
@@ -292,8 +335,14 @@ public actor ThumbnailCache {
     return info
   }
 
-  public func invalidateMemoryCache() {
+  /// Clears decoded thumbnails from memory synchronously (safe from `@MainActor`
+  /// lifecycle hooks) while leaving the on-disk cache intact.
+  public nonisolated func clearMemoryCache() {
     memory.removeAllObjects()
+  }
+
+  public func invalidateMemoryCache() {
+    clearMemoryCache()
   }
 
   /// A permanently deleted image: its thumbnail leaves
@@ -324,8 +373,8 @@ public actor ThumbnailCache {
   /// Stores a thumbnail decoded directly from a local file URL via ImageIO,
   /// avoiding loading multi-megabyte originals into a duplicate `Data` buffer.
   public func store(fileAt fileURL: URL, for request: ThumbnailRequest) async -> CGImage? {
-    if let hit = memory.object(forKey: request.sha256 as NSString) {
-      return hit
+    if let hit = memory.object(forKey: request.sha256 as NSString), hit.tier == .full {
+      return hit.image
     }
     let destination = self.fileURL(for: request)
     guard let image = try? await decodePool.run({ () -> CGImage? in
@@ -333,15 +382,17 @@ public actor ThumbnailCache {
       Self.writeAtomically(image, to: destination)
       return image
     }) else { return nil }
-    remember(image, for: request.sha256)
+    remember(image, for: request.sha256, tier: .full)
     scheduleDiskSweepIfNeeded()
     return image
   }
 
   /// Returns the thumbnail for `request`, downloading and caching it on miss.
   /// Cancellation propagates into the download; a cancelled call leaves no state.
-  public func image(for request: ThumbnailRequest) async throws -> CGImage? {
-    try await fetch(request, keepingInfo: false)?.image
+  public func image(
+    for request: ThumbnailRequest, tier: ThumbnailTier = .full
+  ) async throws -> CGImage? {
+    try await fetch(request, keepingInfo: false, tier: tier)?.image
   }
 
   /// As `image(for:)`, with the original's bytes,
@@ -350,9 +401,11 @@ public actor ThumbnailCache {
   /// records existed has none: its original is asked for once more, the
   /// record written, and the cached image kept; a failed ask leaves the
   /// image without facts.
-  public func load(for request: ThumbnailRequest) async throws -> ThumbnailLoad? {
-    let wasCached = await cachedImage(for: request) != nil
-    guard let load = try await fetch(request, keepingInfo: true) else { return nil }
+  public func load(
+    for request: ThumbnailRequest, tier: ThumbnailTier = .full
+  ) async throws -> ThumbnailLoad? {
+    let wasCached = await cachedImage(for: request, tier: tier) != nil
+    guard let load = try await fetch(request, keepingInfo: true, tier: tier) else { return nil }
     guard load.info == nil, wasCached else { return load }
     try await acquireSlot()
     defer { releaseSlot() }
@@ -374,18 +427,21 @@ public actor ThumbnailCache {
     }
   }
 
-  private func fetch(_ request: ThumbnailRequest, keepingInfo: Bool) async throws -> ThumbnailLoad? {
+  private func fetch(
+    _ request: ThumbnailRequest, keepingInfo: Bool, tier: ThumbnailTier
+  ) async throws -> ThumbnailLoad? {
     try Task.checkCancellation()
-    if let hit = memory.object(forKey: request.sha256 as NSString) {
-      return ThumbnailLoad(image: hit, info: keepingInfo ? cachedInfo(for: request) : nil)
+    if let hit = memory.object(forKey: request.sha256 as NSString), hit.tier >= tier {
+      return ThumbnailLoad(image: hit.image, info: keepingInfo ? cachedInfo(for: request) : nil)
     }
     let sha256 = request.sha256
     let entry: CoalescedFetch
     if let existing = inFlight[sha256] {
       entry = existing
       if keepingInfo { entry.wantsInfo = true }
+      if tier > entry.tier { entry.tier = tier }
     } else {
-      let created = CoalescedFetch(wantsInfo: keepingInfo)
+      let created = CoalescedFetch(wantsInfo: keepingInfo, tier: tier)
       inFlight[sha256] = created
       entry = created
       created.task = Task { [weak self] in
@@ -472,11 +528,25 @@ public actor ThumbnailCache {
     }
   }
 
+  private func cachedImageForEntry(
+    _ request: ThumbnailRequest, entry: CoalescedFetch
+  ) async -> CGImage? {
+    var targetTier = entry.tier
+    guard var image = await cachedImage(for: request, tier: targetTier) else { return nil }
+    while entry.tier > targetTier {
+      targetTier = entry.tier
+      if let upgraded = await cachedImage(for: request, tier: targetTier) {
+        image = upgraded
+      }
+    }
+    return image
+  }
+
   private func performFetch(
     _ request: ThumbnailRequest, entry: CoalescedFetch
   ) async throws -> ThumbnailLoad? {
     try Task.checkCancellation()
-    if let cached = await cachedImage(for: request) {
+    if let cached = await cachedImageForEntry(request, entry: entry) {
       return ThumbnailLoad(image: cached, info: entry.wantsInfo ? cachedInfo(for: request) : nil)
     }
     try Task.checkCancellation()
@@ -485,7 +555,7 @@ public actor ThumbnailCache {
       try await acquireSlot()
       defer { releaseSlot() }
       try Task.checkCancellation()
-      if let raced = await cachedImage(for: request) {
+      if let raced = await cachedImageForEntry(request, entry: entry) {
         return ThumbnailLoad(image: raced, info: entry.wantsInfo ? cachedInfo(for: request) : nil)
       }
       try Task.checkCancellation()
@@ -513,15 +583,33 @@ public actor ThumbnailCache {
     }
     try Task.checkCancellation()
     // The slot is back in the pool; everything below is ImageIO and disk.
+    // On disk we always persist 512px so QuickLook and zoom-in never re-download;
+    // in memory we retain the tier requested by the active callers.
     let destination = fileURL(for: request)
     let infoDestination = infoURL(for: request)
     let wantsInfoNow = entry.wantsInfo
-    var made: (image: CGImage, info: RemoteImageInfo?)? = try await decodePool.run {
-      guard let image = Self.thumbnail(from: data) else { return nil }
-      Self.writeAtomically(image, to: destination)
-      guard wantsInfoNow, let info = RemoteImageInfo.read(data) else { return (image, nil) }
-      Self.writeInfo(info, to: infoDestination)
-      return (image, info)
+    let requestedTier = entry.tier
+    var made: (image: CGImage, tier: ThumbnailTier, info: RemoteImageInfo?)? = try await decodePool.run {
+      guard let fullImage = Self.thumbnail(from: data) else { return nil }
+      Self.writeAtomically(fullImage, to: destination)
+      let info: RemoteImageInfo?
+      if wantsInfoNow, let parsed = RemoteImageInfo.read(data) {
+        Self.writeInfo(parsed, to: infoDestination)
+        info = parsed
+      } else {
+        info = nil
+      }
+      if requestedTier == .compact,
+        max(fullImage.width, fullImage.height) > ThumbnailTier.compact.maxPixelSize
+      {
+        let compact =
+          Self.downscale(fullImage, maxPixelSize: ThumbnailTier.compact.maxPixelSize)
+          ?? Self.decode(destination, tier: .compact)
+          ?? fullImage
+        let tier: ThumbnailTier = compact === fullImage ? .full : .compact
+        return (compact, tier, info)
+      }
+      return (fullImage, .full, info)
     }
     if let current = made, current.info == nil, entry.wantsInfo,
       let info = try await decodePool.run({ () -> RemoteImageInfo? in
@@ -530,10 +618,15 @@ public actor ThumbnailCache {
         return info
       })
     {
-      made = (current.image, info)
+      made = (current.image, current.tier, info)
+    }
+    if let current = made, current.tier < entry.tier,
+      let upgraded = try? await decodePool.run({ Self.decode(destination, tier: entry.tier) })
+    {
+      made = (upgraded, entry.tier, current.info)
     }
     guard let made else { return nil }
-    remember(made.image, for: request.sha256)
+    remember(made.image, for: request.sha256, tier: made.tier)
     if let info = made.info { infos.setObject(InfoBox(info), forKey: request.sha256 as NSString) }
     scheduleDiskSweepIfNeeded()
     return ThumbnailLoad(image: made.image, info: made.info)
@@ -654,11 +747,63 @@ public actor ThumbnailCache {
   }
 
   public static func decode(_ url: URL) -> CGImage? {
+    decode(url, tier: .full)
+  }
+
+  public static func decode(_ url: URL, tier: ThumbnailTier) -> CGImage? {
     guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
       return nil
     }
-    let options: [CFString: Any] = [kCGImageSourceShouldCacheImmediately: true]
-    return CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary)
+    switch tier {
+    case .full:
+      let options: [CFString: Any] = [kCGImageSourceShouldCacheImmediately: true]
+      return CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary)
+    case .compact:
+      let options: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceThumbnailMaxPixelSize: tier.maxPixelSize,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceShouldCacheImmediately: true,
+      ]
+      return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+  }
+
+  private static func downscale(_ image: CGImage, maxPixelSize: Int) -> CGImage? {
+    let width = image.width
+    let height = image.height
+    let longest = max(width, height)
+    guard longest > maxPixelSize, width > 0, height > 0 else { return image }
+    let scale = Double(maxPixelSize) / Double(longest)
+    let targetWidth = max(1, Int((Double(width) * scale).rounded()))
+    let targetHeight = max(1, Int((Double(height) * scale).rounded()))
+    let hasAlpha: Bool = {
+      switch image.alphaInfo {
+      case .none, .noneSkipFirst, .noneSkipLast: return false
+      default: return true
+      }
+    }()
+    let colorSpace =
+      (image.colorSpace?.model == .rgb ? image.colorSpace : nil)
+      ?? CGColorSpace(name: CGColorSpace.sRGB)!
+    let bitmapInfo =
+      hasAlpha
+      ? CGImageAlphaInfo.premultipliedLast.rawValue
+      : CGImageAlphaInfo.noneSkipLast.rawValue
+    guard
+      let context = CGContext(
+        data: nil,
+        width: targetWidth,
+        height: targetHeight,
+        bitsPerComponent: 8,
+        bytesPerRow: 0,
+        space: colorSpace,
+        bitmapInfo: bitmapInfo
+      )
+    else { return nil }
+    context.interpolationQuality = .high
+    context.draw(image, in: CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight))
+    return context.makeImage()
   }
 
   /// Decodes a downscaled thumbnail from arbitrary image bytes. Both transform

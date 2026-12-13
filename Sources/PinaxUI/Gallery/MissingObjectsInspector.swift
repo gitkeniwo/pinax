@@ -144,7 +144,8 @@ private struct MissingObjectsMultiInspector: View {
               backendSlug: model.activeBackend?.slug ?? model.selectedBackendSlug ?? "",
               cache: model.thumbnails,
               contentMode: .fill,
-              confined: true)
+              confined: true,
+              tier: .compact)
               .aspectRatio(1, contentMode: .fit)
               .background(PinaxPalette.missingPlaceholderFill, in: shape)
               .clipShape(shape)

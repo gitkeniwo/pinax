@@ -217,7 +217,8 @@ struct MissingObjectsTableView: View {
             item: item,
             backendSlug: backendSlug,
             cache: model.thumbnails,
-            confined: true)
+            confined: true,
+            tier: .compact)
             .frame(width: side, height: side)
             .background(
               PinaxPalette.missingPlaceholderFill,
@@ -306,11 +307,17 @@ private struct MissingObjectContextMenu: View {
 /// Renders an already-cached thumbnail by asset SHA-256 without issuing network
 /// or signed-fallback downloads for objects that are gone from the bucket.
 struct MissingObjectCachedThumbnailView: View {
+  private struct LoadKey: Equatable {
+    let sha256: String
+    let tier: ThumbnailTier
+  }
+
   let item: MissingObjectItem
   let backendSlug: String
   let cache: ThumbnailCache?
   var contentMode: ContentMode = .fill
   var confined = true
+  var tier: ThumbnailTier = .full
 
   @State private var image: CGImage?
 
@@ -319,14 +326,16 @@ struct MissingObjectCachedThumbnailView: View {
     backendSlug: String,
     cache: ThumbnailCache?,
     contentMode: ContentMode = .fill,
-    confined: Bool = true
+    confined: Bool = true,
+    tier: ThumbnailTier = .full
   ) {
     self.item = item
     self.backendSlug = backendSlug
     self.cache = cache
     self.contentMode = contentMode
     self.confined = confined
-    _image = State(initialValue: cache?.peekMemoryImage(for: item.sha256))
+    self.tier = tier
+    _image = State(initialValue: cache?.peekMemoryImage(for: item.sha256, tier: tier))
   }
 
   var body: some View {
@@ -338,12 +347,12 @@ struct MissingObjectCachedThumbnailView: View {
       }
     }
     .clipped()
-    .task(id: item.sha256) {
+    .task(id: LoadKey(sha256: item.sha256, tier: tier)) {
       guard let cache else {
         image = nil
         return
       }
-      if let mem = cache.peekMemoryImage(for: item.sha256) {
+      if let mem = cache.peekMemoryImage(for: item.sha256, tier: tier) {
         image = mem
         return
       }
@@ -352,7 +361,7 @@ struct MissingObjectCachedThumbnailView: View {
         sourceURL: URL(string: item.url) ?? URL(fileURLWithPath: "/dev/null"),
         backendSlug: backendSlug.isEmpty ? nil : backendSlug,
         objectKey: item.key)
-      image = await cache.cachedImage(for: request)
+      image = await cache.cachedImage(for: request, tier: tier)
     }
   }
 

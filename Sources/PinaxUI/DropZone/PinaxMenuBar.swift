@@ -473,10 +473,10 @@ private struct RecentCell: View {
       let url = URL(string: upload.url)
     else { return }
     let request = ThumbnailRequest(sha256: upload.sha256, sourceURL: url)
-    if let cached = await cache.cachedImage(for: request) {
+    if let cached = await cache.cachedImage(for: request, tier: .compact) {
       image = cached
     } else {
-      image = try? await cache.image(for: request)
+      image = try? await cache.image(for: request, tier: .compact)
     }
   }
 }

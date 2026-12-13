@@ -202,7 +202,8 @@ private struct NotInLibraryMultiInspector: View {
               backendSlug: model.activeBackend?.slug ?? model.selectedBackendSlug ?? "",
               cache: model.thumbnails,
               contentMode: .fill,
-              confined: true)
+              confined: true,
+              tier: .compact)
               .aspectRatio(1, contentMode: .fit)
               .background(PinaxPalette.band, in: shape)
               .clipShape(shape)

@@ -640,7 +640,8 @@ private struct FrozenGridLayer: View {
           isSelected: model.selectedIDs.contains(cell.row.id),
           quickLook: nil,
           tier: SourceTier(columns: frozen.columns),
-          usageCaption: usageCaption)
+          usageCaption: usageCaption,
+          thumbnailTier: ThumbnailTier.forGrid(columns: frozen.columns))
           .frame(width: cell.frame.width, height: cell.frame.height)
           .background {
             if cell.row.id == anchorID {
@@ -1355,7 +1356,8 @@ struct AssetGridView: View {
           quickLook: model.quickLook,
           tier: SourceTier(columns: columns),
           hover: hover,
-          usageCaption: usageCaption)
+          usageCaption: usageCaption,
+          thumbnailTier: ThumbnailTier.forGrid(columns: columns))
           // One gesture: a double-click is the same tap with the event's
           // `clickCount` at 2, so a single click is never delayed.
           .onTapGesture { cellClicked(row) }
