@@ -618,7 +618,11 @@ struct BatchCompressRowView: View {
     .background(isSelected ? BatchCompressPalette.selection : Color.clear)
     .task(id: row.source) {
       image = thumbnails.cached(row.source)
-      if image == nil { image = await thumbnails.load(row.source) }
+      if image == nil {
+        let loaded = await thumbnails.load(row.source)
+        guard !Task.isCancelled else { return }
+        image = loaded
+      }
     }
   }
 
@@ -820,7 +824,11 @@ struct BatchGridCell: View {
     }
     .task(id: row.source) {
       image = thumbnails.cached(row.source, size: .cell)
-      if image == nil { image = await thumbnails.load(row.source, size: .cell) }
+      if image == nil {
+        let loaded = await thumbnails.load(row.source, size: .cell)
+        guard !Task.isCancelled else { return }
+        image = loaded
+      }
     }
   }
 

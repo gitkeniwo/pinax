@@ -663,11 +663,28 @@ private enum BatchEvent: Sendable {
 @MainActor
 public final class BatchThumbnails {
   /// The two sizes kept: the table row's and the grid's largest cell, at 2×.
-  public enum Size: Sendable {
+  public enum Size: Hashable, Sendable {
     case row, cell
 
     var pixels: Int { self == .row ? 48 : 320 }
   }
+
+  private struct RequestKey: Hashable {
+    let url: URL
+    let size: Size
+  }
+
+  private struct Waiter {
+    let id: UInt64
+    let continuation: CheckedContinuation<NSImage?, Never>
+  }
+
+  private final class InFlightLoad {
+    var task: Task<Void, Never>?
+    var waiters: [Waiter] = []
+  }
+
+  public nonisolated static let defaultDecodeConcurrency = 4
 
   private let rowCache: NSCache<NSURL, NSImage> = {
     let cache = NSCache<NSURL, NSImage>()
@@ -681,7 +698,27 @@ public final class BatchThumbnails {
     return cache
   }()
 
+  nonisolated let decodePool: ThumbnailDecodePool
+  private let decode: @Sendable (URL, Int) -> CGImage?
+  private var inFlight: [RequestKey: InFlightLoad] = [:]
+  private var nextWaiterID: UInt64 = 0
+
   nonisolated static let pixelSize = 48
+
+  var inFlightRequestCount: Int { inFlight.count }
+
+  public convenience init() {
+    self.init(decodeConcurrency: Self.defaultDecodeConcurrency, beforeDecode: nil)
+  }
+
+  init(
+    decodeConcurrency: Int = BatchThumbnails.defaultDecodeConcurrency,
+    beforeDecode: (@Sendable () -> Void)? = nil,
+    decode: (@Sendable (URL, Int) -> CGImage?)? = nil
+  ) {
+    self.decodePool = ThumbnailDecodePool(limit: decodeConcurrency, beforeWork: beforeDecode)
+    self.decode = decode ?? { url, pixels in Self.thumbnail(url, pixels: pixels) }
+  }
 
   private func cache(_ size: Size) -> NSCache<NSURL, NSImage> { size == .row ? rowCache : cellCache }
 
@@ -695,13 +732,88 @@ public final class BatchThumbnails {
   }
 
   public func load(_ url: URL, size: Size = .row) async -> NSImage? {
+    if Task.isCancelled { return nil }
     if let image = cached(url, size: size) { return image }
+
+    let key = RequestKey(url: url, size: size)
+    let entry: InFlightLoad
+    if let existing = inFlight[key] {
+      entry = existing
+    } else {
+      let created = InFlightLoad()
+      inFlight[key] = created
+      entry = created
+      created.task = Task { [weak self] in
+        await self?.runLoad(url: url, size: size, key: key, entry: created)
+      }
+    }
+
+    nextWaiterID &+= 1
+    let waiterID = nextWaiterID
+    return await withTaskCancellationHandler {
+      await withCheckedContinuation { continuation in
+        enqueueWaiter(key: key, entry: entry, id: waiterID, continuation: continuation)
+      }
+    } onCancel: {
+      Task { @MainActor [weak self] in
+        self?.cancelWaiter(key: key, entry: entry, id: waiterID)
+      }
+    }
+  }
+
+  private func enqueueWaiter(
+    key: RequestKey,
+    entry: InFlightLoad,
+    id: UInt64,
+    continuation: CheckedContinuation<NSImage?, Never>
+  ) {
+    if Task.isCancelled {
+      continuation.resume(returning: nil)
+      if entry.waiters.isEmpty, inFlight[key] === entry {
+        inFlight[key] = nil
+        entry.task?.cancel()
+      }
+      return
+    }
+    entry.waiters.append(Waiter(id: id, continuation: continuation))
+  }
+
+  private func cancelWaiter(key: RequestKey, entry: InFlightLoad, id: UInt64) {
+    guard let index = entry.waiters.firstIndex(where: { $0.id == id }) else { return }
+    let waiter = entry.waiters.remove(at: index)
+    waiter.continuation.resume(returning: nil)
+    if entry.waiters.isEmpty, inFlight[key] === entry {
+      inFlight[key] = nil
+      entry.task?.cancel()
+    }
+  }
+
+  private func runLoad(url: URL, size: Size, key: RequestKey, entry: InFlightLoad) async {
     let pixels = size.pixels
-    let cgImage = await Task.detached(priority: .utility) { Self.thumbnail(url, pixels: pixels) }.value
-    guard let cgImage else { return nil }
-    let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width / 2, height: cgImage.height / 2))
-    cache(size).setObject(image, forKey: url as NSURL, cost: cgImage.width * cgImage.height * 4)
-    return image
+    let decode = self.decode
+    let cgImage = try? await decodePool.run { decode(url, pixels) }
+    let image: NSImage?
+    if let cgImage, !Task.isCancelled {
+      let made = NSImage(
+        cgImage: cgImage,
+        size: NSSize(width: cgImage.width / 2, height: cgImage.height / 2))
+      cache(size).setObject(made, forKey: url as NSURL, cost: cgImage.width * cgImage.height * 4)
+      image = made
+    } else {
+      image = nil
+    }
+    finish(key: key, entry: entry, image: image)
+  }
+
+  private func finish(key: RequestKey, entry: InFlightLoad, image: NSImage?) {
+    if inFlight[key] === entry {
+      inFlight[key] = nil
+    }
+    let waiters = entry.waiters
+    entry.waiters.removeAll()
+    for waiter in waiters {
+      waiter.continuation.resume(returning: image)
+    }
   }
 
   nonisolated static func thumbnail(_ url: URL, pixels: Int = pixelSize) -> CGImage? {

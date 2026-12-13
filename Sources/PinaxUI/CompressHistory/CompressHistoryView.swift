@@ -623,8 +623,13 @@ struct CompressHistoryImageRow: View {
     .background(isSelected ? BatchCompressPalette.selection : Color.clear)
     .task(id: image.id) {
       let source = await Task.detached { image.thumbnailSource }.value
+      guard !Task.isCancelled else { return }
       thumbnail = thumbnails.cached(source)
-      if thumbnail == nil { thumbnail = await thumbnails.load(source) }
+      if thumbnail == nil {
+        let loaded = await thumbnails.load(source)
+        guard !Task.isCancelled else { return }
+        thumbnail = loaded
+      }
     }
   }
 
@@ -714,8 +719,13 @@ struct CompressHistoryCell: View {
     }
     .task(id: image.id) {
       let source = await Task.detached { image.thumbnailSource }.value
+      guard !Task.isCancelled else { return }
       thumbnail = thumbnails.cached(source, size: .cell)
-      if thumbnail == nil { thumbnail = await thumbnails.load(source, size: .cell) }
+      if thumbnail == nil {
+        let loaded = await thumbnails.load(source, size: .cell)
+        guard !Task.isCancelled else { return }
+        thumbnail = loaded
+      }
     }
   }
 
