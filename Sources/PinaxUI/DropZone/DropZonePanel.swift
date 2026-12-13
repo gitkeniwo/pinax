@@ -24,9 +24,13 @@ final class DropZonePanel: NSPanel {
       defer: false
     )
     self.contentView = contentView
+    isFloatingPanel = false
     level = .floating
-    collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-    isFloatingPanel = true
+    // `.stationary` + `.ignoresCycle` keep the panel out of Space/window-cycle
+    // focus restoration so switching to another Space or app doesn't flash
+    // the panel and snap back to the gallery's Space.
+    collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+    becomesKeyOnlyIfNeeded = true
     isOpaque = false
     backgroundColor = .clear
     hasShadow = true
