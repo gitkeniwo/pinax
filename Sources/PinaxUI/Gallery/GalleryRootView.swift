@@ -12,7 +12,10 @@ public struct GalleryRootView: View {
   }
 
   public var body: some View {
-    Group {
+    // Only while the window is open: the scene keeps its closed window,
+    // and the grid's cells and thumbnails with it. First-run setup keeps
+    // its place through a close.
+    ClosedWindowContent(keepsMounted: app.gallery?.isSettingUp == true) {
       if let gallery = app.gallery {
         GalleryView(model: gallery)
           .usageEmptyScanConfirmation(app.usageSync, presenter: .gallery)
