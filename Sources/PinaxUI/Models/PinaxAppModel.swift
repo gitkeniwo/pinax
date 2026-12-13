@@ -215,6 +215,8 @@ public final class PinaxAppModel: ObservableObject {
   /// launch on, whichever window opens first — installed by `init`, which
   /// the app runs before any scene exists.
   public private(set) var dockIconApplier: DockIconApplier?
+  /// Returns the closed windows' freed heap pages once the app is menu-bar-only.
+  private let heapRelief = HeapRelief()
 
   /// - Parameter dockIcon: builds the Dock icon applier. The default sets
   ///   the real tile and follows the system; tests pass their own setter.
@@ -322,9 +324,17 @@ public final class PinaxAppModel: ObservableObject {
         Self.runOnMainActor { self?.releaseBackgroundCaches() }
       }
       .store(in: &lifecycleCancellables)
+    center.publisher(for: AppActivation.didBecomeAccessory)
+      .sink { [weak self] _ in
+        Self.runOnMainActor { self?.heapRelief.schedule() }
+      }
+      .store(in: &lifecycleCancellables)
     center.publisher(for: AppActivation.didBecomeRegular)
       .sink { [weak self] _ in
-        Self.runOnMainActor { self?.gallery?.externals.reloadThumbnailsIfNeeded() }
+        Self.runOnMainActor {
+          self?.heapRelief.cancel()
+          self?.gallery?.externals.reloadThumbnailsIfNeeded()
+        }
       }
       .store(in: &lifecycleCancellables)
   }

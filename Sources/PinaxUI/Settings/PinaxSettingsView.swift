@@ -49,7 +49,9 @@ public struct PinaxSettingsView: View {
         // its scroll view insets its content by the band whatever size the
         // window ends up. Drawn over it, the band hides what scrolls past
         // and keeps its clicks.
-        page
+        // Only while the window is open: the scene keeps its closed
+        // window, and the page with it (Drop Zone's live previews).
+        ClosedWindowContent { page }
           .safeAreaPadding(.top, Metrics.titleBarHeight)
           .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         Text(app.settingsTab.title)

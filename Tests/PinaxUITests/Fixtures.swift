@@ -286,10 +286,15 @@ func collectViews<T>(_ root: Any, as _: T.Type) -> [T] {
   return found
 }
 
-/// A PinaxUI view's body; nil for SwiftUI's own views.
+/// A PinaxUI view's body; nil for SwiftUI's own views and for
+/// `ClosedWindowContent`, a container whose stored content the walk reads
+/// already (its body shows that same content again).
 @MainActor
 private func ownBody<V: View>(_ view: V) -> Any? {
-  guard String(reflecting: V.self).hasPrefix("PinaxUI."), V.Body.self != Never.self else {
+  let name = String(reflecting: V.self)
+  guard name.hasPrefix("PinaxUI."), !name.hasPrefix("PinaxUI.ClosedWindowContent<"),
+    V.Body.self != Never.self
+  else {
     return nil
   }
   return view.body
