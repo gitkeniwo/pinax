@@ -516,6 +516,8 @@ public final class DropZoneModel: ObservableObject {
   /// all three visibility causes simply OR together.
   public func revealOnDemand() {
     isShownOnDemand = true
+    // Hides after the configured delay like any shown panel.
+    restartCountdown()
     refreshVisibility()
   }
 
@@ -1049,7 +1051,7 @@ public final class DropZoneModel: ObservableObject {
   private func restartCountdown() {
     cancelAutoHide()
     let delay = autoHidesResultsAfter
-    guard delay > 0, isPresenting, !isPinned, !isPointerInside, !isDragActive,
+    guard delay > 0, isPresenting || isShownOnDemand, !isPinned, !isPointerInside, !isDragActive,
       !cards.contains(where: { $0.phase.isPending }), reviewBatch.isEmpty
     else { return }
     cancelCountdown = autoHideScheduler(delay) { [weak self] in
@@ -1064,8 +1066,8 @@ public final class DropZoneModel: ObservableObject {
   }
 
   private func autoHideFired() {
-    // Ends the presentation, never the user's standing target: a panel
-    // revealed on demand (⌘⇧D) survives it.
+    // Whatever showed the panel goes with it, a reveal on demand included.
+    isShownOnDemand = false
     endPresentation()
   }
 

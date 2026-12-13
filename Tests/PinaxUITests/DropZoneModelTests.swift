@@ -425,22 +425,52 @@ import Testing
     #expect(!patient.cards.isEmpty)
   }
 
-  @Test("The countdown ends the presentation but not the on-demand standing zone")
-  func autoHideSparesOnDemandZone() async throws {
-    // ⌘⇧D while a batch's auto-hide is pending must not lose
-    // the standing drop target when the results collect.
+  @Test("A panel revealed on demand hides after the delay like any other, unless pinned or hovered")
+  func autoHideCoversOnDemandZone() async throws {
     let model = makeModel(service: StubUploadService())
     let clock = FakeClock()
     model.autoHideScheduler = clock.schedule
     model.autoHidesResultsAfter = 30
-    model.drop(fileURLs: [URL(fileURLWithPath: "/tmp/x.png")])
-    await waitUntil { model.cards.allSatisfy { !$0.phase.isPending } }
 
     model.revealOnDemand()
-    clock.advance(by: 30)
-    #expect(!model.isPresenting)
-    #expect(model.isShownOnDemand)
     #expect(model.isWindowVisible)
+    clock.advance(by: 30)
+    #expect(!model.isShownOnDemand)
+    #expect(!model.isWindowVisible)
+
+    // Pinned or hovered: it stays; the timer restarts once that ends.
+    model.revealOnDemand()
+    model.togglePin()
+    clock.advance(by: 60)
+    #expect(model.isWindowVisible)
+    model.togglePin()
+    clock.advance(by: 30)
+    #expect(!model.isWindowVisible)
+
+    model.revealOnDemand()
+    model.pointerDidEnter()
+    clock.advance(by: 60)
+    #expect(model.isWindowVisible)
+    model.pointerDidExit()
+    clock.advance(by: 30)
+    #expect(!model.isWindowVisible)
+  }
+
+  @Test("Through the real controller and clock, a revealed panel goes after the delay")
+  func revealedPanelHidesWithRealClock() async throws {
+    let model = makeModel(service: StubUploadService())
+    let controller = DropZoneController(
+      model: model, preferences: PreferencesStore(defaults: try makeDefaults()))
+    model.autoHideScheduler = DropZoneModel.sleepingScheduler
+    model.autoHidesResultsAfter = 0.3
+    model.revealOnDemand()
+    await waitUntil { controller.panelContentView?.window?.isVisible == true }
+    #expect(controller.panelContentView?.window?.isVisible == true)
+    await waitUntil { !model.isWindowVisible }
+    #expect(!model.isWindowVisible)
+    await waitUntil { controller.panelContentView?.window?.isVisible == false }
+    #expect(controller.panelContentView?.window?.isVisible == false)
+    controller.setEnabled(false)
   }
 
   // MARK: - Auto-copy URLs

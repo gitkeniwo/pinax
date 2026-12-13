@@ -341,6 +341,11 @@ import UniformTypeIdentifiers
     hovered.pointerDidExit()
     fire(hoveredClock)
     #expect(!hovered.isWindowVisible)
+
+    let (standing, standingClock) = make()
+    standing.revealOnDemand()
+    fire(standingClock)
+    #expect(!standing.isWindowVisible && !standing.isShownOnDemand)
   }
 
   @Test("The footer: progress while working, totals after")
