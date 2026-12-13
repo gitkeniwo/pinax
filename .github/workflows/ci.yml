@@ -23,7 +23,10 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: .build
-          key: spm-${{ runner.os }}-${{ hashFiles('Package.resolved') }}
+          # The key changes with the sources, so every run saves a fresh
+          # cache; `restore-keys` starts from the newest one before it.
+          key: spm-${{ runner.os }}-${{ hashFiles('Package.resolved', 'Package.swift', 'Sources/**', 'Tests/**') }}
+          restore-keys: spm-${{ runner.os }}-
       # The compressor runs these when it finds them; their tests are
       # skipped without them.
       - name: Install mozjpeg and oxipng
@@ -31,20 +34,22 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: 1
           HOMEBREW_NO_ENV_HINTS: 1
         run: brew install mozjpeg oxipng && /opt/homebrew/opt/mozjpeg/bin/cjpeg -version && oxipng --version
-      # The UI tests need a different macOS version and run in `ui-tests`
-      # below. FocusSerial tests need a focused window and run locally only.
       - name: Lint source rules
         run: Scripts/lint-source-rules.sh
+      # Everything but the UI tests, which need a different macOS version and
+      # run in `ui-tests` below. That includes the CLI tests (PinaxCLITests),
+      # which spawn the built `pinax`. FocusSerial tests need a focused window
+      # and run locally only.
       - run: swift test --skip PinaxUITests --skip FocusSerial
 
   # The UI tests assert AppKit and SwiftUI layout as macOS 15 draws it:
   # toolbar items, the sidebar column, title bar heights, the grid's view
   # tree. macOS 26 lays these out differently, so this job runs on macOS 15,
   # with an Xcode that has the macOS 26 SDK. Layout on macOS 26 is not
-  # covered here.
+  # covered here. The CLI tests are not layout tests and run in `test`.
   ui-tests:
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 40
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
@@ -55,7 +60,8 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: .build
-          key: spm-macos15-xcode26.3-${{ hashFiles('Package.resolved') }}
+          key: spm-macos15-xcode26.3-${{ hashFiles('Package.resolved', 'Package.swift', 'Sources/**', 'Tests/**') }}
+          restore-keys: spm-macos15-xcode26.3-
       - run: swift test --no-parallel --filter PinaxUITests --skip FocusSerial
 
   build-app:
