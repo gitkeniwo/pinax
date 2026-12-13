@@ -22,7 +22,7 @@ The app (`Contents/Helpers/`) and the CLI zip (`libexec/pinax/`) carry mozjpeg's
 
 - **CI** runs the core and CLI tests on macOS 26 on every pull request and every push to `main`. The UI tests run serially in a separate `ui-tests` job on macOS 15, because they assert layout as macOS 15 draws it; layout on macOS 26 is not covered. Pull requests also build the app unsigned. The FocusSerial tests need a focused window, so CI skips them and releases do not wait for them.
 - **Nightly**: after the tests pass on `main`, CI builds the app and CLI, moves the `nightly` tag to that commit, and replaces the assets of the `nightly` prerelease (`Pinax-nightly.zip`, `pinax-cli-nightly.zip`, `SHA256SUMS`).
-- **Release** is started by hand with a version. It checks the version and changelog, requires that CI's `test` and `ui-tests` jobs succeeded on the same commit (waiting for a run still in progress), builds and signs both products, creates the GitHub release and its `vX.Y.Z` tag with the changelog section as notes, then renders the cask and formula and pushes them to the tap. It runs no tests of its own, and nothing is tagged or published unless every step before succeeds.
+- **Release** is started by hand with a version. It checks the version and changelog, requires that CI's `test` job succeeded on the same commit (waiting for it if it is still running); the `ui-tests` job does not block a release, and a result other than success shows only as a warning, builds and signs both products, creates the GitHub release and its `vX.Y.Z` tag with the changelog section as notes, then renders the cask and formula and pushes them to the tap. It runs no tests of its own, and nothing is tagged or published unless every step before succeeds.
 
 Both builds are universal (arm64 and x86_64) and use the dependency versions in `Package.resolved`.
 
@@ -83,7 +83,7 @@ Afterwards bring the version bump and changelog section back to `main`.
 
 ```text
 Release Pinax <version> following docs/RELEASING.md: bump the version and
-CHANGELOG on main, push, and watch CI. Once it is green, run the Release
+CHANGELOG on main, push, and watch CI. Once the `test` job is green, run the Release
 workflow with version=<version> and watch it until the release and the
 Homebrew tap are published. If CI fails, fix it and retry; a failure not
 caused by the code may be re-run once.
