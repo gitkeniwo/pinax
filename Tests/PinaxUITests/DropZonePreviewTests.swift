@@ -291,20 +291,6 @@ import Testing
     #expect(bottomLeft.maxY == 524)
   }
 
-  @Test("A grip drag adds what moved over the shrink to Size; the store keeps it in range")
-  func gripDrag() throws {
-    typealias G = DropZonePreviewGeometry
-    let resized = G.resized(
-      from: CGSize(width: 340, height: 420), by: CGSize(width: 31, height: -62), scale: 0.62)
-    #expect(resized == CGSize(width: 390, height: 320))
-
-    let defaults = try #require(UserDefaults(suiteName: "pinaxui-dz-preview-\(UUID().uuidString)"))
-    let store = PreferencesStore(defaults: defaults)
-    store.setDropZoneSize(
-      G.resized(from: store.dropZoneSize, by: CGSize(width: 900, height: -900), scale: 1))
-    #expect(store.dropZoneSize == CGSize(width: 560, height: 320))
-  }
-
   @Test("Drop Zone's window is wider by the preview column and its margin; the other pages are not")
   func windowWidth() {
     typealias m = DesignMetrics.settings

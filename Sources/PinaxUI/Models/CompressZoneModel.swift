@@ -163,7 +163,7 @@ public final class CompressZoneModel: ObservableObject {
 
   // MARK: Seams
 
-  public var fileRevealer: ([URL]) -> Void = { NSWorkspace.shared.activateFileViewerSelecting($0) }
+  public var fileRevealer: ([URL]) -> Void = DropZoneModel.revealInFinder
   public var fileOpener: (URL) -> Void = { NSWorkspace.shared.open($0) }
   /// Copy puts the file itself on the pasteboard, to paste into the Finder
   /// or a chat.
@@ -267,6 +267,16 @@ public final class CompressZoneModel: ObservableObject {
   /// Shows the panel as a standing drop target, without a drag.
   public func revealOnDemand() {
     isShownOnDemand = true
+    refreshVisibility()
+  }
+
+  /// Shows the panel as a presentation: it hides after the configured
+  /// delay like one a drag brought, unless pinned or the pointer is over
+  /// it or work is under way. Menu bar ▸ Show Compress Zone.
+  public func presentFromMenuBar() {
+    isShownOnDemand = false
+    isPresenting = true
+    restartCountdown()
     refreshVisibility()
   }
 

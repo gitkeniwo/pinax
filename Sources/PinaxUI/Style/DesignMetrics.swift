@@ -288,10 +288,6 @@ public enum DesignMetrics {
     public static let cardShadowOffset: CGFloat = 1
     public static let cardHoverShadowRadius: CGFloat = 9
     public static let cardHoverShadowOffset: CGFloat = 6
-    /// The panel's bottom-right resize grip.
-    public static let gripSize: CGFloat = 16
-    public static let gripInset: CGFloat = 4
-    public static let gripLine: CGFloat = 1
     /// The viewfinder: four rounded corner brackets just inside the content
     /// area in the illustration's ink, the same under a drag.
     public static let bracketLength: CGFloat = 30

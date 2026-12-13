@@ -109,7 +109,8 @@ struct CompressZoneView: View {
     if isEmpty {
       emptyState
     } else {
-      VStack(spacing: DesignMetrics.spacing.s) {
+      // No gap above the footer: the list scrolls up to its rule.
+      VStack(spacing: DesignMetrics.spacing.none) {
         switch state.layout {
         case .list: list
         case .shelf: shelf
@@ -167,8 +168,11 @@ struct CompressZoneView: View {
         }
       }
       .animation(motion.cardShift(reducesMotion: reducesMotion), value: model.cards.map(\.id))
+      // Room for a hovered card's shadow; the cards keep their width.
+      .padding(.horizontal, M.cardHoverShadowRadius)
     }
     .scrollIndicators(.hidden)
+    .padding(.horizontal, -M.cardHoverShadowRadius)
     .frame(maxHeight: .infinity)
   }
 

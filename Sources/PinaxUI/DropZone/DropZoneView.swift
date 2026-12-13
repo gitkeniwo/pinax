@@ -198,7 +198,8 @@ public struct DropZoneView: View {
     if model.cards.isEmpty {
       emptyStateContent
     } else {
-      VStack(spacing: DesignMetrics.spacing.s) {
+      // No gap above the review bar: the list scrolls up to its rule.
+      VStack(spacing: DesignMetrics.spacing.none) {
         switch state.layout {
         case .list: cardsList
         case .shelf: shelf
@@ -345,8 +346,11 @@ public struct DropZoneView: View {
         }
       }
       .animation(motion.cardShift(reducesMotion: reducesMotion), value: model.cards.map(\.id))
+      // Room for a hovered card's shadow; the cards keep their width.
+      .padding(.horizontal, DesignMetrics.dropZone.cardHoverShadowRadius)
     }
     .scrollIndicators(.hidden)
+    .padding(.horizontal, -DesignMetrics.dropZone.cardHoverShadowRadius)
     .frame(maxHeight: .infinity)
   }
 

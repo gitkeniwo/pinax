@@ -281,7 +281,7 @@ public final class DropZoneModel: ObservableObject {
   public var onShowInLibrary: ((LibraryTarget) -> Void)?
   /// Show Original in Finder's seam: production reveals in Finder; tests
   /// hand in a spy.
-  public var fileRevealer: ([URL]) -> Void = { NSWorkspace.shared.activateFileViewerSelecting($0) }
+  public var fileRevealer: ([URL]) -> Void = DropZoneModel.revealInFinder
 
   /// The countdown's clock seam: schedules `action` after the delay and
   /// returns its cancel. Production sleeps a task; tests hand in a fake
@@ -1067,6 +1067,14 @@ public final class DropZoneModel: ObservableObject {
     // Ends the presentation, never the user's standing target: a panel
     // revealed on demand (⌘⇧D) survives it.
     endPresentation()
+  }
+
+  /// Selects the files in Finder and brings it forward. The zones' panels
+  /// do not activate the app, so selecting alone leaves Finder behind.
+  public static func revealInFinder(_ urls: [URL]) {
+    NSWorkspace.shared.activateFileViewerSelecting(urls)
+    NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder")
+      .first?.activate(options: [.activateAllWindows])
   }
 
   nonisolated public static func sleepingScheduler(

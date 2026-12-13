@@ -281,6 +281,68 @@ import UniformTypeIdentifiers
         of: URL(fileURLWithPath: "/a.png"), convertsToJPEG: ConvertibleFormat.defaults) == "PNG → JPEG")
   }
 
+  @Test("The format comes from the file's bytes: a JPEG named x.jpg.jpg is a JPEG, a PNG named .jpg is a PNG")
+  func formatFromContent() async throws {
+    let box = try Box()
+    defer { box.remove() }
+    let jpeg = try box.photo("x.jpg.jpg", seed: 5, type: .jpeg)
+    let png = try box.photo("y.jpg", seed: 6, type: .png)
+    #expect(
+      CompressCardStatus.expectedFormat(of: jpeg, convertsToJPEG: ConvertibleFormat.defaults)
+        == "JPEG")
+    #expect(
+      CompressCardStatus.expectedFormat(of: png, convertsToJPEG: ConvertibleFormat.defaults)
+        == "PNG → JPEG")
+    let model = box.model()
+    model.drop(fileURLs: [jpeg])
+    await waitUntil { model.cards.first.map { if case .done = $0.phase { true } else { false } } == true }
+    let card = try #require(model.cards.first)
+    #expect(card.result?.sourceFormat == "image/jpeg")
+  }
+
+  @Test("Shown from the menu bar, the compress zone hides after the delay unless pinned or hovered")
+  func menuBarShowAutoHides() throws {
+    let box = try Box()
+    defer { box.remove() }
+    final class Clock { var pending: (@MainActor () -> Void)? }
+    func make() -> (CompressZoneModel, Clock) {
+      let model = box.model()
+      model.autoHidesResultsAfter = 5
+      let clock = Clock()
+      model.autoHideScheduler = { delay, action in
+        #expect(delay == 5)
+        clock.pending = action
+        return { clock.pending = nil }
+      }
+      return (model, clock)
+    }
+    func fire(_ clock: Clock) {
+      let run = clock.pending
+      clock.pending = nil
+      run?()
+    }
+    let (model, clock) = make()
+    model.presentFromMenuBar()
+    #expect(model.isWindowVisible)
+    fire(clock)
+    #expect(!model.isWindowVisible)
+
+    let (pinned, pinnedClock) = make()
+    pinned.presentFromMenuBar()
+    pinned.togglePin()
+    fire(pinnedClock)
+    #expect(pinned.isWindowVisible)
+
+    let (hovered, hoveredClock) = make()
+    hovered.presentFromMenuBar()
+    hovered.pointerDidEnter()
+    fire(hoveredClock)
+    #expect(hovered.isWindowVisible)
+    hovered.pointerDidExit()
+    fire(hoveredClock)
+    #expect(!hovered.isWindowVisible)
+  }
+
   @Test("The footer: progress while working, totals after")
   func footerWords() {
     var totals = LocalCompressTotals()

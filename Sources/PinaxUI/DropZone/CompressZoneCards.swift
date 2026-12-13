@@ -168,7 +168,10 @@ struct CompressCardStatus: Equatable {
 
   /// `PNG → JPEG` when the zone's settings convert the format, else `JPEG`.
   static func expectedFormat(of url: URL, convertsToJPEG: Set<ConvertibleFormat>) -> String {
-    let mime = MimeDetector.mimeType(forExtension: url.pathExtension) ?? ""
+    // The file's own bytes decide; the name only when they say nothing.
+    let mime =
+      (try? MimeDetector.mimeType(ofFileAt: url)).flatMap { $0 }
+      ?? MimeDetector.mimeType(forExtension: url.pathExtension) ?? ""
     let kind = PinaxFormat.shortKind(mime: mime)
     guard let format = ConvertibleFormat(mime: mime), convertsToJPEG.contains(format) else {
       return kind

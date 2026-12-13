@@ -521,7 +521,7 @@ struct MenuBarFooter: View {
       }
       Button {
         dismissPanel()
-        app.revealCompressZone()
+        app.showCompressZoneFromMenuBar()
       } label: {
         Text("Show Compress Zone").menuBarFooterRow()
       }

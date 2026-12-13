@@ -378,11 +378,10 @@ final class DropZonePanelHost {
       contentView: PointerTrackingView(
         content: hosting, size: size,
         onEnter: onPointerEnter,
-        onExit: onPointerExit,
-        onResizeEnd: { [weak self] in self?.panelDidEndResize() }),
+        onExit: onPointerExit),
       size: size)
     self.panel = panel
-    // The edge (a live resize) and the corner grip end in the same place.
+    // A live resize from an edge ends here.
     resizeObserver = NotificationCenter.default.addObserver(
       forName: NSWindow.didEndLiveResizeNotification, object: panel, queue: .main
     ) { [weak self] _ in
@@ -471,7 +470,7 @@ private final class PointerTrackingView: NSView {
 
   init(
     content: NSView, size: CGSize, onEnter: @escaping @MainActor () -> Void,
-    onExit: @escaping @MainActor () -> Void, onResizeEnd: @escaping @MainActor () -> Void
+    onExit: @escaping @MainActor () -> Void
   ) {
     self.onEnter = onEnter
     self.onExit = onExit
@@ -487,12 +486,6 @@ private final class PointerTrackingView: NSView {
     content.frame = bounds
     content.autoresizingMask = [.width, .height]
     addSubview(content)
-    // The bottom-right grip, over the content.
-    let gripSize = DesignMetrics.dropZone.gripSize
-    let grip = ResizeGripView(onEnd: onResizeEnd)
-    grip.frame = NSRect(x: bounds.maxX - gripSize, y: 0, width: gripSize, height: gripSize)
-    grip.autoresizingMask = [.minXMargin, .maxYMargin]
-    addSubview(grip)
     addTrackingArea(
       NSTrackingArea(
         rect: .zero,
@@ -505,74 +498,6 @@ private final class PointerTrackingView: NSView {
 
   override func mouseEntered(with event: NSEvent) { onEnter() }
   override func mouseExited(with event: NSEvent) { onExit() }
-}
-
-/// The panel's bottom-right corner grip: dragging it resizes the
-/// panel with its top-left corner fixed, inside the panel's min and max
-/// size; letting go ends the resize like a live resize from the edge does.
-private final class ResizeGripView: NSView {
-  private let onEnd: @MainActor () -> Void
-  private var start: (frame: NSRect, mouse: NSPoint)?
-
-  init(onEnd: @escaping @MainActor () -> Void) {
-    self.onEnd = onEnd
-    super.init(frame: .zero)
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-  override var mouseDownCanMoveWindow: Bool { false }
-
-  override func resetCursorRects() {
-    if #available(macOS 15.0, *) {
-      addCursorRect(bounds, cursor: .frameResize(position: .bottomRight, directions: .all))
-    } else {
-      addCursorRect(bounds, cursor: .crosshair)
-    }
-  }
-
-  override func mouseDown(with event: NSEvent) {
-    guard let window else { return }
-    start = (window.frame, NSEvent.mouseLocation)
-  }
-
-  override func mouseDragged(with event: NSEvent) {
-    guard let window, let start else { return }
-    let mouse = NSEvent.mouseLocation
-    let content = DropZoneSize.clamped(
-      CGSize(
-        width: start.frame.width + mouse.x - start.mouse.x,
-        height: start.frame.height - (mouse.y - start.mouse.y)))
-    window.setFrame(
-      NSRect(
-        x: start.frame.minX, y: start.frame.maxY - content.height,
-        width: content.width, height: content.height),
-      display: true)
-  }
-
-  override func mouseUp(with event: NSEvent) {
-    guard start != nil else { return }
-    start = nil
-    onEnd()
-  }
-
-  /// Three short diagonals, like a window's grow box, in the secondary
-  /// label colour of the panel's appearance.
-  override func draw(_ dirtyRect: NSRect) {
-    let inset = DesignMetrics.dropZone.gripInset
-    let reach = bounds.width - 2 * inset
-    let path = NSBezierPath()
-    for step in 1...3 {
-      let length = reach * CGFloat(step) / 3
-      path.move(to: NSPoint(x: bounds.maxX - inset, y: inset + length))
-      path.line(to: NSPoint(x: bounds.maxX - inset - length, y: inset))
-    }
-    path.lineWidth = DesignMetrics.dropZone.gripLine
-    path.lineCapStyle = .round
-    NSColor.tertiaryLabelColor.setStroke()
-    path.stroke()
-  }
 }
 
 private extension NSScreen {
