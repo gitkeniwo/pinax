@@ -30,7 +30,7 @@ import Testing
 /// another test's `makeKeyAndOrderFront` during our spin measurably broke
 /// event routing (the Escape went to a leftover window).
 @MainActor
-@Suite(.serialized) struct LayoutStabilityTests {
+@Suite(.serialized, .timeLimit(.minutes(3))) struct LayoutStabilityTests {
   private final class AppearanceCounter {
     var count = 0
     func bump() { count += 1 }
@@ -232,7 +232,8 @@ import Testing
 
   @Test(
     "The sidebar stays at x zero and keeps its width across inspector visibility",
-    arguments: [CGFloat(900), 1000, 1100, 1300]
+    // The minimum and a wide window; 1000 and 1100 only in the full matrix.
+    arguments: gridMatrix([CGFloat(900), 1300], full: [CGFloat(900), 1000, 1100, 1300])
   )
   func sidebarWidthIsInspectorInvariant(windowWidth: CGFloat) async throws {
     let (model, directory) = try await makeSeededModel()

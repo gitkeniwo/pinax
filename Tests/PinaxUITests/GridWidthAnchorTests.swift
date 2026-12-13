@@ -13,7 +13,7 @@ import Testing
 /// `window.setFrame`, scrolls by `clip.scroll(to:)` (no synthesised
 /// clicks), and every check reads the grid's own reported row frames.
 @MainActor
-@Suite(.serialized) struct GridWidthAnchorTests {
+@Suite(.serialized, .timeLimit(.minutes(3))) struct GridWidthAnchorTests {
   /// A hosted grid: 12 months of 30–52 assets, a window `width` wide.
   @MainActor private struct Hosted {
     let model: GalleryModel
@@ -264,12 +264,17 @@ import Testing
 
   @Test(
     "One wide width step puts the top row back and scrolling up moves no row",
-    arguments: [
-      (true, 0.45, 1100.0), (true, 0.45, 1050.0), (true, 0.45, 1000.0), (true, 0.45, 950.0),
-      (true, 0.30, 1100.0), (true, 0.30, 1050.0), (true, 0.30, 1000.0), (true, 0.30, 950.0),
-      (false, 0.45, 1100.0), (false, 0.45, 1050.0), (false, 0.45, 1000.0), (false, 0.45, 950.0),
-      (false, 0.30, 1100.0), (false, 0.30, 1050.0), (false, 0.30, 1000.0), (false, 0.30, 950.0),
-    ] as [(Bool, Double, Double)])
+    // Grouped and ungrouped, each at the shortest (1100) and the longest
+    // (950) step, from the two starting depths. 1050 and 1000 take the same
+    // path at a value in between: they run only in the full matrix.
+    arguments: gridMatrix(
+      [(true, 0.45, 950.0), (true, 0.30, 1100.0), (false, 0.45, 950.0), (false, 0.30, 1100.0)],
+      full: [
+        (true, 0.45, 1100.0), (true, 0.45, 1050.0), (true, 0.45, 1000.0), (true, 0.45, 950.0),
+        (true, 0.30, 1100.0), (true, 0.30, 1050.0), (true, 0.30, 1000.0), (true, 0.30, 950.0),
+        (false, 0.45, 1100.0), (false, 0.45, 1050.0), (false, 0.45, 1000.0), (false, 0.45, 950.0),
+        (false, 0.30, 1100.0), (false, 0.30, 1050.0), (false, 0.30, 1000.0), (false, 0.30, 950.0),
+      ]) as [(Bool, Double, Double)])
   func oneWideStep(_ grouped: Bool, _ fraction: Double, _ width: Double) async throws {
     let hosted = try await host(grouped: grouped, scroller: .overlay)
     defer { hosted.close() }
