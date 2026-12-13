@@ -194,6 +194,7 @@ public final class PinaxAppModel: ObservableObject {
   private var backupCancellable: AnyCancellable?
   private var preferencesCancellable: AnyCancellable?
   private var projectCancellables: Set<AnyCancellable> = []
+  private var lifecycleCancellables: Set<AnyCancellable> = []
   private var menuBarDataDirty = true
   private var lastMenuBarRecentStamp: String?
   private var lastMenuBarStatsStamp: String?
@@ -309,7 +310,39 @@ public final class PinaxAppModel: ObservableObject {
     let applier = dockIcon(preferences)
     applier.start()
     dockIconApplier = applier
+    observeWindowLifecycle()
     refreshLibraries()
+  }
+
+  private func observeWindowLifecycle() {
+    let center = NotificationCenter.default
+    center.publisher(for: AppActivation.didBecomeAccessory)
+      .merge(with: center.publisher(for: AppActivation.galleryWindowWillClose))
+      .sink { [weak self] _ in
+        Self.runOnMainActor { self?.releaseBackgroundCaches() }
+      }
+      .store(in: &lifecycleCancellables)
+    center.publisher(for: AppActivation.didBecomeRegular)
+      .sink { [weak self] _ in
+        Self.runOnMainActor { self?.gallery?.externals.reloadThumbnailsIfNeeded() }
+      }
+      .store(in: &lifecycleCancellables)
+  }
+
+  nonisolated private static func runOnMainActor(_ work: @escaping @MainActor () -> Void) {
+    if Thread.isMainThread {
+      MainActor.assumeIsolated(work)
+    } else {
+      Task { @MainActor in work() }
+    }
+  }
+
+  /// Clears decoded in-memory thumbnail pixel buffers when the gallery closes
+  /// or the app drops to menu-bar-only `.accessory` mode; the on-disk 512px
+  /// cache stays intact so reopening reloads from local disk in milliseconds.
+  public func releaseBackgroundCaches() {
+    gallery?.thumbnails.clearMemoryCache()
+    gallery?.externals.handleMemoryCacheCleared()
   }
 
   /// Opens the catalog and brings its schema up to date, as every CLI

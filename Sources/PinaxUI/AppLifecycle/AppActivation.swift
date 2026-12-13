@@ -8,6 +8,11 @@ import AppKit
 /// identifier) and the `MenuBarExtra`'s own window must **not** count, or
 /// the Dock icon would never go away.
 extension NSWindow {
+  public var isPinaxGalleryWindow: Bool {
+    guard let id = identifier?.rawValue.lowercased() else { return false }
+    return id.contains("gallery")
+  }
+
   public var isPinaxActivatingWindow: Bool {
     // Case-insensitive: SwiftUI's Settings window identifier is
     // "com_apple_SwiftUI.Settings_window" — capital S.
@@ -27,11 +32,22 @@ public enum AppActivation {
   /// Posted after the app becomes `.regular` — the Dock tile is back, and
   /// a custom Dock icon must be set again.
   public static let didBecomeRegular = Notification.Name("PinaxAppDidBecomeRegular")
+  /// Posted when the app drops to `.accessory` (menu-bar-only background mode).
+  public static let didBecomeAccessory = Notification.Name("PinaxAppDidBecomeAccessory")
+  /// Posted when the gallery window closes so thumbnail pixel buffers can be released
+  /// immediately even if another utility window (such as Settings) remains open.
+  public static let galleryWindowWillClose = Notification.Name("PinaxGalleryWindowWillClose")
 
-  private static func setPolicy(_ policy: NSApplication.ActivationPolicy) {
+  private static func setPolicy(
+    _ policy: NSApplication.ActivationPolicy,
+    forceAccessoryNotification: Bool = false
+  ) {
+    let previous = NSApp.activationPolicy()
     NSApp.setActivationPolicy(policy)
     if policy == .regular {
       NotificationCenter.default.post(name: didBecomeRegular, object: nil)
+    } else if policy == .accessory, previous == .regular || forceAccessoryNotification {
+      NotificationCenter.default.post(name: didBecomeAccessory, object: nil)
     }
   }
 
@@ -39,7 +55,9 @@ public enum AppActivation {
     let hasRealWindow = NSApp.windows.contains { w in
       w !== closing && (w.isVisible || w.isMiniaturized) && w.isPinaxActivatingWindow
     }
-    setPolicy(hasRealWindow ? .regular : .accessory)
+    setPolicy(
+      hasRealWindow ? .regular : .accessory,
+      forceAccessoryNotification: closing?.isPinaxActivatingWindow == true)
   }
 
   /// Promote to `.regular` from inside a `MenuBarExtra` action. Menu bar

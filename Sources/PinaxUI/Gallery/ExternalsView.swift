@@ -314,6 +314,12 @@ struct ExternalScopeBar: View {
   }
 }
 
+private struct ExternalThumbnailTaskKey: Equatable {
+  let rawURL: String
+  let tier: ThumbnailTier
+  let epoch: UInt
+}
+
 /// A remote thumbnail or its placeholder: Your Domains' image, why it is
 /// missing, or — Other Domains — a dashed frame that loads nothing.
 struct ExternalThumbnailView: View {
@@ -405,18 +411,24 @@ struct ExternalsGrid: View {
   /// One domain: its header in the `Section` header slot — that slot is what
   /// pins it while the tiles scroll under (`pinnedViews` only pins headers).
   func section(_ group: ExternalGroup) -> some View {
-    Section {
+    let tier = ThumbnailTier.forGrid(columns: columns)
+    return Section {
       LazyVGrid(columns: Self.gridItems(columns: columns), spacing: AssetGridView.rowSpacing) {
         ForEach(group.rows) { row in
           ExternalTile(
-            row: row, state: model.thumbnail(row),
+            row: row, state: model.displayThumbnail(row, tier: tier),
             isSelected: model.selection.contains(row.id),
             importState: model.importCellState(row), failure: model.importFailure(row),
             inFileGroup: group.isFile
           )
           .contentShape(Rectangle())
           .onTapGesture { model.clickCell(row) }
-          .task(id: row.rawURL) { await model.loadThumbnailTask(row) }
+          .task(
+            id: ExternalThumbnailTaskKey(
+              rawURL: row.rawURL, tier: tier, epoch: model.thumbnailReloadEpoch)
+          ) {
+            await model.loadThumbnailTask(row, tier: tier)
+          }
           .contextMenu {
             ExternalMenuButtons(
               model: model,
@@ -723,12 +735,18 @@ struct ExternalsList: View {
         if expanded {
           ForEach(Array(group.rows.enumerated()), id: \.element.id) { index, row in
             ExternalListRow(
-              row: row, state: model.thumbnail(row), isSelected: selection.contains(row.id),
+              row: row, state: model.displayThumbnail(row, tier: .compact),
+              isSelected: selection.contains(row.id),
               importState: model.importCellState(row), failure: model.importFailure(row),
               inFileGroup: group.isFile, childIndex: index, childCount: group.rows.count
             )
             .tag(row.id)
-            .task(id: row.rawURL) { await model.loadThumbnailTask(row) }
+            .task(
+              id: ExternalThumbnailTaskKey(
+                rawURL: row.rawURL, tier: .compact, epoch: model.thumbnailReloadEpoch)
+            ) {
+              await model.loadThumbnailTask(row, tier: .compact)
+            }
             .listRowInsets(Self.rowInsets)
             .listRowSeparator(.hidden)
             .listRowBackground(
@@ -1087,7 +1105,7 @@ struct ExternalInspector: View {
   }
 
   private func details(_ row: ExternalReference) -> some View {
-    let state = model.preview(row)
+    let state = model.displayThumbnail(row, tier: .full)
     return VStack(alignment: .leading, spacing: DesignMetrics.inspector.bandSpacing) {
       VStack(alignment: .leading, spacing: DesignMetrics.inspector.heroSpacing) {
         preview(row, state: state)
@@ -1155,7 +1173,12 @@ struct ExternalInspector: View {
       shape.strokeBorder(
         PinaxPalette.inspectorPreviewRing, lineWidth: DesignMetrics.inspector.previewRingWidth)
     }
-    .task(id: row.rawURL) { await model.loadThumbnailTask(row) }
+    .task(
+      id: ExternalThumbnailTaskKey(
+        rawURL: row.rawURL, tier: .full, epoch: model.thumbnailReloadEpoch)
+    ) {
+      await model.loadThumbnailTask(row, tier: .full)
+    }
   }
 
   /// The preview's sentence: "Not loaded from host" for Other
@@ -1650,13 +1673,14 @@ struct ExternalSelectionInspector: View {
   private func cell(_ row: ExternalReference) -> some View {
     let shape = RoundedRectangle(
       cornerRadius: DesignMetrics.externalsInspector.previewRadius, style: .continuous)
+    let state = model.displayThumbnail(row, tier: .compact)
     // The square comes first and the content sits on it: sized by its
     // content, a lone lock shrank the tile to the glyph.
     return Color.clear
       .aspectRatio(1, contentMode: .fit)
       .overlay {
-        if case .loaded = model.preview(row) {
-          ExternalThumbnailView(state: model.preview(row))
+        if case .loaded = state {
+          ExternalThumbnailView(state: state)
         } else {
           Image(systemName: ExternalsView.privacySymbol)
             .foregroundStyle(.tertiary)
@@ -1668,7 +1692,12 @@ struct ExternalSelectionInspector: View {
         shape.strokeBorder(
           PinaxPalette.inspectorPreviewRing, lineWidth: DesignMetrics.inspector.previewRingWidth)
       }
-      .task(id: row.rawURL) { await model.loadThumbnailTask(row) }
+      .task(
+        id: ExternalThumbnailTaskKey(
+          rawURL: row.rawURL, tier: .compact, epoch: model.thumbnailReloadEpoch)
+      ) {
+        await model.loadThumbnailTask(row, tier: .compact)
+      }
   }
 
   private func hostRow(_ host: ExternalSelectionSummary.Host) -> some View {

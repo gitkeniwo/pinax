@@ -34,6 +34,9 @@ public final class PinaxAppDelegate: NSObject, NSApplicationDelegate {
   @objc private func windowWillClose(_ notification: Notification) {
     guard let window = notification.object as? NSWindow else { return }
     AppActivation.syncActivationPolicy(excluding: window)
+    if window.isPinaxGalleryWindow {
+      NotificationCenter.default.post(name: AppActivation.galleryWindowWillClose, object: window)
+    }
   }
 
   /// A scene window becoming key again (reopen via ⌘0, the menu bar item, or
