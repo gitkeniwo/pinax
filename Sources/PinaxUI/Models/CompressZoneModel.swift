@@ -39,6 +39,8 @@ public final class CompressZoneModel: ObservableObject {
     public var phase: Phase
     public var thumbnail: CGImage?
     public var originalBytes: Int
+    /// Detected MIME type populated off-main so SwiftUI never reads bytes from disk.
+    public var sourceMime: String?
     /// The last compress result, kept through a restore for the backup
     /// reference and the sizes.
     public var result: LocalCompressResult?
@@ -48,7 +50,7 @@ public final class CompressZoneModel: ObservableObject {
 
     public init(
       id: UUID = UUID(), original: URL, phase: Phase = .waiting, thumbnail: CGImage? = nil,
-      originalBytes: Int = 0, result: LocalCompressResult? = nil
+      originalBytes: Int = 0, result: LocalCompressResult? = nil, sourceMime: String? = nil
     ) {
       self.id = id
       self.original = original
@@ -56,6 +58,7 @@ public final class CompressZoneModel: ObservableObject {
       self.thumbnail = thumbnail
       self.originalBytes = originalBytes
       self.result = result
+      self.sourceMime = sourceMime
     }
 
     public var filename: String { (file.lastPathComponent) }
@@ -85,7 +88,7 @@ public final class CompressZoneModel: ObservableObject {
     public static func == (lhs: Card, rhs: Card) -> Bool {
       lhs.id == rhs.id && lhs.original == rhs.original && lhs.phase == rhs.phase
         && lhs.thumbnail === rhs.thumbnail && lhs.originalBytes == rhs.originalBytes
-        && lhs.result == rhs.result
+        && lhs.sourceMime == rhs.sourceMime && lhs.result == rhs.result
     }
   }
 
@@ -610,9 +613,10 @@ public final class CompressZoneModel: ObservableObject {
 
   // MARK: - Helpers
 
-  private func setThumbnail(_ image: CGImage, for id: UUID) {
+  private func applyCardMetadata(image: CGImage?, sourceMime: String?, for id: UUID) {
     guard let index = cards.firstIndex(where: { $0.id == id }) else { return }
-    cards[index].thumbnail = image
+    if let image { cards[index].thumbnail = image }
+    if let sourceMime { cards[index].sourceMime = sourceMime }
   }
 
   private func setPhase(_ phase: Card.Phase, for id: UUID) {
@@ -625,10 +629,12 @@ public final class CompressZoneModel: ObservableObject {
     let items = targets.map { (id: $0.id, url: $0.original) }
     Task { [weak self] in
       await boundedForEach(items, maxConcurrent: 2) { item in
-        let image = await Task.detached(priority: .utility) { thumbnailer(item.url) }.value
-        guard let image else { return }
+        let (image, mime) = await Task.detached(priority: .utility) {
+          (thumbnailer(item.url), (try? MimeDetector.mimeType(ofFileAt: item.url)).flatMap { $0 })
+        }.value
+        guard image != nil || mime != nil else { return }
         await MainActor.run {
-          self?.setThumbnail(image, for: item.id)
+          self?.applyCardMetadata(image: image, sourceMime: mime, for: item.id)
         }
       }
     }

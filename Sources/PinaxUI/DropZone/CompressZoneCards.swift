@@ -42,7 +42,7 @@ struct CompressCardStatus: Equatable {
     case .waiting, .compressing:
       kind = card.phase == .waiting ? .waiting : .compressing
       line = card.phase == .waiting ? Self.waiting : Self.compressing
-      meta = "\(originalSize) · \(Self.expectedFormat(of: card.original, convertsToJPEG: convertsToJPEG))"
+      meta = "\(originalSize) · \(Self.expectedFormat(of: card.original, sourceMime: card.sourceMime, convertsToJPEG: convertsToJPEG))"
       shelf = line ?? ""
     case .done(let result):
       switch result.outcome {
@@ -167,11 +167,11 @@ struct CompressCardStatus: Equatable {
   }
 
   /// `PNG → JPEG` when the zone's settings convert the format, else `JPEG`.
-  static func expectedFormat(of url: URL, convertsToJPEG: Set<ConvertibleFormat>) -> String {
-    // The file's own bytes decide; the name only when they say nothing.
-    let mime =
-      (try? MimeDetector.mimeType(ofFileAt: url)).flatMap { $0 }
-      ?? MimeDetector.mimeType(forExtension: url.pathExtension) ?? ""
+  static func expectedFormat(
+    of url: URL, sourceMime: String? = nil, convertsToJPEG: Set<ConvertibleFormat>
+  ) -> String {
+    // Use pre-detected MIME from background work when available; never read disk in View.body.
+    let mime = sourceMime ?? MimeDetector.mimeType(forExtension: url.pathExtension) ?? ""
     let kind = PinaxFormat.shortKind(mime: mime)
     guard let format = ConvertibleFormat(mime: mime), convertsToJPEG.contains(format) else {
       return kind
