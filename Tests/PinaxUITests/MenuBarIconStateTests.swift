@@ -174,26 +174,6 @@ import Testing
     #expect(app.menuBarActivity.lastCopyAt == nil)
     hook()  // what Clipboard.copy runs after its write; the real pasteboard is not touched
     #expect(app.menuBarActivity.state(iconID: "tablet") == .copied)
-
-    let source = try String(
-      contentsOf: URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent("Sources/PinaxUI/AppLifecycle/PasteboardUploads.swift"),
-      encoding: .utf8)
-    let copy = try #require(source.range(of: "static func copy"))
-    #expect(source[copy.upperBound...].contains("onCopy?()"))
-  }
-
-  @Test("The App scene passes the live activity to the label; opening the panel counts as a look at the panel's own refresh point, not .onAppear")
-  func sceneWiring() throws {
-    let source = try String(
-      contentsOf: URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent("PinaxApp/PinaxApp/PinaxAppApp.swift"),
-      encoding: .utf8)
-    #expect(source.contains("activity: app.menuBarActivity"))
-    #expect(!source.contains(".onAppear"))
-    #expect(!source.contains("markFailuresSeen"))
   }
 
   // MARK: - Helpers

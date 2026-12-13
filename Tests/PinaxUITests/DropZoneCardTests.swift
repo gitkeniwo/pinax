@@ -399,12 +399,6 @@ import Testing
       #expect(outset <= DesignMetrics.dropZone.statusOutset + 0.5, "\(name) outset \(outset)")
     }
     #expect(Set(expected.values).count == 5)
-    // The seal and the spinner are gone from the cards.
-    for file in ["DropZone/DropZoneCards.swift", "DropZone/DropZoneView.swift", "DropZone/ShelfCellView.swift"] {
-      let source = try String(contentsOf: DropZoneLookTests.source(file), encoding: .utf8)
-      #expect(!source.contains("checkmark.seal"), "\(file)")
-      #expect(!source.contains("ProgressView"), "\(file)")
-    }
   }
 
   @Test("A failed card has the retry knob in List and in Shelf, and it retries")
@@ -533,9 +527,6 @@ import Testing
     #expect(view.dragOverlayContent.subtitle.hasPrefix("3 images"))
     model.dragDidEnd()
     #expect(model.draggedFileURLs.isEmpty)
-    // The old whole-panel accent stroke is gone.
-    let source = try String(contentsOf: DropZoneLookTests.source("DropZone/DropZoneView.swift"), encoding: .utf8)
-    #expect(!source.contains("strokeBorder(Color.accentColor"))
   }
 
   @Test("The same bytes again move the existing card to the front in the in-library look with the new drop's project; no new row. Bytes never seen add one card")

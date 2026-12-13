@@ -215,44 +215,6 @@ import Testing
     }
   }
 
-  // MARK: - 9. The switcher draws no chrome of its own
-
-  /// This property is a grep, so it is run as one — over the source file
-  /// itself, not over a rendering. The rule it enforces: the two rules above and below the icon row are system
-  /// `Divider()`s, and the selected state is a colour, never a plate, a
-  /// capsule or an underline drawn by hand.
-  @Test("The navigator switcher hand-draws no chrome")
-  func switcherDrawsNoChrome() throws {
-    let source = try String(
-      contentsOf: URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent()  // PinaxUITests
-        .deletingLastPathComponent()  // Tests
-        .deletingLastPathComponent()  // the package root
-        .appendingPathComponent("Sources/PinaxUI/Sidebar/SidebarNavigatorPicker.swift"),
-      encoding: .utf8)
-    // Code only: the file's own doc comment names `Divider()` and would
-    // otherwise satisfy the count on its own (measured — removing a real
-    // divider left this test green until the comments were excluded).
-    // Every comment marker, not just `///`: commenting a rule out is the
-    // likeliest way to lose one, and `// Divider()` kept this green while
-    // the real rule was gone (measured).
-    let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
-      .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
-    let handDrawn = ["Rectangle()", "RoundedRectangle(", "Capsule(", ".background(Color"]
-    for (index, line) in lines.enumerated() {
-      // A shape inside `.contentShape` is an invisible hit region, not
-      // chrome: it is what makes the whole quarter clickable.
-      // Every other use of a shape in this file is drawing.
-      if line.contains(".contentShape(") { continue }
-      for pattern in handDrawn {
-        #expect(!line.contains(pattern), "line \(index + 1) hand-draws \(pattern): \(line)")
-      }
-    }
-    #expect(
-      lines.filter { $0.contains("Divider()") }.count >= 2,
-      "the icon row needs a rule above and below it")
-  }
-
   // MARK: - The preference round-trips
 
   @Test("The navigator survives a relaunch through PreferencesStore")

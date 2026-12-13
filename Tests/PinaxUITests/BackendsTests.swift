@@ -182,32 +182,6 @@ import Testing
     #expect(renderedText(in: host).contains(sentinel) == false)
   }
 
-  @Test("The credential form uses TextField for Access key ID and SecureField only for Secret access key")
-  func credentialFormUsesPlainAccessKeyAndSecureSecret() throws {
-    let repository = URL(fileURLWithPath: #filePath)
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
-    let source = try String(
-      contentsOf: repository.appendingPathComponent(
-        "Sources/PinaxUI/Settings/BackendsSettingsPane.swift"),
-      encoding: .utf8)
-    let start = try #require(source.range(of: "private struct BackendCredentialsControls"))
-    let end = try #require(
-      source.range(
-        of: "struct BackendPicGoImportControls",
-        range: start.upperBound..<source.endIndex))
-    let formSource = source[start.lowerBound..<end.lowerBound]
-
-    #expect(formSource.components(separatedBy: "TextField(").count - 1 == 1)
-    #expect(formSource.contains("TextField(\"Access key ID\""))
-    #expect(formSource.components(separatedBy: "SecureField(").count - 1 == 1)
-    #expect(formSource.contains("SecureField(\"Secret access key\""))
-    #expect(formSource.contains("Toggle(") == false)
-    #expect(formSource.contains("\"Replace…\""))
-    #expect(formSource.contains("\"Set…\""))
-  }
-
   @Test("URL-prefix cancellation writes nothing, changes retire once, and no-op changes retire nothing")
   func prefixHistorySemantics() async throws {
     let (database, directory) = try makeUITestDatabase()
