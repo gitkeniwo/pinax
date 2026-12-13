@@ -6,7 +6,7 @@ import Testing
 
 /// `pinax object head|get`. The stores are fakes, and the runs of the built
 /// binary all stop before a request.
-@Suite struct ObjectCommandTests {
+@Suite(.timeLimit(.minutes(2))) struct ObjectCommandTests {
   private struct FakeStore: ObjectInventory, ObjectReading {
     var head: S3ObjectHead?
     var body = Data("abc".utf8)

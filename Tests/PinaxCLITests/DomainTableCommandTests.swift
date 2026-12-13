@@ -6,7 +6,7 @@ import Testing
 
 /// A catalog a newer version of Pinax migrated, as the CLI and the app meet
 /// it. The same suite name as the core's, so one filter runs both.
-@Suite struct DomainTableTests {
+@Suite(.timeLimit(.minutes(2))) struct DomainTableTests {
   @Test("The CLI refuses a newer catalog with the safeguard status; the app does not open it")
   func newerCatalog() throws {
     let (database, directory) = try makeCLITestDatabase()

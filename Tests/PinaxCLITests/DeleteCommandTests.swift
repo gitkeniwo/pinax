@@ -10,7 +10,7 @@ import Testing
 /// a `.invalid` host whose DELETEs outside the allowed keys, and any method
 /// but HEAD and DELETE, land in `forbidden`; no Keychain is read. The real
 /// binary runs only command lines that never ask for a remote.
-@Suite(.serialized) struct DeleteCommandTests {
+@Suite(.timeLimit(.minutes(2)), .serialized) struct DeleteCommandTests {
   static let a = "blog/asset-0.png"
   static let b = "blog/asset-1.png"
   static let imported = "blog/asset-2.png"

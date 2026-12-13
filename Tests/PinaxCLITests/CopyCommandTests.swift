@@ -6,7 +6,7 @@ import Testing
 
 /// `url`, and `--template` on `url`, `ls` and `upload`, run as the built
 /// binary. asset-0 and asset-1 are members of `blog`, asset-0 of `notes` too.
-@Suite struct CopyCommandTests {
+@Suite(.timeLimit(.minutes(2))) struct CopyCommandTests {
   private let first = "blog/asset-0.png"
   private let second = "blog/asset-1.png"
   private let firstURL = "https://img.example.com/blog/asset-0.png"

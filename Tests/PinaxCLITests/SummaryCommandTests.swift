@@ -5,7 +5,7 @@ import Testing
 
 /// `pinax tag ls` and `pinax label ls`, run as the built binary: counts are
 /// of active assets, and a name only archived assets carry is not listed.
-@Suite struct SummaryCommandTests {
+@Suite(.timeLimit(.minutes(2))) struct SummaryCommandTests {
   private func withFixture(_ body: (URL) throws -> Void) throws {
     let (database, directory) = try makeUITestDatabase()
     defer { try? FileManager.default.removeItem(at: directory) }

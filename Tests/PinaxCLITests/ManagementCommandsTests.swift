@@ -6,7 +6,7 @@ import GRDB
 import Testing
 @testable import pinax
 
-@Suite struct ManagementCommandsTests {
+@Suite(.timeLimit(.minutes(2))) struct ManagementCommandsTests {
   private func parse<T: ParsableCommand>(_ arguments: [String], as: T.Type) throws -> T {
     try #require(try Pinax.parseAsRoot(arguments) as? T)
   }

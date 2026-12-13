@@ -8,7 +8,7 @@ import Testing
 /// `--format json` on the read commands, run as the built binary: standard
 /// output is parsed and compared with values written out by hand. A missing
 /// value must be present as `null`.
-@Suite struct CLIJSONOutputTests {
+@Suite(.timeLimit(.minutes(2))) struct CLIJSONOutputTests {
   private let first = String(format: "%064x", 1)
   private let second = String(format: "%064x", 2)
 

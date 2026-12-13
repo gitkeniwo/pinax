@@ -9,7 +9,7 @@ import Testing
 /// `pinax project set`'s usage tracking and backend options, `project show`,
 /// the `project ls` / `show` JSON and `project source set`, through the real
 /// parser on a temporary catalog.
-@Suite struct ProjectSettingsCommandTests {
+@Suite(.timeLimit(.minutes(2))) struct ProjectSettingsCommandTests {
   private func parse<T: ParsableCommand>(_ arguments: [String], as: T.Type) throws -> T {
     try #require(try Pinax.parseAsRoot(arguments) as? T)
   }

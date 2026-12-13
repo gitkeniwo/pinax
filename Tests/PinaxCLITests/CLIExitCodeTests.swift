@@ -4,7 +4,7 @@ import Testing
 @testable import pinax
 
 /// What `pinax` exits with: one real run per status, then the table itself.
-@Suite struct CLIExitCodeTests {
+@Suite(.timeLimit(.minutes(2))) struct CLIExitCodeTests {
   private func run(
     _ arguments: [String], environment: [String: String] = [:]
   ) throws -> CLIProcess.Result {

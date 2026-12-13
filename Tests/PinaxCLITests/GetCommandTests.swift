@@ -6,7 +6,7 @@ import Testing
 
 /// `pinax get`. The public store is a URLProtocol stub on a host that cannot
 /// resolve; exit statuses come from the built binary.
-@Suite(.serialized) struct GetCommandTests {
+@Suite(.timeLimit(.minutes(2)), .serialized) struct GetCommandTests {
   private final class StoreStub: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) private static var objects: [String: Data] = [:]
     nonisolated(unsafe) private static var requests: [URLRequest] = []

@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 import Testing
 
-@Suite struct BackendCredentialsCommandTests {
+@Suite(.timeLimit(.minutes(2))) struct BackendCredentialsCommandTests {
   private final class BundleToken {}
 
   private struct PTYResult {

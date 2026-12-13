@@ -4,7 +4,7 @@ import Testing
 
 /// `ls --project` run as the built binary: the project's members and what
 /// its latest scan references, or the members only.
-@Suite struct ProjectScopeCommandTests {
+@Suite(.timeLimit(.minutes(2))) struct ProjectScopeCommandTests {
   private func keys(_ arguments: [String], in directory: URL) throws -> [String] {
     let result = try CLIProcess.run(["ls"] + arguments + ["--format", "url"], in: directory)
     #expect(result.status == 0, "\(result.stderr)")

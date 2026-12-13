@@ -6,7 +6,7 @@ import Testing
 @testable import pinax
 
 /// The report commands, run as the built binary on `makeCLITestDatabase()`.
-@Suite struct ReportCommandTests {
+@Suite(.timeLimit(.minutes(2))) struct ReportCommandTests {
   private let first = String(format: "%064x", 1)
   private let second = String(format: "%064x", 2)
 

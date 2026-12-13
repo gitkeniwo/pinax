@@ -5,7 +5,7 @@ import Testing
 
 @testable import pinax
 
-@Suite(.serialized) struct MissingCommandTests {
+@Suite(.timeLimit(.minutes(2)), .serialized) struct MissingCommandTests {
   // MARK: - Dry run (table & JSON)
 
   @Test("Dry run table output reports A/B/C sections, dry-run hint, and leaves DB untouched")

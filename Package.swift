@@ -39,7 +39,7 @@ let package = Package(
         .product(name: "GRDB", package: "GRDB.swift"),
       ],
       path: "Tests",
-      exclude: ["PinaxUITests"],
+      exclude: ["PinaxUITests", "PinaxCLITests"],
       sources: ["CatalogCoreTests"],
       resources: [.copy("Fixtures")],
       swiftSettings: [.swiftLanguageMode(.v5)]
@@ -53,8 +53,21 @@ let package = Package(
         .product(name: "GRDB", package: "GRDB.swift"),
       ],
       path: "Tests",
-      exclude: ["CatalogCoreTests", "Fixtures"],
+      exclude: ["CatalogCoreTests", "PinaxCLITests", "Fixtures"],
       sources: ["PinaxUITests"],
+      swiftSettings: [.swiftLanguageMode(.v5)]
+    ),
+    .testTarget(
+      name: "PinaxCLITests",
+      dependencies: [
+        "PinaxUI",
+        "CatalogCore",
+        "pinax",
+        .product(name: "GRDB", package: "GRDB.swift"),
+      ],
+      path: "Tests",
+      exclude: ["CatalogCoreTests", "PinaxUITests", "Fixtures"],
+      sources: ["PinaxCLITests"],
       swiftSettings: [.swiftLanguageMode(.v5)]
     ),
   ]
