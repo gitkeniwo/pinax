@@ -267,6 +267,8 @@ public final class CompressZoneModel: ObservableObject {
   /// Shows the panel as a standing drop target, without a drag.
   public func revealOnDemand() {
     isShownOnDemand = true
+    // Hides after the configured delay like any shown panel.
+    restartCountdown()
     refreshVisibility()
   }
 
@@ -296,10 +298,11 @@ public final class CompressZoneModel: ObservableObject {
   private func restartCountdown() {
     cancelAutoHide()
     let delay = autoHidesResultsAfter
-    guard delay > 0, isPresenting, !isPinned, !isPointerInside, !isDragActive, !isProcessing
+    guard delay > 0, isPresenting || isShownOnDemand, !isPinned, !isPointerInside, !isDragActive, !isProcessing
     else { return }
     cancelCountdown = autoHideScheduler(delay) { [weak self] in
       self?.cancelCountdown = nil
+      self?.isShownOnDemand = false
       self?.endPresentation()
     }
   }
