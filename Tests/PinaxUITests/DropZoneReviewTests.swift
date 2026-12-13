@@ -298,6 +298,46 @@ import Testing
     #expect(PreferencesStore(defaults: defaults).dropZoneAlwaysReviews)
   }
 
+  @Test("Settling a reviewed card clears prepared and reconversion on both .done and .failed")
+  func settleClearsPrepared() async {
+    let service = ReviewService()
+    let model = makeModel(service)
+    let okURL = Self.url("IMG_2817.jpg")
+    let failURL = Self.url("banner-wide.jpg")
+
+    model.drop(fileURLs: [okURL, failURL], modifiers: [.shift])
+    await waitUntil { model.cards.count == 2 && model.cards.allSatisfy(\.phase.isReview) }
+    #expect(model.cards.allSatisfy { $0.prepared != nil })
+
+    service.failUploads(for: ["banner-wide.jpg"])
+    model.uploadReviewed()
+    await waitUntil { model.cards.allSatisfy { !$0.phase.isPending } }
+
+    let doneCard = model.cards.first { $0.filename == "IMG_2817.jpg" }!
+    let failedCard = model.cards.first { $0.filename == "banner-wide.jpg" }!
+    #expect(Status(card: doneCard).kind == .uploaded)
+    #expect(doneCard.prepared == nil)
+    #expect(doneCard.reconversion == nil)
+
+    #expect(Status(card: failedCard).kind == .failed)
+    #expect(failedCard.prepared == nil)
+    #expect(failedCard.reconversion == nil)
+
+    // Retry re-prepares from fileURL and clears prepared again once settled.
+    service.failUploads(for: [])
+    model.retry(failedCard.id)
+    await waitUntil {
+      if let card = model.cards.first(where: { $0.id == failedCard.id }) {
+        return !card.phase.isPending
+      }
+      return false
+    }
+    let retriedCard = model.cards.first { $0.id == failedCard.id }!
+    #expect(Status(card: retriedCard).kind == .uploaded)
+    #expect(retriedCard.prepared == nil)
+    #expect(retriedCard.reconversion == nil)
+  }
+
   // MARK: Fixtures
 
   private func size(_ bytes: Int64) -> String { PinaxFormat.fileSize(bytes) }
@@ -338,6 +378,7 @@ private final class ReviewService: DropZoneService, @unchecked Sendable {
   private var sent: [Upload] = []
   private var heldName: String?
   private var uploadsHeld = false
+  private var failingUploadNames: Set<String> = []
 
   var prepares: Int { lock.withLock { prepareCount } }
   var reviewPrepares: Int { lock.withLock { reviewPrepareCount } }
@@ -347,6 +388,7 @@ private final class ReviewService: DropZoneService, @unchecked Sendable {
   func releasePreparing() { lock.withLock { heldName = nil } }
   func holdUploads() { lock.withLock { uploadsHeld = true } }
   func releaseUploads() { lock.withLock { uploadsHeld = false } }
+  func failUploads(for names: Set<String>) { lock.withLock { failingUploadNames = names } }
 
   func projects() throws -> [Project] { [] }
 
@@ -395,6 +437,9 @@ private final class ReviewService: DropZoneService, @unchecked Sendable {
     let name = prepared.fileURL.lastPathComponent
     lock.withLock { sent.append(Upload(name: name, useOriginal: useOriginal)) }
     await hold { !self.uploadsHeld }
+    if lock.withLock({ failingUploadNames.contains(name) }) {
+      throw URLError(.cannotConnectToHost)
+    }
     return UploadOutcome(
       sha256: String(repeating: "0", count: 63) + "\(name.count % 10)",
       key: name, url: "https://img.example.com/\(name)", mime: "image/jpeg",

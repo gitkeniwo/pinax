@@ -977,6 +977,13 @@ public final class DropZoneModel: ObservableObject {
     if let index = cards.firstIndex(where: { $0.id == id }) {
       var updated = cards[index]
       updated.phase = phase
+      switch phase {
+      case .done, .failed:
+        updated.prepared = nil
+        updated.reconversion = nil
+      case .waiting, .compressing, .uploading, .review:
+        break
+      }
       if case .done(let outcome) = phase {
         updated.compression = CardCompression(outcome: outcome)
         if resolvedBackend == nil {
