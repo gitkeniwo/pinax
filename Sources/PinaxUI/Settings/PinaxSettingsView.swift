@@ -43,12 +43,15 @@ public struct PinaxSettingsView: View {
         .overlay(alignment: .trailing) { sidebarEdge }
         // Above the page, so the edge's page-side half still takes the drag.
         .zIndex(1)
-      VStack(spacing: DesignMetrics.spacing.none) {
-        // A bar over the page, on its ground: the page's scroll view meets
-        // the window's top safe area at the band's lower edge, so SwiftUI
-        // grows it up under the band and insets its content by the band's
-        // height. Drawn over it, the band hides what scrolls past and keeps
-        // its clicks.
+      ZStack(alignment: .top) {
+        // The page runs up under a bar on its ground, its top safe area set
+        // to the band's height here rather than taken from the window, so
+        // its scroll view insets its content by the band whatever size the
+        // window ends up. Drawn over it, the band hides what scrolls past
+        // and keeps its clicks.
+        page
+          .safeAreaPadding(.top, Metrics.titleBarHeight)
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         Text(app.settingsTab.title)
           .pinaxSettingsPageTitle()
           .padding(.horizontal, Metrics.pageInset)
@@ -56,8 +59,6 @@ public struct PinaxSettingsView: View {
           .background(PinaxPalette.Settings.window)
           .contentShape(Rectangle())
           .zIndex(1)
-        page
-          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
       }
       .background(PinaxPalette.Settings.window)
     }
