@@ -1,0 +1,67 @@
+name: UI stability
+
+# The grid's real-time scroll and layout stability tests, which are skipped on
+# pull requests (see Scripts/ui-stability-set.sh). A failure opens or updates
+# an issue; it never marks a pull request red.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ui-stability
+  cancel-in-progress: false
+
+jobs:
+  stability:
+    runs-on: macos-15
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      issues: write
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - run: sw_vers && xcodebuild -version && swift --version
+      # Same key scheme as `ui-tests` in ci.yml, so the two share a build cache.
+      - uses: actions/cache@v4
+        with:
+          path: .build
+          key: spm-macos15-xcode26.3-${{ hashFiles('Package.resolved', 'Package.swift', 'Sources/**', 'Tests/**') }}
+          restore-keys: spm-macos15-xcode26.3-
+      - name: Run the grid stability tests
+        run: |
+          set -o pipefail
+          swift test --no-parallel --filter "$(Scripts/ui-stability-set.sh)" 2>&1 | tee "$RUNNER_TEMP/stability.log"
+      - name: Report a failure as an issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          LABEL=ui-stability
+          # Swift Testing prints `✘ Test name(...) recorded an issue` / `failed`;
+          # XCTest prints `Test Case '-[Suite name]' failed`.
+          { grep -E '✘ Test .* (failed|recorded an issue)|Test Case .* failed' "$RUNNER_TEMP/stability.log" || true; } \
+            | sed -E 's/ at [^ ]+:[0-9]+:[0-9]+.*$//' | sort -u | head -50 > "$RUNNER_TEMP/failed.txt"
+          {
+            echo "The nightly grid stability run failed: $RUN_URL"
+            echo
+            echo "Commit: \`${GITHUB_SHA::7}\`"
+            echo
+            echo "Failing tests:"
+            echo '```'
+            if [ -s "$RUNNER_TEMP/failed.txt" ]; then cat "$RUNNER_TEMP/failed.txt"; else echo "(none found in the log; see the run, the job may have timed out or failed to build)"; fi
+            echo '```'
+          } > "$RUNNER_TEMP/body.md"
+          gh label create "$LABEL" --description "Nightly grid stability tests failed" --color D93F0B 2>/dev/null || true
+          EXISTING="$(gh issue list --label "$LABEL" --state open --limit 1 --json number --jq '.[0].number // empty')"
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh issue create --label "$LABEL" --title "Grid stability tests are failing" --body-file "$RUNNER_TEMP/body.md"
+          fi
