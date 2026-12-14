@@ -44,7 +44,7 @@ private func galleryView(
   }
 }
 
-@Suite struct CurationCommandTests {
+@Suite(.timeLimit(.minutes(2))) struct CurationCommandTests {
   @Test("archive and unarchive change the state the gallery reads")
   func archiveRoundTrip() async throws {
     try await withTwoAssets { database, directory, keys in

@@ -5,7 +5,7 @@ import Testing
 
 /// `pinax show`, run as the built binary: the whole table, and the JSON
 /// fields for curation and provenance.
-@Suite struct AssetShowCommandTests {
+@Suite(.timeLimit(.minutes(2))) struct AssetShowCommandTests {
   private func withFixture(_ body: (URL) throws -> Void) throws {
     let (database, directory) = try makeUITestDatabase()
     defer { try? FileManager.default.removeItem(at: directory) }

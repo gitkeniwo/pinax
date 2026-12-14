@@ -9,7 +9,7 @@ import Testing
 ///   apple  blog, from PicGo
 ///   mango  notes, backend `alt`, from a bucket import
 ///   old    blog, archived
-@Suite struct AssetListCommandTests {
+@Suite(.timeLimit(.minutes(2))) struct AssetListCommandTests {
   private let zebra = "blog/2026/zebra.png"
   private let apple = "blog/2026-extra/apple.jpg"
   private let mango = "notes/mango.gif"

@@ -17,7 +17,7 @@ private final class MemoryCredentials: CredentialStorage, @unchecked Sendable {
   func delete(for reference: String) throws { entries[reference] = nil }
 }
 
-@Suite struct SetupCommandTests {
+@Suite(.timeLimit(.minutes(2))) struct SetupCommandTests {
   private func withDirectory(_ body: (URL) throws -> Void) throws {
     let directory = FileManager.default.temporaryDirectory
       .appendingPathComponent("pinax-setup-\(UUID().uuidString)", isDirectory: true)

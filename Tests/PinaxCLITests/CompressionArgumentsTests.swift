@@ -5,7 +5,7 @@ import Testing
 
 @testable import pinax
 
-@Suite("Shared CLI compression arguments and doctor encoder check")
+@Suite("Shared CLI compression arguments and doctor encoder check", .timeLimit(.minutes(2)))
 struct CompressionArgumentsTests {
   // MARK: - ScaleFactor
 

@@ -36,7 +36,7 @@ private func memberships(_ database: DatabasePool, _ keys: [String]) async throw
   }
 }
 
-@Suite struct ProjectMembershipCommandTests {
+@Suite(.timeLimit(.minutes(2))) struct ProjectMembershipCommandTests {
   @Test("link adds membership the gallery sees, and re-linking is unchanged")
   func link() async throws {
     try await withReferencedAsset { database, directory, keys in

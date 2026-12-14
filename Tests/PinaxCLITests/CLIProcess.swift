@@ -13,10 +13,24 @@ enum CLIProcess {
 
   private final class BundleToken {}
 
+  /// A `pinax` that outlived its deadline: what it was run with and what it
+  /// had written by the time it was killed.
+  struct TimedOut: Error, CustomStringConvertible {
+    let command: String
+    let seconds: TimeInterval
+    let stdout: String
+    let stderr: String
+    var description: String {
+      "pinax did not exit within \(Int(seconds)) s and was killed: \(command)\n"
+        + "stdout so far:\n\(stdout)\nstderr so far:\n\(stderr)"
+    }
+  }
+
   /// `PINAX_DB` and `HOME` point into `directory`, and nothing else of this
   /// process's environment is passed on.
   static func run(
-    _ arguments: [String], in directory: URL, environment extra: [String: String] = [:]
+    _ arguments: [String], in directory: URL, environment extra: [String: String] = [:],
+    timeout: TimeInterval = 60
   ) throws -> Result {
     let process = Process()
     // SwiftPM builds `pinax` next to the test bundle.
@@ -37,7 +51,24 @@ enum CLIProcess {
     }
     process.standardOutput = try FileHandle(forWritingTo: stdout)
     process.standardError = try FileHandle(forWritingTo: stderr)
+    let exited = DispatchSemaphore(value: 0)
+    process.terminationHandler = { _ in exited.signal() }
     try process.run()
+    if exited.wait(timeout: .now() + timeout) == .timedOut {
+      // Ask first, then kill, so the output it flushes on SIGTERM is kept.
+      process.terminate()
+      if exited.wait(timeout: .now() + 3) == .timedOut {
+        kill(process.processIdentifier, SIGKILL)
+        _ = exited.wait(timeout: .now() + 3)
+      }
+      throw TimedOut(
+        command: ([process.executableURL?.lastPathComponent ?? "pinax"] + arguments)
+          .joined(separator: " "),
+        seconds: timeout,
+        stdout: (try? String(contentsOf: stdout, encoding: .utf8)) ?? "",
+        stderr: (try? String(contentsOf: stderr, encoding: .utf8)) ?? "")
+    }
+    // The handler can run before the process object reports it has exited.
     process.waitUntilExit()
     return Result(
       status: process.terminationStatus,

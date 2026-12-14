@@ -81,7 +81,7 @@ private func rewritten(_ plan: RewritePlan) -> String {
   plan.files.first?.newContent.map { String(decoding: $0, as: UTF8.self) } ?? ""
 }
 
-@Suite struct ProtocolRelativeTests {
+@Suite(.migrationGate) struct ProtocolRelativeTests {
   @Test("Found after the start of a line, whitespace or an opener, with a dotted host and a slash")
   func recognized() {
     let url = "//img.example.com/a.png"

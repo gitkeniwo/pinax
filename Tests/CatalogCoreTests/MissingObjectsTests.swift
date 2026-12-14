@@ -304,7 +304,13 @@ import Testing
       )
     }
 
-    try await Task.sleep(for: .milliseconds(45))
+    // Cancel once the first HEAD is in flight, so the catalog reads are over
+    // however loaded the machine is; a fixed delay could land inside them.
+    var waited = 0
+    while await checker.checkedKeys.isEmpty, waited < 2000 {
+      try await Task.sleep(for: .milliseconds(5))
+      waited += 1
+    }
     task.cancel()
 
     let report = try await task.value

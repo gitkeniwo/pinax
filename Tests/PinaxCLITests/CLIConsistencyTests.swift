@@ -7,7 +7,7 @@ import Testing
 
 /// What holds across commands: the `schema` of every JSON document, the help
 /// and usage text, bad identifiers, and the spelling of asset sources.
-@Suite struct CLIConsistencyTests {
+@Suite(.timeLimit(.minutes(2))) struct CLIConsistencyTests {
   private let first = String(format: "%064x", 1)
   private let second = String(format: "%064x", 2)
 

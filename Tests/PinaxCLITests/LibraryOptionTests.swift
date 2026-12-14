@@ -6,7 +6,7 @@ import Testing
 @testable import pinax
 
 /// `--library` on the built `pinax`. Every library is in a temporary folder.
-@Suite struct LibraryOptionTests {
+@Suite(.timeLimit(.minutes(2))) struct LibraryOptionTests {
   private func withDirectory(_ body: (URL) throws -> Void) throws {
     let directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
       .appendingPathComponent("pinax-option-\(UUID().uuidString)", isDirectory: true)
