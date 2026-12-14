@@ -7,7 +7,7 @@ import Testing
 
 /// `pinax optimize --dry-run`. The store is a fake, and the runs of the built
 /// binary all stop before a request.
-@Suite(.timeLimit(.minutes(2)), .migrationGate) struct OptimizeCommandTests {
+@Suite(.timeLimit(.minutes(2)), .serialized, .migrationGate) struct OptimizeCommandTests {
   private struct FakeStore: ObjectReading {
     var objects: [String: Data] = [:]
 
