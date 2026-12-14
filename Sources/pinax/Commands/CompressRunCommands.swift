@@ -17,7 +17,10 @@ struct CompressFilesCommand: AsyncParsableCommand {
       converted original too); --beside saves name-min.jpg and name.jpg \
       beside each original; --out saves copies in a folder. Granular: \
       --same-format and --new-format accept replace, beside, or a folder. \
-      Files compressed before are skipped. A taken name gets " 2", " 3"…
+      Files compressed before are skipped when made with the settings now \
+      in force; made with other settings, they are compressed again from \
+      the original Pinax kept. --force compresses them again either way. \
+      A taken name gets " 2", " 3"…
       """
   )
 
@@ -29,6 +32,9 @@ struct CompressFilesCommand: AsyncParsableCommand {
 
   @Flag(help: "Compress in memory only and show where copies would go.")
   var dryRun = false
+
+  @Flag(help: "Don't skip files compressed before: compress them again from the original when Pinax kept one.")
+  var force = false
 
   @Option(help: "table, json, or jsonl (one line per file, then a summary line).")
   var format: CompressOutputFormat = .table
@@ -59,7 +65,8 @@ struct CompressFilesCommand: AsyncParsableCommand {
     let settings = compression.settings(placement: placement, baseline: snapshot)
     let streamFormat = format
     let run = await LocalCompressor(store: store).compress(
-      files, settings: settings, dryRun: dryRun, activity: activity, source: .commandLine
+      files, settings: settings, recompressesSame: force, dryRun: dryRun, activity: activity,
+      source: .commandLine
     ) { _, result in
       if streamFormat != .json {
         print(CompressOutput.line(result, format: streamFormat))

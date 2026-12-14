@@ -529,12 +529,40 @@ public final class CompressZoneModel: ObservableObject {
     redo(id, ref: ref, settings: settings)
   }
 
-  /// Compress Again on a restored card, with the settings as they are now.
+  /// Compress Again, with the settings as they are now: on a restored
+  /// card from its backup; on an Already compressed card from the
+  /// original Pinax kept, or the file itself when there is none.
   public func compressAgain(_ id: UUID) {
-    guard !isPreview, let card = cards.first(where: { $0.id == id }), card.phase == .restored,
-      let ref = card.result?.backup
-    else { return }
-    redo(id, ref: ref, settings: preferences.settings)
+    guard !isPreview, let card = cards.first(where: { $0.id == id }) else { return }
+    if card.phase == .restored, let ref = card.result?.backup {
+      redo(id, ref: ref, settings: preferences.settings)
+    } else if case .done(let result) = card.phase,
+      result.outcome == .skipped(.alreadyCompressed)
+    {
+      recompressMarked(id, file: result.source)
+    }
+  }
+
+  private func recompressMarked(_ id: UUID, file: URL) {
+    if !isProcessing { progressIDs = [] }
+    setPhase(.compressing, for: id)
+    progressIDs.insert(id)
+    let compressor = self.compressor
+    let settings = preferences.settings
+    let activity = self.activity
+    Task { [weak self] in
+      let run = await compressor.compress(
+        [file], settings: settings, recompressesSame: true, activity: activity,
+        source: .dropZone)
+      await MainActor.run { [weak self] in
+        guard let self, let index = self.cards.firstIndex(where: { $0.id == id }),
+          let result = run.results.first
+        else { return }
+        self.cards[index].phase = .done(result)
+        if result.backup != nil { self.cards[index].result = result }
+        self.restartCountdown()
+      }
+    }
   }
 
   private func redo(_ id: UUID, ref: LocalBackupRef, settings: LocalCompressSettings) {
