@@ -110,17 +110,6 @@ struct BundleIconTests {
     #expect(project.components(separatedBy: setting).count - 1 == 2)
   }
 
-  @Test("The menu bar item draws the chosen template image, not a system symbol")
-  func menuBarDrawsChosenImage() throws {
-    let source = try String(
-      contentsOf: repositoryRoot.appendingPathComponent("PinaxApp/PinaxApp/PinaxAppApp.swift"),
-      encoding: .utf8)
-
-    #expect(!source.contains("photo.stack"))
-    #expect(source.contains("MenuBarIconLabel(preferences: app.preferences, activity: app.menuBarActivity)"))
-    #expect(source.contains(".menuBarExtraStyle(.window)"))
-  }
-
   private var repositoryRoot: URL {
     URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent()

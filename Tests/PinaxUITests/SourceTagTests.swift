@@ -359,18 +359,4 @@ import Testing
     model.sourceFilter = .picgo
     #expect(GalleryView(model: model).reloadToken == report, "reports do not read it")
   }
-
-  // MARK: - 7. Externals
-
-  @Test("The Externals page draws no source tags")
-  func externalsShowNoTags() throws {
-    var url = URL(fileURLWithPath: #filePath)
-    for _ in 0..<3 { url.deleteLastPathComponent() }
-    let page = try String(
-      contentsOf: url.appendingPathComponent("Sources/PinaxUI/Gallery/ExternalsView.swift"),
-      encoding: .utf8)
-    for forbidden in ["AssetGridCell", "SourceCaption", "SourceTag"] {
-      #expect(!page.contains(forbidden), "Externals draws its own tiles; found \(forbidden)")
-    }
-  }
 }

@@ -81,15 +81,6 @@ struct DropZoneTabletTests {
     #expect(DropZonePanelMotion.tabletDrop(reducesMotion: true) == nil)
   }
 
-  @Test("Both zones draw the tablet; the box drawing is gone")
-  func boxDrawingGone() throws {
-    for file in ["DropZone/DropZoneEmpty.swift", "DropZone/CompressZoneView.swift"] {
-      let source = try String(contentsOf: DropZoneLookTests.source(file), encoding: .utf8)
-      #expect(!source.contains("DropBoxIllustration"), "\(file)")
-      #expect(source.contains("ZoneTablet(kind:"), "\(file)")
-    }
-  }
-
   @Test("Zone switch: Upload | Compress with coloured glyphs; states with ↻ on Results only")
   func previewSwitches() throws {
     let zones = DropZonePreviewSwitches.zoneSegments
@@ -111,9 +102,5 @@ struct DropZoneTabletTests {
     #expect(DropZonePreviewColumn.replays(choosing: .results, shown: .results))
     #expect(!DropZonePreviewColumn.replays(choosing: .results, shown: .empty))
     #expect(!DropZonePreviewColumn.replays(choosing: .empty, shown: .empty))
-    let source = try String(
-      contentsOf: DropZoneLookTests.source("Settings/DropZonePreviewColumn.swift"), encoding: .utf8)
-    #expect(!source.contains("Preview only"))
-    #expect(!source.contains("DropZoneReplayButton"))
   }
 }

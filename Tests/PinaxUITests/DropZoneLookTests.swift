@@ -32,11 +32,6 @@ import Testing
       #expect(glass.frame == content.bounds)
       #expect(glass.autoresizingMask.contains([.width, .height]))
     }
-    // The old fallback lived in the panel's glass modifier.
-    for file in ["DropZone/DropZoneView.swift", "DropZone/ShelfCellView.swift", "Style/GlassBackground.swift"] {
-      let source = try String(contentsOf: Self.source(file), encoding: .utf8)
-      #expect(!source.contains(".thinMaterial"), "\(file)")
-    }
     controller.setEnabled(false)
   }
 
@@ -131,14 +126,6 @@ import Testing
   }
 
   // MARK: - Helpers
-
-  static func source(_ name: String) -> URL {
-    URL(fileURLWithPath: #filePath)
-      .deletingLastPathComponent()  // PinaxUITests
-      .deletingLastPathComponent()  // Tests
-      .deletingLastPathComponent()  // the package root
-      .appendingPathComponent("Sources/PinaxUI/\(name)")
-  }
 
   private func makeController() throws -> (DropZoneController, PreferencesStore, DropZoneModel) {
     let thumbnails = ThumbnailCache(

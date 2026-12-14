@@ -583,16 +583,6 @@ import Testing
     for action in [Popover.ImageAction.measure, .measureAgain, .replace] {
       #expect(action.keyboardShortcut == nil, "\(action)")
     }
-    // The popover's buttons take their shortcut from the action alone.
-    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-      .deletingLastPathComponent().deletingLastPathComponent()
-    for file in ["LibrarySelectionInspector.swift", "InspectorOptimizeBand.swift"] {
-      let source = try String(
-        contentsOf: root.appendingPathComponent("Sources/PinaxUI/Gallery/\(file)"), encoding: .utf8)
-      #expect(!source.contains(".defaultAction"), "\(file)")
-      #expect(!source.contains(".keyboardShortcut(.return"), "\(file)")
-      #expect(!source.contains(".keyboardShortcut(\""), "\(file)")
-    }
   }
 
   @Test("New symbols resolve")

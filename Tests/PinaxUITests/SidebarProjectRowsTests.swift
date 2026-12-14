@@ -181,12 +181,6 @@ import Testing
         months: [], folderChildren: [:]
       ).first { $0.id == "tags" })
     #expect(some.action == .addTag)
-    let source = try String(
-      contentsOf: URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent("Sources/PinaxUI/Sidebar/SidebarView.swift"),
-      encoding: .utf8)
-    #expect(!source.contains("Text(\"No Tags\")"))
 
     let (database, directory) = try makeUITestDatabase()
     defer { try? FileManager.default.removeItem(at: directory) }

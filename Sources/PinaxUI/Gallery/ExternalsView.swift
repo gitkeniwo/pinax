@@ -1,3 +1,4 @@
+// lint-allow-file: grid-no-cell-hover one group header each, no asset cells
 import CatalogCore
 import SwiftUI
 

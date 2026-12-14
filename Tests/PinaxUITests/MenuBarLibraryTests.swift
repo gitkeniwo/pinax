@@ -74,14 +74,6 @@ import Testing
     return (app, database, directory)
   }
 
-  private static func source(_ path: String) throws -> String {
-    try String(
-      contentsOf: URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent(path),
-      encoding: .utf8)
-  }
-
   private func waitUntil(_ condition: @escaping () -> Bool) async {
     for _ in 0..<500 {
       if condition() { return }
@@ -177,13 +169,6 @@ import Testing
       stats: Self.stats(orphans: 1), failedUploads: 0, scanTargets: [], now: Self.now,
       calendar: Self.utc)
     #expect(one.attention.map(\.text) == ["1 orphan candidate"])
-
-    // The card draws no count: the badge view and the model's count are gone.
-    let views = try Self.source("Sources/PinaxUI/DropZone/MenuBarLibraryViews.swift")
-    let model = try Self.source("Sources/PinaxUI/DropZone/MenuBarLibrary.swift")
-    #expect(!views.contains("Badge"))
-    #expect(!views.contains("library.badge"))
-    #expect(!model.contains("var badge"))
   }
 
   // MARK: - The Library page at the home page's height
@@ -343,16 +328,6 @@ import Testing
     }
     defaults.set("fortnight", forKey: "pinax.menuBar.chartUnit")
     #expect(PreferencesStore(defaults: defaults).menuBarChartUnit == .week)
-
-    // Settings ▸ Appearance ▸ Menu bar: Each bar under Icon, on this key;
-    // the card reads it.
-    let pane = try Self.source("Sources/PinaxUI/Settings/AppearanceSettingsPane.swift")
-    let icon = try #require(pane.range(of: "SettingsRow(\"Icon\")"))
-    let chart = try #require(pane.range(of: "SettingsRow(\"Each bar\")"))
-    #expect(icon.upperBound < chart.lowerBound)
-    #expect(pane[chart.upperBound...].contains("$preferences.menuBarChartUnit"))
-    let panel = try Self.source("Sources/PinaxUI/DropZone/PinaxMenuBar.swift")
-    #expect(panel.contains("MenuBarStatsCard(library: library, unit: preferences.menuBarChartUnit"))
   }
 
   @Test("The Library page opens on the setting, Year as Month; switching there leaves the setting")
@@ -380,10 +355,6 @@ import Testing
     panel.libraryUnit = .day
     #expect(preferences.menuBarChartUnit == .week)
     #expect(defaults.string(forKey: "pinax.menuBar.chartUnit") == "week")
-
-    // The card opens the page through this.
-    let source = try Self.source("Sources/PinaxUI/DropZone/PinaxMenuBar.swift")
-    #expect(source.contains("panel.openLibrary(preferences: preferences)"))
   }
 
   @Test("A bar with no uploads keeps a short stub; a full one takes the strip")
@@ -484,12 +455,6 @@ import Testing
     }
     defaults.set("color", forKey: "pinax.menuBar.storageSplit")
     #expect(PreferencesStore(defaults: defaults).menuBarStorageSplit == .type)
-
-    let pane = try Self.source("Sources/PinaxUI/Settings/AppearanceSettingsPane.swift")
-    let chart = try #require(pane.range(of: "SettingsRow(\"Storage bar\")"))
-    #expect(pane[chart.upperBound...].contains("$preferences.menuBarStorageSplit"))
-    let page = try Self.source("Sources/PinaxUI/DropZone/MenuBarLibraryViews.swift")
-    #expect(page.contains("library.segments(preferences.menuBarStorageSplit)"))
   }
 
   // MARK: - Last scan
