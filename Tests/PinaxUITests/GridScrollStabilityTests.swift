@@ -18,6 +18,16 @@ enum GridScrollerCase: String, CaseIterable, Sendable, CustomTestStringConvertib
   var testDescription: String { rawValue }
 }
 
+/// The hosted grid suites' parameter matrices: by default the cases that
+/// each take a different path (grouped or not, overlay or legacy, widening
+/// or narrowing, the extreme values), and with `PINAX_FULL_GRID_MATRIX=1`
+/// in the environment every case, the neighbouring values included:
+///
+///     PINAX_FULL_GRID_MATRIX=1 swift test --filter GridWidthAnchorTests
+func gridMatrix<Case>(_ distinct: [Case], full: [Case]) -> [Case] {
+  ProcessInfo.processInfo.environment["PINAX_FULL_GRID_MATRIX"] == "1" ? full : distinct
+}
+
 /// The grid's geometry is known before it is built,
 /// so the scroller cannot grow or shrink while the user scrolls.
 ///
@@ -33,7 +43,7 @@ enum GridScrollerCase: String, CaseIterable, Sendable, CustomTestStringConvertib
 /// 5. The pinned month header names the month under the top edge and is
 ///    pushed out by the next one.
 @MainActor
-@Suite(.serialized) struct GridScrollStabilityTests {
+@Suite(.serialized, .timeLimit(.minutes(3))) struct GridScrollStabilityTests {
   private final class FrameSink {
     var frames: [GalleryModel.Row.ID: CGRect] = [:]
   }
@@ -284,14 +294,22 @@ enum GridScrollerCase: String, CaseIterable, Sendable, CustomTestStringConvertib
   /// 1.2 hold exactly.
   @Test(
     "The document height stays put from top to bottom and back, grouped or not",
-    arguments: [
-      (true, 0.25, .overlay), (true, 0.6, .overlay), (true, 1.2, .overlay),
-      (false, 0.25, .overlay), (false, 0.6, .overlay), (false, 1.2, .overlay),
-      // The legacy leg: the width the lazy estimate went stale at was the
-      // legacy one. One ungrouped walk, the coarsest (fewest steps) so the
-      // extra leg does not starve the suites running beside it.
-      (false, 1.2, .legacy),
-    ] as [(Bool, CGFloat, GridScrollerCase)])
+    // Ungrouped there are no months to drop, so 0.6 is the 0.25 and 1.2
+    // walks at a value between them: it runs only in the full matrix.
+    arguments: gridMatrix(
+      [
+        (true, 0.25, .overlay), (true, 0.6, .overlay), (true, 1.2, .overlay),
+        (false, 0.25, .overlay), (false, 1.2, .overlay),
+        // The legacy leg: the width the lazy estimate went stale at was the
+        // legacy one. One ungrouped walk, the coarsest (fewest steps) so the
+        // extra leg does not starve the suites running beside it.
+        (false, 1.2, .legacy),
+      ],
+      full: [
+        (true, 0.25, .overlay), (true, 0.6, .overlay), (true, 1.2, .overlay),
+        (false, 0.25, .overlay), (false, 0.6, .overlay), (false, 1.2, .overlay),
+        (false, 1.2, .legacy),
+      ]) as [(Bool, CGFloat, GridScrollerCase)])
   func documentHeightIsConstant(
     _ grouped: Bool, _ fraction: CGFloat, _ scroller: GridScrollerCase
   ) async throws {

@@ -37,7 +37,7 @@ import Testing
 /// key equivalent before the responder chain and its plain `.` and space
 /// only after the whole chain declined the key (both measured here).
 @MainActor
-@Suite(.serialized) struct GridKeyboardTests {
+@Suite(.serialized, .timeLimit(.minutes(3))) struct GridKeyboardTests {
   /// Records the keys that travel the whole responder chain unhandled.
   final class RecordingWindow: NSWindow {
     var unhandledKeys: [String] = []

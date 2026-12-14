@@ -14,7 +14,7 @@ import UniformTypeIdentifiers
 /// and lets a few through only once the gate opens, with pictures whose
 /// shape matches no recorded size (a very wide and a very tall one).
 @MainActor
-@Suite(.serialized) struct GridThumbnailLoadStabilityTests {
+@Suite(.serialized, .timeLimit(.minutes(3))) struct GridThumbnailLoadStabilityTests {
   /// The fake network: every request fails except the allowed ones, which
   /// wait for the gate and then answer with a JPEG.
   private final class FakeNetwork: @unchecked Sendable {

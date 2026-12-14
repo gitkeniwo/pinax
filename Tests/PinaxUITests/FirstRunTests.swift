@@ -9,7 +9,7 @@ import Testing
 /// The first-run flow as the app wires it: an empty catalog, a stand-in
 /// Keychain and a check that answers when the test says so.
 @MainActor
-@Suite struct FirstRunTests {
+@Suite(.timeLimit(.minutes(3))) struct FirstRunTests {
   private final class StubPicGoGalleryImporter: PicGoGalleryImporting, @unchecked Sendable {
     struct Call: Equatable, Sendable {
       let source: URL

@@ -10,7 +10,7 @@ import Testing
 /// prepared file per name and records what it is asked; nothing leaves
 /// the process.
 @MainActor
-@Suite struct DropZoneReviewTests {
+@Suite(.timeLimit(.minutes(3))) struct DropZoneReviewTests {
   private typealias Status = DropZoneCardStatus
 
   // MARK: Entering

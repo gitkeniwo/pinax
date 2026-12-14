@@ -23,7 +23,7 @@ import UniformTypeIdentifiers
 /// No test starts a drag session or opens a menu: the table's
 /// writers are asked for directly and written to a private pasteboard.
 @MainActor
-@Suite(.serialized) struct DragOutTests {
+@Suite(.serialized, .timeLimit(.minutes(3))) struct DragOutTests {
   /// Records every fetch of an original; a drag must make none.
   final class CountingFetcher: PublicObjectFetching, @unchecked Sendable {
     private let lock = NSLock()

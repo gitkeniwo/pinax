@@ -21,7 +21,7 @@ import Testing
 /// Serialized: hosted windows do not survive interleaving at suspension
 /// points (LayoutStabilityTests).
 @MainActor
-@Suite(.serialized) struct DropZoneCardTests {
+@Suite(.serialized, .timeLimit(.minutes(3))) struct DropZoneCardTests {
   typealias Part = DropZoneLayoutKey.Part
   typealias Role = DropZoneLayoutKey.Role
 

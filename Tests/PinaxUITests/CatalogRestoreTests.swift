@@ -10,7 +10,7 @@ import Testing
 /// menu opens, and no Keychain is read. Temporary catalogs and defaults
 /// suites only.
 @MainActor
-@Suite struct CatalogRestoreTests {
+@Suite(.timeLimit(.minutes(3))) struct CatalogRestoreTests {
   /// The injected backup chooser: counts its calls, hands back `file`.
   final class PanelLog {
     var calls = 0
@@ -339,6 +339,10 @@ import Testing
     // The same catalog, opened with a statement hook that parks the upload's
     // first read (its project list, off the main thread) until released: the
     // card stays pending for as long as the test needs, with no network.
+    // The hold parks every such read, not the first: start-up follow-ups the
+    // app does not await (Auto Scan's `reloadAsync`, sent by the settings
+    // snapshot) run the same read off the main thread, and on a slow runner
+    // one could take a one-shot hold and let the upload fail straight past it.
     let hold = StatementHold(matching: #"FROM "project" ORDER BY "slug""#)
     var configuration = Configuration()
     configuration.busyMode = .timeout(5)
@@ -361,9 +365,11 @@ import Testing
     // An empty catalog has no backend: once released, the upload fails
     // before any credential lookup or request.
     zone.drop(fileURLs: [directory.appendingPathComponent("pinax-busy.png")])
-    await waitUntil { hold.isHolding }
+    // Under way: the upload's task has started preparing the card. It
+    // cannot get past its project read until the hold is released.
+    await waitUntil { zone.cards.contains { $0.phase == .compressing } && hold.isHolding }
     #expect(hold.isHolding)
-    #expect(zone.cards.contains { $0.phase.isPending })
+    #expect(zone.cards.contains { $0.phase == .compressing })
     try await expectEntriesRefuse(app, panel: panel)
 
     hold.release()
@@ -373,8 +379,11 @@ import Testing
     #expect(panel.calls == 1)
   }
 
+  /// Polls until `condition` holds; the cap only bounds a failure, and the
+  /// suite's time limit (which cancels, not kills) ends it too.
   private func waitUntil(_ condition: () -> Bool) async {
-    for _ in 0..<500 where !condition() {
+    let deadline = Date().addingTimeInterval(30)
+    while !condition(), Date() < deadline, !Task.isCancelled {
       try? await Task.sleep(for: .milliseconds(10))
     }
   }
@@ -521,32 +530,37 @@ private final class HeldScanSynchronizer: UsageSyncing, @unchecked Sendable {
   }
 }
 
-/// Once armed, parks the first statement off the main thread whose SQL
-/// contains `fragment` until `release()` (or 10 s, so a miss cannot hang the
-/// run). The main thread is never parked.
+/// Once armed, parks every statement off the main thread whose SQL contains
+/// `fragment` until `release()` (or 60 s, so a miss cannot hang the run).
+/// Every one, not the first: the read the test means is not the only one of
+/// its kind, and whichever comes first must not use the hold up. The main
+/// thread is never parked.
 private final class StatementHold: @unchecked Sendable {
   private let fragment: String
-  private let lock = NSLock()
+  private let condition = NSCondition()
   private var armed = false
-  private var holding = false
-  private let gate = DispatchSemaphore(value: 0)
+  private var released = false
+  private var parked = 0
 
   init(matching fragment: String) { self.fragment = fragment }
 
-  var isHolding: Bool { lock.withLock { holding } }
-  func arm() { lock.withLock { armed = true } }
-  func release() { gate.signal() }
+  var isHolding: Bool { condition.withLock { parked > 0 } }
+  func arm() { condition.withLock { armed = true } }
+  func release() {
+    condition.withLock {
+      released = true
+      condition.broadcast()
+    }
+  }
 
   func passing(_ sql: String) {
     guard !Thread.isMainThread, sql.contains(fragment) else { return }
-    let park: Bool = lock.withLock {
-      guard armed else { return false }
-      armed = false
-      holding = true
-      return true
-    }
-    guard park else { return }
-    _ = gate.wait(timeout: .now() + 10)
-    lock.withLock { holding = false }
+    condition.lock()
+    defer { condition.unlock() }
+    guard armed, !released else { return }
+    parked += 1
+    let deadline = Date().addingTimeInterval(60)
+    while !released, condition.wait(until: deadline) {}
+    parked -= 1
   }
 }

@@ -4,7 +4,7 @@ import ImageIO
 import PinaxUI
 import Testing
 
-@Suite struct ThumbnailCacheTests {
+@Suite(.timeLimit(.minutes(3))) struct ThumbnailCacheTests {
   private func makeTempDirectory() -> URL {
     let url = FileManager.default.temporaryDirectory
       .appendingPathComponent("pinaxui-cache-\(UUID().uuidString)", isDirectory: true)

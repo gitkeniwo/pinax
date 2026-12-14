@@ -7,7 +7,7 @@ import SwiftUI
 import Testing
 
 @MainActor
-@Suite(.serialized) struct BackendsLinkHealthTests {
+@Suite(.serialized, .timeLimit(.minutes(3))) struct BackendsLinkHealthTests {
   private actor StubProber: PublicLinkProbing {
     private var nextResult: PublicLinkCheckResult
     private var gated = false
