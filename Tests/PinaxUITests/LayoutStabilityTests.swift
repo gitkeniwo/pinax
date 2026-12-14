@@ -29,6 +29,8 @@ import Testing
 /// default parallel execution interleaves them at suspension points —
 /// another test's `makeKeyAndOrderFront` during our spin measurably broke
 /// event routing (the Escape went to a leftover window).
+// Runs in the scheduled `ui-stability` workflow, not on pull requests
+// (see Scripts/ui-stability-set.sh).
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(3))) struct LayoutStabilityTests {
   private final class AppearanceCounter {

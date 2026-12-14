@@ -12,6 +12,8 @@ import Testing
 /// it was, and comes back to it when the width does. Widths are driven by
 /// `window.setFrame`, scrolls by `clip.scroll(to:)` (no synthesised
 /// clicks), and every check reads the grid's own reported row frames.
+// Runs in the scheduled `ui-stability` workflow, not on pull requests
+// (see Scripts/ui-stability-set.sh).
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(3))) struct GridWidthAnchorTests {
   /// A hosted grid: 12 months of 30–52 assets, a window `width` wide.

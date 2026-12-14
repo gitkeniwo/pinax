@@ -30,6 +30,9 @@ import Testing
 ///    the container's own math, not in anything we animate.
 /// 4. The sentinel still pages lazily — the `LazyVGrid` container must not
 ///    bring back a mount cascade that loads every page at once.
+// The real-time hosted-grid tests in this suite (zoom and rung walks, anchor
+// restore, month headers) run in the scheduled `ui-stability` workflow, not on
+// pull requests; Scripts/ui-stability-set.sh lists them. The rest run on PRs.
 @MainActor
 @Suite(.serialized) struct AssetGridTests {
   private struct OverlayCellFramesKey: PreferenceKey {
