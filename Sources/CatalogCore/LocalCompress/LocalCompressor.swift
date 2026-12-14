@@ -95,6 +95,10 @@ public struct LocalCompressor: Sendable {
   /// - Parameters:
   ///   - skipsMarked: Leave files Pinax wrote before alone, as already
   ///     compressed. Off for an explicit redo.
+  ///   - recompressesSame: With `skipsMarked`, also redo a marked file made
+  ///     with the settings now in force, from its original when there is
+  ///     one. Without it such a file is skipped; one made with other
+  ///     settings is always redone.
   ///   - dryRun: Compress in memory and report where each copy would go;
   ///     nothing on disk changes.
   ///   - activity: Where the run is recorded, if anywhere.
@@ -104,13 +108,15 @@ public struct LocalCompressor: Sendable {
     _ files: [URL],
     settings: LocalCompressSettings = .default,
     skipsMarked: Bool = true,
+    recompressesSame: Bool = false,
     dryRun: Bool = false,
     activity: LocalCompressActivity? = nil,
     source: LocalCompressSource? = nil,
     onResult: (@Sendable (Int, LocalCompressResult) -> Void)? = nil
   ) async -> LocalCompressRun {
     let runID = LocalBackupStore.newRunID()
-    let state = LocalRunState(store: store, runID: runID, source: source)
+    let state = LocalRunState(
+      store: store, runID: runID, source: source, parameters: LocalCompressParameters(settings))
     let log = dryRun ? nil : activity?.begin(files: files.count, runID: runID)
     var results = [LocalCompressResult?](repeating: nil, count: files.count)
     var cancelled = false
@@ -123,8 +129,8 @@ public struct LocalCompressor: Sendable {
         let file = files[index]
         group.addTask {
           let result = await self.process(
-            file, settings: settings, state: state, skipsMarked: skipsMarked, dryRun: dryRun,
-            redoing: nil)
+            file, settings: settings, state: state, skipsMarked: skipsMarked,
+            recompressesSame: recompressesSame, dryRun: dryRun, redoing: nil)
           return (index, result)
         }
       }
@@ -174,10 +180,11 @@ public struct LocalCompressor: Sendable {
           sourceBytes: entry.originalSize)
       }
     }
-    let state = LocalRunState(store: store, runID: ref.runID)
+    let state = LocalRunState(
+      store: store, runID: ref.runID, parameters: LocalCompressParameters(settings))
     return await process(
-      original, settings: settings, state: state, skipsMarked: false, dryRun: false,
-      redoing: entry)
+      original, settings: settings, state: state, skipsMarked: false, recompressesSame: false,
+      dryRun: false, redoing: entry)
   }
 
   /// `redo` for every written file of a run, or those at `indices`.
@@ -213,13 +220,26 @@ public struct LocalCompressor: Sendable {
 
   private func process(
     _ source: URL, settings: LocalCompressSettings, state: LocalRunState, skipsMarked: Bool,
-    dryRun: Bool, redoing previous: LocalCompressManifest.Entry?
+    recompressesSame: Bool, dryRun: Bool, redoing previous: LocalCompressManifest.Entry?
   ) async -> LocalCompressResult {
     let attributes = LocalFileAttributes.read(source)
     let fileSize = (try? source.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-    if skipsMarked && LocalFileWriter.hasMarker(source) {
-      return LocalCompressResult(
-        source: source, outcome: .skipped(.alreadyCompressed), sourceBytes: fileSize)
+    if skipsMarked, let marker = LocalFileWriter.extendedAttribute(
+      LocalFileWriter.markerName, of: source)
+    {
+      let known = knownOutput(of: source, marker: marker)
+      let now = LocalCompressParameters(settings)
+      if let known, known.parameters == now, !recompressesSame {
+        return LocalCompressResult(
+          source: source, outcome: .skipped(.alreadyCompressed), sourceBytes: fileSize)
+      }
+      if let known, !dryRun, hasOriginal(known) {
+        let ref = LocalBackupRef(runID: known.runID, index: known.entry.index)
+        let result = await RecompressGate.shared.run { await self.redo(ref, settings: settings) }
+        return result
+      }
+      // No original to go back to, a copy of a copy, or a record that is
+      // gone: the dropped file is compressed as it is.
     }
 
     // Read, hash and compress inside a pool, so ImageIO's buffers go as
@@ -292,7 +312,7 @@ public struct LocalCompressor: Sendable {
       originalSHA256: sourceSHA256, originalSize: compressed.sourceByteSize,
       originalCreated: attributes.created, originalModified: attributes.modified,
       outputPath: nil, outputSHA256: nil, outputSize: nil, replacedOriginal: false,
-      restoredAt: nil)
+      restoredAt: nil, parameters: LocalCompressParameters(settings))
     do {
       entry = try await state.save(entry, isNew: previous == nil)
       if replacesOriginal && entry.backupPath == nil {
@@ -334,6 +354,41 @@ public struct LocalCompressor: Sendable {
       return result(.failed(Self.describe(error)))
     }
     return result(.compressed, backup: ref)
+  }
+
+  /// The entry of a finished run that wrote exactly `source`, and what it
+  /// was made with (nil for a run recorded without them). Nil when the
+  /// marker names no run, the run or entry is gone, or `source` is another file than the one the run
+  /// wrote (a copy that carries the marker) or has changed since.
+  private func knownOutput(of source: URL, marker: Data)
+    -> (runID: String, entry: LocalCompressManifest.Entry, parameters: LocalCompressParameters?)?
+  {
+    guard let runID = String(data: marker, encoding: .utf8),
+      let manifest = try? store.manifest(of: runID),
+      manifest.recordDeleted != true,
+      let entry = manifest.entries.first(where: {
+        $0.outputPath == source.path && $0.restoredAt == nil && $0.recordDeleted != true
+      }),
+      let sha = entry.outputSHA256,
+      (try? Hashing.sha256(ofFileAt: source)) == sha
+    else { return nil }
+    return (runID, entry, entry.parameters ?? manifest.parameters)
+  }
+
+  /// Whether the entry's original can be put back: its verified backup, or
+  /// the untouched original left beside the copy.
+  private func hasOriginal(
+    _ known: (runID: String, entry: LocalCompressManifest.Entry, parameters: LocalCompressParameters?)
+  ) -> Bool {
+    let entry = known.entry
+    if entry.replacedOriginal {
+      guard let backup = entry.backupPath,
+        (try? Hashing.sha256(ofFileAt: URL(fileURLWithPath: backup))) == entry.originalSHA256
+      else { return false }
+      return true
+    }
+    return (try? Hashing.sha256(ofFileAt: URL(fileURLWithPath: entry.originalPath)))
+      == entry.originalSHA256
   }
 
   /// The longest side of the image in `data`, read from its header.
@@ -497,16 +552,20 @@ actor LocalRunState {
   let store: LocalBackupStore
   let runID: String
   let source: LocalCompressSource?
+  let parameters: LocalCompressParameters?
   private var manifest: LocalCompressManifest?
   private var claimed = Set<String>()
   /// Files left as they were, waiting for the manifest: a run that writes
   /// nothing leaves no folder.
   private var pending: [LocalCompressManifest.Unwritten] = []
 
-  init(store: LocalBackupStore, runID: String, source: LocalCompressSource? = nil) {
+  init(store: LocalBackupStore, runID: String, source: LocalCompressSource? = nil,
+    parameters: LocalCompressParameters? = nil
+  ) {
     self.store = store
     self.runID = runID
     self.source = source
+    self.parameters = parameters
   }
 
   /// Records a file that was not written: on its entry when it failed
@@ -568,7 +627,8 @@ actor LocalRunState {
     if manifest == nil {
       manifest =
         (try? store.manifest(of: runID))
-        ?? LocalCompressManifest(runID: runID, createdAt: Date(), entries: [], source: source)
+        ?? LocalCompressManifest(runID: runID, createdAt: Date(), entries: [], source: source,
+          parameters: parameters)
     }
     if !pending.isEmpty {
       manifest!.unwritten = (manifest!.unwritten ?? []) + pending

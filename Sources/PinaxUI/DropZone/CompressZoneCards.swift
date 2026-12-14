@@ -21,6 +21,8 @@ struct CompressCardStatus: Equatable {
   /// `−82%`; nil when the change rounds to nothing.
   var percent: String?
   var isSaving = false
+  /// A skipped card whose file Pinax made before.
+  var isAlreadyCompressed = false
   /// The second line when it is not sizes: `Compressing…`, `Not smaller · left as it is`.
   var line: String?
   var lineTone: Tone = .secondary
@@ -57,6 +59,7 @@ struct CompressCardStatus: Equatable {
         shelf = [after, percent].compactMap { $0 }.joined(separator: " · ")
       case .skipped(let skip):
         kind = .skipped
+        isAlreadyCompressed = skip == .alreadyCompressed
         line = Self.reason(skip)
         meta = [
           result.sourceSize.flatMap { PinaxFormat.dimensions(width: $0.width, height: $0.height) },
@@ -269,8 +272,8 @@ enum CompressCardActions {
   static let reveal = DropZoneCardActionSpec(id: "reveal", symbol: "folder", help: "Show in Finder")
   static let copy = DropZoneCardActionSpec(id: "copy", symbol: "doc.on.doc", help: "Copy")
   static let open = DropZoneCardActionSpec(id: "open", symbol: "arrow.up.forward.square", help: "Open")
-  /// After a restore, Restore's place: make the copy again, or (when the
-  /// restore failed) show the original.
+  /// After a restore, or on an Already compressed card, Restore's place:
+  /// make the copy again, or (when the restore failed) show the original.
   static let compressAgain = DropZoneCardActionSpec(
     id: "compressAgain", symbol: "arrow.clockwise", help: "Compress Again")
   static let showOriginal = DropZoneCardActionSpec(
@@ -286,6 +289,7 @@ enum CompressCardActions {
     case .failed: [reveal]
     case .restored: [compressAgain, reveal, copy, open]
     case .notRestored: [showOriginal, reveal, copy, open]
+    case .skipped where status.isAlreadyCompressed: [compressAgain, reveal, copy, open]
     default: [restore, reveal, copy, open]
     }
   }

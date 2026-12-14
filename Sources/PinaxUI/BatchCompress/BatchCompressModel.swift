@@ -235,7 +235,8 @@ public final class BatchCompressModel: ObservableObject {
 
   private func run(
     ids: [BatchCompressRow.ID], files: [URL], parameters: BatchCompressParameters,
-    skipsMarked: Bool, then finish: @escaping @MainActor () -> Void
+    skipsMarked: Bool, recompressesSame: Bool = false,
+    then finish: @escaping @MainActor () -> Void
   ) {
     progress = Progress(done: 0, total: files.count)
     let concurrency = compressor.concurrency
@@ -246,8 +247,8 @@ public final class BatchCompressModel: ObservableObject {
     let (stream, continuation) = AsyncStream.makeStream(of: BatchEvent.self)
     let work = Task.detached {
       let run = await compressor.compress(
-        files, settings: settings, skipsMarked: skipsMarked, activity: activity,
-        source: .batchWindow
+        files, settings: settings, skipsMarked: skipsMarked,
+        recompressesSame: recompressesSame, activity: activity, source: .batchWindow
       ) { index, result in
         continuation.yield(.result(index, result))
       }
@@ -518,8 +519,8 @@ public final class BatchCompressModel: ObservableObject {
       }
       if !freshFiles.isEmpty, !Task.isCancelled {
         let run = await compressor.compress(
-          freshFiles, settings: settings, skipsMarked: false, activity: activity,
-          source: .batchWindow
+          freshFiles, settings: settings, skipsMarked: true, recompressesSame: true,
+          activity: activity, source: .batchWindow
         ) { index, result in
           continuation.yield(.result(index, result))
         }
@@ -567,6 +568,35 @@ public final class BatchCompressModel: ObservableObject {
       self.work = nil
       self.onActivity()
     }
+  }
+
+  /// Compress Again on skipped rows: each starts again from its original
+  /// with the form's settings, or is compressed as it is when Pinax has no
+  /// original of it.
+  public func compressAgain(_ ids: [BatchCompressRow.ID]) {
+    guard !isBusy else { return }
+    let wanted = Set(ids)
+    let targets = rows.filter { wanted.contains($0.id) && $0.status.isSkipped }
+    guard !targets.isEmpty else { return }
+    isRedoing = true
+    let parameters = self.parameters
+    for row in targets {
+      if let index = rows.firstIndex(where: { $0.id == row.id }) { rows[index].status = .working }
+    }
+    run(
+      ids: targets.map(\.id), files: targets.map(\.source), parameters: parameters,
+      skipsMarked: true, recompressesSame: true
+    ) { [weak self] in
+      self?.applied = parameters
+      self?.isRedoing = false
+    }
+  }
+
+  /// Whether Compress Again is offered for these rows.
+  public func canCompressAgain(_ ids: [BatchCompressRow.ID]) -> Bool {
+    guard !isBusy else { return false }
+    let wanted = Set(ids)
+    return rows.contains { wanted.contains($0.id) && $0.status.isSkipped }
   }
 
   // MARK: Selected rows

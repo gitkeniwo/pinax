@@ -141,3 +141,11 @@ public struct BatchCompressRow: Identifiable, Hashable, Sendable {
     return typeName(forExtension: ext)
   }
 }
+
+extension BatchCompressRow.Status {
+  /// Skipped because Pinax made the file before.
+  var isSkipped: Bool {
+    if case .skipped(let reason) = self { return reason == LocalCompressSkip.alreadyCompressed.title }
+    return false
+  }
+}

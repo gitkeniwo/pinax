@@ -413,6 +413,10 @@ struct BatchRowMenu: View {
     Button("Open") { model.open(ids) }
     Button("Copy") { model.copy(ids) }
     Divider()
+    if targets.contains(where: { $0.status.isSkipped }) {
+      Button("Compress Again") { model.compressAgain(ids) }
+        .disabled(!model.canCompressAgain(ids))
+    }
     if !compressed.isEmpty && compressed.allSatisfy(\.isBeside) {
       Button(CompressHistoryModel.trashCompressedCopiesTitle) {
         Task { await model.trashCompressedCopies(of: ids) }

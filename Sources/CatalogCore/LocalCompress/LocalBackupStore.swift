@@ -86,11 +86,15 @@ public struct LocalCompressManifest: Codable, Equatable, Sendable {
   /// True when the user deleted the history record while originals stay
   /// until they expire.
   public var recordDeleted: Bool?
+  /// What the run compressed with; absent in manifests written before it
+  /// was recorded. Entries redone later carry their own.
+  public var parameters: LocalCompressParameters?
 
   public init(
     version: Int = LocalCompressManifest.currentVersion, runID: String, createdAt: Date,
     entries: [Entry], source: LocalCompressSource? = nil, prunedAt: Date? = nil,
-    unwritten: [Unwritten]? = nil, imported: Bool? = nil, recordDeleted: Bool? = nil
+    unwritten: [Unwritten]? = nil, imported: Bool? = nil, recordDeleted: Bool? = nil,
+    parameters: LocalCompressParameters? = nil
   ) {
     self.version = version
     self.runID = runID
@@ -101,6 +105,7 @@ public struct LocalCompressManifest: Codable, Equatable, Sendable {
     self.unwritten = unwritten
     self.imported = imported
     self.recordDeleted = recordDeleted
+    self.parameters = parameters
   }
 
   /// Nil for a manifest without one, or with a value this version does
@@ -108,7 +113,7 @@ public struct LocalCompressManifest: Codable, Equatable, Sendable {
   public var source: LocalCompressSource? { sourceName.flatMap(LocalCompressSource.init(rawValue:)) }
 
   enum CodingKeys: String, CodingKey {
-    case version, runID, createdAt, entries, prunedAt, unwritten, imported, recordDeleted
+    case version, runID, createdAt, entries, prunedAt, unwritten, imported, recordDeleted, parameters
     case sourceName = "source"
   }
 
@@ -154,6 +159,8 @@ public struct LocalCompressManifest: Codable, Equatable, Sendable {
     /// True when the user deleted this image's record while its original stays
     /// until expiry.
     public var recordDeleted: Bool?
+    /// What this copy was made with; absent before it was recorded.
+    public var parameters: LocalCompressParameters?
 
     public var hasBackup: Bool { backupPath != nil }
   }
