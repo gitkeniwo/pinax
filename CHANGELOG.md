@@ -6,6 +6,13 @@ Entries marked **Upgrade note** need action before or after upgrading.
 
 ## Unreleased
 
+## 0.4.5 — 2026-12-14
+
+### Changed
+- Changing compression settings now compresses the images made under the old ones again, each from the original Pinax kept. Compress Again does the same on an Already compressed card or batch row, and `pinax compress` has `--force` for it.
+- The upload and compress rings are animated with Core Animation, so they run without work on the main thread.
+- Lower memory use and idle CPU: thumbnails are capped at 64 MB and decode in two tiers, the Gallery frees its content when its window closes, Settings builds a page only while it is open, and the app hands back freed memory once it is menu-bar-only.
+
 ## 0.4.4 — 2026-12-13
 
 ### Changed
