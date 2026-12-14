@@ -13,6 +13,8 @@ import UniformTypeIdentifiers
 /// retried must not move any cell. The fake fetcher fails most requests
 /// and lets a few through only once the gate opens, with pictures whose
 /// shape matches no recorded size (a very wide and a very tall one).
+// Runs in the scheduled `ui-stability` workflow, not on pull requests
+// (see Scripts/ui-stability-set.sh).
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(3))) struct GridThumbnailLoadStabilityTests {
   /// The fake network: every request fails except the allowed ones, which

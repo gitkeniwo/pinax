@@ -42,6 +42,8 @@ func gridMatrix<Case>(_ distinct: [Case], full: [Case]) -> [Case] {
 ///    the viewport, not by the catalog.
 /// 5. The pinned month header names the month under the top edge and is
 ///    pushed out by the next one.
+// Runs in the scheduled `ui-stability` workflow, not on pull requests
+// (see Scripts/ui-stability-set.sh).
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(3))) struct GridScrollStabilityTests {
   private final class FrameSink {

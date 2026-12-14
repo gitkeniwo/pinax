@@ -47,6 +47,9 @@ jobs:
   # tree. macOS 26 lays these out differently, so this job runs on macOS 15,
   # with an Xcode that has the macOS 26 SDK. Layout on macOS 26 is not
   # covered here. The CLI tests are not layout tests and run in `test`.
+  # The grid's real-time scroll and layout stability tests wait on timers and
+  # flake on shared runners, so they are skipped here and run nightly in
+  # `ui-stability.yml`; Scripts/ui-stability-set.sh names them.
   ui-tests:
     runs-on: macos-15
     timeout-minutes: 40
@@ -62,7 +65,7 @@ jobs:
           path: .build
           key: spm-macos15-xcode26.3-${{ hashFiles('Package.resolved', 'Package.swift', 'Sources/**', 'Tests/**') }}
           restore-keys: spm-macos15-xcode26.3-
-      - run: swift test --no-parallel --filter PinaxUITests --skip FocusSerial
+      - run: swift test --no-parallel --filter PinaxUITests --skip FocusSerial --skip "$(Scripts/ui-stability-set.sh)"
 
   build-app:
     if: github.event_name == 'pull_request'
