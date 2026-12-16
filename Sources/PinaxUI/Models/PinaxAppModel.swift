@@ -1221,6 +1221,13 @@ public final class PinaxAppModel: ObservableObject {
     dropZone.model.drop(fileURLs: files)
   }
 
+  /// Menu bar → Compress, on the clipboard card. Copied files are compressed
+  /// like dropped ones; image data like an image from another app.
+  public func compressFromClipboard() async {
+    guard let zone = compressZone?.model else { return }
+    await zone.compress(from: .general)
+  }
+
   // MARK: - The current project
 
   /// What the Project menu's Scan Now scans: the current project when it

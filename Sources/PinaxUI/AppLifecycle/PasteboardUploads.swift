@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import UniformTypeIdentifiers
 
 /// Pasteboard surfaces for the menu bar and menu commands. Reads run off the
 /// main thread: pasteboard access round-trips to the pasteboard server, and
@@ -36,6 +37,45 @@ enum PasteboardUploads {
         }
       }
       return []
+    }.value
+  }
+
+  /// What "Compress" on the clipboard card compresses: file URLs win, as for
+  /// upload; otherwise image data, in its own format when the pasteboard has
+  /// JPEG or PNG and as TIFF only without them, written to a temporary folder
+  /// and handed over as an image from another app. A copy made in Photos
+  /// gives nothing: its file may be a small preview of the photo.
+  static func collectForCompression(
+    from pasteboard: NSPasteboard = .general,
+    temporaryDirectory: URL = FileManager.default.temporaryDirectory,
+    now: Date = Date()
+  ) async -> ImageDrop? {
+    await Task.detached(priority: .userInitiated) {
+      guard !ImageDropReader.isFromPhotos(pasteboard) else { return nil }
+      if let urls = pasteboard.readObjects(
+        forClasses: [NSURL.self],
+        options: [.urlReadingFileURLsOnly: true]
+      ) as? [URL], !urls.isEmpty {
+        return .files(urls)
+      }
+      let jpeg = NSPasteboard.PasteboardType(UTType.jpeg.identifier)
+      let listed = (pasteboard.types ?? []).filter { $0 == jpeg || $0 == .png }
+      for type in listed + [.tiff] {
+        guard let data = pasteboard.data(forType: type) else { continue }
+        let fileExtension = UTType(type.rawValue)?.preferredFilenameExtension ?? "png"
+        let name = "\(timestampedName(prefix: "pasted-", now: now)).\(fileExtension)"
+        do {
+          let file = try ImageIntakeFolder.make(in: temporaryDirectory)
+            .appendingPathComponent(name)
+          try data.write(to: file, options: .atomic)
+          let image = PendingImage(name: name, origin: .otherApp)
+          image.settle(.success(file))
+          return .images([image])
+        } catch {
+          continue
+        }
+      }
+      return nil
     }.value
   }
 

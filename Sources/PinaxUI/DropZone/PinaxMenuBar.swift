@@ -205,9 +205,10 @@ private struct MenuBarHome: View {
       firstRun
     } else {
       if let clipboard = panel.clipboard, summary.clipboard != nil {
-        ClipboardCard(image: clipboard) {
-          Task { await app.uploadFromClipboard() }
-        }
+        ClipboardCard(
+          image: clipboard, hasCompressZone: app.compressZone != nil,
+          upload: { Task { await app.uploadFromClipboard() } },
+          compress: { Task { await app.compressFromClipboard() } })
       }
       RecentGrid(app: app, panel: panel, uploads: summary.recent)
       if let library {
@@ -343,7 +344,9 @@ struct ProjectMenu: View {
 
 private struct ClipboardCard: View {
   let image: ClipboardImage
+  let hasCompressZone: Bool
   let upload: () -> Void
+  let compress: () -> Void
 
   var body: some View {
     HStack(spacing: 10) {
@@ -359,11 +362,21 @@ private struct ClipboardCard: View {
       VStack(alignment: .leading, spacing: 2) {
         Text("Image on clipboard").pinaxBody().bold()
         Text(image.info.detailLine).pinaxSecondary().foregroundStyle(.secondary)
+          .lineLimit(1).truncationMode(.tail)
+        // Under the text: beside it, two buttons leave it too little width.
+        HStack(spacing: 6) {
+          Button("Upload", action: upload)
+            .buttonStyle(.borderedProminent)
+            .tint(PinaxPalette.accentFill)
+          Button("Compress", action: compress)
+            .buttonStyle(.bordered)
+            .disabled(!hasCompressZone || image.isFromPhotos)
+            .help(image.isFromPhotos ? "Drag the photo from Photos instead" : "")
+        }
+        .fixedSize()
+        .padding(.top, 4)
       }
-      Spacer(minLength: 4)
-      Button("Upload", action: upload)
-        .buttonStyle(.borderedProminent)
-        .tint(PinaxPalette.accentFill)
+      Spacer(minLength: 0)
     }
     .padding(10)
     .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))

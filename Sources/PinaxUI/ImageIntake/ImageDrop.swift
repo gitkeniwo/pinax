@@ -119,6 +119,10 @@ enum ImageDropReader {
       as? [URL] ?? []
   }
 
+  static func isFromPhotos(_ pasteboard: NSPasteboard) -> Bool {
+    isFromPhotos(pasteboard.pasteboardItems ?? [])
+  }
+
   private static func isFromPhotos(_ items: [NSPasteboardItem]) -> Bool {
     items.contains { $0.types.contains(photosAsset) }
   }

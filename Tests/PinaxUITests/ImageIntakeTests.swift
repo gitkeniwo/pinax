@@ -273,6 +273,66 @@ import UniformTypeIdentifiers
     #expect(box.temporaryFiles.isEmpty)
   }
 
+  @Test("Compress from the clipboard: a copied file is compressed as a file")
+  func clipboardFile() async throws {
+    let box = try IntakeBox()
+    defer { box.remove() }
+    let file = try box.photo("copied.jpg", seed: 30)
+    let model = box.model()
+    let pasteboard = box.pasteboard([.file(file)])
+    await model.compress(from: pasteboard, temporaryDirectory: box.temporary)
+    await waitUntil { !model.cards.isEmpty && !model.isProcessing }
+    #expect(model.cards.map(\.origin) == [.file])
+    #expect(model.cards.map(\.filename) == ["copied.jpg"])
+    #expect(box.savedFiles.isEmpty)
+    #expect(box.temporaryFiles.isEmpty)
+  }
+
+  @Test("Compress from the clipboard: image data is saved to the folder, JPEG before TIFF")
+  func clipboardData() async throws {
+    let box = try IntakeBox()
+    defer { box.remove() }
+    let jpeg = try Data(contentsOf: box.photo("source.jpg", seed: 31))
+    let pasteboard = box.pasteboard([
+      .data([(.tiff, Data([9])), (.init("public.jpeg"), jpeg)])
+    ])
+    let model = box.model()
+    await model.compress(from: pasteboard, temporaryDirectory: box.temporary)
+    #expect(model.cards.map(\.origin) == [.otherApp])
+    await waitUntil { !model.isProcessing }
+    let saved = try #require(box.savedFiles.first)
+    #expect(box.savedFiles.count == 1)
+    #expect(saved.hasPrefix("pasted-") && saved.hasSuffix(".jpeg"))
+    let card = try #require(model.cards.first)
+    model.restore(card.id)
+    await waitUntil { model.cards.first?.phase == .restored }
+    #expect(try Data(contentsOf: box.received.appendingPathComponent(saved)) == jpeg)
+    #expect(box.temporaryFiles.isEmpty)
+  }
+
+  @Test("Compress from the clipboard: a copy made in Photos is refused, preview file or data")
+  func clipboardPhotos() async throws {
+    let box = try IntakeBox()
+    defer { box.remove() }
+    let preview = try box.photo("preview.jpg", seed: 32, width: 64, height: 48)
+    let asset = (ImageDropReader.photosAsset, Data([1]))
+    let boards = [
+      box.pasteboard([
+        .data([asset, (.fileURL, Data(preview.absoluteString.utf8))])
+      ]),
+      box.pasteboard([.data([asset, (.init("public.jpeg"), try Data(contentsOf: preview))])]),
+    ]
+    let model = box.model()
+    for pasteboard in boards {
+      #expect(ClipboardImageProbe.probe(pasteboard)?.isFromPhotos == true)
+      await model.compress(from: pasteboard, temporaryDirectory: box.temporary)
+      #expect(model.cards.isEmpty)
+      #expect(!model.isWindowVisible)
+    }
+    #expect(box.savedFiles.isEmpty)
+    #expect(box.temporaryFiles.isEmpty)
+  }
+
   @Test("A taken name gets a number and nothing is overwritten; the folder is made when missing")
   func nameCollision() async throws {
     let box = try IntakeBox()

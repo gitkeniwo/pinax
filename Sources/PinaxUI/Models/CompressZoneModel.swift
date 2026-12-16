@@ -407,6 +407,20 @@ public final class CompressZoneModel: ObservableObject {
     }
   }
 
+  /// Takes the image on `pasteboard` in, as a drop.
+  func compress(
+    from pasteboard: NSPasteboard,
+    temporaryDirectory: URL = FileManager.default.temporaryDirectory
+  ) async {
+    switch await PasteboardUploads.collectForCompression(
+      from: pasteboard, temporaryDirectory: temporaryDirectory)
+    {
+    case .files(let urls): drop(fileURLs: urls)
+    case .images(let images): drop(images: images)
+    case nil: break
+    }
+  }
+
   /// Images another app is handing over arrive. Each gets its card now; as
   /// its file comes it is saved to the folder for such images and then
   /// compressed there, the original backed up like any other. More than the
