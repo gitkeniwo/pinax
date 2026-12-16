@@ -2,10 +2,11 @@ name: Release
 
 # Run by hand once CI is green on the commit to release:
 #   gh workflow run release.yml -f version=X.Y.Z [--ref release/X.Y.Z]
-# The job does not run the tests itself; it requires the CI `test` job of
-# this exact commit to have passed (`ui-tests` is not required). The tag is
-# created only when the release is published, so a failed run leaves nothing
-# to clean up.
+# The workflow does not run the tests itself; it requires the CI `test` and
+# `lint` jobs of this exact commit to have passed (`ui-tests` is not
+# required), and waits for them on Linux so that no macOS runner is held. The
+# tag is created only when the release is published, so a failed run leaves
+# nothing to clean up.
 on:
   workflow_dispatch:
     inputs:
@@ -21,12 +22,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    runs-on: macos-26
-    timeout-minutes: 90
-    environment: release
+  check:
+    runs-on: ubuntu-latest
+    # Bounds the wait for CI, including time its jobs spend queued.
+    timeout-minutes: 120
     permissions:
-      contents: write
+      contents: read
       actions: read
     env:
       VERSION: ${{ inputs.version }}
@@ -34,20 +35,18 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - name: Check the version and changelog
         run: |
           if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
             echo "error: tag $TAG already exists" >&2
             exit 1
           fi
-          mkdir -p "$RUNNER_TEMP/dist"
-          Scripts/release-notes.sh "$VERSION" > "$RUNNER_TEMP/dist/NOTES.md"
-          printf '\nSource commit %s. Not notarized: see the cask caveats.\n' "$(git rev-parse --short HEAD)" >> "$RUNNER_TEMP/dist/NOTES.md"
+          Scripts/release-notes.sh "$VERSION" > /dev/null
       # The commit must have a CI run (push or workflow_dispatch) whose `test`
-      # job succeeded; a `test` job still running is waited for. The
-      # `ui-tests` job does not gate the release: its result is only reported.
+      # and `lint` jobs succeeded; jobs still running are waited for. A
+      # completed run without a `lint` job is from before lint was a job of
+      # its own and ran the rules inside `test`. The `ui-tests` job does not
+      # gate the release: its result is only reported.
       - name: Require green CI on this commit
         run: |
           RUN=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&per_page=20" \
@@ -62,12 +61,25 @@ jobs:
               --jq ".jobs[] | select(.name == \"$1\") | \"\(.status) \(.conclusion // \"\")\""
           }
           while :; do
-            STATE=$(job_state test)
-            echo "test: ${STATE:-not started}"
-            case "$STATE" in
-              "completed success") break ;;
-              completed*) echo "error: the CI test job is not green on $GITHUB_SHA" >&2; exit 1 ;;
-            esac
+            # Read before the jobs: once the run is completed, a job that is
+            # missing from them is not going to appear.
+            RUN_STATUS=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" --jq .status)
+            TEST=$(job_state test)
+            LINT=$(job_state lint)
+            echo "test: ${TEST:-not started}, lint: ${LINT:-not started}"
+            for STATE in "$TEST" "$LINT"; do
+              case "$STATE" in
+                "completed success") ;;
+                completed*) echo "error: the CI test and lint jobs are not green on $GITHUB_SHA" >&2; exit 1 ;;
+              esac
+            done
+            if [ "$TEST" = "completed success" ]; then
+              [ "$LINT" = "completed success" ] && break
+              [ -z "$LINT" ] && [ "$RUN_STATUS" = completed ] && break
+            elif [ -z "$TEST" ] && [ "$RUN_STATUS" = completed ]; then
+              echo "error: CI run $RUN finished without a test job" >&2
+              exit 1
+            fi
             sleep 60
           done
           UI=$(job_state ui-tests)
@@ -75,20 +87,40 @@ jobs:
             "completed success") echo "ui-tests: success" ;;
             *) echo "::warning::ui-tests is '${UI:-missing}' on $GITHUB_SHA; releasing anyway" ;;
           esac
-      - uses: actions/cache@v4
+
+  release:
+    needs: check
+    runs-on: macos-26
+    timeout-minutes: 90
+    environment: release
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ inputs.version }}
+      TAG: v${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
         with:
-          path: .build
-          key: spm-${{ runner.os }}-${{ hashFiles('Package.resolved') }}
+          fetch-depth: 0
+      - name: Write the release notes
+        run: |
+          mkdir -p "$RUNNER_TEMP/dist"
+          Scripts/release-notes.sh "$VERSION" > "$RUNNER_TEMP/dist/NOTES.md"
+          printf '\nSource commit %s. Not notarized: see the cask caveats.\n' "$(git rev-parse --short HEAD)" >> "$RUNNER_TEMP/dist/NOTES.md"
       - name: Import signing certificate
         env:
           SIGNING_CERT_P12: ${{ secrets.SIGNING_CERT_P12 }}
           SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
         run: Scripts/ci-import-cert.sh
       - uses: actions/cache@v4
+        id: helpers
         with:
           path: .build/helpers
           key: helpers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Scripts/build-helpers.sh') }}
+      # build-helpers.sh needs it only when there is something to build.
       - name: Install nasm
+        if: steps.helpers.outputs.cache-hit != 'true'
         env:
           HOMEBREW_NO_INSTALL_CLEANUP: 1
           HOMEBREW_NO_ENV_HINTS: 1
