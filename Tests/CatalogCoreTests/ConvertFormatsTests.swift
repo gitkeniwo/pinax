@@ -116,6 +116,67 @@ private enum Encoded {
     #expect(MimeDetector.mimeType(of: bmp, fileExtension: "") == "image/bmp")
   }
 
+  // MARK: - Local rules
+
+  /// A noisy photo stored as a very low quality HEIC: its JPEG is larger.
+  private static func growingHEIC() throws -> Data {
+    try F.heic(try F.photo(width: 640, height: 480, noise: 48), quality: 0.05)
+  }
+
+  @Test(
+    "Locally a HEIC whose JPEG is not smaller is skipped, unless asked for",
+    .enabled(if: F.canEncodeHEIC))
+  func growingHEICLocally() throws {
+    let source = try Self.growingHEIC()
+    func run(_ settings: LocalCompressSettings) -> CompressionResult {
+      F.compressBuiltIn(
+        source, options: settings.compressorOptions, rules: settings.formatRules,
+        notSmallerSize: nil)
+    }
+
+    #expect(run(LocalCompressSettings(output: .automatic)) == .skipped(.notSmaller))
+    #expect(LocalCompressSettings(output: .keepFormat).formatRules.convertsOnlyWhenSmaller)
+
+    let jpeg = try #require(run(LocalCompressSettings(output: .jpeg)).compressedImage)
+    #expect(jpeg.mime == "image/jpeg")
+    #expect(jpeg.byteSize > source.count)
+
+    let kept = try #require(run(LocalCompressSettings(keepsLarger: true)).compressedImage)
+    #expect(kept.mime == "image/jpeg")
+    #expect(kept.byteSize > source.count)
+
+    #expect(!LocalCompressSettings(output: .png).formatRules.convertsOnlyWhenSmaller)
+  }
+
+  @Test("On upload the same HEIC is converted though it grows", .enabled(if: F.canEncodeHEIC))
+  func growingHEICOnUpload() throws {
+    let source = try Self.growingHEIC()
+    let image = try #require(
+      F.compressBuiltIn(source, options: LocalCompressSettings.defaultOptions).compressedImage)
+    #expect(image.mime == "image/jpeg")
+    #expect(image.byteSize > source.count)
+  }
+
+  @Test("A local HEIC that is not smaller is left untouched on disk", .enabled(if: F.canEncodeHEIC))
+  func growingHEICFile() async throws {
+    let folder = FileManager.default.temporaryDirectory
+      .appendingPathComponent("pinax-heic-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let source = try Self.growingHEIC()
+    let url = folder.appendingPathComponent("photo.heic")
+    try source.write(to: url)
+
+    let compressor = LocalCompressor(
+      store: LocalBackupStore(root: folder.appendingPathComponent(".originals")))
+    let run = await compressor.compress([url])
+
+    #expect(run.results.first?.outcome == .skipped(.compressor(.notSmaller)))
+    #expect(try Data(contentsOf: url) == source)
+    #expect(
+      !FileManager.default.fileExists(atPath: folder.appendingPathComponent("photo.jpg").path))
+  }
+
   // MARK: - Fingerprint and settings
 
   @Test("The fingerprint lists the set in a fixed order and reads back")

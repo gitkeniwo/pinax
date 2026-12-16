@@ -6,6 +6,9 @@ Entries marked **Upgrade note** need action before or after upgrading.
 
 ## Unreleased
 
+### Fixed
+- Compressing a HEIC, TIFF or other converted file on your Mac leaves it as it is when the JPEG would not be smaller. Choosing JPEG or PNG, or turning on Keep if larger, still converts it. Uploads are unchanged.
+
 ## 0.4.5 — 2026-12-14
 
 ### Changed

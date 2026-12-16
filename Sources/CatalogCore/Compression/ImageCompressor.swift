@@ -23,7 +23,8 @@ import ImageIO
 /// - HEIC, WebP, AVIF, JPEG XL, BMP and TIFF are converted when
 ///   `convertsToJPEG` has their format: to JPEG whatever the size, or, with
 ///   transparent pixels, to a quantized PNG. When that PNG would visibly
-///   change the image, the result is `.skipped(.tooManyColors)`.
+///   change the image, the result is `.skipped(.tooManyColors)`. With
+///   `FormatRules.convertsOnlyWhenSmaller` they are under the savings rule too.
 /// - A PNG is also left a PNG when `convertsToJPEG` does not have `.png`.
 /// - Anything with more than one frame, formats not converted, and other
 ///   formats (GIF, SVG…) are skipped.
@@ -57,9 +58,11 @@ public enum ImageCompressor {
     var prefersJPEG = false
     /// Only a quantized PNG copy is made, whatever the source format.
     var prefersPNG = false
-    /// A JPEG or PNG source gets its copy even when it saves too little or
-    /// is larger.
+    /// A source gets its copy even when it saves too little or is larger.
     var keepsAnySize = false
+    /// A HEIC (or WebP, TIFF…) is converted only when the copy saves enough,
+    /// like a JPEG or PNG. Off for uploads, which convert whatever the size.
+    var convertsOnlyWhenSmaller = false
 
     static let `default` = FormatRules()
     static let keepFormat = FormatRules(keepsFormat: true)
@@ -310,7 +313,7 @@ public enum ImageCompressor {
     guard let smallest = candidates.min(by: { $0.byteSize < $1.byteSize }) else {
       return (.skipped(tooManyColors ? .tooManyColors : .unreadable), traits)
     }
-    if format.compressesOnlyWhenSmaller && !rules.keepsAnySize
+    if (format.compressesOnlyWhenSmaller || rules.convertsOnlyWhenSmaller) && !rules.keepsAnySize
       && !savesEnough(sourceByteSize: data.count, outputByteSize: smallest.byteSize)
     {
       notSmallerSize?(smallest.byteSize)
@@ -438,8 +441,8 @@ public enum ImageCompressor {
     /// Whether the compressor can write a copy in this same format.
     var canStayInFormat: Bool { self == .jpeg || self == .png }
 
-    /// A converted format is converted whatever the size; JPEG and PNG are
-    /// copied only when it pays.
+    /// JPEG and PNG are copied only when it pays; a converted format only
+    /// with `FormatRules.convertsOnlyWhenSmaller`.
     var compressesOnlyWhenSmaller: Bool { self == .jpeg || self == .png }
   }
 

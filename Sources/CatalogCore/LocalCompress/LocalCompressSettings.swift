@@ -3,7 +3,7 @@ import Foundation
 /// The format a local copy is written in.
 public enum LocalOutputFormat: String, CaseIterable, Codable, Hashable, Sendable {
   /// What `convertsToJPEG` says: a JPEG stays JPEG, a format in the set
-  /// becomes JPEG (or PNG when transparent), and an opaque PNG becomes
+  /// becomes JPEG (or PNG when transparent) when that is smaller, and an opaque PNG becomes
   /// whichever of PNG and JPEG is smaller.
   case automatic
   /// A JPEG stays JPEG and a PNG stays PNG; other formats are skipped.
@@ -80,7 +80,7 @@ public struct LocalCompressSettings: Hashable, Codable, Sendable {
   /// stays: these are the person's own files.
   public var options: CompressionOptions
   public var output: LocalOutputFormat
-  /// Keep a JPEG or PNG copy that saves too little, or is even larger.
+  /// Keep a copy that saves too little, or is even larger.
   public var keepsLarger: Bool
   public var placement: LocalPlacement
   /// Scales each image by this factor (0.5 halves its sides) before
@@ -132,8 +132,12 @@ public struct LocalCompressSettings: Hashable, Codable, Sendable {
   var formatRules: ImageCompressor.FormatRules {
     var rules: ImageCompressor.FormatRules
     switch output {
-    case .automatic: rules = .default
-    case .keepFormat: rules = .keepFormat
+    case .automatic:
+      rules = .default
+      rules.convertsOnlyWhenSmaller = true
+    case .keepFormat:
+      rules = .keepFormat
+      rules.convertsOnlyWhenSmaller = true
     case .jpeg:
       rules = .default
       rules.prefersJPEG = true

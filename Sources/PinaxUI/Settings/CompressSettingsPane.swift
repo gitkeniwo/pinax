@@ -24,7 +24,7 @@ struct CompressSettingsPane: View {
   static let sameFormatTitle = "When the format stays"
   static let changedFormatTitle = "When the format changes"
   static let convertTitle = "Convert to"
-  static let keepFormatNote = "HEIC, TIFF and other camera formats become JPEG."
+  static let keepFormatNote = "HEIC, TIFF and other camera formats become JPEG if smaller."
   static let adaptiveTitle = "Adaptive (PNG ↔ JPEG)"
   static let metadataTitle = "Keep metadata"
   static let metadataSubtitle = "Color profiles are always kept."
