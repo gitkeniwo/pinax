@@ -72,3 +72,10 @@ let package = Package(
     ),
   ]
 )
+
+// CI's `test` job sets this. It never runs the UI tests, and `--skip` and
+// `--filter` only choose what runs: SwiftPM compiles every test target in the
+// package, so leaving the target out is what saves compiling it.
+if Context.environment["PINAX_SKIP_UI_TESTS"] == "1" {
+  package.targets.removeAll { $0.name == "PinaxUITests" }
+}
