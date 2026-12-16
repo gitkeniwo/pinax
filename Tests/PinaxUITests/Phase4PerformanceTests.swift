@@ -441,7 +441,7 @@ import Testing
     var ends = 0
     let monitor = DragMonitor(
       pasteboard: pasteboard,
-      onSample: { urls, flags in recorder.append((urls, flags)) },
+      onSample: { urls, flags in recorder.append((urls.fileURLs, flags)) },
       onDragEnded: { ends += 1 })
     monitor.baselinePasteboard()
 
@@ -488,7 +488,7 @@ import Testing
     let recorder = DragSampleRecorder()
     let monitor = DragMonitor(
       pasteboard: pasteboard,
-      onSample: { urls, flags in recorder.append((urls, flags)) },
+      onSample: { urls, flags in recorder.append((urls.fileURLs, flags)) },
       onDragEnded: {})
     monitor.baselinePasteboard()
 

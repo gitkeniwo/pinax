@@ -41,6 +41,15 @@ struct CompressCardStatus: Equatable {
   init(_ card: CompressZoneModel.Card, retentionDays: Int, convertsToJPEG: Set<ConvertibleFormat>) {
     let originalSize = PinaxFormat.fileSize(Int64(card.originalBytes))
     switch card.phase {
+    case .receiving:
+      kind = .waiting
+      line = DropZoneCardStatus.gettingImage
+      shelf = DropZoneCardStatus.gettingImage
+    case .notReceived:
+      kind = .failed
+      line = DropZoneCardStatus.notReceived
+      lineTone = .failed
+      shelf = DropZoneCardStatus.notReceived
     case .waiting, .compressing:
       kind = card.phase == .waiting ? .waiting : .compressing
       line = card.phase == .waiting ? Self.waiting : Self.compressing
@@ -54,7 +63,7 @@ struct CompressCardStatus: Equatable {
         sizes = "\(PinaxFormat.fileSize(Int64(result.sourceBytes))) → \(after)"
         percent = Self.percent(before: result.sourceBytes, after: result.outputBytes)
         isSaving = (result.outputBytes ?? result.sourceBytes) < result.sourceBytes
-        meta = [Self.dimensions(result), Self.destination(result)].compactMap { $0 }
+        meta = [Self.dimensions(result), Self.destination(result, origin: card.origin)].compactMap { $0 }
           .joined(separator: " · ")
         shelf = [after, percent].compactMap { $0 }.joined(separator: " · ")
       case .skipped(let skip):
@@ -127,9 +136,11 @@ struct CompressCardStatus: Equatable {
     return "\(before) → \(after)"
   }
 
-  /// Where the copy went.
-  static func destination(_ result: LocalCompressResult) -> String? {
+  /// Where the copy went. An image from another app was not there before,
+  /// so nothing the person had was replaced.
+  static func destination(_ result: LocalCompressResult, origin: ImageOrigin = .file) -> String? {
     guard let output = result.output else { return nil }
+    if origin.isReceived { return "Saved to \(output.deletingLastPathComponent().lastPathComponent)" }
     if output.standardizedFileURL.path == result.source.standardizedFileURL.path {
       return "Replaced in place"
     }
@@ -297,7 +308,7 @@ enum CompressCardActions {
   static func isEnabled(
     _ spec: DropZoneCardActionSpec, card: CompressZoneModel.Card, status: CompressCardStatus
   ) -> Bool {
-    if status.isPending || status.kind == .trashed { return false }
+    if status.isPending || status.kind == .trashed || card.phase == .notReceived { return false }
     if spec.id == restore.id { return card.backup != nil }
     return true
   }
@@ -605,7 +616,7 @@ struct CompressFormatPill: View {
 
   var body: some View {
     Menu {
-      ForEach(choice.items(placement: model.preferences.placement)) { item in
+      ForEach(choice.items(placement: model.settings(for: card.origin).placement)) { item in
         Toggle(
           isOn: Binding(
             get: { item.isChecked },

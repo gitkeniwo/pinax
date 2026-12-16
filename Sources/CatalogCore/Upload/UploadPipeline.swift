@@ -312,9 +312,13 @@ public final class UploadPipeline: Sendable {
   /// compressed copy is, recorded with the original's hash. Either way the
   /// bytes about to be sent are looked up once more, since a compressed copy
   /// may already be in the catalog.
+  ///
+  /// With `removesLocation`, an original about to be sent has its GPS
+  /// position taken out first; when that fails, so does the upload.
   public func upload(
     _ prepared: PreparedUpload,
     useOriginal: Bool,
+    removesLocation: Bool = false,
     dryRun: Bool = false,
     date: Date = Date(),
     sourceURL: String? = nil
@@ -351,8 +355,10 @@ public final class UploadPipeline: Sendable {
       }
     }
 
-    let data = compressed?.data ?? source
-    let sha256 = compressed.map { Hashing.sha256(of: $0.data) } ?? sourceSHA256
+    let data =
+      try compressed?.data ?? (removesLocation ? ImageLocation.removed(from: source) : source)
+    let sha256 =
+      compressed == nil && !removesLocation ? sourceSHA256 : Hashing.sha256(of: data)
     let existing = try existingAsset(backendID: backendID, sha256: sha256)
     if let existing, !force || dryRun {
       return try deduplicate(

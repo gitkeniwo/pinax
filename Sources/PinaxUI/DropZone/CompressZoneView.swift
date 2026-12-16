@@ -84,9 +84,11 @@ struct CompressZoneView: View {
 
     func body(content: Content) -> some View {
       if isOn {
-        content.dropDestination(for: URL.self) { urls, _ in
-          model.drop(fileURLs: urls)
-          return true
+        content.imageDropTarget { drop, _ in
+          switch drop {
+          case .files(let urls): model.drop(fileURLs: urls)
+          case .images(let images): model.drop(images: images)
+          }
         } isTargeted: { targeted in
           state.isDropTargeted = targeted
         }
@@ -139,21 +141,21 @@ struct CompressZoneView: View {
 
   private var dragOverlay: some View {
     ZoneDragLayout(
-      kind: .compress, fileURLs: model.draggedFileURLs, reducesMotion: reducesMotion
+      kind: .compress, drag: model.draggedImages, reducesMotion: reducesMotion
     ) {
       VStack(spacing: M.textSpacing) {
         Text(Self.dragTitle)
           .pinaxTitle()
           .fontWeight(.bold)
           .foregroundStyle(palette.primary)
-        Text(model.destinationSummary)
+        Text(model.dragDestinationSummary)
           .foregroundStyle(palette.secondary)
           .pinaxSecondary()
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel("\(Self.dragTitle), \(model.destinationSummary)")
+    .accessibilityLabel("\(Self.dragTitle), \(model.dragDestinationSummary)")
   }
 
   private var list: some View {

@@ -7,7 +7,7 @@ import Foundation
 /// show.
 @MainActor
 public final class DragHub {
-  public typealias Sample = @MainActor ([URL], NSEvent.ModifierFlags) -> Void
+  public typealias Sample = @MainActor (DraggedImages, NSEvent.ModifierFlags) -> Void
   public typealias Ended = @MainActor () -> Void
 
   private struct Listener {
@@ -23,7 +23,7 @@ public final class DragHub {
   public init(pasteboard: any DragPasteboardReading = SystemDragPasteboard()) {
     monitor = DragMonitor(
       pasteboard: pasteboard,
-      onSample: { [weak self] urls, flags in self?.broadcast(urls, flags) },
+      onSample: { [weak self] drag, flags in self?.broadcast(drag, flags) },
       onDragEnded: { [weak self] in self?.broadcastEnd() })
   }
 
@@ -56,8 +56,8 @@ public final class DragHub {
     if wanted { monitor.start() } else { monitor.stop() }
   }
 
-  private func broadcast(_ urls: [URL], _ flags: NSEvent.ModifierFlags) {
-    for listener in listeners.values where listener.isActive { listener.sample(urls, flags) }
+  private func broadcast(_ drag: DraggedImages, _ flags: NSEvent.ModifierFlags) {
+    for listener in listeners.values where listener.isActive { listener.sample(drag, flags) }
   }
 
   private func broadcastEnd() {

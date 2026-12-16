@@ -393,7 +393,7 @@ import Testing
     model.dragVisibilityModifier = .option
     let monitor = DragMonitor(
       pasteboard: pasteboard,
-      onSample: { model.dragDidChange(fileURLs: $0, modifiers: $1) },
+      onSample: { model.dragDidChange($0, modifiers: $1) },
       onDragEnded: { model.dragDidEnd() }
     )
     monitor.baselinePasteboard()
@@ -432,7 +432,7 @@ import Testing
     model.dragVisibilityModifier = .option
     let monitor = DragMonitor(
       pasteboard: pasteboard,
-      onSample: { model.dragDidChange(fileURLs: $0, modifiers: $1) },
+      onSample: { model.dragDidChange($0, modifiers: $1) },
       onDragEnded: { model.dragDidEnd() }
     )
     monitor.baselinePasteboard()

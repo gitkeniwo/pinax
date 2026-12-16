@@ -6,6 +6,11 @@ Entries marked **Upgrade note** need action before or after upgrading.
 
 ## Unreleased
 
+### Added
+- Drop images from other apps on the upload zone, the compress zone and the batch window: photos from Photos at full size, images from Safari and Chrome, and the screenshot thumbnail. Dragging one shows the zones, as a file does. Videos are left out, and a Live Photo gives its still.
+- Compressed images from other apps are saved in Downloads, or the folder set in Settings › Compress › Images from other apps. The original is kept like any other, so Restore Original and Compress Again work.
+- A photo from Photos that is uploaded as it is loses its GPS position first, without being encoded again. If that fails, so does the upload.
+
 ### Fixed
 - Compressing a HEIC, TIFF or other converted file on your Mac leaves it as it is when the JPEG would not be smaller. Choosing JPEG or PNG, or turning on Keep if larger, still converts it. Uploads are unchanged.
 

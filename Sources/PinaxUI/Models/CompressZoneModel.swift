@@ -17,6 +17,10 @@ public final class CompressZoneModel: ObservableObject {
   /// One dropped image.
   public struct Card: Identifiable, Equatable {
     public enum Phase: Equatable {
+      /// Another app is still handing the image over.
+      case receiving
+      /// It never did.
+      case notReceived
       case waiting
       case compressing
       /// Compressed, skipped or failed.
@@ -30,12 +34,15 @@ public final class CompressZoneModel: ObservableObject {
       /// The copy saved beside the original went to the Trash.
       case movedToTrash
 
-      public var isPending: Bool { self == .waiting || self == .compressing }
+      public var isPending: Bool {
+        self == .receiving || self == .waiting || self == .compressing
+      }
     }
 
     public let id: UUID
     /// The file as it was dropped (and is again after a restore).
     public var original: URL
+    public let origin: ImageOrigin
     public var phase: Phase
     public var thumbnail: CGImage?
     public var originalBytes: Int
@@ -50,10 +57,12 @@ public final class CompressZoneModel: ObservableObject {
 
     public init(
       id: UUID = UUID(), original: URL, phase: Phase = .waiting, thumbnail: CGImage? = nil,
-      originalBytes: Int = 0, result: LocalCompressResult? = nil, sourceMime: String? = nil
+      originalBytes: Int = 0, result: LocalCompressResult? = nil, sourceMime: String? = nil,
+      origin: ImageOrigin = .file
     ) {
       self.id = id
       self.original = original
+      self.origin = origin
       self.phase = phase
       self.thumbnail = thumbnail
       self.originalBytes = originalBytes
@@ -81,6 +90,7 @@ public final class CompressZoneModel: ObservableObject {
     }
 
     public var isFailed: Bool {
+      if phase == .notReceived { return true }
       if case .done(let result) = phase, case .failed = result.outcome { return true }
       return false
     }
@@ -138,7 +148,8 @@ public final class CompressZoneModel: ObservableObject {
   @Published public private(set) var batch: BatchCard?
 
   @Published public private(set) var isDragActive = false
-  @Published public private(set) var draggedFileURLs: [URL] = []
+  @Published public private(set) var draggedImages = DraggedImages()
+  public var draggedFileURLs: [URL] { draggedImages.fileURLs }
   @Published public private(set) var isWindowVisible = false
   @Published public private(set) var isPresenting = false
   @Published public private(set) var isPinned = false
@@ -154,9 +165,10 @@ public final class CompressZoneModel: ObservableObject {
   /// the panel hiding. 0 = never.
   public var autoHidesResultsAfter: TimeInterval = 0
 
-  /// Opens the batch window with these files. Until one is wired the zone
+  /// Opens the batch window with these images, received ones already in
+  /// their folder. Until one is wired the zone
   /// still shows the batch card.
-  public var openBatchWindow: (([URL]) -> Void)?
+  public var openBatchWindow: (([DroppedImage]) -> Void)?
   /// Brings the batch window forward (the batch card and Show Window).
   public var showBatchWindow: (() -> Void)?
   /// The batch card's Restore Originals.
@@ -197,6 +209,13 @@ public final class CompressZoneModel: ObservableObject {
   /// last idle.
   private var progressIDs: Set<UUID> = []
   private var cancelCountdown: (@MainActor () -> Void)?
+  /// The images other apps are still handing over, by card.
+  private var receiving: [UUID: PendingImage] = [:]
+  /// Received cards waiting to be compressed, and the run that has the ones
+  /// before them: images arrive one by one, and one run at a time takes
+  /// what is there.
+  private var received: [UUID] = []
+  private var receivedRun: UUID?
 
   public init(
     preferences: LocalCompressPreferences,
@@ -221,18 +240,22 @@ public final class CompressZoneModel: ObservableObject {
   // MARK: - Drag lifecycle
 
   public func dragDidChange(fileURLs: [URL], modifiers: NSEvent.ModifierFlags) {
+    dragDidChange(DraggedImages(fileURLs: fileURLs), modifiers: modifiers)
+  }
+
+  public func dragDidChange(_ drag: DraggedImages, modifiers: NSEvent.ModifierFlags) {
     let gateSatisfied = dragVisibilityModifier?.isSatisfied(by: modifiers) ?? true
-    let active = !fileURLs.isEmpty && gateSatisfied
+    let active = !drag.isEmpty && gateSatisfied
     let wasActive = isDragActive
     isDragActive = active
-    if fileURLs != draggedFileURLs { draggedFileURLs = fileURLs }
+    if drag != draggedImages { draggedImages = drag }
     if active != wasActive { restartCountdown() }
     refreshVisibility()
   }
 
   public func dragDidEnd() {
     isDragActive = false
-    draggedFileURLs = []
+    draggedImages = DraggedImages()
     restartCountdown()
     refreshVisibility()
   }
@@ -240,7 +263,7 @@ public final class CompressZoneModel: ObservableObject {
   /// The switch went off: the panel goes, whatever kept it up.
   public func disable() {
     isDragActive = false
-    draggedFileURLs = []
+    draggedImages = DraggedImages()
     isShownOnDemand = false
     endPresentation()
   }
@@ -248,7 +271,7 @@ public final class CompressZoneModel: ObservableObject {
   public func dismiss() {
     guard !isPreview else { return }
     isDragActive = false
-    draggedFileURLs = []
+    draggedImages = DraggedImages()
     isShownOnDemand = false
     endPresentation()
   }
@@ -335,7 +358,25 @@ public final class CompressZoneModel: ObservableObject {
       case .beside: "Beside original"
       case .folder: preferences.sameFormatFolder.map { "To \($0.lastPathComponent)" } ?? "In place"
       }
-    return "\(place) · originals kept \(LocalCompressPreferences.retentionLabel(preferences.retentionDays))"
+    return summary(place)
+  }
+
+  /// What the drag-over state says: images from other apps go to their own
+  /// folder.
+  public var dragDestinationSummary: String {
+    draggedImages.promisedImages > 0
+      ? summary("To \(preferences.receivedFolder.lastPathComponent)") : destinationSummary
+  }
+
+  private func summary(_ place: String) -> String {
+    "\(place) · originals kept \(LocalCompressPreferences.retentionLabel(preferences.retentionDays))"
+  }
+
+  /// The settings an image is compressed with: one from another app always
+  /// takes the place of the original saved for it, whatever the placement
+  /// settings say.
+  func settings(for origin: ImageOrigin) -> LocalCompressSettings {
+    origin.isReceived ? preferences.settings.replacingOriginals : preferences.settings
   }
 
   /// Images arrive. Folders are searched for images; more than the batch
@@ -344,7 +385,7 @@ public final class CompressZoneModel: ObservableObject {
   public func drop(fileURLs: [URL]) {
     guard !isPreview else { return }
     isDragActive = false
-    draggedFileURLs = []
+    draggedImages = DraggedImages()
     guard !fileURLs.isEmpty else {
       refreshVisibility()
       return
@@ -359,28 +400,137 @@ public final class CompressZoneModel: ObservableObject {
       }.value
       guard let self, !files.isEmpty else { return }
       if files.count > threshold {
-        await self.handOff(files)
+        await self.handOff(files.map { DroppedImage(url: $0) })
       } else {
         self.compress(files)
       }
     }
   }
 
+  /// Images another app is handing over arrive. Each gets its card now; as
+  /// its file comes it is saved to the folder for such images and then
+  /// compressed there, the original backed up like any other. More than the
+  /// batch threshold go to the batch window once all are here.
+  public func drop(images: [PendingImage]) {
+    guard !isPreview else { return }
+    isDragActive = false
+    draggedImages = DraggedImages()
+    guard !images.isEmpty else {
+      refreshVisibility()
+      return
+    }
+    isPresenting = true
+    if !isProcessing { progressIDs = [] }
+    let newCards = images.map {
+      Card(original: URL(fileURLWithPath: "/\($0.name)"), phase: .receiving, origin: $0.origin)
+    }
+    progressIDs.formUnion(newCards.map(\.id))
+    cards.insert(contentsOf: newCards, at: 0)
+    restartCountdown()
+    refreshVisibility()
+    let goesToBatch = images.count > preferences.batchThreshold
+    let folder = preferences.receivedFolder
+    let items = Array(zip(newCards.map(\.id), images))
+    for (id, image) in items { receiving[id] = image }
+    Task { [weak self] in
+      await withTaskGroup(of: Void.self) { group in
+        for (id, image) in items {
+          group.addTask { [weak self] in
+            await self?.receive(image, for: id, in: folder, compresses: !goesToBatch)
+          }
+        }
+      }
+      if goesToBatch { await self?.handOffReceived(newCards.map(\.id)) }
+    }
+  }
+
+  private func receive(
+    _ image: PendingImage, for id: UUID, in folder: URL, compresses: Bool
+  ) async {
+    let file: URL
+    do {
+      file = try await image.file()
+    } catch {
+      receiving[id] = nil
+      setPhase(.notReceived, for: id)
+      restartCountdown()
+      return
+    }
+    receiving[id] = nil
+    // Stopped meanwhile: nothing is saved.
+    guard cards.contains(where: { $0.id == id }) else { return ReceivedImages.discard(file) }
+    let saved = await Task.detached(priority: .userInitiated) {
+      Result { try ReceivedImages.save(file, to: folder) }
+    }.value
+    guard let index = cards.firstIndex(where: { $0.id == id }) else { return }
+    var card = cards[index]
+    switch saved {
+    case .success(let url):
+      card.original = url
+      card.originalBytes = Self.fileSize(url)
+      card.phase = .waiting
+    case .failure(let error):
+      let result = LocalCompressResult(
+        source: file, outcome: .failed(error.localizedDescription),
+        sourceBytes: Self.fileSize(file))
+      card.original = file
+      card.phase = .done(result)
+      card.result = result
+    }
+    cards[index] = card
+    loadThumbnails(for: [card])
+    guard card.phase == .waiting else { return restartCountdown() }
+    if compresses {
+      received.append(id)
+      compressReceived()
+    }
+  }
+
+  /// Starts on the received cards, unless a run is already busy with
+  /// earlier ones: its end calls this again.
+  private func compressReceived() {
+    guard receivedRun == nil else { return }
+    let ready = received.compactMap { id in cards.first { $0.id == id && $0.phase == .waiting } }
+    received = []
+    guard let first = ready.first else { return }
+    receivedRun = startRun(ready, settings: settings(for: first.origin))
+  }
+
+  /// The images of one large drop, all here: they leave their cards for the
+  /// batch window. The ones that failed stay.
+  private func handOffReceived(_ ids: [UUID]) async {
+    let waiting = Set(ids)
+    let ready = cards.filter { waiting.contains($0.id) && $0.phase == .waiting }
+    guard !ready.isEmpty else { return }
+    let gone = Set(ready.map(\.id))
+    await handOff(ready.map { DroppedImage(url: $0.original, origin: $0.origin) }) { [weak self] in
+      self?.cards.removeAll { gone.contains($0.id) }
+      self?.progressIDs.subtract(gone)
+      self?.restartCountdown()
+    }
+  }
+
   /// Compresses `files` as new cards, newest first.
   func compress(_ files: [URL]) {
     let newCards = files.map { Card(original: $0, originalBytes: Self.fileSize($0)) }
-    let ids = newCards.map(\.id)
     if !isProcessing { progressIDs = [] }
-    progressIDs.formUnion(ids)
+    progressIDs.formUnion(newCards.map(\.id))
     cards.insert(contentsOf: newCards, at: 0)
+    loadThumbnails(for: newCards)
+    startRun(newCards, settings: preferences.settings)
+  }
+
+  /// One run of the engine over cards already in the list.
+  @discardableResult
+  private func startRun(_ targets: [Card], settings: LocalCompressSettings) -> UUID {
+    let ids = targets.map(\.id)
+    let files = targets.map(\.original)
     let runID = UUID()
     let starting = min(compressor.concurrency, ids.count)
     for id in ids.prefix(starting) { setPhase(.compressing, for: id) }
     queued[runID] = Array(ids.dropFirst(starting))
     restartCountdown()
-    loadThumbnails(for: newCards)
     let compressor = self.compressor
-    let settings = preferences.settings
     let activity = self.activity
     runs[runID] = Task { [weak self] in
       _ = await compressor.compress(
@@ -390,6 +540,7 @@ public final class CompressZoneModel: ObservableObject {
       }
       await MainActor.run { [weak self] in self?.endRun(runID) }
     }
+    return runID
   }
 
   private func finish(_ id: UUID, _ result: LocalCompressResult, run: UUID) {
@@ -412,16 +563,31 @@ public final class CompressZoneModel: ObservableObject {
       cards.removeAll { gone.contains($0.id) && $0.phase.isPending }
       progressIDs.subtract(gone)
     }
+    if receivedRun == run {
+      receivedRun = nil
+      compressReceived()
+    }
     restartCountdown()
   }
 
-  /// Stop All: images not yet started are dropped; the ones under way
-  /// finish.
+  /// Stop All: images not yet started, or not yet here, are dropped; the
+  /// ones under way finish.
   public func stopAll() {
+    let pending = Set(receiving.keys)
+      .union(cards.filter { $0.origin.isReceived && $0.phase == .waiting }.map(\.id))
+      .subtracting(queued.values.joined())
+    cards.removeAll { pending.contains($0.id) }
+    progressIDs.subtract(pending)
+    received = []
+    for image in receiving.values { image.cancel() }
+    receiving = [:]
     for task in runs.values { task.cancel() }
   }
 
-  private func handOff(_ files: [URL]) async {
+  private func handOff(
+    _ images: [DroppedImage], then finish: @MainActor () -> Void = {}
+  ) async {
+    let files = images.map(\.url)
     let thumbnailer = self.thumbnailer
     let (bytes, thumbnails) = await Task.detached(priority: .userInitiated) {
       let bytes = files.reduce(Int64(0)) { $0 + Int64(Self.fileSize($1)) }
@@ -431,7 +597,8 @@ public final class CompressZoneModel: ObservableObject {
     batch = BatchCard(
       count: files.count, bytes: bytes, thumbnails: thumbnails, state: .notStarted,
       formats: BatchCard.formats(of: files), folder: files.first?.deletingLastPathComponent())
-    openBatchWindow?(files)
+    finish()
+    openBatchWindow?(images)
   }
 
   /// The batch window's progress, for its card here.
@@ -509,6 +676,7 @@ public final class CompressZoneModel: ObservableObject {
         totals.add(result)
       } else {
         totals.files += 1
+        if card.phase == .notReceived { totals.failed += 1 }
       }
     }
     return totals
@@ -524,7 +692,7 @@ public final class CompressZoneModel: ObservableObject {
       CompressFormatChoice(cards[index])?.current != output
     else { return }
     cards[index].requestedOutput = output
-    var settings = preferences.settings
+    var settings = self.settings(for: cards[index].origin)
     settings.output = output
     redo(id, ref: ref, settings: settings)
   }
@@ -535,20 +703,19 @@ public final class CompressZoneModel: ObservableObject {
   public func compressAgain(_ id: UUID) {
     guard !isPreview, let card = cards.first(where: { $0.id == id }) else { return }
     if card.phase == .restored, let ref = card.result?.backup {
-      redo(id, ref: ref, settings: preferences.settings)
+      redo(id, ref: ref, settings: settings(for: card.origin))
     } else if case .done(let result) = card.phase,
       result.outcome == .skipped(.alreadyCompressed)
     {
-      recompressMarked(id, file: result.source)
+      recompressMarked(id, file: result.source, settings: settings(for: card.origin))
     }
   }
 
-  private func recompressMarked(_ id: UUID, file: URL) {
+  private func recompressMarked(_ id: UUID, file: URL, settings: LocalCompressSettings) {
     if !isProcessing { progressIDs = [] }
     setPhase(.compressing, for: id)
     progressIDs.insert(id)
     let compressor = self.compressor
-    let settings = preferences.settings
     let activity = self.activity
     Task { [weak self] in
       let run = await compressor.compress(
@@ -712,7 +879,7 @@ public final class CompressZoneModel: ObservableObject {
   func seedPreview(cards: [Card], batch: BatchCard? = nil, draggedFileURLs: [URL]) {
     self.cards = cards
     self.batch = batch
-    self.draggedFileURLs = draggedFileURLs
+    self.draggedImages = DraggedImages(fileURLs: draggedFileURLs)
     self.progressIDs = Set(cards.map(\.id))
   }
 }

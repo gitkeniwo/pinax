@@ -11,7 +11,7 @@ import Testing
     let samples = SampleBox()
     let monitor = DragMonitor(
       pasteboard: pasteboard,
-      onSample: { urls, _ in samples.append(urls) },
+      onSample: { urls, _ in samples.append(urls.fileURLs) },
       onDragEnded: {}
     )
     monitor.baselinePasteboard()
@@ -39,7 +39,7 @@ import Testing
     let samples = SampleBox()
     let monitor = DragMonitor(
       pasteboard: pasteboard,
-      onSample: { urls, _ in samples.append(urls) },
+      onSample: { urls, _ in samples.append(urls.fileURLs) },
       onDragEnded: {}
     )
     monitor.baselinePasteboard()
@@ -62,7 +62,7 @@ import Testing
     let samples = SampleBox()
     let monitor = DragMonitor(
       pasteboard: pasteboard,
-      onSample: { urls, _ in samples.append(urls) },
+      onSample: { urls, _ in samples.append(urls.fileURLs) },
       onDragEnded: {}
     )
     monitor.baselinePasteboard()
@@ -90,7 +90,7 @@ import Testing
     let samples = SampleBox()
     let monitor = DragMonitor(
       pasteboard: pasteboard,
-      onSample: { urls, _ in samples.append(urls) },
+      onSample: { urls, _ in samples.append(urls.fileURLs) },
       onDragEnded: {}
     )
     monitor.baselinePasteboard()
@@ -121,7 +121,7 @@ import Testing
     let samples = FlaggedSampleBox()
     let monitor = DragMonitor(
       pasteboard: pasteboard,
-      onSample: { samples.append(($0, $1)) },
+      onSample: { samples.append(($0.fileURLs, $1)) },
       onDragEnded: {}
     )
     monitor.baselinePasteboard()
@@ -166,7 +166,7 @@ import Testing
     let samples = SampleBox()
     let monitor = DragMonitor(
       pasteboard: pasteboard,
-      onSample: { urls, _ in samples.append(urls) },
+      onSample: { urls, _ in samples.append(urls.fileURLs) },
       onDragEnded: {}
     )
     monitor.baselinePasteboard()

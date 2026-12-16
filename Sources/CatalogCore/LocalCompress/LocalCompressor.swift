@@ -99,6 +99,8 @@ public struct LocalCompressor: Sendable {
   ///     with the settings now in force, from its original when there is
   ///     one. Without it such a file is skipped; one made with other
   ///     settings is always redone.
+  ///   - replacing: Files whose copies take their place whatever
+  ///     `settings.placement` says.
   ///   - dryRun: Compress in memory and report where each copy would go;
   ///     nothing on disk changes.
   ///   - activity: Where the run is recorded, if anywhere.
@@ -109,6 +111,7 @@ public struct LocalCompressor: Sendable {
     settings: LocalCompressSettings = .default,
     skipsMarked: Bool = true,
     recompressesSame: Bool = false,
+    replacing: Set<URL> = [],
     dryRun: Bool = false,
     activity: LocalCompressActivity? = nil,
     source: LocalCompressSource? = nil,
@@ -129,7 +132,8 @@ public struct LocalCompressor: Sendable {
         let file = files[index]
         group.addTask {
           let result = await self.process(
-            file, settings: settings, state: state, skipsMarked: skipsMarked,
+            file, settings: replacing.contains(file) ? settings.replacingOriginals : settings,
+            state: state, skipsMarked: skipsMarked,
             recompressesSame: recompressesSame, dryRun: dryRun, redoing: nil)
           return (index, result)
         }

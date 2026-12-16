@@ -86,6 +86,9 @@ struct DropZoneCardStatus: Equatable {
     let formatChange: String?
   }
 
+  static let gettingImage = "Getting image…"
+  static let notReceived = "Couldn’t get the image"
+
   let kind: Kind
   let accessibilityLabel: String
   let listText: String
@@ -210,6 +213,9 @@ struct DropZoneCardStatus: Equatable {
     linkHealth: PublicLinkHealthStore? = nil
   ) {
     switch card.phase {
+    case .receiving:
+      self.init(
+        .waiting, "Getting image", Self.gettingImage, Self.gettingImage, nil)
     case .waiting:
       self.init(.waiting, "Waiting", "Waiting…", "Waiting", nil)
     case .compressing:
@@ -248,6 +254,8 @@ struct DropZoneCardStatus: Equatable {
       } else {
         self.init(.uploaded, "Uploaded", when, when, outcome.url)
       }
+    case .failed where card.isNotReceived:
+      self.init(.failed, Self.notReceived, Self.notReceived, Self.notReceived, nil)
     case .failed(let message):
       self.init(.failed, "Failed", "Couldn’t upload", "Failed", message)
     }
@@ -624,7 +632,7 @@ struct StatusThumbnail: View {
 
   @ViewBuilder
   private var retryKnob: some View {
-    if status.kind == .failed {
+    if status.kind == .failed, !card.isNotReceived {
       Button(action: retry.perform) {
         glassKnob(retry.symbol)
           .contentShape(Circle())
@@ -1511,7 +1519,7 @@ struct DropZoneCardContextMenu: View {
       DropZoneProjectMenuItems(card: card, model: model)
     }
     .disabled(!canMove)
-    if case .failed = card.phase {
+    if case .failed = card.phase, !card.isNotReceived {
       Button(retry.help, action: retry.perform)
     }
     if DropZoneModel.canRemove(card) && !model.reviewBatch.contains(card.id) {
@@ -1670,6 +1678,11 @@ struct ResultCardView: View {
         .lineLimit(1)
         .help(moveError)
         .dropZoneLayout(.moveError, card: card.id)
+    } else if card.isNotReceived {
+      Text(status.listText)
+        .foregroundStyle(palette.failed)
+        .pinaxSecondary()
+        .lineLimit(1)
     } else if case .failed = card.phase {
       HStack(spacing: 0) {
         Text("\(status.listText) · ")
@@ -1758,7 +1771,7 @@ struct ResultCardView: View {
   /// line), its full text in the tooltip.
   private var metaRow: some View {
     HStack(spacing: M.metaSpacing) {
-      if case .failed(let message) = card.phase {
+      if case .failed(let message) = card.phase, !card.isNotReceived {
         Text(message)
           .foregroundStyle(palette.failed)
           .pinaxSecondary()

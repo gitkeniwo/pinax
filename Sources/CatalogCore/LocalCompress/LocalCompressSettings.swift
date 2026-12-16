@@ -67,6 +67,10 @@ public struct LocalPlacement: Hashable, Codable, Sendable {
     LocalPlacement(sameFormat: .folder(url), changedFormat: .folder(url))
   }
 
+  /// Every copy takes its original's place, whatever its format.
+  public static let replacingOriginals = LocalPlacement(
+    sameFormat: .replace, changedFormat: .replace)
+
   /// Whether any copy can overwrite or remove an original.
   public var mayReplaceOriginals: Bool {
     sameFormat == .replace || changedFormat == .replace
@@ -99,6 +103,13 @@ public struct LocalCompressSettings: Hashable, Codable, Sendable {
     self.keepsLarger = keepsLarger
     self.placement = placement
     self.downscale = downscale
+  }
+
+  /// The same settings with every copy in its original's place.
+  public var replacingOriginals: LocalCompressSettings {
+    var settings = self
+    settings.placement = .replacingOriginals
+    return settings
   }
 
   /// Quality 85, no size limit, the default conversions, metadata kept.

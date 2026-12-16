@@ -8,6 +8,8 @@ import SwiftUI
 public final class BatchCompressWindows: NSObject, NSWindowDelegate {
   /// The settings a new batch starts from and Reset goes back to.
   public var defaults: () -> LocalCompressSettings = { .default }
+  /// Where images from other apps are saved.
+  public var receivedFolder: () -> URL = { OriginalDownloader.defaultFolder }
   /// Where each run is recorded.
   public var activity: () -> LocalCompressActivity? = { nil }
   /// After a run: the activity panel rereads its runs.
@@ -41,6 +43,12 @@ public final class BatchCompressWindows: NSObject, NSWindowDelegate {
   /// begins once they are listed.
   @discardableResult
   public func open(urls: [URL], start: Bool = false) -> BatchCompressModel {
+    open(images: urls.map { DroppedImage(url: $0) }, start: start)
+  }
+
+  /// The same for images that know where they came from.
+  @discardableResult
+  public func open(images: [DroppedImage], start: Bool = false) -> BatchCompressModel {
     let model =
       windows.first(where: {
         $0.model.phase == .preparing && $0.model.rows.isEmpty && !$0.model.isAdding
@@ -50,7 +58,7 @@ public final class BatchCompressWindows: NSObject, NSWindowDelegate {
         return entry.model
       } ?? makeWindow()
     Task {
-      await model.add(urls)
+      await model.add(images)
       if start { model.start() }
     }
     return model
@@ -68,6 +76,7 @@ public final class BatchCompressWindows: NSObject, NSWindowDelegate {
   private func makeWindow() -> BatchCompressModel {
     let model = BatchCompressModel(
       compressor: makeCompressor(), defaults: defaults, activity: activity)
+    model.receivedFolder = receivedFolder
     model.onActivity = { [weak self] in self?.onActivity() }
     model.showHistory = { [weak self] runIDs in self?.showHistory?(runIDs) }
     let window = NSWindow(

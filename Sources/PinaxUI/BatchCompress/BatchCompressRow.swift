@@ -20,6 +20,7 @@ public struct BatchCompressRow: Identifiable, Hashable, Sendable {
   public let id: UUID
   /// The file as added; after a restore, where the original is again.
   public var source: URL
+  public let origin: ImageOrigin
   public var sourceBytes: Int
   public var pixelSize: LocalPixelSize?
   /// `PNG`, `JPEG`…
@@ -34,9 +35,13 @@ public struct BatchCompressRow: Identifiable, Hashable, Sendable {
   /// The settings this row was last compressed with.
   public var parameters: BatchCompressParameters?
 
-  public init(id: UUID = UUID(), source: URL, sourceBytes: Int, pixelSize: LocalPixelSize?) {
+  public init(
+    id: UUID = UUID(), source: URL, sourceBytes: Int, pixelSize: LocalPixelSize?,
+    origin: ImageOrigin = .file
+  ) {
     self.id = id
     self.source = source
+    self.origin = origin
     self.sourceBytes = sourceBytes
     self.pixelSize = pixelSize
     self.sourceType = Self.typeName(forExtension: source.pathExtension)
@@ -105,7 +110,7 @@ public struct BatchCompressRow: Identifiable, Hashable, Sendable {
   // MARK: Reading a file
 
   /// The row for `url`: its size and pixel size, read from the header only.
-  static func read(_ url: URL) -> BatchCompressRow {
+  static func read(_ url: URL, origin: ImageOrigin = .file) -> BatchCompressRow {
     let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
     var size: LocalPixelSize?
     if let source = CGImageSourceCreateWithURL(
@@ -119,7 +124,7 @@ public struct BatchCompressRow: Identifiable, Hashable, Sendable {
         orientation >= 5
         ? LocalPixelSize(width: height, height: width) : LocalPixelSize(width: width, height: height)
     }
-    return BatchCompressRow(source: url, sourceBytes: bytes, pixelSize: size)
+    return BatchCompressRow(source: url, sourceBytes: bytes, pixelSize: size, origin: origin)
   }
 
   static func typeName(forExtension ext: String) -> String {

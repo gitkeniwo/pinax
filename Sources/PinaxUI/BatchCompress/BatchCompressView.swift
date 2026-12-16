@@ -1,7 +1,6 @@
 import AppKit
 import CatalogCore
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// The batch window's numbers: 960 × 620 (at least 520 × 420), the
 /// inspector 272 wide and docked from 760 up, table rows of 28 with an
@@ -139,10 +138,17 @@ struct BatchCompressView: View {
     .background(PinaxPalette.Settings.window)
     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     .onChange(of: isNarrow) { _, narrow in if !narrow { showsOverlayInspector = false } }
-    .onDrop(of: [.fileURL], isTargeted: $isTargeted) { providers in
-      guard model.phase == .preparing else { return false }
-      Task { await model.add(await BatchCompressDrop.urls(from: providers)) }
-      return true
+    .imageDropTarget {
+      model.phase == .preparing
+    } onDrop: { drop, _ in
+      Task {
+        switch drop {
+        case .files(let urls): await model.add(urls)
+        case .images(let images): await model.add(receiving: images)
+        }
+      }
+    } isTargeted: {
+      isTargeted = $0
     }
     .sheet(item: $model.restoreReport) { report in
       BatchRestoreReportSheet(report: report) { model.restoreReport = nil }
@@ -291,6 +297,11 @@ struct BatchStatusBar: View {
 
   static let prepareHint = " · drop to add more, ⌫ to remove"
 
+  /// `Couldn’t get the image`, or how many when there are more.
+  static func notReceived(_ count: Int) -> String {
+    count == 1 ? DropZoneCardStatus.notReceived : "Couldn’t get \(count) images"
+  }
+
   var body: some View {
     HStack(spacing: DesignMetrics.spacing.s) {
       leading
@@ -322,6 +333,8 @@ struct BatchStatusBar: View {
       HStack(spacing: DesignMetrics.spacing.s) {
         Text(PinaxFormat.count(model.rows.count, singular: "image")).fontWeight(.semibold)
           + Text(Self.prepareHint).foregroundStyle(.secondary)
+          + Text(model.notReceived > 0 ? " · \(Self.notReceived(model.notReceived))" : "")
+          .foregroundStyle(PinaxPalette.red)
         if model.isAdding { ProgressView().controlSize(.mini) }
       }
     } else {
@@ -964,21 +977,5 @@ struct BatchRestoreReportSheet: View {
     }
     .padding(DesignMetrics.spacing.xl)
     .frame(width: Self.width)
-  }
-}
-
-// MARK: Dropping
-
-enum BatchCompressDrop {
-  /// The file URLs on a drop.
-  static func urls(from providers: [NSItemProvider]) async -> [URL] {
-    var urls: [URL] = []
-    for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-      let url: URL? = await withCheckedContinuation { continuation in
-        _ = provider.loadObject(ofClass: URL.self) { url, _ in continuation.resume(returning: url) }
-      }
-      if let url, url.isFileURL { urls.append(url) }
-    }
-    return urls
   }
 }

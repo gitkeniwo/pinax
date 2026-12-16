@@ -169,8 +169,8 @@ import UniformTypeIdentifiers
     let hub = DragHub(pasteboard: pasteboard)
     let upload = Listener()
     let compress = Listener()
-    hub.register(upload, sample: { urls, _ in upload.samples.append(urls) }, ended: { upload.ends += 1 })
-    hub.register(compress, sample: { urls, _ in compress.samples.append(urls) }, ended: { compress.ends += 1 })
+    hub.register(upload, sample: { urls, _ in upload.samples.append(urls.fileURLs) }, ended: { upload.ends += 1 })
+    hub.register(compress, sample: { urls, _ in compress.samples.append(urls.fileURLs) }, ended: { compress.ends += 1 })
     hub.setActive(true, for: upload)
     #expect(hub.isMonitoring)
     hub.setActive(true, for: compress)
@@ -548,7 +548,7 @@ import UniformTypeIdentifiers
     box.preferences.batchThreshold = 2
     let model = box.model()
     var handed: [URL] = []
-    model.openBatchWindow = { handed = $0 }
+    model.openBatchWindow = { handed = $0.map(\.url) }
     var shown = 0
     model.showBatchWindow = { shown += 1 }
     let folder = box.images.appendingPathComponent("trip", isDirectory: true)

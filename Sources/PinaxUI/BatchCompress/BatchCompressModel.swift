@@ -67,6 +67,8 @@ public final class BatchCompressModel: ObservableObject {
   /// An Apply is redoing rows.
   @Published public private(set) var isRedoing = false
   @Published public private(set) var isAdding = false
+  /// Images of the last drops that other apps did not hand over.
+  @Published public private(set) var notReceived = 0
   @Published public private(set) var sort: (column: SortColumn, ascending: Bool) = (.name, true)
   @Published public var restoreReport: RestoreReport?
   @Published public private(set) var isRestoring = false
@@ -74,6 +76,8 @@ public final class BatchCompressModel: ObservableObject {
   public let compressor: LocalCompressor
   /// The settings Reset goes back to: Settings ▸ Drop Zone's, once wired.
   public var defaults: () -> LocalCompressSettings
+  /// Where images from other apps are saved, to be compressed there.
+  public var receivedFolder: () -> URL = { OriginalDownloader.defaultFolder }
   /// Where runs are recorded; nil records nothing.
   public var activity: () -> LocalCompressActivity?
   /// After a run or Apply ends: the activity panel rereads its runs.
@@ -102,11 +106,49 @@ public final class BatchCompressModel: ObservableObject {
 
   public var isBusy: Bool { phase == .running || isRedoing || isRestoring }
 
+  /// How many additions are under way.
+  private var additions = 0 {
+    didSet { if isAdding != (additions > 0) { isAdding = additions > 0 } }
+  }
+  /// The images other apps are still handing over.
+  private var receiving: [PendingImage] = []
+
+  /// Images another app is handing over: each is saved to the folder for
+  /// such images as it arrives, and then listed.
+  public func add(receiving images: [PendingImage]) async {
+    guard phase == .preparing, !images.isEmpty else { return }
+    additions += 1
+    defer { additions -= 1 }
+    notReceived = 0
+    receiving += images
+    let folder = receivedFolder()
+    await withTaskGroup(of: DroppedImage?.self) { group in
+      for image in images {
+        group.addTask {
+          guard let file = try? await image.file() else { return nil }
+          return (try? ReceivedImages.save(file, to: folder))
+            .map { DroppedImage(url: $0, origin: image.origin) }
+        }
+      }
+      for await image in group {
+        if let image { await add([image]) } else { notReceived += 1 }
+      }
+    }
+    receiving.removeAll { image in images.contains { $0 === image } }
+  }
+
   /// Adds files and the images inside folders, recursively, once each.
   public func add(_ urls: [URL]) async {
-    guard phase == .preparing, !urls.isEmpty else { return }
-    isAdding = true
-    defer { isAdding = false }
+    await add(urls.map { DroppedImage(url: $0) })
+  }
+
+  public func add(_ images: [DroppedImage]) async {
+    guard phase == .preparing, !images.isEmpty else { return }
+    additions += 1
+    defer { additions -= 1 }
+    let urls = images.map(\.url)
+    let origins = Dictionary(
+      images.map { ($0.url.standardizedFileURL.path, $0.origin) }, uniquingKeysWith: { $1 })
     let known = Set(rows.map { $0.source.standardizedFileURL.path })
     let excluded = compressor.store.root
     let fresh = await Task.detached(priority: .userInitiated) {
@@ -115,7 +157,7 @@ public final class BatchCompressModel: ObservableObject {
           LocalCompressor.imageExtensions.contains($0.pathExtension.lowercased())
             && !known.contains($0.path)
         }
-        .map(BatchCompressRow.read)
+        .map { BatchCompressRow.read($0, origin: origins[$0.path] ?? .file) }
     }.value
     guard phase == .preparing else { return }
     rows.append(contentsOf: fresh)
@@ -202,6 +244,7 @@ public final class BatchCompressModel: ObservableObject {
   /// Compress N Images: one run of every row, as listed.
   public func start() {
     guard phase == .preparing, !rows.isEmpty else { return }
+    notReceived = 0
     let parameters = self.parameters
     applied = parameters
     phase = .running
@@ -228,6 +271,7 @@ public final class BatchCompressModel: ObservableObject {
   /// cached thumbnails are freed while rows and backup runs stay for restore.
   public func close() {
     work?.cancel()
+    for image in receiving { image.cancel() }
     thumbnails.clear()
   }
 
@@ -245,12 +289,14 @@ public final class BatchCompressModel: ObservableObject {
     markWorking(ids.prefix(concurrency))
     let compressor = self.compressor
     let settings = parameters.settings
+    let replacing = receivedFiles(among: files)
     let activity = self.activity()
     let (stream, continuation) = AsyncStream.makeStream(of: BatchEvent.self)
     let work = Task.detached {
       let run = await compressor.compress(
         files, settings: settings, skipsMarked: skipsMarked,
-        recompressesSame: recompressesSame, activity: activity, source: .batchWindow
+        recompressesSame: recompressesSame, replacing: replacing, activity: activity,
+        source: .batchWindow
       ) { index, result in
         continuation.yield(.result(index, result))
       }
@@ -281,6 +327,12 @@ public final class BatchCompressModel: ObservableObject {
       self.work = nil
       self.onActivity()
     }
+  }
+
+  /// The files that came from other apps: their copies always take their
+  /// place, whatever Save to says.
+  private func receivedFiles(among files: [URL]) -> Set<URL> {
+    Set(files).intersection(rows.filter(\.origin.isReceived).map(\.source))
   }
 
   private func noteRun(_ runID: String) {
@@ -503,11 +555,20 @@ public final class BatchCompressModel: ObservableObject {
     let activity = self.activity()
     let freshFiles = fresh.map(\.source)
     let freshIDs = fresh.map(\.id)
-    let runs = byRun.map { ($0.key, Set($0.value.compactMap { $0.backup?.index })) }
-      .sorted { $0.0 < $1.0 }
+    let replacing = receivedFiles(among: freshFiles)
+    // A run can hold both kinds of image, each with its own placement.
+    let runs = byRun.flatMap { runID, rows in
+      Dictionary(grouping: rows, by: \.origin.isReceived).map { isReceived, rows in
+        (
+          runID, Set(rows.compactMap { $0.backup?.index }),
+          isReceived ? settings.replacingOriginals : settings
+        )
+      }
+    }
+    .sorted { $0.0 < $1.0 }
     let (stream, continuation) = AsyncStream.makeStream(of: BatchEvent.self)
     let work = Task.detached {
-      for (runID, indices) in runs {
+      for (runID, indices, settings) in runs {
         if Task.isCancelled { break }
         do {
           _ = try await compressor.redo(
@@ -522,6 +583,7 @@ public final class BatchCompressModel: ObservableObject {
       if !freshFiles.isEmpty, !Task.isCancelled {
         let run = await compressor.compress(
           freshFiles, settings: settings, skipsMarked: true, recompressesSame: true,
+          replacing: replacing,
           activity: activity, source: .batchWindow
         ) { index, result in
           continuation.yield(.result(index, result))

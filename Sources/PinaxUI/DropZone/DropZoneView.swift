@@ -140,10 +140,12 @@ public struct DropZoneView: View {
     func body(content: Content) -> some View {
       if isOn {
         content
-          .dropDestination(for: URL.self) { urls, _ in
+          .imageDropTarget { drop, modifiers in
             // The keys down as the drop lands: ⇧ holds it for review.
-            model.drop(fileURLs: urls, modifiers: NSEvent.modifierFlags)
-            return true
+            switch drop {
+            case .files(let urls): model.drop(fileURLs: urls, modifiers: modifiers)
+            case .images(let images): model.drop(images: images, modifiers: modifiers)
+            }
           } isTargeted: { targeted in
             state.isDropTargeted = targeted
           }
@@ -316,7 +318,8 @@ public struct DropZoneView: View {
 
   var dragOverlayContent: DropZoneDragOverlay {
     DropZoneDragOverlay(
-      fileURLs: model.draggedFileURLs, projectName: selectedProjectName,
+      fileURLs: model.draggedFileURLs, promisedImages: model.draggedImages.promisedImages,
+      projectName: selectedProjectName,
       reviews: model.dropReviews, reducesMotion: reducesMotion)
   }
 

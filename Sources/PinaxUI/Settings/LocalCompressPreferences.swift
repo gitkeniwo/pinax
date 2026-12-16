@@ -28,6 +28,19 @@ extension CompressChangedFormatChoice {
   }
 }
 
+/// Where images from other apps are saved before they are compressed there.
+public enum CompressReceivedChoice: String, CaseIterable, Hashable, Sendable {
+  case downloads
+  case folder
+
+  public var label: String {
+    switch self {
+    case .downloads: "Downloads"
+    case .folder: "Choose Folder…"
+    }
+  }
+}
+
 /// Settings ▸ Compress, which the zone, the batch window and the menu bar
 /// share, and the compress zone's corner and look (size, layout,
 /// appearance): its switch, the batch threshold, where copies go, the
@@ -41,6 +54,8 @@ public final class LocalCompressPreferences: ObservableObject {
   private static let enabledKey = prefix + "enabled"
   private static let cornerKey = prefix + "corner"
   private static let thresholdKey = prefix + "batchThreshold"
+  private static let receivedKey = prefix + "received"
+  private static let receivedFolderKey = prefix + "receivedFolder"
   private static let appearanceKey = prefix + "appearance"
   private static let layoutKey = prefix + "layout"
   private static let widthKey = prefix + "width"
@@ -109,6 +124,21 @@ public final class LocalCompressPreferences: ObservableObject {
 
   @Published public var changedFormatFolder: URL? {
     didSet { defaults.set(changedFormatFolder?.path, forKey: Keys.changedFormatFolder) }
+  }
+
+  @Published public var received: CompressReceivedChoice {
+    didSet { if oldValue != received { defaults.set(received.rawValue, forKey: Self.receivedKey) } }
+  }
+
+  /// The folder chosen for images from other apps.
+  @Published public var receivedChosenFolder: URL? {
+    didSet { defaults.set(receivedChosenFolder?.path, forKey: Self.receivedFolderKey) }
+  }
+
+  /// Where images from other apps go: Downloads, also when the folder
+  /// choice has no folder.
+  public var receivedFolder: URL {
+    (received == .folder ? receivedChosenFolder : nil) ?? OriginalDownloader.defaultFolder
   }
 
   @Published public var quality: CompressionQuality {
@@ -232,6 +262,13 @@ public final class LocalCompressPreferences: ObservableObject {
     _batchThreshold = Published(
       wrappedValue: Self.clampedThreshold(
         defaults.object(forKey: Self.thresholdKey) as? Int ?? Self.defaultThreshold))
+    _received = Published(
+      wrappedValue: CompressReceivedChoice(
+        rawValue: defaults.string(forKey: Self.receivedKey) ?? "") ?? .downloads)
+    _receivedChosenFolder = Published(
+      wrappedValue: defaults.string(forKey: Self.receivedFolderKey).flatMap {
+        $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true)
+      })
     let snapshot = LocalCompressDefaults.load(from: defaults)
     _sameFormat = Published(wrappedValue: snapshot.sameFormat)
     _sameFormatFolder = Published(wrappedValue: snapshot.sameFormatFolder)

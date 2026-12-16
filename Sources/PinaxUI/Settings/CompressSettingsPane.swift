@@ -23,6 +23,7 @@ struct CompressSettingsPane: View {
   static let thresholdTitle = "Use the batch window for more than"
   static let sameFormatTitle = "When the format stays"
   static let changedFormatTitle = "When the format changes"
+  static let receivedTitle = "Images from other apps"
   static let convertTitle = "Convert to"
   static let keepFormatNote = "HEIC, TIFF and other camera formats become JPEG if smaller."
   static let adaptiveTitle = "Adaptive (PNG ↔ JPEG)"
@@ -95,6 +96,18 @@ struct CompressSettingsPane: View {
             Text(
               preferences.changedFormat == .folder
                 ? folderName(preferences.changedFormatFolder) : preferences.changedFormat.label)
+          }
+        }
+        SettingsRowDivider()
+        SettingsRow(Self.receivedTitle) {
+          SettingsMenuPicker(Self.receivedTitle, selection: receivedBinding) {
+            Text(CompressReceivedChoice.downloads.label).tag(CompressReceivedChoice.downloads)
+            Divider()
+            Text(folderLabel(preferences.receivedChosenFolder)).tag(CompressReceivedChoice.folder)
+          } label: {
+            Text(
+              preferences.received == .folder
+                ? folderName(preferences.receivedChosenFolder) : preferences.received.label)
           }
         }
       }
@@ -272,6 +285,18 @@ struct CompressSettingsPane: View {
           preferences.changedFormatFolder = folder
         }
         preferences.changedFormat = choice
+      })
+  }
+
+  private var receivedBinding: Binding<CompressReceivedChoice> {
+    Binding(
+      get: { preferences.received },
+      set: { choice in
+        if choice == .folder {
+          guard let folder = chooseFolder() else { return }
+          preferences.receivedChosenFolder = folder
+        }
+        preferences.received = choice
       })
   }
 
