@@ -1,0 +1,129 @@
+name: Nightly
+
+# Rolling prerelease: the `nightly` tag and release point at the latest main
+# commit that passed the tests. Checked once a day.
+on:
+  schedule:
+    - cron: "43 9 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Never cancelled once started: that could stop it halfway through
+# publishing. A newer run waits for it instead, and picks its commit then.
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  pick:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha: ${{ steps.pick.outputs.sha }}
+    steps:
+      - id: pick
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          TAGGED="$(gh api "repos/$REPO/git/matching-refs/tags/nightly" \
+            --jq '.[] | select(.ref == "refs/tags/nightly") | .object.sha')"
+          echo "nightly tag: ${TAGGED:-none}"
+
+          # CI runs on main, newest first.
+          RUNS="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?branch=main&per_page=50" \
+            --jq '.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch") | [.id, .head_sha, .status] | @tsv')"
+
+          while IFS=$'\t' read -r run sha status; do
+            [ -n "$run" ] || continue
+            jobs="$(gh api "repos/$REPO/actions/runs/$run/jobs?per_page=50" \
+              --jq '.jobs[] | [.name, .conclusion // "pending"] | @tsv')"
+            test="$(awk -F '\t' '$1 == "test" { print $2 }' <<< "$jobs")"
+            lint="$(awk -F '\t' '$1 == "lint" { print $2 }' <<< "$jobs")"
+            echo "$sha run $run ($status): test ${test:-missing}, lint ${lint:-missing}"
+            # Older runs have no `lint` job: the rules ran inside `test`. A run
+            # still going may only not have created it yet.
+            if [ "$test" = success ] && { [ "$lint" = success ] || { [ -z "$lint" ] && [ "$status" = completed ]; }; }; then
+              if [ "$sha" = "$TAGGED" ]; then
+                echo "nightly already points at $sha"
+              else
+                echo "publishing $sha"
+                echo "sha=$sha" >> "$GITHUB_OUTPUT"
+              fi
+              exit 0
+            fi
+            # Never move the tag back to something older.
+            if [ "$sha" = "$TAGGED" ]; then
+              echo "nothing newer than the nightly tag has passed"
+              exit 0
+            fi
+          done <<< "$RUNS"
+
+          echo "::warning::no recent commit on main has passed the CI test and lint jobs"
+
+  nightly:
+    needs: pick
+    if: needs.pick.outputs.sha != ''
+    runs-on: macos-26
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      SHA: ${{ needs.pick.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.pick.outputs.sha }}
+          fetch-depth: 0
+      - name: Import signing certificate
+        env:
+          SIGNING_CERT_P12: ${{ secrets.SIGNING_CERT_P12 }}
+          SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
+        run: Scripts/ci-import-cert.sh
+      - uses: actions/cache@v4
+        id: helpers
+        with:
+          path: .build/helpers
+          key: helpers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Scripts/build-helpers.sh') }}
+      # build-helpers.sh needs it only when there is something to build.
+      - name: Install nasm
+        if: steps.helpers.outputs.cache-hit != 'true'
+        env:
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+          HOMEBREW_NO_ENV_HINTS: 1
+        run: brew install nasm
+      - name: Build
+        run: |
+          VERSION="$(sed -n 's/.*static let current = "\(.*\)".*/\1/p' Sources/CatalogCore/CatalogCore.swift)"
+          Scripts/build-dist.sh "$VERSION" nightly "$RUNNER_TEMP/dist"
+      - name: Publish the nightly prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          DIST="$RUNNER_TEMP/dist"
+          SHORT="$(git rev-parse --short "$SHA")"
+          cat > "$DIST/NOTES.md" <<NOTES
+          Automated build of \`main\` at ${SHORT}, $(date -u '+%Y-%m-%d %H:%M UTC').
+
+          Untested beyond CI and not notarized. For stable versions use Homebrew:
+          \`brew install --cask gitkeniwo/pinax/pinax\`.
+          NOTES
+          git tag -f nightly "$SHA"
+          git push -f origin refs/tags/nightly
+          if gh release view nightly >/dev/null 2>&1; then
+            gh release edit nightly --prerelease --title "Pinax nightly" --notes-file "$DIST/NOTES.md"
+            gh release upload nightly --clobber "$DIST/Pinax-nightly.zip" "$DIST/pinax-cli-nightly.zip" "$DIST/SHA256SUMS"
+          else
+            gh release create nightly --prerelease --title "Pinax nightly" --notes-file "$DIST/NOTES.md" \
+              "$DIST/Pinax-nightly.zip" "$DIST/pinax-cli-nightly.zip" "$DIST/SHA256SUMS"
+          fi
+      - name: Remove the signing keychain
+        if: always()
+        run: '[ -z "${PINAX_SIGN_KEYCHAIN:-}" ] || security delete-keychain "$PINAX_SIGN_KEYCHAIN"'

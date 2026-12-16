@@ -41,7 +41,7 @@ Releases and nightly builds are signed with the same self-signed certificate, so
 
 If macOS still asks for your keychain password after each update, turn on Settings › Backends › All Backends › Keep all keys in a file. The keys of all backends move to `~/Library/Application Support/tech.gitkeniwo.pinax/credentials.json`, which only your account can read, but so can any app running as you. The `pinax` CLI uses the file whenever it is there. Turning the switch off moves the keys back to Keychain.
 
-Every commit to `main` that passes CI updates the [`nightly` prerelease](https://github.com/gitkeniwo/pinax/releases/tag/nightly); nightly builds are not tested beyond CI. To build from source, see [CONTRIBUTING.md](CONTRIBUTING.md).
+Once a day, the latest commit on `main` that passed CI becomes the [`nightly` prerelease](https://github.com/gitkeniwo/pinax/releases/tag/nightly); nightly builds are not tested beyond CI. To build from source, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Get started
 
