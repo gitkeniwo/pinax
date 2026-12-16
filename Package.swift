@@ -60,7 +60,6 @@ let package = Package(
     .testTarget(
       name: "PinaxCLITests",
       dependencies: [
-        "PinaxUI",
         "CatalogCore",
         "pinax",
         .product(name: "GRDB", package: "GRDB.swift"),

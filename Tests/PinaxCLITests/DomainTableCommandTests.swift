@@ -1,7 +1,6 @@
 import CatalogCore
 import Foundation
 import GRDB
-import PinaxUI
 import Testing
 
 /// A catalog a newer version of Pinax migrated, as the CLI and the app meet
@@ -32,7 +31,9 @@ import Testing
         == RewriteMap(current: "https://img.example.com", retired: ["https://old.example.com"]))
 
     do {
-      _ = try PinaxAppModel.openCatalog(at: directory.appendingPathComponent("catalog.sqlite"))
+      let opened = try Database.open(
+        at: directory.appendingPathComponent("catalog.sqlite"), createIfNeeded: false)
+      try Database.migrate(opened)
       Issue.record("the app opened a newer catalog")
     } catch {
       #expect(error is NewerCatalogError)

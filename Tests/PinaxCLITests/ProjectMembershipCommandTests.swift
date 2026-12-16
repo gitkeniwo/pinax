@@ -1,7 +1,6 @@
 import CatalogCore
 import Foundation
 import GRDB
-import PinaxUI
 import Testing
 @testable import pinax
 
@@ -44,7 +43,7 @@ private func memberships(_ database: DatabasePool, _ keys: [String]) async throw
       #expect(linked.status == 0)
       #expect(linked.stdout.contains("blog/asset-1.png\tblog\tblog,notes\tchanged"))
       #expect(try await memberships(database, keys) == [["blog", "notes"], ["blog", "notes"]])
-      let details = try await ReadOnlyCatalog(database: database).details(keys[1])
+      let details = try await CatalogAssets.details(keys[1], in: database)
       #expect(details.projects.map(\.slug) == ["blog", "notes"])
 
       let again = try CLIProcess.run(["project", "link", "notes", keys[0]], in: directory)
@@ -99,8 +98,9 @@ private func memberships(_ database: DatabasePool, _ keys: [String]) async throw
       #expect(try await memberships(database, keys) == [["notes"], ["notes"]])
 
       // Back again through the gallery's one-asset write.
-      try await UploadCatalog(database: database).moveAsset(
-        sha256: String(format: "%064x", 2), fromProject: "notes", toProject: "blog")
+      try await CatalogAssets.moveAsset(
+        String(format: "%064x", 2), fromProject: "notes", toProject: "blog", in: database,
+        confirmed: false)
       #expect(try await memberships(database, keys) == [["notes"], ["blog"]])
     }
   }

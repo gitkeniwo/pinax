@@ -1,7 +1,6 @@
 import CatalogCore
 import Foundation
 import GRDB
-import PinaxUI
 import Testing
 @testable import pinax
 
@@ -36,7 +35,7 @@ private func withTwoAssets(
 private func galleryView(
   _ database: DatabasePool, _ keys: [String]
 ) async throws -> [(state: String, favorite: Bool, labels: [AssetLabel])] {
-  let page = try await ReadOnlyCatalog(database: database).page(AssetQuery())
+  let page = try await CatalogAssets.page(AssetQuery(), in: database)
   return try keys.map { key in
     let item = try #require(page.items.first { $0.asset.key == key })
     let id = try #require(item.asset.id)
@@ -64,7 +63,7 @@ private func galleryView(
       #expect(try await galleryView(database, keys).map(\.state) == ["active", "archived"])
 
       // The gallery's own write, seen by the CLI as already done.
-      try await EditableCatalog(database: database).setState(.active, for: [keys[1]])
+      try await CatalogAssets.setState(.active, for: [keys[1]], in: database)
       let again = try await CurationCommandOperations.output(
         .setState(.active), keys, in: database)
       #expect(again.components(separatedBy: "\tunchanged").count == 3)
@@ -79,7 +78,7 @@ private func galleryView(
       #expect(try CLIProcess.run(["favorite", "rm", keys[0]], in: directory).status == 0)
       #expect(try await galleryView(database, keys).map(\.favorite) == [false, true])
 
-      try await EditableCatalog(database: database).setFavorite(true, for: [keys[0]])
+      try await CatalogAssets.setFavorite(true, for: [keys[0]], in: database)
       let again = try await CurationCommandOperations.output(
         .setFavorite(true), keys, in: database)
       #expect(again.contains("blog/asset-0.png\ttrue\ttrue\tunchanged"))
@@ -90,7 +89,7 @@ private func galleryView(
   func label() async throws {
     try await withTwoAssets { database, directory, keys in
       #expect(try CLIProcess.run(["label", "add", "blue"] + keys, in: directory).status == 0)
-      try await EditableCatalog(database: database).setLabel(.red, true, for: [keys[0]])
+      try await CatalogAssets.setLabel(.red, true, for: [keys[0]], in: database)
       #expect(try await galleryView(database, keys).map(\.labels) == [[.red, .blue], [.blue]])
 
       let removed = try CLIProcess.run(["label", "rm", "blue", keys[0]], in: directory)
@@ -130,7 +129,7 @@ private func galleryView(
   @Test("--dry-run leaves every row and the change stamp alone")
   func dryRun() async throws {
     try await withTwoAssets { database, directory, keys in
-      try await EditableCatalog(database: database).setLabel(.red, true, for: [keys[0]])
+      try await CatalogAssets.setLabel(.red, true, for: [keys[0]], in: database)
       let rows = try await curationRows(database)
       let stamp = try await CatalogAssets.changeStamp(in: database)
       for command in [
