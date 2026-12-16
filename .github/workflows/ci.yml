@@ -101,8 +101,8 @@ jobs:
       group: ci-test-${{ github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     env:
-      # Leaves PinaxUITests out of the package, so this job doesn't compile
-      # tests it never runs. Set for the whole job: the build and both
+      # Leaves the UI out of the package (the PinaxUI target and its tests),
+      # so this job doesn't compile it. Set for the whole job: the build and both
       # `--skip-build` test steps have to see the same package.
       PINAX_SKIP_UI_TESTS: "1"
     steps:
