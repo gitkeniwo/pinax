@@ -36,6 +36,13 @@ jobs:
           TAGGED="$(gh api "repos/$REPO/git/matching-refs/tags/nightly" \
             --jq '.[] | select(.ref == "refs/tags/nightly") | .object.sha')"
           echo "nightly tag: ${TAGGED:-none}"
+          # The tag alone doesn't mean it was published: a first run pushes it
+          # before creating the release, and that can fail. Without a
+          # published release holding every asset, its commit is tried again.
+          COMPLETE="$(gh api --paginate "repos/$REPO/releases?per_page=100" \
+            --jq '.[] | select(.tag_name == "nightly" and (.draft | not))
+                  | select(["Pinax-nightly.zip", "pinax-cli-nightly.zip", "SHA256SUMS"] - [.assets[] | select(.state == "uploaded") | .name] == [])
+                  | "yes"')"
 
           # CI runs on main, newest first.
           RUNS="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?branch=main&per_page=50" \
@@ -51,7 +58,7 @@ jobs:
             # Older runs have no `lint` job: the rules ran inside `test`. A run
             # still going may only not have created it yet.
             if [ "$test" = success ] && { [ "$lint" = success ] || { [ -z "$lint" ] && [ "$status" = completed ]; }; }; then
-              if [ "$sha" = "$TAGGED" ]; then
+              if [ "$sha" = "$TAGGED" ] && [ -n "$COMPLETE" ]; then
                 echo "nightly already points at $sha"
               else
                 echo "publishing $sha"
@@ -115,12 +122,20 @@ jobs:
           Untested beyond CI and not notarized. For stable versions use Homebrew:
           \`brew install --cask gitkeniwo/pinax/pinax\`.
           NOTES
-          git tag -f nightly "$SHA"
-          git push -f origin refs/tags/nightly
+          move_tag() {
+            git tag -f nightly "$SHA"
+            git push -f origin refs/tags/nightly
+          }
+          # The tag moves last: the next run skips a commit that is tagged and
+          # has all its assets, so a failed upload must leave the tag behind.
+          # A new release is the exception, as it needs its tag to exist
+          # first; `pick` retries that one until the release is complete.
           if gh release view nightly >/dev/null 2>&1; then
-            gh release edit nightly --prerelease --title "Pinax nightly" --notes-file "$DIST/NOTES.md"
+            gh release edit nightly --draft=false --prerelease --title "Pinax nightly" --notes-file "$DIST/NOTES.md"
             gh release upload nightly --clobber "$DIST/Pinax-nightly.zip" "$DIST/pinax-cli-nightly.zip" "$DIST/SHA256SUMS"
+            move_tag
           else
+            move_tag
             gh release create nightly --prerelease --title "Pinax nightly" --notes-file "$DIST/NOTES.md" \
               "$DIST/Pinax-nightly.zip" "$DIST/pinax-cli-nightly.zip" "$DIST/SHA256SUMS"
           fi
