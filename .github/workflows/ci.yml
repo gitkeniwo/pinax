@@ -9,14 +9,20 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
+# Concurrency is set per job. A workflow-level group would cover `nightly` too,
+# and the next push to main would wait for its build before starting its tests.
 jobs:
   test:
     runs-on: macos-26
     timeout-minutes: 45
+    concurrency:
+      group: ci-test-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    env:
+      # Leaves PinaxUITests out of the package, so this job doesn't compile
+      # tests it never runs. Set for the whole job: the build and both
+      # `--skip-build` test steps have to see the same package.
+      PINAX_SKIP_UI_TESTS: "1"
     steps:
       - uses: actions/checkout@v4
       - run: xcodebuild -version && swift --version
@@ -37,10 +43,18 @@ jobs:
       - name: Lint source rules
         run: Scripts/lint-source-rules.sh
       # Everything but the UI tests, which need a different macOS version and
-      # run in `ui-tests` below. That includes the CLI tests (PinaxCLITests),
-      # which spawn the built `pinax`. FocusSerial tests need a focused window
-      # and run locally only.
-      - run: swift test --skip PinaxUITests --skip FocusSerial
+      # run in `ui-tests` below. One build, then a step per test target, so a
+      # red check shows which part failed. FocusSerial tests need a focused
+      # window and run locally only.
+      - name: Build
+        id: build
+        run: swift build --build-tests
+      - name: Core tests
+        run: swift test --skip-build --filter CatalogCoreTests --skip FocusSerial
+      # These spawn the built `pinax`. They still run when the core tests fail.
+      - name: CLI tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: swift test --skip-build --filter PinaxCLITests --skip FocusSerial
 
   # The UI tests assert AppKit and SwiftUI layout as macOS 15 draws it:
   # toolbar items, the sidebar column, title bar heights, the grid's view
@@ -53,6 +67,9 @@ jobs:
   ui-tests:
     runs-on: macos-15
     timeout-minutes: 40
+    concurrency:
+      group: ci-ui-tests-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
@@ -65,19 +82,27 @@ jobs:
           path: .build
           key: spm-macos15-xcode26.3-${{ hashFiles('Package.resolved', 'Package.swift', 'Sources/**', 'Tests/**') }}
           restore-keys: spm-macos15-xcode26.3-
-      - run: swift test --no-parallel --filter PinaxUITests --skip FocusSerial --skip "$(Scripts/ui-stability-set.sh)"
+      - name: Build
+        run: swift build --build-tests
+      - name: UI tests
+        run: swift test --skip-build --no-parallel --filter PinaxUITests --skip FocusSerial --skip "$(Scripts/ui-stability-set.sh)"
 
   build-app:
     if: github.event_name == 'pull_request'
     runs-on: macos-26
     timeout-minutes: 45
+    concurrency:
+      group: ci-build-app-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@v4
+      # Pull requests check one architecture. The `nightly` job and releases
+      # build both, through Scripts/build-dist.sh.
       - run: |
           xcodebuild -quiet -project PinaxApp/PinaxApp.xcodeproj -scheme PinaxApp \
             -configuration Release -destination "generic/platform=macOS" \
             -derivedDataPath .build/xcode -onlyUsePackageVersionsFromResolvedFile \
-            CODE_SIGNING_ALLOWED=NO build
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
       # The encoders release builds put in the app and the CLI zip.
       - uses: actions/cache@v4
         with:
@@ -99,9 +124,11 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: write
+    # Never cancelled once started: that could stop it halfway through
+    # publishing. A newer nightly waits for it instead.
     concurrency:
       group: nightly
-      cancel-in-progress: true
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
         with:
