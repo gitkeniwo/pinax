@@ -17,10 +17,13 @@ public enum ImageOrigin: Hashable, Sendable {
 public struct DroppedImage: Hashable, Sendable {
   public var url: URL
   public var origin: ImageOrigin
+  /// A temporary copy of a photo: its compressed copy is added to Photos.
+  public var addsToPhotos: Bool
 
-  public init(url: URL, origin: ImageOrigin = .file) {
+  public init(url: URL, origin: ImageOrigin = .file, addsToPhotos: Bool = false) {
     self.url = url
     self.origin = origin
+    self.addsToPhotos = addsToPhotos
   }
 }
 

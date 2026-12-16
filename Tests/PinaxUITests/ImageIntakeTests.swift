@@ -24,7 +24,7 @@ import UniformTypeIdentifiers
     let pasteboard = box.pasteboard([.photo(type: "public.jpeg", preview: preview)])
     #expect(
       ImageDropReader.draggedImages(on: pasteboard)
-        == DraggedImages(fileURLs: [preview], promisedImages: 1))
+        == DraggedImages(fileURLs: [preview], promisedImages: 1, isFromPhotos: true))
 
     let image = try #require(box.read(pasteboard, [FakePromise([("IMG_1.jpeg", full)])]).first)
     #expect(image.origin == .photos)

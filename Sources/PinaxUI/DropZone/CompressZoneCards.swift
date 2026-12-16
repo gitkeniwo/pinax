@@ -23,6 +23,8 @@ struct CompressCardStatus: Equatable {
   var isSaving = false
   /// A skipped card whose file Pinax made before.
   var isAlreadyCompressed = false
+  /// A photo whose temporary file is gone: no action has a file to act on.
+  var hasNoFile = false
   /// The second line when it is not sizes: `Compressing…`, `Not smaller · left as it is`.
   var line: String?
   var lineTone: Tone = .secondary
@@ -37,9 +39,11 @@ struct CompressCardStatus: Equatable {
   static let notRestored = "Not restored"
   static let originalGone = "Original no longer kept"
   static let movedToTrash = "Moved to Trash"
+  static let addedToPhotos = "Added to Photos"
 
   init(_ card: CompressZoneModel.Card, retentionDays: Int, convertsToJPEG: Set<ConvertibleFormat>) {
     let originalSize = PinaxFormat.fileSize(Int64(card.originalBytes))
+    hasNoFile = card.hasNoFile
     switch card.phase {
     case .receiving:
       kind = .waiting
@@ -63,14 +67,16 @@ struct CompressCardStatus: Equatable {
         sizes = "\(PinaxFormat.fileSize(Int64(result.sourceBytes))) → \(after)"
         percent = Self.percent(before: result.sourceBytes, after: result.outputBytes)
         isSaving = (result.outputBytes ?? result.sourceBytes) < result.sourceBytes
-        meta = [Self.dimensions(result), Self.destination(result, origin: card.origin)].compactMap { $0 }
-          .joined(separator: " · ")
+        meta =
+          Self.savedInstead(result)
+          ?? [Self.dimensions(result), Self.destination(result, origin: card.origin)]
+          .compactMap { $0 }.joined(separator: " · ")
         shelf = [after, percent].compactMap { $0 }.joined(separator: " · ")
       case .skipped(let skip):
         kind = .skipped
         isAlreadyCompressed = skip == .alreadyCompressed
         line = Self.reason(skip)
-        meta = [
+        meta = Self.savedInstead(result) ?? [
           result.sourceSize.flatMap { PinaxFormat.dimensions(width: $0.width, height: $0.height) },
           PinaxFormat.fileSize(Int64(result.sourceBytes)),
         ].compactMap { $0 }.joined(separator: " · ")
@@ -139,6 +145,7 @@ struct CompressCardStatus: Equatable {
   /// Where the copy went. An image from another app was not there before,
   /// so nothing the person had was replaced.
   static func destination(_ result: LocalCompressResult, origin: ImageOrigin = .file) -> String? {
+    if result.photos == .added { return addedToPhotos }
     guard let output = result.output else { return nil }
     if origin.isReceived { return "Saved to \(output.deletingLastPathComponent().lastPathComponent)" }
     if output.standardizedFileURL.path == result.source.standardizedFileURL.path {
@@ -150,6 +157,13 @@ struct CompressCardStatus: Equatable {
       return "Saved beside original"
     }
     return "Saved to \(folder.lastPathComponent)"
+  }
+
+  /// `Not added to Photos · saved to Downloads`.
+  static func savedInstead(_ result: LocalCompressResult) -> String? {
+    guard result.photos == .savedToFolder else { return nil }
+    let file = result.output ?? result.source
+    return "Not added to Photos · saved to \(file.deletingLastPathComponent().lastPathComponent)"
   }
 
   /// A reason a file was left alone; the compressor's own words, with
@@ -295,8 +309,10 @@ enum CompressCardActions {
 
   /// A failed card keeps only Show in Finder. A restored card has Compress
   /// Again in Restore's place; one whose restore failed, Show Original.
+  /// A photo added to Photos, or left there, has none.
   static func specs(for status: CompressCardStatus) -> [DropZoneCardActionSpec] {
-    switch status.kind {
+    if status.hasNoFile { return [] }
+    return switch status.kind {
     case .failed: [reveal]
     case .restored: [compressAgain, reveal, copy, open]
     case .notRestored: [showOriginal, reveal, copy, open]
@@ -472,7 +488,7 @@ struct CompressCardView: View {
           .pinaxBody()
           .lineLimit(1)
           .truncationMode(.middle)
-          .help(card.file.path)
+          .help(card.fileHelp)
           // Room for the × at all times, so nothing moves when it shows.
           .padding(.trailing, M.removeButtonSize)
         CompressStatusLine(status: status)
@@ -542,6 +558,12 @@ struct CompressCardView: View {
   @ViewBuilder
   private func actionButtons(_ status: CompressCardStatus) -> some View {
     let specs = CompressCardActions.specs(for: status)
+    if specs.isEmpty {
+      // The row keeps its height, so the card does not change size.
+      Button {} label: { Image(systemName: CompressCardActions.open.symbol) }
+        .buttonStyle(DropZoneIconButtonStyle())
+        .hidden()
+    }
     ForEach(Array(specs.enumerated()), id: \.element.id) { index, spec in
       Button {
         CompressCardActions.perform(spec, card: card.id, model: model)
@@ -686,7 +708,7 @@ struct CompressCardContextMenu: View {
         .disabled(!CompressCardActions.isEnabled(spec, card: card, status: status))
     }
     if CompressCardActions.canRemove(status) {
-      Divider()
+      if !status.hasNoFile { Divider() }
       Button(CompressCardActions.remove.help) { model.remove(card.id) }
     }
   }
@@ -728,7 +750,7 @@ struct CompressShelfCell: View {
         }
       }
       .overlay(alignment: .bottomTrailing) {
-        if hovered && !status.isPending {
+        if hovered && !status.isPending && !status.hasNoFile {
           actionBar(status).dropZoneLayout(.shelfBar, card: card.id)
         }
       }
@@ -745,7 +767,7 @@ struct CompressShelfCell: View {
         .pinaxSecondary()
         .lineLimit(1)
         .truncationMode(.middle)
-        .help(card.file.path)
+        .help(card.fileHelp)
       shelfLine(status)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -848,6 +870,14 @@ struct CompressBatchCardView: View {
     case .running: return spec != restore
     case .finished: return true
     }
+  }
+
+  /// The same for a batch whose photos are added to Photos: without
+  /// originals or a folder, those buttons have nothing to act on.
+  static func isEnabled(_ spec: DropZoneCardActionSpec, batch: CompressZoneModel.BatchCard) -> Bool {
+    if spec == restore && !batch.canRestore { return false }
+    if spec == reveal && batch.folder == nil && !batch.canRestore { return false }
+    return isEnabled(spec, state: batch.state)
   }
 
   /// The × on hover: not while the batch runs (that is the window's).
@@ -962,7 +992,7 @@ struct CompressBatchCardView: View {
       .dropZoneHelp(spec.help, alignment: DropZoneHelp.alignment(index: index, count: specs.count))
       .accessibilityLabel(spec.help)
       .fixedSize()
-      .disabled(!Self.isEnabled(spec, state: batch.state))
+      .disabled(!Self.isEnabled(spec, batch: batch))
     }
   }
 

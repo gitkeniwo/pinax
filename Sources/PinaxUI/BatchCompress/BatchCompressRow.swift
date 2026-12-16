@@ -21,6 +21,10 @@ public struct BatchCompressRow: Identifiable, Hashable, Sendable {
   /// The file as added; after a restore, where the original is again.
   public var source: URL
   public let origin: ImageOrigin
+  /// Its copy goes to Photos; `source` is a temporary file until then.
+  public var addsToPhotos: Bool
+  /// Photos did not take the copy, which was saved to the folder.
+  public var isSavedInstead = false
   public var sourceBytes: Int
   public var pixelSize: LocalPixelSize?
   /// `PNG`, `JPEG`…
@@ -37,11 +41,12 @@ public struct BatchCompressRow: Identifiable, Hashable, Sendable {
 
   public init(
     id: UUID = UUID(), source: URL, sourceBytes: Int, pixelSize: LocalPixelSize?,
-    origin: ImageOrigin = .file
+    origin: ImageOrigin = .file, addsToPhotos: Bool = false
   ) {
     self.id = id
     self.source = source
     self.origin = origin
+    self.addsToPhotos = addsToPhotos
     self.sourceBytes = sourceBytes
     self.pixelSize = pixelSize
     self.sourceType = Self.typeName(forExtension: source.pathExtension)
@@ -53,13 +58,27 @@ public struct BatchCompressRow: Identifiable, Hashable, Sendable {
   public var current: URL { status == .compressed ? (output ?? source) : source }
 
   /// The written copy was saved beside an original that stays.
-  public var isBeside: Bool { status == .compressed && !replacedOriginal }
+  public var isBeside: Bool { status == .compressed && !replacedOriginal && !addsToPhotos }
+
+  /// The copy was added to Photos: there is no file, and nothing to restore.
+  public var isInPhotos: Bool { status == .compressed && addsToPhotos }
+
+  /// The file's path for help, or where the copy is when it has none.
+  public var fileHelp: String {
+    if isInPhotos { return CompressCardStatus.addedToPhotos }
+    return addsToPhotos ? name : current.path
+  }
 
   public var isFinished: Bool {
     switch status {
     case .waiting, .working: return false
     default: return true
     }
+  }
+
+  public var isSkipped: Bool {
+    if case .skipped = status { return true }
+    return false
   }
 
   public var isFailed: Bool {
@@ -81,6 +100,10 @@ public struct BatchCompressRow: Identifiable, Hashable, Sendable {
 
   mutating func apply(_ result: LocalCompressResult, parameters: BatchCompressParameters) {
     self.parameters = parameters
+    if result.photos == .savedToFolder {
+      addsToPhotos = false
+      isSavedInstead = true
+    }
     switch result.outcome {
     case .compressed:
       status = .compressed
@@ -110,7 +133,9 @@ public struct BatchCompressRow: Identifiable, Hashable, Sendable {
   // MARK: Reading a file
 
   /// The row for `url`: its size and pixel size, read from the header only.
-  static func read(_ url: URL, origin: ImageOrigin = .file) -> BatchCompressRow {
+  static func read(
+    _ url: URL, origin: ImageOrigin = .file, addsToPhotos: Bool = false
+  ) -> BatchCompressRow {
     let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
     var size: LocalPixelSize?
     if let source = CGImageSourceCreateWithURL(
@@ -124,7 +149,8 @@ public struct BatchCompressRow: Identifiable, Hashable, Sendable {
         orientation >= 5
         ? LocalPixelSize(width: height, height: width) : LocalPixelSize(width: width, height: height)
     }
-    return BatchCompressRow(source: url, sourceBytes: bytes, pixelSize: size, origin: origin)
+    return BatchCompressRow(
+      source: url, sourceBytes: bytes, pixelSize: size, origin: origin, addsToPhotos: addsToPhotos)
   }
 
   static func typeName(forExtension ext: String) -> String {

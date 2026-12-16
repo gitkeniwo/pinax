@@ -60,6 +60,16 @@ public struct LocalCompressResult: Hashable, Sendable {
     case failed(String)
   }
 
+  /// What became of a file whose copy was meant for Photos.
+  public enum PhotosOutcome: Hashable, Sendable {
+    /// Its copy is a new photo; there is no file.
+    case added
+    /// Skipped or failed: nothing was added.
+    case notAdded
+    /// Photos did not take it, so it was compressed in the folder.
+    case savedToFolder
+  }
+
   public let source: URL
   public let outcome: Outcome
   /// Where the copy is (or would be). Nil when nothing was written.
@@ -75,12 +85,14 @@ public struct LocalCompressResult: Hashable, Sendable {
   public let replacedOriginal: Bool
   /// For restoring or redoing; nil for a dry run and for files not written.
   public let backup: LocalBackupRef?
+  /// Nil for a file that was never meant for Photos.
+  public var photos: PhotosOutcome?
 
   public init(
     source: URL, outcome: Outcome, output: URL? = nil, sourceBytes: Int, outputBytes: Int? = nil,
     sourceSize: LocalPixelSize? = nil, outputSize: LocalPixelSize? = nil,
     sourceFormat: String? = nil, outputFormat: String? = nil, replacedOriginal: Bool = false,
-    backup: LocalBackupRef? = nil
+    backup: LocalBackupRef? = nil, photos: PhotosOutcome? = nil
   ) {
     self.source = source
     self.outcome = outcome
@@ -93,6 +105,16 @@ public struct LocalCompressResult: Hashable, Sendable {
     self.outputFormat = outputFormat
     self.replacedOriginal = replacedOriginal
     self.backup = backup
+    self.photos = photos
+  }
+
+  /// How the file is named in records: its path, or just its name when it
+  /// was only a temporary copy of a photo.
+  var recordedPath: String {
+    switch photos {
+    case .added, .notAdded: return source.lastPathComponent
+    case .savedToFolder, nil: return source.path
+    }
   }
 
   public var isCompressed: Bool { outcome == .compressed }
@@ -173,6 +195,8 @@ public enum LocalRestoreOutcome: Hashable, Sendable {
   case backupDamaged
   /// Something else is now where the original was.
   case originalPathTaken
+  /// The copy was added to Photos, where the original still is.
+  case addedToPhotos
   case failed(String)
 
   public var code: String {
@@ -184,6 +208,7 @@ public enum LocalRestoreOutcome: Hashable, Sendable {
     case .backupExpired: return "backup_expired"
     case .backupDamaged: return "backup_damaged"
     case .originalPathTaken: return "original_path_taken"
+    case .addedToPhotos: return "added_to_photos"
     case .failed: return "failed"
     }
   }

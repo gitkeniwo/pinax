@@ -265,7 +265,9 @@ struct CompressHistoryView: View {
   }
 
   @ViewBuilder private func runMenu(_ run: CompressHistoryModel.Run) -> some View {
-    if run.isBesideOnly {
+    if run.isPhotosOnly {
+      EmptyView()
+    } else if run.isBesideOnly {
       Button("Show in Finder") { model.showCopies(run) }
       Button(CompressHistoryModel.trashCompressedCopiesTitle) {
         Task { await model.trashCompressedCopies(run) }
@@ -289,7 +291,7 @@ struct CompressHistoryView: View {
         .disabled(run.restorableBeside.isEmpty || model.isWorking)
       }
     }
-    Divider()
+    if !run.isPhotosOnly { Divider() }
     Button("Delete…") { confirmDelete(run) }
       .disabled(model.isWorking)
   }
@@ -381,7 +383,9 @@ struct CompressHistoryOpenRun: View {
         .truncationMode(.tail)
         .layoutPriority(-1)
       Spacer(minLength: DesignMetrics.spacing.s)
-      if run.isBesideOnly {
+      if run.isPhotosOnly {
+        EmptyView()
+      } else if run.isBesideOnly {
         Button("Show in Finder") { model.showCopies(run) }
         Button(CompressHistoryModel.trashCompressedCopiesTitle) {
           Task { await model.trashCompressedCopies(run) }
@@ -532,7 +536,18 @@ struct CompressHistoryImageMenu: View {
   let onDeleteBackup: ([CompressHistoryModel.Image]) -> Void
 
   var body: some View {
-    let images = model.menuTargets(id)
+    let targets = model.menuTargets(id)
+    // Copies in Photos have no file to show and nothing to restore.
+    let images = targets.filter { !$0.isInPhotos }
+    if !images.isEmpty {
+      fileActions(images)
+      Divider()
+    }
+    Button("Delete…") { onDelete(targets) }
+      .disabled(model.isWorking)
+  }
+
+  @ViewBuilder private func fileActions(_ images: [CompressHistoryModel.Image]) -> some View {
     Button("Show in Finder") { model.showInFinder(images) }
     Button("Open") { model.open(images) }
     Button("Copy") { model.copy(images) }
@@ -558,9 +573,6 @@ struct CompressHistoryImageMenu: View {
       Button("Restore Original") { Task { await model.restore(images) } }
         .disabled(!images.contains(where: \.canRestore) || model.isWorking)
     }
-    Divider()
-    Button("Delete…") { onDelete(images) }
-      .disabled(model.isWorking)
   }
 }
 
@@ -600,7 +612,7 @@ struct CompressHistoryImageRow: View {
         }
         .frame(width: Batch.thumbnail, height: Batch.thumbnail)
         .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
-        Text(image.name).lineLimit(1).truncationMode(.middle).help(image.current.path)
+        Text(image.name).lineLimit(1).truncationMode(.middle).help(image.isInPhotos ? CompressCardStatus.addedToPhotos : image.current.path)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       if showsFormat {
@@ -657,6 +669,8 @@ struct CompressHistoryImageRow: View {
       .disabled(isWorking)
       .help(CompressHistoryModel.deleteBackupTitle)
       .accessibilityLabel(CompressHistoryModel.deleteBackupTitle)
+    } else if image.isInPhotos {
+      InPhotosMark()
     } else {
       Color.clear
     }
@@ -715,7 +729,7 @@ struct CompressHistoryCell: View {
         .lineLimit(1)
         .truncationMode(.middle)
         .frame(width: side, alignment: .leading)
-        .help(image.current.path)
+        .help(image.isInPhotos ? CompressCardStatus.addedToPhotos : image.current.path)
     }
     .task(id: image.id) {
       let source = await Task.detached { image.thumbnailSource }.value

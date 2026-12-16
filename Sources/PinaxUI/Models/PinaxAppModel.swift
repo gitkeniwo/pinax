@@ -1081,6 +1081,8 @@ public final class PinaxAppModel: ObservableObject {
       preferences: preferences.localCompress,
       activity: LocalCompressActivity(database: database, mode: .daily))
     model.onOpenSettings = { [weak self] in self?.openCompressSettings() }
+    let photoLibrary = SystemPhotoLibrary()
+    model.photoLibrary = photoLibrary
     let compress = preferences.localCompress
     let compressor = model.compressor
     compressHistory.makeModel = { [weak self] in
@@ -1099,13 +1101,19 @@ public final class PinaxAppModel: ObservableObject {
     compressZone = CompressZoneController(model: model, preferences: preferences, hub: dragHub)
     batchCompress.defaults = { compress.settings }
     batchCompress.receivedFolder = { compress.receivedFolder }
+    batchCompress.addsToPhotos = { compress.photos == .addToPhotos }
+    batchCompress.photoLibrary = photoLibrary
     model.openBatchWindow = { [weak self, weak model] images in
       guard let self, let model else { return }
       self.handOffBatch(images, from: model)
     }
     model.showBatchWindow = { [weak self, weak model] in
       guard let self, let model, let batch = self.zoneBatch else { return }
-      if !self.batchCompress.reveal(batch.model) { self.handOffBatch(batch.images, from: model) }
+      // A batch with photos for Photos comes back as it was: handed off
+      // anew, it would add them again.
+      if batch.images.contains(where: \.addsToPhotos) {
+        self.batchCompress.reopen(batch.model)
+      } else if !self.batchCompress.reveal(batch.model) { self.handOffBatch(batch.images, from: model) }
     }
     model.restoreBatchOriginals = { [weak self] in
       guard let batch = self?.zoneBatch?.model else { return }
@@ -1136,6 +1144,9 @@ public final class PinaxAppModel: ObservableObject {
       .sink { [weak zone, weak batch] _ in
         guard let zone, let batch else { return }
         zone.updateBatch(Self.batchCardState(batch))
+        if let saved = batch.rows.first(where: \.isSavedInstead) {
+          zone.noteBatchSaved(to: saved.source.deletingLastPathComponent())
+        }
       }
     zone.updateBatch(Self.batchCardState(batch))
   }

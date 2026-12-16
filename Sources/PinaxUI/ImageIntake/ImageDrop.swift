@@ -8,10 +8,12 @@ public struct DraggedImages: Equatable, Sendable {
   /// Photos puts small preview files here.
   public var fileURLs: [URL]
   public var promisedImages: Int
+  public var isFromPhotos: Bool
 
-  public init(fileURLs: [URL] = [], promisedImages: Int = 0) {
+  public init(fileURLs: [URL] = [], promisedImages: Int = 0, isFromPhotos: Bool = false) {
     self.fileURLs = fileURLs
     self.promisedImages = promisedImages
+    self.isFromPhotos = isFromPhotos
   }
 
   public var count: Int { promisedImages > 0 ? promisedImages : fileURLs.count }
@@ -54,8 +56,10 @@ enum ImageDropReader {
   static func draggedImages(on pasteboard: NSPasteboard) -> DraggedImages {
     let items = pasteboard.pasteboardItems ?? []
     let promised = items.filter(promisesImage).count
-    if promised == 0, isFromPhotos(items) { return DraggedImages() }
-    return DraggedImages(fileURLs: fileURLs(on: pasteboard), promisedImages: promised)
+    let isFromPhotos = isFromPhotos(items)
+    if promised == 0, isFromPhotos { return DraggedImages() }
+    return DraggedImages(
+      fileURLs: fileURLs(on: pasteboard), promisedImages: promised, isFromPhotos: isFromPhotos)
   }
 
   /// Whether a drop would give anything: a promised image, a file, or the

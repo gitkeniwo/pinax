@@ -232,6 +232,7 @@ public final class CompressHistoryModel: ObservableObject {
   /// `Deleted 10 Dec`, `Originals on another Mac`; narrow, `7 d left`,
   /// `Beside`, `Another Mac`.
   public func originalsTitle(_ run: Run, short: Bool = false) -> String {
+    if run.isPhotosOnly { return short ? "In Photos" : "Added to Photos" }
     if run.isBesideOnly { return short ? "Beside" : "Beside originals" }
     if run.originalsOnAnotherMac { return short ? "Another Mac" : "Originals on another Mac" }
     if run.originalsDeleted, let pruned = run.prunedAt { return "Deleted \(Self.shortDay(pruned))" }
@@ -251,15 +252,18 @@ public final class CompressHistoryModel: ObservableObject {
   /// originals`, `Originals deleted on 10 Dec, after 7 days`,
   /// `Originals on another Mac`.
   public func runLine(_ run: Run) -> String {
-    if run.isBesideOnly { return "Copies saved beside the originals" }
-    if run.originalsOnAnotherMac { return "Originals on another Mac" }
+    if run.isPhotosOnly { return "Copies added to Photos" }
+    let photos = run.photosCount > 0 ? " · \(run.photosCount) added to Photos" : ""
+    if run.isBesideOnly { return "Copies saved beside the originals\(photos)" }
+    if run.originalsOnAnotherMac { return "Originals on another Mac\(photos)" }
     if run.originalsDeleted, let pruned = run.prunedAt {
       let days = max(1, Int((pruned.timeIntervalSince(run.firstDate) / 86_400).rounded()))
-      return "Originals deleted on \(Self.shortDay(pruned)), after \(PinaxFormat.count(days, singular: "day"))"
+      return "Originals deleted on \(Self.shortDay(pruned)), after \(PinaxFormat.count(days, singular: "day"))\(photos)"
     }
     if run.replacedCount == 0 { return "Nothing was written" }
     var parts = ["\(run.replacedCount) replaced in place"]
     if run.besideCount > 0 { parts.append("\(run.besideCount) saved beside") }
+    if run.photosCount > 0 { parts.append("\(run.photosCount) added to Photos") }
     parts.append("originals kept until \(expiryTitle(run))")
     return parts.joined(separator: " · ")
   }
@@ -288,8 +292,10 @@ public final class CompressHistoryModel: ObservableObject {
   /// `PNG → JPEG`, or `JPEG`.
   public static func formatTitle(_ image: Image) -> String {
     let before = BatchCompressRow.typeName(forExtension: image.original.pathExtension)
-    guard image.status == .compressed, let output = image.output else { return before }
-    let after = BatchCompressRow.typeName(forExtension: output.pathExtension)
+    guard image.status == .compressed,
+      let output = image.output?.lastPathComponent ?? image.photosName
+    else { return before }
+    let after = BatchCompressRow.typeName(forExtension: (output as NSString).pathExtension)
     return after == before ? before : "\(before) → \(after)"
   }
 

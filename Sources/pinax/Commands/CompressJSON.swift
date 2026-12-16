@@ -101,7 +101,9 @@ enum CompressOutput {
         {
           parts.append(percent)
         }
-        if image.restoredAt != nil {
+        if image.addedToPhotos {
+          parts.append("added to Photos")
+        } else if image.restoredAt != nil {
           parts.append("restored")
         } else if let output = image.output {
           parts.append(output == image.original ? "in place" : "→ \(output)")
@@ -353,14 +355,14 @@ struct CompressHistoryRunSummary {
 
     let written: [LocalCompressManifest.Entry]
     if let manifest {
-      written = manifest.entries.filter { $0.recordDeleted != true && $0.outputPath != nil }
+      written = manifest.entries.filter { $0.recordDeleted != true && $0.isWritten }
       files = written.count
       backups = written.filter { entry in
         !isImported
           && (entry.backupPath.map { FileManager.default.fileExists(atPath: $0) } ?? false)
       }.count
       restorable = written.filter { entry in
-        guard !isImported, entry.restoredAt == nil else { return false }
+        guard !isImported, !entry.isInPhotos, entry.restoredAt == nil else { return false }
         if !entry.replacedOriginal { return true }
         return entry.backupPath.map { FileManager.default.fileExists(atPath: $0) } ?? false
       }.count
@@ -372,9 +374,12 @@ struct CompressHistoryRunSummary {
     }
 
     let replacedCount = written.filter(\.replacedOriginal).count
-    let besideCount = written.filter { !$0.replacedOriginal }.count
+    let photosCount = written.filter(\.isInPhotos).count
+    let besideCount = written.count - replacedCount - photosCount
     if replacedCount > 0 && prunedAt != nil && originalsBytes == 0 {
       status = "originals_deleted"
+    } else if photosCount > 0 && photosCount == written.count {
+      status = "added_to_photos"
     } else if isImported {
       status = "another_mac"
     } else if replacedCount == 0 && besideCount > 0 {
@@ -446,6 +451,7 @@ struct CompressHistoryShowDetail {
     let canRestore: Bool
     let canDeleteBackup: Bool
     let imported: Bool
+    var addedToPhotos = false
   }
 
   let runID: String
@@ -476,7 +482,7 @@ struct CompressHistoryShowDetail {
       let status: String
       let reason: String?
       let isCompressed: Bool
-      if entry.outputPath != nil {
+      if entry.isWritten {
         status = "compressed"
         reason = nil
         isCompressed = true
@@ -493,7 +499,7 @@ struct CompressHistoryShowDetail {
         !isImported
         && (entry.backupPath.map { FileManager.default.fileExists(atPath: $0) } ?? false)
       let canRestore =
-        !isImported && isCompressed && entry.restoredAt == nil
+        !isImported && isCompressed && !entry.isInPhotos && entry.restoredAt == nil
         && (!entry.replacedOriginal || hasBackup)
       let canDeleteBackup =
         !isImported && isCompressed && entry.restoredAt != nil && entry.replacedOriginal
@@ -513,7 +519,8 @@ struct CompressHistoryShowDetail {
           restoredAt: entry.restoredAt,
           canRestore: canRestore,
           canDeleteBackup: canDeleteBackup,
-          imported: isImported))
+          imported: isImported,
+          addedToPhotos: entry.isInPhotos))
     }
 
     for unwritten in manifest.unwritten ?? [] {
@@ -578,6 +585,7 @@ struct CompressHistoryShowDocument: Encodable {
     let canRestore: Bool
     let canDeleteBackup: Bool
     let imported: Bool
+    let addedToPhotos: Bool
 
     enum CodingKeys: String, CodingKey {
       case index, status, reason, original, output, imported
@@ -588,6 +596,7 @@ struct CompressHistoryShowDocument: Encodable {
       case restoredAt = "restored_at"
       case canRestore = "can_restore"
       case canDeleteBackup = "can_delete_backup"
+      case addedToPhotos = "added_to_photos"
     }
   }
 
@@ -620,7 +629,8 @@ struct CompressHistoryShowDocument: Encodable {
         restoredAt: $0.restoredAt.map { formatter.string(from: $0) },
         canRestore: $0.canRestore,
         canDeleteBackup: $0.canDeleteBackup,
-        imported: $0.imported)
+        imported: $0.imported,
+        addedToPhotos: $0.addedToPhotos)
     }
   }
 }

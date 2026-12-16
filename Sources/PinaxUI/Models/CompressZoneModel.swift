@@ -43,6 +43,8 @@ public final class CompressZoneModel: ObservableObject {
     /// The file as it was dropped (and is again after a restore).
     public var original: URL
     public let origin: ImageOrigin
+    /// Its copy goes to Photos; `original` is a temporary file until then.
+    public internal(set) var addsToPhotos = false
     public var phase: Phase
     public var thumbnail: CGImage?
     public var originalBytes: Int
@@ -81,6 +83,16 @@ public final class CompressZoneModel: ObservableObject {
       return original
     }
 
+    /// The copy is in Photos, or nothing was added there: either way the
+    /// temporary file is gone and the photo itself is still in Photos.
+    public var hasNoFile: Bool {
+      guard addsToPhotos, case .done(let result) = phase else { return false }
+      return result.isCompressed || result.skip != nil
+    }
+
+    /// The file's path for help, or its name when it is only temporary.
+    public var fileHelp: String { addsToPhotos ? filename : file.path }
+
     /// Where its backup is, for restoring or making the copy again.
     public var backup: LocalBackupRef? { result?.isCompressed == true ? result?.backup : nil }
 
@@ -99,6 +111,7 @@ public final class CompressZoneModel: ObservableObject {
       lhs.id == rhs.id && lhs.original == rhs.original && lhs.phase == rhs.phase
         && lhs.thumbnail === rhs.thumbnail && lhs.originalBytes == rhs.originalBytes
         && lhs.sourceMime == rhs.sourceMime && lhs.result == rhs.result
+        && lhs.addsToPhotos == rhs.addsToPhotos
     }
   }
 
@@ -118,6 +131,9 @@ public final class CompressZoneModel: ObservableObject {
     public var formats: String = ""
     /// The batch's first folder, for Show in Finder.
     public var folder: URL? = nil
+    /// Whether any of its originals are Pinax's to restore; not so when all
+    /// its photos are added to Photos.
+    public var canRestore: Bool = true
 
     /// `12 JPEG, 8 PNG`: the files' types, most first.
     public static func formats(of files: [URL]) -> String {
@@ -131,6 +147,7 @@ public final class CompressZoneModel: ObservableObject {
     public static func == (lhs: BatchCard, rhs: BatchCard) -> Bool {
       lhs.count == rhs.count && lhs.bytes == rhs.bytes && lhs.state == rhs.state
         && lhs.formats == rhs.formats && lhs.folder == rhs.folder
+        && lhs.canRestore == rhs.canRestore
         && lhs.thumbnails.count == rhs.thumbnails.count
         && zip(lhs.thumbnails, rhs.thumbnails).allSatisfy { $0 === $1 }
     }
@@ -143,12 +160,16 @@ public final class CompressZoneModel: ObservableObject {
   public let compressor: LocalCompressor
   /// Where drops are recorded (one run per day), if anywhere.
   public var activity: LocalCompressActivity?
+  /// Where photos from Photos are added when the setting says so.
+  public var photoLibrary: any PhotoAdding = NoPhotoLibrary()
 
   @Published public private(set) var cards: [Card] = []
   @Published public private(set) var batch: BatchCard?
 
   @Published public private(set) var isDragActive = false
   @Published public private(set) var draggedImages = DraggedImages()
+  /// The photos being dragged will be added to Photos.
+  private var dragGoesToPhotos = false
   public var draggedFileURLs: [URL] { draggedImages.fileURLs }
   @Published public private(set) var isWindowVisible = false
   @Published public private(set) var isPresenting = false
@@ -248,7 +269,11 @@ public final class CompressZoneModel: ObservableObject {
     let active = !drag.isEmpty && gateSatisfied
     let wasActive = isDragActive
     isDragActive = active
-    if drag != draggedImages { draggedImages = drag }
+    if drag != draggedImages {
+      dragGoesToPhotos =
+        drag.isFromPhotos && preferences.photos == .addToPhotos && photoLibrary.isAllowed
+      draggedImages = drag
+    }
     if active != wasActive { restartCountdown() }
     refreshVisibility()
   }
@@ -362,9 +387,10 @@ public final class CompressZoneModel: ObservableObject {
   }
 
   /// What the drag-over state says: images from other apps go to their own
-  /// folder.
+  /// folder, or photos back to Photos.
   public var dragDestinationSummary: String {
-    draggedImages.promisedImages > 0
+    if draggedImages.isFromPhotos, dragGoesToPhotos { return "Add to Photos · originals not changed" }
+    return draggedImages.promisedImages > 0
       ? summary("To \(preferences.receivedFolder.lastPathComponent)") : destinationSummary
   }
 
@@ -435,8 +461,12 @@ public final class CompressZoneModel: ObservableObject {
     }
     isPresenting = true
     if !isProcessing { progressIDs = [] }
+    let addsToPhotos = preferences.photos == .addToPhotos
     let newCards = images.map {
-      Card(original: URL(fileURLWithPath: "/\($0.name)"), phase: .receiving, origin: $0.origin)
+      var card = Card(
+        original: URL(fileURLWithPath: "/\($0.name)"), phase: .receiving, origin: $0.origin)
+      card.addsToPhotos = addsToPhotos && $0.origin == .photos
+      return card
     }
     progressIDs.formUnion(newCards.map(\.id))
     cards.insert(contentsOf: newCards, at: 0)
@@ -472,7 +502,12 @@ public final class CompressZoneModel: ObservableObject {
     }
     receiving[id] = nil
     // Stopped meanwhile: nothing is saved.
-    guard cards.contains(where: { $0.id == id }) else { return ReceivedImages.discard(file) }
+    guard let waiting = cards.first(where: { $0.id == id }) else {
+      return ReceivedImages.discard(file)
+    }
+    if waiting.addsToPhotos {
+      return await takeInForPhotos(file, for: id, compresses: compresses)
+    }
     let saved = await Task.detached(priority: .userInitiated) {
       Result { try ReceivedImages.save(file, to: folder) }
     }.value
@@ -500,6 +535,36 @@ public final class CompressZoneModel: ObservableObject {
     }
   }
 
+  /// A photo whose copy goes to Photos stays in its temporary folder. Its
+  /// thumbnail is made first, since the file goes once the copy is added.
+  private func takeInForPhotos(_ file: URL, for id: UUID, compresses: Bool) async {
+    let thumbnailer = self.thumbnailer
+    let (image, mime, bytes) = await Task.detached(priority: .userInitiated) {
+      (
+        thumbnailer(file), (try? MimeDetector.mimeType(ofFileAt: file)).flatMap { $0 },
+        Self.fileSize(file)
+      )
+    }.value
+    guard let index = cards.firstIndex(where: { $0.id == id }) else {
+      return ReceivedImages.discard(file)
+    }
+    cards[index].original = file
+    cards[index].originalBytes = bytes
+    cards[index].thumbnail = image
+    cards[index].sourceMime = mime
+    cards[index].phase = .waiting
+    guard compresses else { return }
+    received.append(id)
+    compressReceived()
+  }
+
+  /// Deletes the temporary files of cards that leave the zone.
+  private func discardTemporaryFiles(of gone: [Card]) {
+    for card in gone where card.addsToPhotos && card.phase != .receiving {
+      ReceivedImages.discard(card.original)
+    }
+  }
+
   /// Starts on the received cards, unless a run is already busy with
   /// earlier ones: its end calls this again.
   private func compressReceived() {
@@ -517,7 +582,10 @@ public final class CompressZoneModel: ObservableObject {
     let ready = cards.filter { waiting.contains($0.id) && $0.phase == .waiting }
     guard !ready.isEmpty else { return }
     let gone = Set(ready.map(\.id))
-    await handOff(ready.map { DroppedImage(url: $0.original, origin: $0.origin) }) { [weak self] in
+    let images = ready.map {
+      DroppedImage(url: $0.original, origin: $0.origin, addsToPhotos: $0.addsToPhotos)
+    }
+    await handOff(images) { [weak self] in
       self?.cards.removeAll { gone.contains($0.id) }
       self?.progressIDs.subtract(gone)
       self?.restartCountdown()
@@ -546,9 +614,15 @@ public final class CompressZoneModel: ObservableObject {
     restartCountdown()
     let compressor = self.compressor
     let activity = self.activity
+    let photos = targets.filter(\.addsToPhotos).map(\.original)
+    let additions =
+      photos.isEmpty
+      ? nil
+      : LocalCompressAdditions(
+        files: Set(photos), library: photoLibrary, folder: preferences.receivedFolder)
     runs[runID] = Task { [weak self] in
       _ = await compressor.compress(
-        files, settings: settings, activity: activity, source: .dropZone
+        files, settings: settings, additions: additions, activity: activity, source: .dropZone
       ) { index, result in
         Task { @MainActor in self?.finish(ids[index], result, run: runID) }
       }
@@ -566,6 +640,11 @@ public final class CompressZoneModel: ObservableObject {
     guard let index = cards.firstIndex(where: { $0.id == id }) else { return }
     cards[index].phase = .done(result)
     cards[index].result = result
+    if result.photos == .savedToFolder {
+      // An ordinary received image from here on, with a file to restore.
+      cards[index].original = result.source
+      cards[index].addsToPhotos = false
+    }
     restartCountdown()
   }
 
@@ -574,7 +653,9 @@ public final class CompressZoneModel: ObservableObject {
     // A stopped run's cards that never started go.
     if let left = queued.removeValue(forKey: run), !left.isEmpty {
       let gone = Set(left)
-      cards.removeAll { gone.contains($0.id) && $0.phase.isPending }
+      let unstarted = cards.filter { gone.contains($0.id) && $0.phase.isPending }
+      discardTemporaryFiles(of: unstarted)
+      cards.removeAll { card in unstarted.contains { $0.id == card.id } }
       progressIDs.subtract(gone)
     }
     if receivedRun == run {
@@ -589,7 +670,10 @@ public final class CompressZoneModel: ObservableObject {
   public func stopAll() {
     let pending = Set(receiving.keys)
       .union(cards.filter { $0.origin.isReceived && $0.phase == .waiting }.map(\.id))
+      // Here, but not yet listed as waiting: nothing of it is saved.
+      .union(cards.filter { $0.addsToPhotos && $0.phase == .receiving }.map(\.id))
       .subtracting(queued.values.joined())
+    discardTemporaryFiles(of: cards.filter { pending.contains($0.id) })
     cards.removeAll { pending.contains($0.id) }
     progressIDs.subtract(pending)
     received = []
@@ -610,7 +694,9 @@ public final class CompressZoneModel: ObservableObject {
     }.value
     batch = BatchCard(
       count: files.count, bytes: bytes, thumbnails: thumbnails, state: .notStarted,
-      formats: BatchCard.formats(of: files), folder: files.first?.deletingLastPathComponent())
+      formats: BatchCard.formats(of: files),
+      folder: images.first { !$0.addsToPhotos }?.url.deletingLastPathComponent(),
+      canRestore: images.contains { !$0.addsToPhotos })
     finish()
     openBatchWindow?(images)
   }
@@ -618,6 +704,14 @@ public final class CompressZoneModel: ObservableObject {
   /// The batch window's progress, for its card here.
   public func updateBatch(_ state: BatchCard.State) {
     batch?.state = state
+  }
+
+  /// Photos the batch could not add to Photos are in `folder`, and can be
+  /// restored there.
+  func noteBatchSaved(to folder: URL) {
+    guard batch?.canRestore == false else { return }
+    batch?.canRestore = true
+    batch?.folder = folder
   }
 
   /// The batch card and its Show Window.
@@ -656,6 +750,7 @@ public final class CompressZoneModel: ObservableObject {
   public func remove(_ id: UUID) {
     guard !isPreview, let card = cards.first(where: { $0.id == id }), !card.phase.isPending
     else { return }
+    discardTemporaryFiles(of: [card])
     cards.removeAll { $0.id == id }
     progressIDs.remove(id)
   }
@@ -665,6 +760,7 @@ public final class CompressZoneModel: ObservableObject {
   public func clearAll() {
     guard !isProcessing else { return }
     let hadBatch = batch != nil
+    discardTemporaryFiles(of: cards)
     cards = []
     batch = nil
     progressIDs = []
@@ -797,7 +893,8 @@ public final class CompressZoneModel: ObservableObject {
 
   /// Show in Finder: the copy, or the original when there is none.
   public func reveal(_ id: UUID) {
-    guard !isPreview, let card = cards.first(where: { $0.id == id }) else { return }
+    guard !isPreview, let card = cards.first(where: { $0.id == id }), !card.hasNoFile
+    else { return }
     fileRevealer([card.file])
   }
 
@@ -817,12 +914,14 @@ public final class CompressZoneModel: ObservableObject {
   }
 
   public func copy(_ id: UUID) {
-    guard !isPreview, let card = cards.first(where: { $0.id == id }) else { return }
+    guard !isPreview, let card = cards.first(where: { $0.id == id }), !card.hasNoFile
+    else { return }
     fileCopier(card.file)
   }
 
   public func open(_ id: UUID) {
-    guard !isPreview, let card = cards.first(where: { $0.id == id }) else { return }
+    guard !isPreview, let card = cards.first(where: { $0.id == id }), !card.hasNoFile
+    else { return }
     fileOpener(card.file)
   }
 

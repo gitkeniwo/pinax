@@ -1,6 +1,8 @@
 import AppKit
 import CatalogCore
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 /// The batch window: prepare a list of images, compress them as one run,
 /// then work with the results — restore, show the backups, or apply other
@@ -78,6 +80,11 @@ public final class BatchCompressModel: ObservableObject {
   public var defaults: () -> LocalCompressSettings
   /// Where images from other apps are saved, to be compressed there.
   public var receivedFolder: () -> URL = { OriginalDownloader.defaultFolder }
+  /// Whether photos from Photos are added there instead of saved.
+  public var addsToPhotos: () -> Bool = { false }
+  public var photoLibrary: any PhotoAdding = NoPhotoLibrary()
+  /// The temporary files of rows that are added to Photos.
+  private let temporaryImages = TemporaryImages()
   /// Where runs are recorded; nil records nothing.
   public var activity: () -> LocalCompressActivity?
   /// After a run or Apply ends: the activity panel rereads its runs.
@@ -114,7 +121,8 @@ public final class BatchCompressModel: ObservableObject {
   private var receiving: [PendingImage] = []
 
   /// Images another app is handing over: each is saved to the folder for
-  /// such images as it arrives, and then listed.
+  /// such images as it arrives, and then listed. A photo that is added to
+  /// Photos stays in its temporary folder instead.
   public func add(receiving images: [PendingImage]) async {
     guard phase == .preparing, !images.isEmpty else { return }
     additions += 1
@@ -122,10 +130,14 @@ public final class BatchCompressModel: ObservableObject {
     notReceived = 0
     receiving += images
     let folder = receivedFolder()
+    let addsToPhotos = self.addsToPhotos()
     await withTaskGroup(of: DroppedImage?.self) { group in
       for image in images {
         group.addTask {
           guard let file = try? await image.file() else { return nil }
+          if addsToPhotos, image.origin == .photos {
+            return DroppedImage(url: file, origin: image.origin, addsToPhotos: true)
+          }
           return (try? ReceivedImages.save(file, to: folder))
             .map { DroppedImage(url: $0, origin: image.origin) }
         }
@@ -143,12 +155,13 @@ public final class BatchCompressModel: ObservableObject {
   }
 
   public func add(_ images: [DroppedImage]) async {
+    for image in images where image.addsToPhotos { temporaryImages.hold(image.url) }
     guard phase == .preparing, !images.isEmpty else { return }
     additions += 1
     defer { additions -= 1 }
     let urls = images.map(\.url)
-    let origins = Dictionary(
-      images.map { ($0.url.standardizedFileURL.path, $0.origin) }, uniquingKeysWith: { $1 })
+    let sources = Dictionary(
+      images.map { ($0.url.standardizedFileURL.path, $0) }, uniquingKeysWith: { $1 })
     let known = Set(rows.map { $0.source.standardizedFileURL.path })
     let excluded = compressor.store.root
     let fresh = await Task.detached(priority: .userInitiated) {
@@ -156,8 +169,15 @@ public final class BatchCompressModel: ObservableObject {
         .filter {
           LocalCompressor.imageExtensions.contains($0.pathExtension.lowercased())
             && !known.contains($0.path)
+            // Stopped in the zone on its way here.
+            && (sources[$0.path]?.addsToPhotos != true
+              || FileManager.default.fileExists(atPath: $0.path))
         }
-        .map { BatchCompressRow.read($0, origin: origins[$0.path] ?? .file) }
+        .map {
+          let source = sources[$0.path]
+          return BatchCompressRow.read(
+            $0, origin: source?.origin ?? .file, addsToPhotos: source?.addsToPhotos ?? false)
+        }
     }.value
     guard phase == .preparing else { return }
     rows.append(contentsOf: fresh)
@@ -167,6 +187,7 @@ public final class BatchCompressModel: ObservableObject {
   /// ⌫: removes the selected rows before the run.
   public func removeSelected() {
     guard phase == .preparing, !selection.isEmpty else { return }
+    for row in selectedRows where row.addsToPhotos { temporaryImages.discard(row.source) }
     rows.removeAll { selection.contains($0.id) }
     selection = []
     anchor = nil
@@ -290,13 +311,14 @@ public final class BatchCompressModel: ObservableObject {
     let compressor = self.compressor
     let settings = parameters.settings
     let replacing = receivedFiles(among: files)
+    let additions = additions(among: files)
     let activity = self.activity()
     let (stream, continuation) = AsyncStream.makeStream(of: BatchEvent.self)
     let work = Task.detached {
       let run = await compressor.compress(
         files, settings: settings, skipsMarked: skipsMarked,
-        recompressesSame: recompressesSame, replacing: replacing, activity: activity,
-        source: .batchWindow
+        recompressesSame: recompressesSame, replacing: replacing, additions: additions,
+        activity: activity, source: .batchWindow
       ) { index, result in
         continuation.yield(.result(index, result))
       }
@@ -335,6 +357,21 @@ public final class BatchCompressModel: ObservableObject {
     Set(files).intersection(rows.filter(\.origin.isReceived).map(\.source))
   }
 
+  /// How the copies of photos among `files` are added to Photos. The run
+  /// holds on to the temporary files, also when the window closes.
+  private func additions(among files: [URL]) -> LocalCompressAdditions? {
+    let photos = Set(files).intersection(rows.filter(\.addsToPhotos).map(\.source))
+    guard !photos.isEmpty else { return nil }
+    let temporaryImages = self.temporaryImages
+    let kept = thumbnails.kept
+    return LocalCompressAdditions(
+      files: photos, library: photoLibrary, folder: receivedFolder()
+    ) { file in
+      kept.keep(file)
+      temporaryImages.discard(file)
+    }
+  }
+
   private func noteRun(_ runID: String) {
     if !runID.isEmpty, !runIDs.contains(runID) { runIDs.append(runID) }
   }
@@ -362,6 +399,9 @@ public final class BatchCompressModel: ObservableObject {
     public var skipped = 0
     public var failed = 0
     public var restored = 0
+    /// Of the compressed: added to Photos, or saved because that failed.
+    public var addedToPhotos = 0
+    public var savedInstead = 0
     public var bytesBefore: Int64 = 0
     public var bytesAfter: Int64 = 0
 
@@ -377,6 +417,8 @@ public final class BatchCompressModel: ObservableObject {
       switch row.status {
       case .compressed:
         totals.compressed += 1
+        if row.isInPhotos { totals.addedToPhotos += 1 }
+        if row.isSavedInstead { totals.savedInstead += 1 }
         totals.bytesBefore += Int64(row.sourceBytes)
         totals.bytesAfter += Int64(row.outputBytes ?? row.sourceBytes)
       case .skipped: totals.skipped += 1
@@ -509,6 +551,8 @@ public final class BatchCompressModel: ObservableObject {
   private func targets(selectionOnly: Bool) -> [BatchCompressRow] {
     rows.filter { row in
       if selectionOnly && !selection.contains(row.id) { return false }
+      // Added to Photos, or skipped and left there: nothing to start from.
+      if row.addsToPhotos, row.isInPhotos || row.isSkipped { return false }
       switch row.status {
       case .compressed, .restored: return row.backup != nil && row.parameters != parameters
       case .skipped, .failed, .notStarted: return row.parameters != parameters
@@ -556,6 +600,7 @@ public final class BatchCompressModel: ObservableObject {
     let freshFiles = fresh.map(\.source)
     let freshIDs = fresh.map(\.id)
     let replacing = receivedFiles(among: freshFiles)
+    let additions = additions(among: freshFiles)
     // A run can hold both kinds of image, each with its own placement.
     let runs = byRun.flatMap { runID, rows in
       Dictionary(grouping: rows, by: \.origin.isReceived).map { isReceived, rows in
@@ -583,7 +628,7 @@ public final class BatchCompressModel: ObservableObject {
       if !freshFiles.isEmpty, !Task.isCancelled {
         let run = await compressor.compress(
           freshFiles, settings: settings, skipsMarked: true, recompressesSame: true,
-          replacing: replacing,
+          replacing: replacing, additions: additions,
           activity: activity, source: .batchWindow
         ) { index, result in
           continuation.yield(.result(index, result))
@@ -680,8 +725,12 @@ public final class BatchCompressModel: ObservableObject {
 
   private func urls(_ ids: [BatchCompressRow.ID]) -> [URL] {
     let wanted = Set(ids)
-    return rows.filter { wanted.contains($0.id) }.map(\.current)
+    return rows.filter { wanted.contains($0.id) && !$0.addsToPhotos }.map(\.current)
   }
+
+  /// Whether any of the rows is a file of the person's own, to show, open or
+  /// copy. Photos that are added to Photos never are.
+  public func hasFiles(_ ids: [BatchCompressRow.ID]) -> Bool { !urls(ids).isEmpty }
 
   /// Show in Finder for the selection.
   public func showSelectedInFinder() { showInFinder(selectedRows.map(\.id)) }
@@ -750,6 +799,33 @@ private enum BatchEvent: Sendable {
   case run(String)
 }
 
+/// Small JPEG thumbnails of photos whose temporary files were deleted, so
+/// their rows keep their picture.
+final class KeptThumbnails: @unchecked Sendable {
+  private let lock = NSLock()
+  private var images: [URL: Data] = [:]
+
+  func keep(_ url: URL) {
+    guard let image = BatchThumbnails.thumbnail(url, pixels: BatchThumbnails.Size.cell.pixels)
+    else { return }
+    let data = NSMutableData()
+    guard
+      let destination = CGImageDestinationCreateWithData(
+        data, UTType.jpeg.identifier as CFString, 1, nil)
+    else { return }
+    CGImageDestinationAddImage(destination, image, nil)
+    guard CGImageDestinationFinalize(destination) else { return }
+    lock.withLock { images[url] = data as Data }
+  }
+
+  func image(_ url: URL) -> CGImage? {
+    guard let data = lock.withLock({ images[url] }),
+      let source = CGImageSourceCreateWithData(data as CFData, nil)
+    else { return nil }
+    return CGImageSourceCreateImageAtIndex(source, 0, nil)
+  }
+}
+
 /// Thumbnails read from each file's own preview and kept in bounded
 /// caches: small ones for the table's rows, larger ones for the grid.
 @MainActor
@@ -791,6 +867,8 @@ public final class BatchThumbnails {
   }()
 
   nonisolated let decodePool: ThumbnailDecodePool
+  /// Thumbnails of images whose files are gone.
+  nonisolated let kept = KeptThumbnails()
   private let decode: @Sendable (URL, Int) -> CGImage?
   private var inFlight: [RequestKey: InFlightLoad] = [:]
   private var nextWaiterID: UInt64 = 0
@@ -883,7 +961,8 @@ public final class BatchThumbnails {
   private func runLoad(url: URL, size: Size, key: RequestKey, entry: InFlightLoad) async {
     let pixels = size.pixels
     let decode = self.decode
-    let cgImage = try? await decodePool.run { decode(url, pixels) }
+    let kept = self.kept
+    let cgImage = try? await decodePool.run { kept.image(url) ?? decode(url, pixels) }
     let image: NSImage?
     if let cgImage, !Task.isCancelled {
       let made = NSImage(

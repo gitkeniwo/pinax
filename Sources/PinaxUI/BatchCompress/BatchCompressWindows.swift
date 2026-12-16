@@ -10,6 +10,9 @@ public final class BatchCompressWindows: NSObject, NSWindowDelegate {
   public var defaults: () -> LocalCompressSettings = { .default }
   /// Where images from other apps are saved.
   public var receivedFolder: () -> URL = { OriginalDownloader.defaultFolder }
+  /// Whether photos from Photos are added there, and how.
+  public var addsToPhotos: () -> Bool = { false }
+  public var photoLibrary: any PhotoAdding = NoPhotoLibrary()
   /// Where each run is recorded.
   public var activity: () -> LocalCompressActivity? = { nil }
   /// After a run: the activity panel rereads its runs.
@@ -73,12 +76,24 @@ public final class BatchCompressWindows: NSObject, NSWindowDelegate {
     return true
   }
 
+  /// Opens a new window on a batch whose window was closed, as it was.
+  public func reopen(_ model: BatchCompressModel) {
+    if !reveal(model) { showWindow(model) }
+  }
+
   private func makeWindow() -> BatchCompressModel {
     let model = BatchCompressModel(
       compressor: makeCompressor(), defaults: defaults, activity: activity)
     model.receivedFolder = receivedFolder
+    model.addsToPhotos = addsToPhotos
+    model.photoLibrary = photoLibrary
     model.onActivity = { [weak self] in self?.onActivity() }
     model.showHistory = { [weak self] runIDs in self?.showHistory?(runIDs) }
+    showWindow(model)
+    return model
+  }
+
+  private func showWindow(_ model: BatchCompressModel) {
     let window = NSWindow(
       contentRect: NSRect(
         x: 0, y: 0, width: BatchCompressMetrics.width, height: BatchCompressMetrics.height),
@@ -106,7 +121,6 @@ public final class BatchCompressWindows: NSObject, NSWindowDelegate {
     }
     windows.insert((window, model), at: 0)
     bringToFront(window)
-    return model
   }
 
   private func bringToFront(_ window: NSWindow) {

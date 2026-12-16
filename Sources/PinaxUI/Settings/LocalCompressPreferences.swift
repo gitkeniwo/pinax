@@ -41,6 +41,21 @@ public enum CompressReceivedChoice: String, CaseIterable, Hashable, Sendable {
   }
 }
 
+/// What becomes of the compressed copies of photos dragged out of Photos.
+public enum CompressPhotosChoice: String, CaseIterable, Hashable, Sendable {
+  /// Saved with the images from other apps.
+  case sameFolder
+  /// Added to Photos as new photos.
+  case addToPhotos
+
+  public var label: String {
+    switch self {
+    case .sameFolder: "Same Folder"
+    case .addToPhotos: "Add to Photos"
+    }
+  }
+}
+
 /// Settings ▸ Compress, which the zone, the batch window and the menu bar
 /// share, and the compress zone's corner and look (size, layout,
 /// appearance): its switch, the batch threshold, where copies go, the
@@ -56,6 +71,7 @@ public final class LocalCompressPreferences: ObservableObject {
   private static let thresholdKey = prefix + "batchThreshold"
   private static let receivedKey = prefix + "received"
   private static let receivedFolderKey = prefix + "receivedFolder"
+  private static let photosKey = prefix + "photos"
   private static let appearanceKey = prefix + "appearance"
   private static let layoutKey = prefix + "layout"
   private static let widthKey = prefix + "width"
@@ -139,6 +155,20 @@ public final class LocalCompressPreferences: ObservableObject {
   /// choice has no folder.
   public var receivedFolder: URL {
     (received == .folder ? receivedChosenFolder : nil) ?? OriginalDownloader.defaultFolder
+  }
+
+  @Published public private(set) var photos: CompressPhotosChoice {
+    didSet { if oldValue != photos { defaults.set(photos.rawValue, forKey: Self.photosKey) } }
+  }
+
+  /// Sets where photos from Photos go. Adding to Photos asks `library` for
+  /// permission; refused, the choice goes back and the result is false.
+  @discardableResult
+  public func choosePhotos(_ choice: CompressPhotosChoice, library: any PhotoAdding) async -> Bool {
+    photos = choice
+    guard choice == .addToPhotos, await !library.requestAccess() else { return true }
+    photos = .sameFolder
+    return false
   }
 
   @Published public var quality: CompressionQuality {
@@ -269,6 +299,9 @@ public final class LocalCompressPreferences: ObservableObject {
       wrappedValue: defaults.string(forKey: Self.receivedFolderKey).flatMap {
         $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true)
       })
+    _photos = Published(
+      wrappedValue: CompressPhotosChoice(rawValue: defaults.string(forKey: Self.photosKey) ?? "")
+        ?? .sameFolder)
     let snapshot = LocalCompressDefaults.load(from: defaults)
     _sameFormat = Published(wrappedValue: snapshot.sameFormat)
     _sameFormatFolder = Published(wrappedValue: snapshot.sameFormatFolder)

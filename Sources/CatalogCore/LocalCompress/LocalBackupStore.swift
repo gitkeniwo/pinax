@@ -161,7 +161,14 @@ public struct LocalCompressManifest: Codable, Equatable, Sendable {
     public var recordDeleted: Bool?
     /// What this copy was made with; absent before it was recorded.
     public var parameters: LocalCompressParameters?
+    /// The name the copy was added to Photos under. Such an entry has no
+    /// `outputPath`: there is no file to restore, and versions that do not
+    /// know this field leave the entry out.
+    public var photosName: String?
 
+    public var isInPhotos: Bool { photosName != nil }
+    /// The copy was written, to a file or into Photos.
+    public var isWritten: Bool { outputPath != nil || isInPhotos }
     public var hasBackup: Bool { backupPath != nil }
   }
 }
@@ -314,13 +321,13 @@ public struct LocalBackupStore: Sendable {
     let names = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
     return names.filter(Self.isRunID).compactMap { name in
       guard let manifest = try? manifest(of: name) else { return nil }
-      let written = manifest.entries.filter { $0.outputPath != nil }
+      let written = manifest.entries.filter(\.isWritten)
       return LocalBackupRun(
         runID: name,
         createdAt: manifest.createdAt,
         files: written.count,
         backups: written.filter(\.hasBackup).count,
-        restorable: written.filter { $0.restoredAt == nil }.count,
+        restorable: written.filter { $0.outputPath != nil && $0.restoredAt == nil }.count,
         bytes: Self.size(of: folder(of: name)),
         backupBytes: Self.size(of: Self.filesFolder(in: folder(of: name))),
         folder: folder(of: name), prunedAt: manifest.prunedAt,
@@ -363,7 +370,7 @@ public struct LocalBackupStore: Sendable {
     runs().compactMap { run in
       guard !run.recordDeleted, var manifest = try? manifest(of: run.runID) else { return nil }
       manifest.entries.removeAll { $0.recordDeleted == true }
-      let hasWritten = manifest.entries.contains { $0.outputPath != nil || $0.failure != nil }
+      let hasWritten = manifest.entries.contains { $0.isWritten || $0.failure != nil }
       let hasUnwritten = !(manifest.unwritten ?? []).isEmpty
       guard hasWritten || hasUnwritten else { return nil }
       return manifest
@@ -529,7 +536,7 @@ public struct LocalBackupStore: Sendable {
   private func finishManifestUpdate(_ manifest: LocalCompressManifest, runID: String) throws {
     var manifest = manifest
     let hasVisibleEntries = manifest.entries.contains {
-      $0.recordDeleted != true && ($0.outputPath != nil || $0.failure != nil)
+      $0.recordDeleted != true && ($0.isWritten || $0.failure != nil)
     }
     let hasUnwritten = !(manifest.unwritten ?? []).isEmpty
     if hasVisibleEntries || hasUnwritten {

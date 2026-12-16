@@ -101,6 +101,7 @@ public struct LocalCompressor: Sendable {
   ///     settings is always redone.
   ///   - replacing: Files whose copies take their place whatever
   ///     `settings.placement` says.
+  ///   - additions: Files whose copies go to Photos, and how.
   ///   - dryRun: Compress in memory and report where each copy would go;
   ///     nothing on disk changes.
   ///   - activity: Where the run is recorded, if anywhere.
@@ -112,6 +113,7 @@ public struct LocalCompressor: Sendable {
     skipsMarked: Bool = true,
     recompressesSame: Bool = false,
     replacing: Set<URL> = [],
+    additions: LocalCompressAdditions? = nil,
     dryRun: Bool = false,
     activity: LocalCompressActivity? = nil,
     source: LocalCompressSource? = nil,
@@ -131,6 +133,11 @@ public struct LocalCompressor: Sendable {
         next += 1
         let file = files[index]
         group.addTask {
+          if let additions, !dryRun, additions.files.contains(file) {
+            return (
+              index, await self.add(file, settings: settings, state: state, additions: additions)
+            )
+          }
           let result = await self.process(
             file, settings: replacing.contains(file) ? settings.replacingOriginals : settings,
             state: state, skipsMarked: skipsMarked,
@@ -176,6 +183,11 @@ public struct LocalCompressor: Sendable {
         source: URL(fileURLWithPath: "/"), outcome: .failed("Not in this run."), sourceBytes: 0)
     }
     let original = URL(fileURLWithPath: entry.originalPath)
+    if entry.isInPhotos {
+      return LocalCompressResult(
+        source: original, outcome: .failed(Self.message(.addedToPhotos)),
+        sourceBytes: entry.originalSize)
+    }
     if entry.outputPath != nil && entry.restoredAt == nil {
       let restored = restore(ref)
       guard restored.outcome == .restored else {
@@ -246,34 +258,9 @@ public struct LocalCompressor: Sendable {
       // gone: the dropped file is compressed as it is.
     }
 
-    // Read, hash and compress inside a pool, so ImageIO's buffers go as
-    // soon as the copy is made, then let the source bytes go too.
-    let made: MadeCopy = autoreleasepool {
-      do {
-        let data = try Data(contentsOf: source)
-        let sha256 = Hashing.sha256(of: data)
-        let options = settings.compressorOptions(
-          sourceLongestEdge: settings.downscale == nil ? nil : Self.longestEdge(of: data))
-        switch ImageCompressor.compress(
-          data, options: options, rules: settings.formatRules,
-          notSmallerSize: nil)
-        {
-        case .skipped(let reason):
-          return .finished(
-            LocalCompressResult(
-              source: source, outcome: .skipped(.compressor(reason)), sourceBytes: data.count))
-        case .compressed(let image):
-          return .image(image, sha256: sha256)
-        }
-      } catch {
-        return .finished(
-          LocalCompressResult(
-            source: source, outcome: .failed(error.localizedDescription), sourceBytes: fileSize))
-      }
-    }
     let compressed: CompressedImage
     let sourceSHA256: String
-    switch made {
+    switch Self.makeCopy(of: source, settings: settings, fileSize: fileSize) {
     case .image(let image, let sha256): (compressed, sourceSHA256) = (image, sha256)
     case .finished(let result): return result
     }
@@ -358,6 +345,109 @@ public struct LocalCompressor: Sendable {
       return result(.failed(Self.describe(error)))
     }
     return result(.compressed, backup: ref)
+  }
+
+  /// Reads, hashes and compresses inside a pool, so ImageIO's buffers go as
+  /// soon as the copy is made, then lets the source bytes go too.
+  private static func makeCopy(
+    of source: URL, settings: LocalCompressSettings, fileSize: Int
+  ) -> MadeCopy {
+    autoreleasepool {
+      do {
+        let data = try Data(contentsOf: source)
+        let sha256 = Hashing.sha256(of: data)
+        let options = settings.compressorOptions(
+          sourceLongestEdge: settings.downscale == nil ? nil : Self.longestEdge(of: data))
+        switch ImageCompressor.compress(
+          data, options: options, rules: settings.formatRules,
+          notSmallerSize: nil)
+        {
+        case .skipped(let reason):
+          return .finished(
+            LocalCompressResult(
+              source: source, outcome: .skipped(.compressor(reason)), sourceBytes: data.count))
+        case .compressed(let image):
+          return .image(image, sha256: sha256)
+        }
+      } catch {
+        return .finished(
+          LocalCompressResult(
+            source: source, outcome: .failed(error.localizedDescription), sourceBytes: fileSize))
+      }
+    }
+  }
+
+  /// Compresses one photo and adds the copy to Photos. The run finishes a
+  /// file it started, so a photo is added once or not at all. When Photos
+  /// does not take it, it is compressed in the folder like any other image.
+  private func add(
+    _ source: URL, settings: LocalCompressSettings, state: LocalRunState,
+    additions: LocalCompressAdditions
+  ) async -> LocalCompressResult {
+    let fileSize = (try? source.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+    if additions.isAllowed() {
+      switch Self.makeCopy(of: source, settings: settings, fileSize: fileSize) {
+      case .finished(var result):
+        result.photos = .notAdded
+        if result.skip != nil { additions.discard(source) }
+        return result
+      case .image(let image, let sha256):
+        if let name = try? await add(image, of: source, additions: additions) {
+          // Added already: a record that cannot be written changes nothing.
+          _ = try? await state.save(
+            LocalCompressManifest.Entry(
+              index: 0, originalPath: source.lastPathComponent, backupPath: nil,
+              originalSHA256: sha256, originalSize: image.sourceByteSize,
+              outputSHA256: Hashing.sha256(of: image.data), outputSize: image.byteSize,
+              replacedOriginal: false, parameters: LocalCompressParameters(settings),
+              photosName: name),
+            isNew: true)
+          additions.discard(source)
+          return LocalCompressResult(
+            source: source, outcome: .compressed, sourceBytes: image.sourceByteSize,
+            outputBytes: image.byteSize,
+            sourceSize: LocalPixelSize(width: image.sourceWidth, height: image.sourceHeight),
+            outputSize: LocalPixelSize(width: image.width, height: image.height),
+            sourceFormat: image.sourceMime, outputFormat: image.mime, photos: .added)
+        }
+      }
+    }
+    let saved: URL
+    do {
+      saved = try additions.saveInstead(source)
+    } catch {
+      return LocalCompressResult(
+        source: source, outcome: .failed(error.localizedDescription), sourceBytes: fileSize,
+        photos: .notAdded)
+    }
+    var result = await process(
+      saved, settings: settings.replacingOriginals, state: state, skipsMarked: false,
+      recompressesSame: false, dryRun: false, redoing: nil)
+    result.photos = .savedToFolder
+    return result
+  }
+
+  /// Writes the copy to a temporary folder of its own, adds it, and returns
+  /// its name there.
+  private func add(
+    _ image: CompressedImage, of source: URL, additions: LocalCompressAdditions
+  ) async throws -> String {
+    let changesFormat =
+      LocalCompressResult.normalized(image.mime) != LocalCompressResult.normalized(image.sourceMime)
+    let name = Self.candidate(
+      for: source, image: image, changesFormat: changesFormat, placement: .replacingOriginals
+    ).lastPathComponent
+    let folder = source.deletingLastPathComponent()
+      .appendingPathComponent("copy-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let copy = folder.appendingPathComponent(name)
+    try LocalFileWriter.create(
+      copy, with: image.data, attributes: LocalFileAttributes.read(source), marker: nil)
+    // Photos reads the date from a copy that still has it.
+    let taken = ImageCaptureDate.read(source)
+    try await additions.add(copy, taken == ImageCaptureDate.read(image.data) ? nil : taken)
+    return name
   }
 
   /// The entry of a finished run that wrote exactly `source`, and what it
@@ -455,7 +545,7 @@ public struct LocalCompressor: Sendable {
       LocalRestoreResult(ref: ref, original: original, outcome: outcome)
     }
     guard let outputPath = entry.outputPath, let outputSHA256 = entry.outputSHA256 else {
-      return done(.failed("Nothing was written."))
+      return done(entry.isInPhotos ? .addedToPhotos : .failed("Nothing was written."))
     }
     if entry.restoredAt != nil { return done(.alreadyRestored) }
     let output = URL(fileURLWithPath: outputPath)
@@ -534,6 +624,7 @@ public struct LocalCompressor: Sendable {
     case .backupExpired: return "The backup has expired."
     case .backupDamaged: return "The backup no longer matches the original."
     case .originalPathTaken: return "Another file is where the original was."
+    case .addedToPhotos: return "Added to Photos. The original is still there."
     case .failed(let message): return message
     }
   }
@@ -594,7 +685,7 @@ actor LocalRunState {
     }
     pending.append(
       .init(
-        path: result.source.path, size: result.sourceBytes, failed: failed, code: code,
+        path: result.recordedPath, size: result.sourceBytes, failed: failed, code: code,
         reason: reason))
   }
 

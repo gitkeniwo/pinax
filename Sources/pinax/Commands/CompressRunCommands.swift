@@ -121,6 +121,11 @@ struct CompressRedoCommand: AsyncParsableCommand {
     where !manifest.entries.contains(where: { $0.index == target && $0.recordDeleted != true }) {
       throw LocalBackupError.entryNotFound(runID, target)
     }
+    if !targetIndices.isEmpty,
+      manifest.entries.contains(where: { targetIndices.contains($0.index) && $0.isInPhotos })
+    {
+      throw CLIError.refused("Images added to Photos cannot be compressed again from here.")
+    }
 
     // Preserve existing placement unless an override flag is supplied.
     let replaced = manifest.entries.contains(where: \.replacedOriginal)

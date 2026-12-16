@@ -27,13 +27,18 @@ public struct LocalCompressHistoryImage: Identifiable, Hashable, Sendable {
   public let restoredAt: Date?
   /// True when restored from a library backup; originals are on another Mac.
   public let isImported: Bool
+  /// The name the copy was added to Photos under: there is no file of it,
+  /// and nothing to restore.
+  public var photosName: String? = nil
+
+  public var isInPhotos: Bool { photosName != nil }
 
   public var name: String { original.lastPathComponent }
 
   public var ref: LocalBackupRef? { index.map { LocalBackupRef(runID: runID, index: $0) } }
 
   /// The written copy was saved beside an original that stays.
-  public var isBeside: Bool { status == .compressed && !replacedOriginal }
+  public var isBeside: Bool { status == .compressed && !replacedOriginal && !isInPhotos }
 
   /// The file to show, open or copy: the copy while it is there, else the
   /// original.
@@ -62,7 +67,8 @@ public struct LocalCompressHistoryImage: Identifiable, Hashable, Sendable {
   /// replaced original, its backup is still there. Imported runs are never
   /// restorable.
   public var canRestore: Bool {
-    guard !isImported, status == .compressed, restoredAt == nil, index != nil else { return false }
+    guard !isImported, !isInPhotos, status == .compressed, restoredAt == nil, index != nil
+    else { return false }
     guard replacedOriginal else { return true }
     return backup.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
   }
@@ -119,9 +125,16 @@ public struct LocalCompressHistoryRun: Identifiable, Hashable, Sendable {
   public var replacedCount: Int { compressed.filter(\.replacedOriginal).count }
   public var besideCount: Int { compressed.filter(\.isBeside).count }
 
+  public var photosCount: Int { compressed.filter(\.isInPhotos).count }
+
   /// Every copy was saved beside an original that stays: there is no
   /// backup to keep or delete.
   public var isBesideOnly: Bool { replacedCount == 0 && besideCount > 0 }
+
+  /// Every copy was added to Photos: there are no files.
+  public var isPhotosOnly: Bool {
+    photosCount > 0 && replacedCount == 0 && besideCount == 0
+  }
 
   /// The copies of the replaced originals are gone.
   public var originalsDeleted: Bool {
@@ -204,7 +217,7 @@ public enum LocalCompressHistory {
     var images: [LocalCompressHistoryImage] = manifest.entries.compactMap { entry in
       guard entry.recordDeleted != true else { return nil }
       let status: LocalCompressHistoryImage.Status
-      if entry.outputPath != nil {
+      if entry.isWritten {
         status = .compressed
       } else if let failure = entry.failure {
         status = .failed(failure)
@@ -214,23 +227,29 @@ public enum LocalCompressHistory {
       return LocalCompressHistoryImage(
         id: "\(manifest.runID)/\(entry.index)", runID: manifest.runID, index: entry.index,
         unwrittenIndex: nil,
-        original: URL(fileURLWithPath: entry.originalPath),
+        original: url(entry.originalPath),
         output: entry.outputPath.map { URL(fileURLWithPath: $0) },
         backup: entry.backupPath.map { URL(fileURLWithPath: $0) }, status: status,
         bytesBefore: entry.originalSize, bytesAfter: entry.outputSize,
         replacedOriginal: entry.replacedOriginal, restoredAt: entry.restoredAt,
-        isImported: isImported)
+        isImported: isImported, photosName: entry.photosName)
     }
     for (number, file) in (manifest.unwritten ?? []).enumerated() {
       images.append(
         LocalCompressHistoryImage(
           id: "\(manifest.runID)/u\(number)", runID: manifest.runID, index: nil,
           unwrittenIndex: number,
-          original: URL(fileURLWithPath: file.path), output: nil, backup: nil,
+          original: url(file.path), output: nil, backup: nil,
           status: file.failed ? .failed(file.reason) : .skipped(file.reason),
           bytesBefore: file.size, bytesAfter: nil, replacedOriginal: false, restoredAt: nil,
           isImported: isImported))
     }
     return images
+  }
+
+  /// A photo from Photos is recorded by its name alone; it is no file of the
+  /// folder the app happens to run in.
+  private static func url(_ path: String) -> URL {
+    URL(fileURLWithPath: path.hasPrefix("/") ? path : "/\(path)")
   }
 }

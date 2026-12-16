@@ -111,15 +111,19 @@ public struct LocalCompressActivity: Sendable {
       {
         detail += " · \(percent)"
       }
+      if result.photos == .added { detail += " · added to Photos" }
       return .maintenanceItem(
-        MaintenanceItemEvent(verb: "Compressed", object: result.output?.path, detail: detail))
+        MaintenanceItemEvent(
+          verb: "Compressed",
+          object: result.photos == .added ? result.recordedPath : result.output?.path,
+          detail: detail))
     case .skipped(let skip):
       return .maintenanceItem(
-        MaintenanceItemEvent(verb: "Skipped", object: result.source.path, detail: skip.title))
+        MaintenanceItemEvent(verb: "Skipped", object: result.recordedPath, detail: skip.title))
     case .failed(let message):
       return .maintenanceItem(
         MaintenanceItemEvent(
-          verb: "Failed", object: result.source.path, detail: message, level: .error))
+          verb: "Failed", object: result.recordedPath, detail: message, level: .error))
     }
   }
 }

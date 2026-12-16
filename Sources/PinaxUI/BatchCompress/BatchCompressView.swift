@@ -392,6 +392,8 @@ struct BatchStatusBar: View {
     func part(_ string: String) {
       text = text + Text(" · \(string)").foregroundStyle(.secondary)
     }
+    if totals.addedToPhotos > 0 { part("\(totals.addedToPhotos) added to Photos") }
+    if totals.savedInstead > 0 { part("\(totals.savedInstead) not added to Photos, saved to folder") }
     if totals.failed > 0 { part("\(totals.failed) failed") }
     if totals.skipped > 0 { part("\(totals.skipped) skipped") }
     if totals.restored > 0 { part("\(totals.restored) restored") }
@@ -421,11 +423,19 @@ struct BatchRowMenu: View {
   var body: some View {
     let ids = model.menuTargets(id)
     let targets = model.targetRows(ids)
-    let compressed = targets.filter { $0.status == .compressed }
-    Button("Show in Finder") { model.showInFinder(ids) }
-    Button("Open") { model.open(ids) }
-    Button("Copy") { model.copy(ids) }
-    Divider()
+    // Photos that are added to Photos have no file here and no actions.
+    if model.hasFiles(ids) {
+      Button("Show in Finder") { model.showInFinder(ids) }
+      Button("Open") { model.open(ids) }
+      Button("Copy") { model.copy(ids) }
+      Divider()
+      redoActions(targets, compressed: targets.filter { $0.status == .compressed && !$0.isInPhotos }, ids)
+    }
+  }
+
+  @ViewBuilder private func redoActions(
+    _ targets: [BatchCompressRow], compressed: [BatchCompressRow], _ ids: [BatchCompressRow.ID]
+  ) -> some View {
     if targets.contains(where: { $0.status.isSkipped }) {
       Button("Compress Again") { model.compressAgain(ids) }
         .disabled(!model.canCompressAgain(ids))
@@ -613,7 +623,7 @@ struct BatchCompressRowView: View {
         Text(row.name)
           .lineLimit(1)
           .truncationMode(.middle)
-          .help(row.current.path)
+          .help(row.fileHelp)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       if columns.results {
@@ -692,16 +702,30 @@ struct BatchCompressRowView: View {
 
   @ViewBuilder private var savedText: some View {
     if let percent = row.percent {
-      Text(Self.percentText(percent))
-        .fontWeight(.semibold)
-        .monospacedDigit()
-        .foregroundStyle(percent < 0 ? BatchCompressPalette.saved : .secondary)
+      HStack(spacing: DesignMetrics.spacing.xs) {
+        if row.isInPhotos { InPhotosMark() }
+        Text(Self.percentText(percent))
+          .fontWeight(.semibold)
+          .monospacedDigit()
+          .foregroundStyle(percent < 0 ? BatchCompressPalette.saved : .secondary)
+      }
     } else if let reason = Self.reason(row.status) {
       Text(reason)
         .font(.system(size: 12))
         .foregroundStyle(row.isFailed ? PinaxPalette.red : .secondary)
         .help(reason)
     }
+  }
+}
+
+/// Beside the saving of an image whose copy was added to Photos.
+struct InPhotosMark: View {
+  var body: some View {
+    Image(systemName: "photo.on.rectangle")
+      .font(.system(size: 11))
+      .foregroundStyle(.secondary)
+      .help(CompressCardStatus.addedToPhotos)
+      .accessibilityLabel(CompressCardStatus.addedToPhotos)
   }
 }
 
@@ -837,7 +861,7 @@ struct BatchGridCell: View {
         .lineLimit(1)
         .truncationMode(.middle)
         .frame(width: side, alignment: .leading)
-        .help(row.current.path)
+        .help(row.fileHelp)
     }
     .task(id: row.source) {
       image = thumbnails.cached(row.source, size: .cell)
