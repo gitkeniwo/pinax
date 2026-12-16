@@ -1,9 +1,76 @@
 import ArgumentParser
 import CatalogCore
+import CoreGraphics
 import Foundation
 import GRDB
+import ImageIO
 import Testing
 @testable import pinax
+
+// The slice of PinaxUITests' batch compress fixtures these tests use; a test
+// target cannot import another test target's files.
+private struct BatchSandbox {
+  let root: URL
+  let images: URL
+  let originals: URL
+  let trash: URL
+
+  init() throws {
+    root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("pinax-batch-\(UUID().uuidString)", isDirectory: true)
+    images = root.appendingPathComponent("images", isDirectory: true)
+    originals = root.appendingPathComponent("Originals", isDirectory: true)
+    trash = root.appendingPathComponent("Trash", isDirectory: true)
+    for folder in [images, originals, trash] {
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+  }
+
+  var compressor: LocalCompressor {
+    let trash = self.trash
+    return LocalCompressor(store: LocalBackupStore(root: originals)) { url in
+      try FileManager.default.moveItem(
+        at: url, to: trash.appendingPathComponent(UUID().uuidString + "-" + url.lastPathComponent))
+    }
+  }
+
+  func write(_ data: Data, _ name: String) throws -> URL {
+    let url = images.appendingPathComponent(name)
+    try data.write(to: url)
+    return url
+  }
+
+  func remove() { try? FileManager.default.removeItem(at: root) }
+}
+
+/// A noisy photo saved at full quality: it always shrinks at 85.
+private func noisyJPEG(width: Int = 640, height: Int = 480, seed: UInt32 = 1) throws -> Data {
+  let context = try #require(
+    CGContext(
+      data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+  let pixels = try #require(context.data).bindMemory(to: UInt8.self, capacity: width * height * 4)
+  var state = seed &* 2_654_435_761 &+ 1
+  for y in 0..<height {
+    for x in 0..<width {
+      state = state &* 1_664_525 &+ 1_013_904_223
+      let noise = Int(state >> 26)
+      let offset = (y * context.bytesPerRow) + x * 4
+      pixels[offset] = UInt8(clamping: x * 255 / width + noise)
+      pixels[offset + 1] = UInt8(clamping: y * 255 / height + noise)
+      pixels[offset + 2] = UInt8(clamping: 128 + noise)
+      pixels[offset + 3] = 255
+    }
+  }
+  let image = try #require(context.makeImage())
+  let data = NSMutableData()
+  let destination = try #require(
+    CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil))
+  CGImageDestinationAddImage(
+    destination, image, [kCGImageDestinationLossyCompressionQuality: 1.0] as CFDictionary)
+  #expect(CGImageDestinationFinalize(destination))
+  return data as Data
+}
 
 @Suite struct BackupCLITests {
   @Test("BackupCommand parses default, --include-compress-history, and --no-compress-history")
