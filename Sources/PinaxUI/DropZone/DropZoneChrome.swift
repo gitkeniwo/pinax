@@ -733,11 +733,13 @@ struct DropZoneCardGround: ViewModifier {
   let hovered: Bool
   var compact = false
   @Environment(\.colorScheme) private var colorScheme
+  /// Settings ▸ Drop Zone ▸ Look ▸ Transparency: the fill's strength.
+  @Environment(\.dropZoneGlass) private var glass
 
   private typealias M = DesignMetrics.dropZone
 
   func body(content: Content) -> some View {
-    let palette = DropZonePalette.of(colorScheme)
+    let palette = DropZonePalette.of(colorScheme).glass(glass)
     content.background {
       let shape = RoundedRectangle(
         cornerRadius: compact ? M.compactRadius : M.cardRadius, style: .continuous)

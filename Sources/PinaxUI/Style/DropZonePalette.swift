@@ -13,7 +13,7 @@ public struct DropZonePalette {
   /// The accent: system blue in light, Pinax green in dark.
   public let accent: Color
   /// The tint laid over the behind-window material, and its 1 pt rim.
-  public let panelTint: Color
+  public internal(set) var panelTint: Color
   public let panelRim: Color
   /// The header's project pill.
   public let pillFill: Color
@@ -22,9 +22,9 @@ public struct DropZonePalette {
   public let buttonHover: Color
   /// A card at rest and hovered:
   /// fill, hairline rim, shadow — standing off the panel's glass.
-  public let cardFill: Color
+  public internal(set) var cardFill: Color
   public let cardRim: Color
-  public let cardHoverFill: Color
+  public internal(set) var cardHoverFill: Color
   public let cardHoverRim: Color
   public let cardShadow: Color
   public let cardHoverShadow: Color

@@ -20,6 +20,9 @@ struct DropZoneSettingsPane: View {
   @ObservedObject private var compress: LocalCompressPreferences
   /// Which zone the preview shows and Look edits.
   @State private var previewZone: DropZonePreviewZone
+  /// Transparency has nothing to change while the system draws every
+  /// panel solid.
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   /// The zone whose header button opened the page: the preview turns to it.
   private let requestedZone: DropZonePreviewZone
 
@@ -69,6 +72,10 @@ struct DropZoneSettingsPane: View {
 
   private var layout: Binding<DropZoneLayout> {
     editsCompress ? $compress.layout : $preferences.dropZoneLayout
+  }
+
+  private var transparency: Binding<Int> {
+    editsCompress ? $compress.transparency : $preferences.dropZoneTransparency
   }
 
   private func sizeBinding(_ axis: WritableKeyPath<CGSize, CGFloat>) -> Binding<Double> {
@@ -259,6 +266,13 @@ struct DropZoneSettingsPane: View {
           .labelsHidden()
           .pickerStyle(.segmented)
           .fixedSize()
+        }
+        SettingsRowDivider()
+        SettingsRow(
+          "Transparency", subtitle: reduceTransparency ? "Off while Reduce Transparency is on." : nil
+        ) {
+          SettingsTransparencySlider("Transparency", value: transparency)
+            .disabled(reduceTransparency)
         }
         SettingsRowDivider()
         SettingsRow("Size", subtitle: Self.sizeSubtitle) {

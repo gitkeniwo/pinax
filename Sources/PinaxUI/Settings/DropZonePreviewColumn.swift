@@ -105,11 +105,17 @@ struct DropZonePreviewColumn: View {
     .onChange(of: preferences.dropZoneLayout, initial: true) { _, layout in
       preview.state.layout = layout
     }
+    .onChange(of: preferences.dropZoneTransparency, initial: true) { _, transparency in
+      preview.state.transparency = transparency
+    }
     .onChange(of: preferences.dropZoneSize, initial: true) { _, size in
       preview.state.panelSize = size
     }
     .onChange(of: compress.layout, initial: true) { _, layout in
       compressPreview.state.layout = layout
+    }
+    .onChange(of: compress.transparency, initial: true) { _, transparency in
+      compressPreview.state.transparency = transparency
     }
     .onChange(of: compress.size, initial: true) { _, size in
       compressPreview.state.panelSize = size

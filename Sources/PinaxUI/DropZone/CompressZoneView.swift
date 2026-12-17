@@ -12,6 +12,7 @@ struct CompressZoneView: View {
   /// Settings ▸ Drop Zone's preview: drawn the same, no drop target.
   let isPreview: Bool
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
   init(model: CompressZoneModel, state: DropZoneViewState, isPreview: Bool = false) {
     self.model = model
@@ -20,7 +21,10 @@ struct CompressZoneView: View {
     self.isPreview = isPreview
   }
 
-  private var palette: DropZonePalette { .of(colorScheme) }
+  private var glass: DropZoneGlass {
+    DropZoneGlass(transparency: state.transparency, reduceTransparency: reduceTransparency)
+  }
+  private var palette: DropZonePalette { .of(colorScheme).glass(glass) }
   private var reducesMotion: Bool { state.reducesMotion }
   private var motion: DropZonePanelMotion.Type { DropZonePanelMotion.self }
   private typealias M = DesignMetrics.dropZone
@@ -68,6 +72,7 @@ struct CompressZoneView: View {
     .animation(motion.cardRemoval(reducesMotion: reducesMotion), value: isEmpty)
     .foregroundStyle(palette.primary)
     .tint(palette.accent)
+    .environment(\.dropZoneGlass, glass)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .glassBackground(
       in: RoundedRectangle(cornerRadius: M.panelRadius, style: .continuous),

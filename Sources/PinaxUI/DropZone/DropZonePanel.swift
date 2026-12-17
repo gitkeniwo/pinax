@@ -154,6 +154,7 @@ public final class DropZoneController: ObservableObject {
 @MainActor
 struct DropZoneLookSource {
   let layout: @MainActor () -> DropZoneLayout
+  let transparency: @MainActor () -> Int
   let appearance: @MainActor () -> DropZoneAppearance
   let size: @MainActor () -> CGSize
   let setSize: @MainActor (CGSize) -> Void
@@ -162,6 +163,7 @@ struct DropZoneLookSource {
   static func upload(_ preferences: PreferencesStore) -> DropZoneLookSource {
     DropZoneLookSource(
       layout: { preferences.dropZoneLayout },
+      transparency: { preferences.dropZoneTransparency },
       appearance: { preferences.dropZoneAppearance },
       size: { preferences.dropZoneSize },
       setSize: { preferences.setDropZoneSize($0) },
@@ -171,6 +173,7 @@ struct DropZoneLookSource {
   static func compress(_ preferences: LocalCompressPreferences) -> DropZoneLookSource {
     DropZoneLookSource(
       layout: { preferences.layout },
+      transparency: { preferences.transparency },
       appearance: { preferences.appearance },
       size: { preferences.size },
       setSize: { preferences.setSize($0) },
@@ -496,6 +499,7 @@ final class DropZonePanelHost {
   private func applyLook() {
     applyLookCount += 1
     viewState.layout = look.layout()
+    viewState.transparency = look.transparency()
     panel?.appearance = look.appearance().nsAppearance
     // Settings ▸ Size; a live resize in progress is left alone.
     let size = effectiveSize()

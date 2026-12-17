@@ -145,6 +145,35 @@ public enum DropZoneLayout: String, CaseIterable, Sendable {
   }
 }
 
+/// Settings ▸ Drop Zone ▸ Look ▸ Transparency, in percent: how much of the
+/// panel's tint and the cards' fill shows. 50 is the look the panel always
+/// had; less is more solid, more lets more of the desktop through. Text,
+/// icons and the bottom pills keep their strength at every value.
+public enum DropZoneTransparency {
+  public static let range = 0...100
+  public static let step = 5
+  public static let standard = 50
+
+  /// A stored value, on the slider's 5 % steps and inside its range.
+  public static func clamped(_ value: Int) -> Int {
+    let stepped = Int((Double(value) / Double(step)).rounded()) * step
+    return min(max(stepped, range.lowerBound), range.upperBound)
+  }
+
+  /// The panel tint's and the card fill's opacity, as multiples of the
+  /// standard look's: ×1.7 and ×1.5 at 0 %, ×1 at 50 %, ×0.2 and ×0.35 at
+  /// 100 %, in a straight line on each side of 50.
+  public static func factors(_ value: Int) -> (panel: Double, card: Double) {
+    let t = Double(min(max(value, range.lowerBound), range.upperBound))
+    if t <= Double(standard) {
+      let k = t / Double(standard)
+      return (1.7 - 0.7 * k, 1.5 - 0.5 * k)
+    }
+    let k = (t - Double(standard)) / Double(range.upperBound - standard)
+    return (1 - 0.8 * k, 1 - 0.65 * k)
+  }
+}
+
 /// Settings ▸ Drop Zone ▸ Uploads ▸ Upload into. With Current Project, the
 /// panel's picker and the app's current project are one value. A fixed choice
 /// is where every appearance of the panel starts; the panel's picker then

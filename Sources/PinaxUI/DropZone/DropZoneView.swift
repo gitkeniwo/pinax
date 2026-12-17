@@ -16,6 +16,7 @@ public struct DropZoneView: View {
   /// and nothing reported back for the app's own panel to read.
   let isPreview: Bool
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
   public init(model: DropZoneModel) {
     self.init(model: model, state: DropZoneViewState())
@@ -27,7 +28,10 @@ public struct DropZoneView: View {
     self.isPreview = isPreview
   }
 
-  private var palette: DropZonePalette { .of(colorScheme) }
+  private var glass: DropZoneGlass {
+    DropZoneGlass(transparency: state.transparency, reduceTransparency: reduceTransparency)
+  }
+  private var palette: DropZonePalette { .of(colorScheme).glass(glass) }
 
   /// The panel's layers and their stacking order, back to front: what is
   /// there; under a drag the scrim over the whole
@@ -69,6 +73,7 @@ public struct DropZoneView: View {
     .animation(cardsClear, value: model.cards.isEmpty)
     .foregroundStyle(palette.primary)
     .tint(palette.accent)
+    .environment(\.dropZoneGlass, glass)
     // Settings ▸ Size: the panel sets the size; the root fills it.
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .dropZoneLayout(.panel)
@@ -401,6 +406,8 @@ final class DropZoneViewState: ObservableObject {
   let hover = DropZoneHoverPreview()
   /// Settings ▸ Drop Zone ▸ Layout, pushed by the controller.
   @Published var layout: DropZoneLayout = .list
+  /// Settings ▸ Drop Zone ▸ Look ▸ Transparency, pushed by the controller.
+  @Published var transparency = DropZoneTransparency.standard
   /// System Settings ▸ Accessibility ▸ Reduce motion, pushed by the
   /// controller: the upload arc stands still and the fresh-upload glow
   /// goes without fading.

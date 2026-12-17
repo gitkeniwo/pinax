@@ -21,6 +21,7 @@ public final class PreferencesStore: ObservableObject {
   private static let dropZoneAlwaysReviewsKey = "pinax.dropZone.alwaysReviews"
   private static let dropZoneAppearanceKey = "pinax.dropZone.appearance"
   private static let dropZoneLayoutKey = "pinax.dropZone.layout"
+  private static let dropZoneTransparencyKey = "pinax.dropZone.transparency"
   private static let dropZoneWidthKey = "pinax.dropZone.width"
   private static let dropZoneHeightKey = "pinax.dropZone.height"
   private static let gridColumnsKey = "pinax.grid.columns"
@@ -150,6 +151,17 @@ public final class PreferencesStore: ObservableObject {
     didSet {
       guard oldValue != dropZoneLayout else { return }
       defaults.set(dropZoneLayout.rawValue, forKey: Self.dropZoneLayoutKey)
+      dropZoneLookChanged.send()
+    }
+  }
+
+  /// Settings ▸ Drop Zone ▸ Look ▸ Transparency, on its 5 % steps.
+  @Published public var dropZoneTransparency: Int {
+    didSet {
+      let clamped = DropZoneTransparency.clamped(dropZoneTransparency)
+      if clamped != dropZoneTransparency { dropZoneTransparency = clamped }
+      guard oldValue != clamped else { return }
+      defaults.set(clamped, forKey: Self.dropZoneTransparencyKey)
       dropZoneLookChanged.send()
     }
   }
@@ -529,6 +541,10 @@ public final class PreferencesStore: ObservableObject {
     _dropZoneLayout = Published(
       wrappedValue: DropZoneLayout(
         rawValue: defaults.string(forKey: Self.dropZoneLayoutKey) ?? "") ?? .list)
+    _dropZoneTransparency = Published(
+      wrappedValue: DropZoneTransparency.clamped(
+        defaults.object(forKey: Self.dropZoneTransparencyKey) as? Int
+          ?? DropZoneTransparency.standard))
     _dropZoneUploadInto = Published(
       wrappedValue: DropZoneUploadInto(
         rawValue: library.string(forKey: LibraryDefaults.dropZoneUploadIntoKey) ?? ""))
