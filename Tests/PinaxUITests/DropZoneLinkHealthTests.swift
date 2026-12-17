@@ -280,10 +280,9 @@ import Testing
 
     // Shelf view renders "Link down" button (11/11.5 pt) and invokes callback on click
     let shelfView = ShelfCellView(card: card, model: model, state: state)
-    // Once in each of the cell's fits: beside the token, and above it.
+    // Once: the status has its own line, the token the one below.
     let shelfButtons = collectViews(shelfView.body, as: DropZoneLinkWarningButton.self)
-    #expect(shelfButtons.count == 2)
-    #expect(Set(shelfButtons.map(\.title)) == ["Link down"])
+    #expect(shelfButtons.count == 1)
     let shelfWarningButton = try #require(shelfButtons.first)
     #expect(shelfWarningButton.title == "Link down")
     #expect(shelfWarningButton.iconSize == 11)

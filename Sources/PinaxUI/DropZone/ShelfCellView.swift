@@ -2,10 +2,10 @@ import AppKit
 import CatalogCore
 import SwiftUI
 
-/// One dropped item on the Shelf: a large status thumbnail, then the name, then
-/// one status word and the project token. Under the pointer the actions float
-/// on a glass pill inside the image's bottom edge, clear of the status; the
-/// full words are in the tooltips.
+/// One dropped item on the Shelf: a large status thumbnail, then the name, the
+/// status, and the project token on a line of its own. Under the pointer the
+/// actions float on a glass pill inside the image's bottom edge, clear of the
+/// status; the full words are in the tooltips.
 struct ShelfCellView: View {
   let card: DropZoneModel.UploadCard
   @ObservedObject var model: DropZoneModel
@@ -69,17 +69,10 @@ struct ShelfCellView: View {
         .help(card.fileURL.path)
         .opacity(model.isAsideFromReview(card.id) ? M.reviewAsideOpacity : 1)
         .dropZoneLayout(.filename, card: card.id)
-      // Where the cell is too narrow for both, the token goes below.
-      ViewThatFits(in: .horizontal) {
-        HStack(spacing: M.tokenGap + M.tokenGap) {
-          statusLine
-          projectToken
-        }
-        VStack(alignment: .leading, spacing: M.textSpacing) {
-          statusLine
-          projectToken
-        }
-      }
+      // The token always has the third line, so every cell is as tall
+      // and the grid's rows line up at any width.
+      statusLine
+      projectToken
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .contentShape(Rectangle())
