@@ -502,7 +502,7 @@ struct DropZoneHeaderButtons: View {
   let openSettings: () -> Void
   let close: () -> Void
 
-  static let gallerySymbol = "square.grid.2x2"
+  static let gallerySymbol = "photo.stack"
   static let galleryHelp = "Gallery"
   static let settingsSymbol = "gearshape"
   static let settingsHelp = "Settings"
