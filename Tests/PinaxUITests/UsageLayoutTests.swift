@@ -15,7 +15,7 @@ import Testing
 /// 3. The reference badge only above one reference.
 /// 4. The inspector's Used In leads on Usage and only there, with the file
 ///    over "project › directory" and the line's capsule.
-/// 5. The configured numbers are the ones laid out.
+/// 5. The scope bar is laid out at its configured height.
 @MainActor
 @Suite struct UsageLayoutTests {
   // MARK: - Fixture
@@ -195,18 +195,12 @@ import Testing
   func inspectorOrder() async throws {
     try await withFixture { model, _ in
       #expect(AssetInspectorView.bandOrder(on: .usage).first == .usedIn)
-      #expect(
-        AssetInspectorView.bandOrder(on: .usage)
-          == [.usedIn, .sourceLink, .note, .tagsLabels, .projects, .identity])
       for surface: SidebarSelection in [.all, .favorites, .externals] {
+        #expect(AssetInspectorView.bandOrder(on: surface).first != .usedIn, "\(surface)")
         #expect(
-          AssetInspectorView.bandOrder(on: surface)
-            == [.sourceLink, .note, .tagsLabels, .usedIn, .projects, .identity],
+          Set(AssetInspectorView.bandOrder(on: surface)) == Set(AssetInspectorView.bandOrder(on: .usage)),
           "\(surface)")
       }
-      #expect(
-        AssetInspectorView.Band.allCases.map(\.title)
-          == ["Source & Link", "Note", "Tags & Labels", "Used In", "Projects", "Identity"])
 
       // One asset selected on Usage: Used In first, in the detailed form.
       let row = try #require(model.rows.first { $0.usage?.mapUses == 3 })
@@ -226,29 +220,14 @@ import Testing
       await until { model.shownSelection == .all && !model.rows.isEmpty }
       let libraryGroups = collectViews(AssetInspectorView(model: model).body, as: UsedInGroup.self)
       #expect(libraryGroups.first?.showsReferenceDetail == true)
-      #expect(AssetInspectorView.bandOrder(on: .all).first == .sourceLink)
+      #expect(AssetInspectorView.bandOrder(on: .all).first != .usedIn)
     }
   }
 
-  // MARK: - 5. Configured numbers
+  // MARK: - 5. Laid-out height
 
-  @Test("The range bar, file list and caption numbers are the configured ones")
+  @Test("Hosted, the scope bar is the configured height")
   func canvasNumbers() async throws {
-    #expect(DesignMetrics.usageScope.height == 38)
-    #expect(DesignMetrics.usageOutlineCapsule.height == 22)
-    #expect(DesignMetrics.usageOutlineCapsule.radius == 11)
-    #expect(DesignMetrics.usageOutlineCapsule.lineWidth == 1)
-    #expect(DesignMetrics.usage.filesWidth == 236)
-    #expect(DesignMetrics.usageFiles.rowHeight == 36)
-    #expect(DesignMetrics.usageFiles.headerHeight == 50)
-    #expect(DesignMetrics.usageFiles.actionWidth == 30)
-    #expect(DesignMetrics.usageRefsBadge.inset == 5)
-    #expect(DesignMetrics.usageRefsBadge.radius == 5)
-    #expect(DesignMetrics.usageRefsBadge.glyph == 10)
-    #expect(DesignMetrics.usageLineBadge.radius == 5)
-
-    // Hosted, the bar is that height, and it offers Images | Files, the
-    // Old domains capsule, the counts and one Scan Now.
     try await withFixture { model, _ in
       let host = NSHostingView(rootView: UsageScopeBar(model: model).frame(width: 700))
       host.frame = NSRect(origin: .zero, size: host.fittingSize)

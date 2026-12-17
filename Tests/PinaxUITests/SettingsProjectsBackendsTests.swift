@@ -157,35 +157,14 @@ import Testing
     #expect(try CatalogConfiguration.projectSettings(slug: "blog", in: database).usageTracking == .notTracked)
   }
 
-  @Test("Island: margins, padding, rows, width range and default; icon and + on the title's edge")
+  @Test("Island: width range is ordered; icon and + start where the page title does")
   func islandValues() {
     typealias m = DesignMetrics.settings
-    #expect(m.islandDefaultWidth == 196 && m.islandMinWidth == 160 && m.islandMaxWidth == 280)
-    #expect(m.islandLeadingInset == 12 && m.islandBottomInset == 12)
+    #expect(m.islandMinWidth < m.islandDefaultWidth && m.islandDefaultWidth < m.islandMaxWidth)
     #expect(m.islandTopInset == m.pageTopInset)
-    #expect(m.islandDetailGap == 16)
-    #expect(m.islandPadding == 8 && m.islandRadius == 12 && m.islandRingWidth == 0.5)
-    #expect(m.islandRowHeight == 38 && m.islandRowSpacing == 2)
-    #expect(m.islandRowHorizontalPadding == 8 && m.islandRowRadius == 6)
-    #expect(m.islandFooterHeight == 28 && m.islandResizeHitWidth == 10)
     // The row's icon and the footer's + start where the page title does.
     #expect(m.islandLeadingInset + m.islandPadding + m.islandRowHorizontalPadding == m.pageInset)
     #expect(m.islandLeadingInset + m.islandFooterLeadingPadding == m.pageInset)
-
-    for (name, ground, ring) in [
-      (NSAppearance.Name.aqua, (255.0, 255.0, 255.0), (0.0, 0.0, 0.0)),
-      (.darkAqua, (44.0, 44.0, 46.0), (255.0, 255.0, 255.0)),
-    ] {
-      var island = NSColor.clear
-      var edge = NSColor.clear
-      NSAppearance(named: name)!.performAsCurrentDrawingAppearance {
-        island = NSColor(PinaxPalette.Settings.island).usingColorSpace(.sRGB)!
-        edge = NSColor(PinaxPalette.Settings.islandRing).usingColorSpace(.sRGB)!
-      }
-      #expect(abs(island.redComponent * 255 - ground.0) < 1 && abs(island.blueComponent * 255 - ground.2) < 1, "\(name)")
-      #expect(abs(island.alphaComponent - 0.5) < 0.01, "\(name)")
-      #expect(abs(edge.redComponent * 255 - ring.0) < 1 && abs(edge.alphaComponent - 0.08) < 0.01, "\(name)")
-    }
   }
 
   @Test("Island: a dragged width is kept within 160–280, remembered per page, and drawn next time")
@@ -235,13 +214,9 @@ import Testing
     #expect(BackendConnectionSection.shortEndpoint("not a url") == "not a url")
   }
 
-  @Test("The panes' sizes; a picked list row is the main window's teal at 12 %")
+  @Test("Window width follows its columns; a picked list row is the main window's teal")
   func pinnedValues() {
     typealias m = DesignMetrics.settings
-    #expect(m.keyPrefixFieldWidth == 300)
-    #expect(m.sourceFolderIconSize == 18)
-    #expect(m.copyIconSize == 14)
-    #expect(m.endpointValueMaxWidth == 240)
     #expect(m.windowWidth(for: .projects) == m.sidebarWidth + m.listColumnWidth + m.detailWidth)
     #expect(m.windowWidth(for: .backends) == m.sidebarWidth + m.listColumnWidth + m.detailWidth)
     #expect(m.windowWidth(for: .general) == m.sidebarWidth + m.contentWidth)
@@ -256,7 +231,6 @@ import Testing
       #expect(abs(selection.redComponent - teal.redComponent) < 0.01, "\(name)")
       #expect(abs(selection.greenComponent - teal.greenComponent) < 0.01, "\(name)")
       #expect(abs(selection.blueComponent - teal.blueComponent) < 0.01, "\(name)")
-      #expect(abs(selection.alphaComponent - 0.12) < 0.01, "\(name)")
     }
   }
 

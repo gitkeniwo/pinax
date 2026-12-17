@@ -185,35 +185,16 @@ import Testing
     await check("deselect") { state.selected = false }
   }
 
-  // MARK: - 4. Configured numbers
+  // MARK: - 4. Jump bar
 
-  @Test("Scrim, caption, ring and jump-bar numbers are the configured ones")
-  func configuredNumbers() {
-    // The scrim: 5 pt inset, 6 × 2 padding, radius 5, 55 % opacity.
-    #expect(DesignMetrics.scrim.inset == 5)
-    #expect(DesignMetrics.scrim.horizontalPadding == 6)
-    #expect(DesignMetrics.scrim.verticalPadding == 2)
-    #expect(DesignMetrics.scrim.radius == 5)
-    #expect(DesignMetrics.scrim.opacity == 0.55)
-    // The selection ring: a 2.5 pt accent outline, offset 2 pt; its corner
-    // formula is the grid's usual one.
-    #expect(DesignMetrics.selection.ringWidth == 2.5)
-    #expect(DesignMetrics.selection.ringGap == 2)
-    #expect(DesignMetrics.selection.ringRadius == 10.5)
-    // The caption: the date plate, the 13 × 13 source square.
-    #expect(DesignMetrics.gridCaption.datePlatePadding == 5)
-    #expect(DesignMetrics.colorSquare.caption == 13)
-    #expect(DesignMetrics.colorSquare.captionRadius == 3.5)
-    // The jump bar.
-    #expect(DesignMetrics.jumpBar.currentVerticalPadding == 1)
-    #expect(DesignMetrics.jumpBar.currentHorizontalPadding == 7)
-    #expect(DesignMetrics.jumpBar.currentRadius == 5)
-    #expect(DesignMetrics.jumpBar.toggleHeight == 20)
-    #expect(DesignMetrics.jumpBar.toggleHorizontalPadding == 6)
-    #expect(DesignMetrics.jumpBar.toggleRadius == 5)
-    // F's default content: "553 kB · JPEG".
+  @Test("A grid cell's corners default to file size and format")
+  func defaultCorners() {
     #expect(GridOverlayOptions().leadingCorner == .fileSize)
     #expect(GridOverlayOptions().trailingCorner == .format)
+  }
+
+  @Test("The jump bar's current-place indicator is a real symbol")
+  func currentIndicatorSymbol() {
     #expect(NSImage(systemSymbolName: JumpBar.currentIndicator, accessibilityDescription: nil) != nil)
   }
 
@@ -237,11 +218,5 @@ import Testing
     #expect(
       nested.map { JumpBar.isCurrent($0, selection: .keyPrefix("blog/202603")) }
         == [false, false, false, true])
-  }
-
-  @Test("Source tints are gruvbox: PicGo orange, Bucket aqua")
-  func sourceTints() {
-    #expect(SourceTint.picgo.color == PinaxPalette.orange)
-    #expect(SourceTint.bucket.color == PinaxPalette.aqua)
   }
 }

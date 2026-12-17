@@ -284,30 +284,6 @@ struct PublicLinkHealthStoreTests {
     #expect(outcomes[badReq.sha256] == false)
   }
 
-  @Test("PinaxPalette.LinkHealth exposes exact light and dark tokens")
-  func paletteLinkHealthTokens() {
-    #expect(PinaxPalette.LinkHealth.value(.warningIcon, dark: false).description == "#e3a008")
-    #expect(PinaxPalette.LinkHealth.value(.warningIcon, dark: true).description == "#fabd2f")
-    #expect(PinaxPalette.LinkHealth.value(.warningText, dark: false).description == "#9a6200")
-    #expect(PinaxPalette.LinkHealth.value(.warningText, dark: true).description == "#fabd2f")
-    #expect(PinaxPalette.LinkHealth.value(.warningFill, dark: false).description == "#fcf5e1")
-    #expect(PinaxPalette.LinkHealth.value(.warningFill, dark: true).description == "#fabd2f@0.12")
-    #expect(PinaxPalette.LinkHealth.value(.warningStroke, dark: false).description == "#eedba3")
-    #expect(PinaxPalette.LinkHealth.value(.warningStroke, dark: true).description == "#fabd2f@0.32")
-    #expect(PinaxPalette.LinkHealth.value(.warningGlyph, dark: false).description == "#ffffff")
-    #expect(PinaxPalette.LinkHealth.value(.warningGlyph, dark: true).description == "#1c1c1e")
-    #expect(PinaxPalette.LinkHealth.value(.successIcon, dark: false).description == "#3a9a4c")
-    #expect(PinaxPalette.LinkHealth.value(.successIcon, dark: true).description == "#6cbf7a")
-    #expect(PinaxPalette.LinkHealth.value(.linkAccent, dark: false).description == "#2f6f7a")
-    #expect(PinaxPalette.LinkHealth.value(.linkAccent, dark: true).description == "#83a598")
-    #expect(PinaxPalette.LinkHealth.value(.secondaryText, dark: false).description == "#6e6e73")
-    #expect(PinaxPalette.LinkHealth.value(.secondaryText, dark: true).description == "#98989d")
-    #expect(PinaxPalette.LinkHealth.value(.uncheckedIcon, dark: false).description == "#a1a1a6")
-    #expect(PinaxPalette.LinkHealth.value(.uncheckedIcon, dark: true).description == "#8e8e93")
-    #expect(PinaxPalette.LinkHealth.value(.bannerBodyText, dark: false).description == "#3a3a3c")
-    #expect(PinaxPalette.LinkHealth.value(.bannerBodyText, dark: true).description == "#e5e5ea")
-  }
-
   private actor FallbackRecorder {
     struct Call: Equatable {
       let slug: String

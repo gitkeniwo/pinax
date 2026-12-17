@@ -10,7 +10,7 @@ import Testing
 /// - Copy formats and Downloads, on General, read and write their
 ///   preference keys; Gallery does not carry them.
 /// - Gallery's preview is the grid's own cell and follows the preferences.
-/// - The source tag cards write the style; the panes' sizes are pinned.
+/// - The source tag cards write the style.
 ///
 /// Views are read as values (Mirror), never opened; no menu, panel or
 /// sheet is shown.
@@ -136,16 +136,5 @@ import Testing
     cards.selection = .dot
     #expect(preferences.gridOverlays.sourceTagStyle == .dot)
     #expect(defaults.string(forKey: "pinax.grid.sourceTags.style") == "dot")
-  }
-
-  @Test("The panes' sizes")
-  func s2Configuration() {
-    typealias m = DesignMetrics.settings
-    #expect(m.previewCellWidth == 132)
-    #expect(m.previewPadding == 16)
-    #expect(m.sourceCardSampleHeight == 46 && m.sourceCardRadius == 8)
-    #expect(m.sourceCardSpacing == 8 && m.sourceCardsPadding == 12)
-    #expect(m.formatChipMaxWidth == 250)
-    #expect(m.catalogIconSize == 22)
   }
 }

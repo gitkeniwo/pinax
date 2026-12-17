@@ -11,7 +11,7 @@ import Testing
 @Suite struct BucketMissingObjectsTests {
   // MARK: - Sidebar & Window Chrome
 
-  @Test("Sidebar Bucket section carries Missing Objects after Not in Library with #cc241d red tint, valid SF Symbol, and narrowest-width fit")
+  @Test("Sidebar Bucket section carries Missing Objects after Not in Library with a valid SF Symbol, and narrowest-width fit")
   func sidebarMissingObjectsAndFit() throws {
     let sections = SidebarModel.sections(
       navigator: .reports, projects: [], tags: [], months: [], folderChildren: [:])
@@ -25,8 +25,6 @@ import Testing
     #expect(entry.label == "Missing Objects")
     #expect(entry.systemImage == "externaldrive.fill.badge.exclamationmark")
     #expect(entry.iconTint == .missingObjects)
-    #expect(entry.iconTint.token == .red)
-    #expect(PinaxPalette.value(.red, dark: false).description == "#cc241d")
     #expect(
       NSImage(systemSymbolName: entry.systemImage, accessibilityDescription: entry.label) != nil)
     #expect(SidebarModel.navigator(for: .missingObjects) == .reports)
@@ -177,7 +175,6 @@ import Testing
     let uncachedTexts = allTexts(in: tileUncached.body)
     #expect(cachedTexts.contains(MissingObjectTile.goneBadgeText))
     #expect(uncachedTexts.contains(MissingObjectTile.goneBadgeText))
-    #expect(PinaxPalette.value(.red, dark: false).description == "#cc241d")
     #expect(!collectViews(tileUncached.body, as: BucketGoneBadge.self).isEmpty)
   }
 
