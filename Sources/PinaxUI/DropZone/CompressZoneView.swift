@@ -177,7 +177,7 @@ struct CompressZoneView: View {
         }
         ForEach(Array(model.cards.enumerated()), id: \.element.id) { index, card in
           CompressCardView(card: card, model: model, state: state, compact: compact)
-            .dropZoneEdgeBlur(isLive: !compact && card.showsStatusRing)
+            .dropZoneEdgeBlur(liveUntil: compact ? nil : card.statusRingEnds)
             .transition(motion.cardTransition(index: index, reducesMotion: reducesMotion))
         }
       }
@@ -204,7 +204,7 @@ struct CompressZoneView: View {
         ) {
           ForEach(Array(model.cards.enumerated()), id: \.element.id) { index, card in
             CompressShelfCell(card: card, model: model, state: state)
-              .dropZoneEdgeBlur(isLive: card.showsStatusRing)
+              .dropZoneEdgeBlur(liveUntil: card.statusRingEnds)
               .transition(motion.cardTransition(index: index, reducesMotion: reducesMotion))
           }
         }
