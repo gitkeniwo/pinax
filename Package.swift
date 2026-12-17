@@ -60,7 +60,6 @@ let package = Package(
     .testTarget(
       name: "PinaxCLITests",
       dependencies: [
-        "PinaxUI",
         "CatalogCore",
         "pinax",
         .product(name: "GRDB", package: "GRDB.swift"),
@@ -73,9 +72,11 @@ let package = Package(
   ]
 )
 
-// CI's `test` job sets this. It never runs the UI tests, and `--skip` and
-// `--filter` only choose what runs: SwiftPM compiles every test target in the
-// package, so leaving the target out is what saves compiling it.
+// CI's `test` job sets this. It never runs the UI tests, and nothing else in it
+// imports PinaxUI. `--skip` and `--filter` only choose what runs, and
+// `swift build --build-tests` compiles every target in the package, so leaving
+// out both the UI test target and PinaxUI itself is what saves compiling them.
 if Context.environment["PINAX_SKIP_UI_TESTS"] == "1" {
-  package.targets.removeAll { $0.name == "PinaxUITests" }
+  package.products.removeAll { $0.name == "PinaxUI" }
+  package.targets.removeAll { ["PinaxUI", "PinaxUITests"].contains($0.name) }
 }

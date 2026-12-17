@@ -1,7 +1,6 @@
 import CatalogCore
 import Foundation
 import GRDB
-import PinaxUI
 
 // The slice of the shared UI-test fixtures the CLI suites use. These are
 // copies: a test target cannot import another test target's files.
@@ -124,11 +123,4 @@ func seedLiveUsage(
       )
     }
   }
-}
-
-/// A Dock icon applier that never touches the real tile:
-/// every `PinaxAppModel` a test builds passes it.
-@MainActor
-func inertDockIcon(_ preferences: PreferencesStore) -> DockIconApplier {
-  DockIconApplier(preferences: preferences, image: { _ in nil }, systemIsDark: { false }, setIcon: { _ in })
 }

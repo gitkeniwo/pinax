@@ -1,7 +1,6 @@
 import CatalogCore
 import Foundation
 import GRDB
-import PinaxUI
 import Testing
 
 @testable import pinax
@@ -108,7 +107,7 @@ import Testing
     #expect(DeleteBucket.trace.count == 6)
     #expect(DeleteBucket.forbidden.isEmpty)
 
-    #expect(try await ReadOnlyCatalog(database: f.database).page(AssetQuery()).items.isEmpty)
+    #expect(try await CatalogAssets.page(AssetQuery(), in: f.database).items.isEmpty)
     let tombstones = try CatalogDeletion.pending(in: f.database)
     #expect(tombstones.map(\.key) == [Self.imported])
     #expect(tombstones.map(\.keepRemote) == [true])
