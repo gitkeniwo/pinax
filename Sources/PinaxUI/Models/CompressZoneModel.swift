@@ -954,7 +954,8 @@ public final class CompressZoneModel: ObservableObject {
     let items = targets.map { (id: $0.id, url: $0.original) }
     Task { [weak self] in
       await boundedForEach(items, maxConcurrent: 2) { item in
-        let (image, mime) = await Task.detached(priority: .utility) {
+        // The card shows a blank tile until this lands: read it at once.
+        let (image, mime) = await Task.detached(priority: .userInitiated) {
           (thumbnailer(item.url), (try? MimeDetector.mimeType(ofFileAt: item.url)).flatMap { $0 })
         }.value
         guard image != nil || mime != nil else { return }

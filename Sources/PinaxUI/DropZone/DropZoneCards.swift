@@ -449,8 +449,7 @@ struct StatusThumbnail: View {
       .brightness(status.kind == .failed ? M.failedImageBrightness : 0)
       .background { dedupeCopy }
       .overlay { paperRing }
-      .overlay { ring }
-      .overlay { compressingRing }
+      .dropZoneStatusRing(statusRing, id: card.id)
       .overlay { compressingKnob }
       .overlay { retryKnob }
       .overlay {
@@ -521,23 +520,9 @@ struct StatusThumbnail: View {
   }
 
   /// The picture in a box that takes the size it is offered: a filled
-  /// image never widens the box (it is clipped to it), and an item without
-  /// a picture shows the photo symbol on the paper ground.
+  /// image never widens the box (it is clipped to it).
   private var image: some View {
-    Color.clear
-      .overlay {
-        if let thumbnail = card.thumbnail {
-          Image(decorative: thumbnail, scale: 1)
-            .resizable()
-            .aspectRatio(contentMode: .fill)
-        } else {
-          Image(systemName: "photo")
-            .foregroundStyle(.tertiary)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(palette.paper)
-        }
-      }
-      .clipped()
+    DropZoneThumbnailImage(thumbnail: card.thumbnail)
   }
 
   @ViewBuilder
@@ -560,53 +545,28 @@ struct StatusThumbnail: View {
     }
   }
 
-  /// The upload ring: a thin
-  /// ring just outside the image, its track faint while waiting; while
-  /// uploading it fills clockwise from 12 o'clock; once landed it closes
-  /// and fades out. The upload pipeline reports no byte progress: the fill
-  /// is the time
-  /// since the upload began (`UploadRing.fill`), never reaching full until
-  /// the upload lands.
-  @ViewBuilder
-  private var ring: some View {
+  /// The ring just outside the image: its track faint while waiting;
+  /// while uploading it fills clockwise from 12 o'clock; once landed it
+  /// closes and fades out. The upload pipeline reports no byte progress:
+  /// the fill is the time since the upload began (`UploadRing.fill`),
+  /// never reaching full until the upload lands. Compression reports no
+  /// progress either, so its dots only travel round; with Reduce Motion
+  /// they stand still.
+  private var statusRing: DropZoneStatusRing? {
     let fresh = status.kind == .uploaded && card.landedAt != nil && !ringFinished
-    if status.kind == .waiting || status.kind == .uploading || fresh {
-      let mode: StatusRingMode =
-        if status.kind == .waiting {
-          .waiting
-        } else if status.kind == .uploading {
-          .uploading(startedAt: uploadStart)
-        } else {
-          .landing(startedAt: uploadStart, landedAt: card.landedAt!)
-        }
-      StatusRingView(
-        radius: radius + M.ringOutset,
-        mode: mode,
-        reducesMotion: reducesMotion,
-        trackColor: palette.track,
-        activeColor: palette.uploading
-      )
-      .padding(-M.ringOutset)
-      .allowsHitTesting(false)
+    let mode: StatusRingMode
+    switch status.kind {
+    case .waiting: mode = .waiting
+    case .uploading: mode = .uploading(startedAt: uploadStart)
+    case .compressing:
+      mode = .compressing(dotPitch: knob > M.knobList ? M.ringDotPitchLarge : M.ringDotPitch)
+    case .uploaded where fresh:
+      mode = .landing(startedAt: uploadStart, landedAt: card.landedAt!)
+    default: return nil
     }
-  }
-
-  /// Compression reports no progress, so the dots only travel round; with
-  /// Reduce Motion they stand still.
-  @ViewBuilder
-  private var compressingRing: some View {
-    if status.kind == .compressing {
-      let pitch = knob > M.knobList ? M.ringDotPitchLarge : M.ringDotPitch
-      StatusRingView(
-        radius: radius + M.ringOutset,
-        mode: .compressing(dotPitch: pitch),
-        reducesMotion: reducesMotion,
-        trackColor: palette.track,
-        activeColor: palette.uploading
-      )
-      .padding(-M.ringOutset)
-      .allowsHitTesting(false)
-    }
+    return DropZoneStatusRing(
+      radius: radius + M.ringOutset, mode: mode, reducesMotion: reducesMotion,
+      trackColor: palette.track, activeColor: palette.uploading)
   }
 
   @ViewBuilder

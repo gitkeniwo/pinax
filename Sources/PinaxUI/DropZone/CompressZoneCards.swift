@@ -417,7 +417,7 @@ struct CompressStatusThumbnail: View {
       .saturation(isGrey ? 0 : 1)
       .brightness(isGrey ? M.failedImageBrightness : 0)
       .overlay { waitingRing }
-      .overlay { compressingRing }
+      .dropZoneStatusRing(compressingRing, id: card.id)
       .overlay {
         if kind == .compressing {
           Image(systemName: CompressingRing.symbol)
@@ -435,21 +435,9 @@ struct CompressStatusThumbnail: View {
       .animation(DropZonePanelMotion.status(reducesMotion: reducesMotion), value: kind)
   }
 
+  /// The original's thumbnail until the copy exists, then the copy's.
   private var image: some View {
-    Color.clear
-      .overlay {
-        if let thumbnail = card.thumbnail {
-          Image(decorative: thumbnail, scale: 1)
-            .resizable()
-            .aspectRatio(contentMode: .fill)
-        } else {
-          Image(systemName: "photo")
-            .foregroundStyle(.tertiary)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(palette.paper)
-        }
-      }
-      .clipped()
+    DropZoneThumbnailImage(thumbnail: card.thumbnail)
   }
 
   @ViewBuilder
@@ -462,20 +450,12 @@ struct CompressStatusThumbnail: View {
     }
   }
 
-  @ViewBuilder
-  private var compressingRing: some View {
-    if kind == .compressing {
-      let pitch = knob > M.knobList ? M.ringDotPitchLarge : M.ringDotPitch
-      StatusRingView(
-        radius: radius + M.ringOutset,
-        mode: .compressing(dotPitch: pitch),
-        reducesMotion: reducesMotion,
-        trackColor: palette.track,
-        activeColor: palette.uploading
-      )
-      .padding(-M.ringOutset)
-      .allowsHitTesting(false)
-    }
+  private var compressingRing: DropZoneStatusRing? {
+    guard kind == .compressing else { return nil }
+    return DropZoneStatusRing(
+      radius: radius + M.ringOutset,
+      mode: .compressing(dotPitch: knob > M.knobList ? M.ringDotPitchLarge : M.ringDotPitch),
+      reducesMotion: reducesMotion, trackColor: palette.track, activeColor: palette.uploading)
   }
 }
 

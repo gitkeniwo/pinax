@@ -32,7 +32,7 @@ struct DropZoneReviewSwitch: View {
           get: { Self.isOn(card) },
           set: { model.setCompresses(card.id, $0) })
       )
-      .toggleStyle(.switch)
+      .toggleStyle(DropZoneSwitchStyle())
       // On in the app's teal, as the settings' switches.
       .tint(PinaxPalette.accentFill)
       .controlSize(.mini)
