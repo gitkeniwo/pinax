@@ -11,6 +11,9 @@
 # Allowing a legitimate exception, with a reason, in the Swift source:
 #     // lint-allow: <rule-id> <reason>        on the offending line or the line above it
 #     // lint-allow-file: <rule-id> <reason>   anywhere in the file, for every line of it
+# These apply to `forbid` rules only. The `only_at` rules (object DELETE and
+# If-Match placement) ignore both markers on purpose: they protect users'
+# stored files and have no exceptions.
 #
 # Adding a rule: one `forbid`, `require` or `require_in_block` call below,
 # with a rule id, the file(s), and a message saying what breaks.
@@ -154,7 +157,8 @@ src_hits() {
   done
 }
 
-# only_at <rule> <message> <expected-file> <hits>: exactly one hit, in the expected file
+# only_at <rule> <message> <expected-file> <hits>: exactly one hit, in the expected file.
+# Deliberately ignores lint-allow and lint-allow-file: these rules take no exceptions.
 only_at() {
   [ -f "Sources/$3" ] || { report "Sources/$3:1: [$1] file not found; update Scripts/lint-source-rules.sh"; return; }
   if [ -z "$4" ]; then
@@ -168,7 +172,7 @@ only_at() {
 }
 
 # --- Deleting and overwriting stored objects ---------------------------------
-# These two rules protect users' stored files, so they live in one place each.
+# These rules protect users' stored files, so each use lives in one place.
 # Object DELETE: the HTTP verb, the multi-delete call and the bucket calls
 # appear only in S3ObjectDeleter, which is the code path that carries the
 # deletion safeguards.
