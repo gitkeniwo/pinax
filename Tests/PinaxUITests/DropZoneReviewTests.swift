@@ -157,6 +157,46 @@ import Testing
     #expect(originals.allSatisfy { $0.percent == nil }, "no saving, no green")
   }
 
+  @Test("Only the bare count carries the images symbol")
+  func barSymbol() async {
+    let service = ReviewService()
+    let model = makeModel(service)
+    model.drop(fileURLs: ["IMG_2817.jpg"].map(Self.url), modifiers: [.shift])
+    await waitUntil { model.cards.first?.phase.isReview == true }
+    #expect(DropZoneReviewBar.words(model.reviewSummary).map(\.showsSymbol) == [false, false, true])
+  }
+
+  @Test("A switch that is off for good says why; one that turns says nothing more")
+  func switchReason() async {
+    let service = ReviewService()
+    let model = makeModel(service)
+    model.drop(fileURLs: ["IMG_2817.jpg", "screenshot-0412.png"].map(Self.url), modifiers: [.shift])
+    await waitUntil { model.cards.count == 2 && model.cards.allSatisfy(\.phase.isReview) }
+    let card = { (name: String) in model.cards.first { $0.filename == name }! }
+    #expect(DropZoneReviewSwitch.disabledReason(card("IMG_2817.jpg")) == nil)
+    #expect(
+      DropZoneReviewSwitch.disabledReason(card("screenshot-0412.png"))
+        == "Compressing wouldn't make this image smaller.")
+  }
+
+  @Test("A reviewed card's project menu works and prepares it again for that project")
+  func projectInReview() async {
+    let service = ReviewService()
+    let model = makeModel(service)
+    model.drop(fileURLs: ["IMG_2817.jpg"].map(Self.url), modifiers: [.shift])
+    await waitUntil { model.cards.first?.phase.isReview == true }
+    let id = model.cards[0].id
+    #expect(model.canChangeProject(model.cards[0]))
+    #expect(!model.isAsideFromReview(id))
+    let before = service.reviewPrepares
+    model.changeProject(id, to: "blog")
+    #expect(model.cards[0].projectSlug == "blog")
+    await waitUntil { model.cards[0].reconversion == nil && model.cards[0].prepared?.projectSlug == "blog" }
+    #expect(service.reviewPrepares == before + 1)
+    #expect(model.cards[0].phase == .review(useOriginal: false), "the switch is kept")
+    #expect(model.reviewSummary.count == 1)
+  }
+
   // MARK: Cancel and Upload
 
   @Test("Cancel drops the batch and sends nothing; the other cards stay")

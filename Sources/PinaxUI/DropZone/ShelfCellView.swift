@@ -32,6 +32,8 @@ struct ShelfCellView: View {
         knob: M.knobShelf, reducesMotion: state.reducesMotion,
         retry: ResultCardView.retryAction(card.id, model)
       )
+      // Dimmed beside a review it is not part of.
+      .opacity(model.isAsideFromReview(card.id) ? M.reviewAsideOpacity : 1)
       .onContinuousHover(coordinateSpace: .named(DropZoneView.space)) { phase in
         state.hover.thumbnailHover(
           phase, cardID: card.id,
@@ -64,6 +66,7 @@ struct ShelfCellView: View {
         .lineLimit(1)
         .truncationMode(.middle)
         .help(card.fileURL.path)
+        .opacity(model.isAsideFromReview(card.id) ? M.reviewAsideOpacity : 1)
         .dropZoneLayout(.filename, card: card.id)
       // Where the cell is too narrow for both, the token goes below.
       ViewThatFits(in: .horizontal) {
@@ -83,7 +86,8 @@ struct ShelfCellView: View {
     .contextMenu {
       DropZoneCardContextMenu(
         card: card, model: model, actions: ResultCardView.actions(card.id, model),
-        retry: ResultCardView.retryAction(card.id, model), canMove: isDone)
+        retry: ResultCardView.retryAction(card.id, model),
+        canMove: model.canChangeProject(card))
     }
     .accessibilityAction(named: DropZoneRemoveButton.help) {
       if DropZoneModel.canRemove(card) && !model.reviewBatch.contains(card.id) {
@@ -100,7 +104,7 @@ struct ShelfCellView: View {
   }
 
   private var projectToken: some View {
-    DropZoneProjectToken(card: card, model: model, canMove: isDone)
+    DropZoneProjectToken(card: card, model: model, canMove: model.canChangeProject(card))
       .dropZoneLayout(.projectToken, card: card.id)
   }
 

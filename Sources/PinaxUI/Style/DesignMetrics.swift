@@ -369,6 +369,7 @@ public enum DesignMetrics {
     /// words, each 10 pt in. Upload's teal has a 12 % dark rim.
     public static let reviewBarHeight: CGFloat = panelBottomInset + barHeight * 2 + barGap
     public static let reviewPairPadding: CGFloat = 10
+    public static let reviewPairShortPadding: CGFloat = 8
     public static let reviewPairRule: CGFloat = 0.5
     public static let reviewPairRuleHeight: CGFloat = 12
     public static let reviewUploadRimOpacity: Double = 0.12
@@ -377,6 +378,9 @@ public enum DesignMetrics {
     public static let reviewButtonRadius: CGFloat = 6
     public static let reviewButtonPadding: CGFloat = 10
     public static let reviewDimmedOpacity: Double = 0.4
+    /// A card beside a review that is not part of it: thumbnail and words
+    /// at half strength.
+    public static let reviewAsideOpacity: Double = 0.5
     /// A card's hairline rim and its shadow at rest (canvas v4: 0 1 3) and
     /// hovered (0 6 18): radius and drop.
     public static let cardRimWidth: CGFloat = 0.5

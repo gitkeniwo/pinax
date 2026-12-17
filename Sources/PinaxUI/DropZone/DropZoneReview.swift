@@ -22,6 +22,25 @@ struct DropZoneReviewSwitch: View {
     card.phase.isReview && card.canCompress
   }
 
+  /// Why a ready card's switch is off for good, in plain words; nil while
+  /// it can be turned or is still being prepared.
+  static func disabledReason(_ card: DropZoneModel.UploadCard) -> String? {
+    guard card.phase.isReview, !card.canCompress, let prepared = card.prepared else { return nil }
+    if DropZoneConvertChoice(prepared: prepared)?.keepsOriginal == true {
+      return "Converting is off for this format, so the original is sent."
+    }
+    switch prepared.originalReason ?? .notSmaller {
+    case .notSmaller:
+      return "Compressing wouldn't make this image smaller."
+    case .notCompressible:
+      return prepared.traits?.isAnimated == true
+        ? "Animated images are sent as they are."
+        : "Pinax can't compress this format, so the original is sent."
+    case .inLibrary:
+      return "This image is already in the library, so nothing is sent."
+    }
+  }
+
   var body: some View {
     let palette = DropZonePalette.of(colorScheme)
     let enabled = Self.isEnabled(card)
@@ -47,7 +66,8 @@ struct DropZoneReviewSwitch: View {
     .disabled(!enabled)
     .opacity(enabled ? 1 : DesignMetrics.dropZone.reviewDimmedOpacity)
     .fixedSize()
-    .help(Self.label)
+    // Outside `disabled`, so a switch that is off for good still says why.
+    .dropZoneHelp(Self.disabledReason(card) ?? Self.label)
     .accessibilityElement(children: .combine)
     .accessibilityLabel("\(Self.label) \(card.filename)")
     .dropZoneLayout(.reviewSwitch, card: card.id)
@@ -75,12 +95,16 @@ struct DropZoneReviewBar: View {
   static let uploadSymbol = "arrow.up"
 
   /// The summary pill's words, longest first: `5 images`, the sizes and the
-  /// saving; without the sizes; `5` and the saving.
+  /// saving; without the sizes; the images symbol, `5` and the saving.
   struct Words: Equatable {
     var lead: String
     var sizes: String?
     var percent: String?
+    /// The bare count: the images symbol goes before it.
+    var showsSymbol = false
   }
+
+  static let imagesSymbol = "photo.on.rectangle"
 
   static func words(_ summary: ReviewSummary) -> [Words] {
     var sizes: String?
@@ -98,7 +122,7 @@ struct DropZoneReviewBar: View {
     return [
       Words(lead: summary.countText, sizes: sizes, percent: percent),
       Words(lead: summary.countText, sizes: nil, percent: percent),
-      Words(lead: "\(summary.count)", sizes: nil, percent: percent),
+      Words(lead: "\(summary.count)", sizes: nil, percent: percent, showsSymbol: true),
     ]
   }
 
@@ -133,6 +157,11 @@ struct DropZoneReviewBar: View {
   private func summaryPill(_ words: Words) -> some View {
     let palette = DropZonePalette.of(colorScheme)
     return HStack(spacing: M.barSummaryGap) {
+      if words.showsSymbol {
+        Image(systemName: Self.imagesSymbol)
+          .imageScale(.small)
+          .accessibilityHidden(true)
+      }
       Text(words.lead).fontWeight(.semibold).foregroundStyle(palette.primary)
       if let sizes = words.sizes {
         Text(sizes)
@@ -145,7 +174,8 @@ struct DropZoneReviewBar: View {
     .pinaxBarLabel()
     .monospacedDigit()
     .lineLimit(1)
-    .fixedSize()
+    // The bare count gives way rather than push the bar past the panel.
+    .fixedSize(horizontal: !words.showsSymbol, vertical: false)
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(.horizontal, M.barSummaryPadding)
     .modifier(DropZoneBarPill())
@@ -159,13 +189,13 @@ struct DropZoneReviewBar: View {
     let allOriginals = summary.canCompressAll && !summary.canUseOriginals
     return HStack(spacing: DesignMetrics.spacing.none) {
       Button(Self.compressAll) { model.setAllCompress(true) }
-        .buttonStyle(ReviewPairButtonStyle(isOn: allCompressed))
+        .buttonStyle(ReviewPairButtonStyle(isOn: allCompressed, short: short))
         .disabled(!summary.canCompressAll)
       Rectangle()
         .fill(palette.pillStroke)
         .frame(width: M.reviewPairRule, height: M.reviewPairRuleHeight)
       Button(short ? Self.originals : Self.useOriginals) { model.setAllCompress(false) }
-        .buttonStyle(ReviewPairButtonStyle(isOn: allOriginals))
+        .buttonStyle(ReviewPairButtonStyle(isOn: allOriginals, short: short))
         .disabled(!summary.canUseOriginals)
         .accessibilityLabel(Self.useOriginals)
     }
@@ -247,14 +277,17 @@ struct ReviewButtonStyle: ButtonStyle {
 /// when there is nothing for it to change.
 private struct ReviewPairButtonStyle: ButtonStyle {
   let isOn: Bool
+  /// The narrow bar's: the words closer in.
+  var short = false
 
   func makeBody(configuration: Configuration) -> some View {
-    Face(configuration: configuration, isOn: isOn)
+    Face(configuration: configuration, isOn: isOn, short: short)
   }
 
   private struct Face: View {
     let configuration: Configuration
     let isOn: Bool
+    let short: Bool
     @State private var hovered = false
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorScheme) private var colorScheme
@@ -268,7 +301,9 @@ private struct ReviewPairButtonStyle: ButtonStyle {
         .foregroundStyle(inked ? palette.primary : palette.secondary)
         .lineLimit(1)
         .fixedSize()
-        .padding(.horizontal, DesignMetrics.dropZone.reviewPairPadding)
+        .padding(
+          .horizontal,
+          short ? DesignMetrics.dropZone.reviewPairShortPadding : DesignMetrics.dropZone.reviewPairPadding)
         .frame(height: DesignMetrics.dropZone.barHeight)
         .opacity(
           isEnabled || isOn

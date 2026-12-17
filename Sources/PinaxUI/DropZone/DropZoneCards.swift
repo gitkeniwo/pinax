@@ -1477,7 +1477,11 @@ struct ResultCardView: View {
 
   var body: some View {
     Group {
-      if compact { compactRow } else { listRow }
+      if compact {
+        compactRow.opacity(asideOpacity)
+      } else {
+        listRow
+      }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     // The drop zone panel's container kind; lighter under the pointer.
@@ -1499,7 +1503,8 @@ struct ResultCardView: View {
     .onDisappear { state.hover.forget(card.id) }
     .contextMenu {
       DropZoneCardContextMenu(
-        card: card, model: model, actions: actions, retry: retryAction, canMove: isDone)
+        card: card, model: model, actions: actions, retry: retryAction,
+        canMove: model.canChangeProject(card))
     }
     .accessibilityAction(named: DropZoneRemoveButton.help) {
       if canRemove { model.removeCard(card.id) }
@@ -1517,6 +1522,7 @@ struct ResultCardView: View {
       .onHover { inside in
         state.hover.cardHover(inside, cardID: card.id, image: card.thumbnail)
       }
+      .opacity(asideOpacity)
       .dropZoneLayout(.thumbnail, card: card.id)
       VStack(alignment: .leading, spacing: M.cardRowGap) {
         VStack(alignment: .leading, spacing: M.cardLineSpacing) {
@@ -1537,6 +1543,7 @@ struct ResultCardView: View {
           .animation(
             DropZonePanelMotion.status(reducesMotion: state.reducesMotion), value: status.kind)
         }
+        .opacity(asideOpacity)
         actionRow
           .padding(.leading, -M.actionRowLead)
           .environment(\.dropZoneCardHovered, hovered)
@@ -1591,6 +1598,11 @@ struct ResultCardView: View {
     default:
       return ""
     }
+  }
+
+  /// Dimmed beside a review it is not part of; its own actions still work.
+  private var asideOpacity: Double {
+    model.isAsideFromReview(card.id) ? M.reviewAsideOpacity : 1
   }
 
   /// Uploaded or failed, and not in a review: the × shows under the pointer.
@@ -1849,7 +1861,7 @@ struct ResultCardView: View {
   }
 
   private var projectToken: some View {
-    DropZoneProjectToken(card: card, model: model, canMove: isDone)
+    DropZoneProjectToken(card: card, model: model, canMove: model.canChangeProject(card))
       .dropZoneLayout(.projectToken, card: card.id)
   }
 
