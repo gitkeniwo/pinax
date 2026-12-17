@@ -380,7 +380,7 @@ public final class CompressZoneModel: ObservableObject {
     let place: String =
       switch preferences.sameFormat {
       case .replace: "In place"
-      case .beside: "Beside original"
+      case .beside: "Next to original"
       case .folder: preferences.sameFormatFolder.map { "To \($0.lastPathComponent)" } ?? "In place"
       }
     return summary(place)
@@ -389,7 +389,7 @@ public final class CompressZoneModel: ObservableObject {
   /// What the drag-over state says: images from other apps go to their own
   /// folder, or photos back to Photos.
   public var dragDestinationSummary: String {
-    if draggedImages.isFromPhotos, dragGoesToPhotos { return "Add to Photos · originals not changed" }
+    if draggedImages.isFromPhotos, dragGoesToPhotos { return "To Photos library · originals not changed" }
     return draggedImages.promisedImages > 0
       ? summary("To \(preferences.receivedFolder.lastPathComponent)") : destinationSummary
   }
@@ -923,6 +923,13 @@ public final class CompressZoneModel: ObservableObject {
     guard !isPreview, let card = cards.first(where: { $0.id == id }), !card.hasNoFile
     else { return }
     fileOpener(card.file)
+  }
+
+  public func openPhotos() {
+    guard !isPreview,
+      let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Photos")
+    else { return }
+    fileOpener(app)
   }
 
   // MARK: - Helpers

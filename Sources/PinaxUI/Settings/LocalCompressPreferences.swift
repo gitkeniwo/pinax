@@ -9,7 +9,7 @@ extension CompressSameFormatChoice {
   public var label: String {
     switch self {
     case .replace: "Replace original"
-    case .beside: "Save beside original"
+    case .beside: "Save next to original"
     case .folder: "Choose Folder…"
     }
   }
@@ -21,7 +21,7 @@ public typealias CompressChangedFormatChoice = LocalCompressChangedFormatChoice
 extension CompressChangedFormatChoice {
   public var label: String {
     switch self {
-    case .beside: "Save beside original"
+    case .beside: "Save next to original"
     case .replace: "Replace original"
     case .folder: "Choose Folder…"
     }
@@ -48,10 +48,11 @@ public enum CompressPhotosChoice: String, CaseIterable, Hashable, Sendable {
   /// Added to Photos as new photos.
   case addToPhotos
 
-  public var label: String {
+  /// Where the copies go; `folder` is the one for images from other apps.
+  public func label(folder: URL) -> String {
     switch self {
-    case .sameFolder: "Same Folder"
-    case .addToPhotos: "Add to Photos"
+    case .sameFolder: folder.lastPathComponent
+    case .addToPhotos: "Photos library"
     }
   }
 }

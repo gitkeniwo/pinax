@@ -23,7 +23,7 @@ struct CompressCardStatus: Equatable {
   var isSaving = false
   /// A skipped card whose file Pinax made before.
   var isAlreadyCompressed = false
-  /// A photo whose temporary file is gone: no action has a file to act on.
+  /// A photo whose temporary file is gone: only Photos has it.
   var hasNoFile = false
   /// The second line when it is not sizes: `Compressing…`, `Not smaller · left as it is`.
   var line: String?
@@ -154,7 +154,7 @@ struct CompressCardStatus: Equatable {
     if result.replacedOriginal { return "Replaced original" }
     let folder = output.deletingLastPathComponent().standardizedFileURL
     if folder.path == result.source.deletingLastPathComponent().standardizedFileURL.path {
-      return "Saved beside original"
+      return "Saved next to original"
     }
     return "Saved to \(folder.lastPathComponent)"
   }
@@ -277,14 +277,14 @@ struct CompressFormatChoice: Equatable {
   static func note(_ placement: SameFormatPlacement) -> String {
     switch placement {
     case .replace: "Replaces the original"
-    case .suffix: "Saved beside the original"
+    case .suffix: "Saved next to the original"
     case .folder(let url): "Saved to \(url.lastPathComponent)"
     }
   }
 
   static func note(_ placement: ChangedFormatPlacement, sourceKind: String) -> String {
     switch placement {
-    case .nextTo: "Saved beside the \(sourceKind)"
+    case .nextTo: "Saved next to the \(sourceKind)"
     case .replace: "Replaces the original"
     case .folder(let url): "Saved to \(url.lastPathComponent)"
     }
@@ -307,11 +307,15 @@ enum CompressCardActions {
   static let remove = DropZoneCardActionSpec(
     id: "remove", symbol: "xmark.circle.fill", help: "Remove from Zone")
 
+  /// The copy has no file of its own to show.
+  static let openPhotos = DropZoneCardActionSpec(
+    id: "openPhotos", symbol: "photo.on.rectangle", help: "Open Photos")
+
   /// A failed card keeps only Show in Finder. A restored card has Compress
   /// Again in Restore's place; one whose restore failed, Show Original.
-  /// A photo added to Photos, or left there, has none.
+  /// A photo added to Photos, or left there, has only Open Photos.
   static func specs(for status: CompressCardStatus) -> [DropZoneCardActionSpec] {
-    if status.hasNoFile { return [] }
+    if status.hasNoFile { return [openPhotos] }
     return switch status.kind {
     case .failed: [reveal]
     case .restored: [compressAgain, reveal, copy, open]
@@ -341,6 +345,7 @@ enum CompressCardActions {
     case showOriginal.id: model.revealOriginal(card)
     case reveal.id: model.reveal(card)
     case copy.id: model.copy(card)
+    case openPhotos.id: model.openPhotos()
     case remove.id: model.remove(card)
     default: model.open(card)
     }
@@ -558,12 +563,6 @@ struct CompressCardView: View {
   @ViewBuilder
   private func actionButtons(_ status: CompressCardStatus) -> some View {
     let specs = CompressCardActions.specs(for: status)
-    if specs.isEmpty {
-      // The row keeps its height, so the card does not change size.
-      Button {} label: { Image(systemName: CompressCardActions.open.symbol) }
-        .buttonStyle(DropZoneIconButtonStyle())
-        .hidden()
-    }
     ForEach(Array(specs.enumerated()), id: \.element.id) { index, spec in
       Button {
         CompressCardActions.perform(spec, card: card.id, model: model)
@@ -708,7 +707,7 @@ struct CompressCardContextMenu: View {
         .disabled(!CompressCardActions.isEnabled(spec, card: card, status: status))
     }
     if CompressCardActions.canRemove(status) {
-      if !status.hasNoFile { Divider() }
+      Divider()
       Button(CompressCardActions.remove.help) { model.remove(card.id) }
     }
   }
@@ -750,7 +749,7 @@ struct CompressShelfCell: View {
         }
       }
       .overlay(alignment: .bottomTrailing) {
-        if hovered && !status.isPending && !status.hasNoFile {
+        if hovered && !status.isPending {
           actionBar(status).dropZoneLayout(.shelfBar, card: card.id)
         }
       }

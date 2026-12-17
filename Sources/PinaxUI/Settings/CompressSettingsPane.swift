@@ -23,8 +23,8 @@ struct CompressSettingsPane: View {
   static let switchTitle = "Compress drop zone"
   static let switchSubtitle = "Shrinks images on your Mac and keeps the originals."
   static let thresholdTitle = "Use the batch window for more than"
-  static let sameFormatTitle = "When the format stays"
-  static let changedFormatTitle = "When the format changes"
+  static let sameFormatTitle = "Not converted"
+  static let changedFormatTitle = "Converted"
   static let receivedTitle = "Images from other apps"
   static let photosTitle = "Images from Photos"
   static let photosRefusedTitle = "Pinax Can’t Add to Photos"
@@ -120,10 +120,10 @@ struct CompressSettingsPane: View {
         SettingsRow(Self.photosTitle) {
           SettingsMenuPicker(Self.photosTitle, selection: photosBinding) {
             ForEach(CompressPhotosChoice.allCases, id: \.self) { choice in
-              Text(choice.label).tag(choice)
+              Text(choice.label(folder: preferences.receivedFolder)).tag(choice)
             }
           } label: {
-            Text(preferences.photos.label)
+            Text(preferences.photos.label(folder: preferences.receivedFolder))
           }
         }
       }

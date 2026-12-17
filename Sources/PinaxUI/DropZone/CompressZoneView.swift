@@ -233,7 +233,7 @@ struct CompressZoneView: View {
           Text("\(quality.percent)%").tag(quality)
         }
       }
-      Picker("When the format stays", selection: $preferences.sameFormat) {
+      Picker(CompressSettingsPane.sameFormatTitle, selection: $preferences.sameFormat) {
         Text(CompressSameFormatChoice.replace.label).tag(CompressSameFormatChoice.replace)
         Text(CompressSameFormatChoice.beside.label).tag(CompressSameFormatChoice.beside)
         if preferences.sameFormatFolder != nil {

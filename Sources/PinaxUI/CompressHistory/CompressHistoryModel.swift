@@ -228,12 +228,12 @@ public final class CompressHistoryModel: ObservableObject {
     date.formatted(.dateTime.day().month(.abbreviated).locale(locale))
   }
 
-  /// The Originals column: `7 days left`, `Beside originals`,
+  /// The Originals column: `7 days left`, `Next to originals`,
   /// `Deleted 10 Dec`, `Originals on another Mac`; narrow, `7 d left`,
-  /// `Beside`, `Another Mac`.
+  /// `Unchanged`, `Another Mac`.
   public func originalsTitle(_ run: Run, short: Bool = false) -> String {
     if run.isPhotosOnly { return short ? "In Photos" : "Added to Photos" }
-    if run.isBesideOnly { return short ? "Beside" : "Beside originals" }
+    if run.isBesideOnly { return short ? "Unchanged" : "Next to originals" }
     if run.originalsOnAnotherMac { return short ? "Another Mac" : "Originals on another Mac" }
     if run.originalsDeleted, let pruned = run.prunedAt { return "Deleted \(Self.shortDay(pruned))" }
     if run.replacedCount == 0 { return "—" }
@@ -247,14 +247,14 @@ public final class CompressHistoryModel: ObservableObject {
     run.isBesideOnly || run.originalsOnAnotherMac || run.originalsDeleted || run.replacedCount == 0
   }
 
-  /// The open run's line: `1 replaced in place · 1 saved beside ·
-  /// originals kept until Wed 16 Dec`, `Copies saved beside the
+  /// The open run's line: `1 replaced in place · 1 saved next to
+  /// originals · originals kept until Wed 16 Dec`, `Copies saved next to the
   /// originals`, `Originals deleted on 10 Dec, after 7 days`,
   /// `Originals on another Mac`.
   public func runLine(_ run: Run) -> String {
     if run.isPhotosOnly { return "Copies added to Photos" }
     let photos = run.photosCount > 0 ? " · \(run.photosCount) added to Photos" : ""
-    if run.isBesideOnly { return "Copies saved beside the originals\(photos)" }
+    if run.isBesideOnly { return "Copies saved next to the originals\(photos)" }
     if run.originalsOnAnotherMac { return "Originals on another Mac\(photos)" }
     if run.originalsDeleted, let pruned = run.prunedAt {
       let days = max(1, Int((pruned.timeIntervalSince(run.firstDate) / 86_400).rounded()))
@@ -262,7 +262,7 @@ public final class CompressHistoryModel: ObservableObject {
     }
     if run.replacedCount == 0 { return "Nothing was written" }
     var parts = ["\(run.replacedCount) replaced in place"]
-    if run.besideCount > 0 { parts.append("\(run.besideCount) saved beside") }
+    if run.besideCount > 0 { parts.append("\(run.besideCount) saved next to originals") }
     if run.photosCount > 0 { parts.append("\(run.photosCount) added to Photos") }
     parts.append("originals kept until \(expiryTitle(run))")
     return parts.joined(separator: " · ")

@@ -13,11 +13,14 @@ import UniformTypeIdentifiers
 @Suite(.serialized, .timeLimit(.minutes(3))) struct AddToPhotosTests {
   // MARK: The setting
 
-  @Test("Same Folder by default; Add to Photos asks, is kept, and goes back when refused")
+  @Test("The received folder by default; Photos library asks, is kept, and goes back when refused")
   func setting() async throws {
     let box = try PhotosBox(adds: false)
     defer { box.remove() }
     #expect(box.preferences.photos == .sameFolder)
+    let folder = URL(fileURLWithPath: "/tmp/Downloads", isDirectory: true)
+    #expect(
+      CompressPhotosChoice.allCases.map { $0.label(folder: folder) } == ["Downloads", "Photos library"])
     #expect(await box.preferences.choosePhotos(.addToPhotos, library: box.library))
     #expect(box.library.requests == 1)
     #expect(LocalCompressPreferences(defaults: box.defaults).photos == .addToPhotos)
@@ -29,7 +32,7 @@ import UniformTypeIdentifiers
     #expect(box.library.requests == 2)
   }
 
-  @Test("With Same Folder a photo is saved as before and the library is left alone")
+  @Test("With the received folder a photo is saved as before and the library is left alone")
   func sameFolder() async throws {
     let box = try PhotosBox(adds: false)
     defer { box.remove() }
@@ -47,7 +50,7 @@ import UniformTypeIdentifiers
     let model = box.zone()
     let photos = DraggedImages(promisedImages: 2, isFromPhotos: true)
     model.dragDidChange(photos, modifiers: [])
-    #expect(model.dragDestinationSummary == "Add to Photos · originals not changed")
+    #expect(model.dragDestinationSummary == "To Photos library · originals not changed")
     model.dragDidChange(DraggedImages(promisedImages: 2), modifiers: [])
     #expect(model.dragDestinationSummary.hasPrefix("To Received"))
     box.library.allowed = false
@@ -79,7 +82,7 @@ import UniformTypeIdentifiers
     let card = try #require(model.cards.first)
     let status = CompressCardStatus(card, retentionDays: 7, convertsToJPEG: [])
     #expect(status.kind == .compressed && status.meta.hasSuffix("Added to Photos"))
-    #expect(CompressCardActions.specs(for: status).isEmpty)
+    #expect(CompressCardActions.specs(for: status).map(\.id) == ["openPhotos"])
     #expect(CompressCardActions.canRemove(status))
     #expect(CompressFormatChoice(card) == nil && card.backup == nil)
     #expect(card.thumbnail != nil)
@@ -106,7 +109,7 @@ import UniformTypeIdentifiers
     await waitUntil { !model.cards.isEmpty && !model.isProcessing }
     let status = CompressCardStatus(model.cards[0], retentionDays: 7, convertsToJPEG: [])
     #expect(status.kind == .skipped && status.line == "Not smaller · left as it is")
-    #expect(CompressCardActions.specs(for: status).isEmpty)
+    #expect(CompressCardActions.specs(for: status).map(\.id) == ["openPhotos"])
     #expect(box.library.added.isEmpty && box.saved.isEmpty)
     #expect(!box.exists(file))
   }
