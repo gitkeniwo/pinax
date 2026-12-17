@@ -39,7 +39,7 @@ extension EnvironmentValues {
 extension View {
   /// A card or cell whose thumbnail may show a status ring, wrapped in the
   /// edge blur: draws the rings its thumbnails report, unblurred, over it.
-  /// Apply it outside `dropZoneEdgeBlur(liveUntil:)`.
+  /// Apply it outside `dropZoneEdgeBlur()`.
   func dropZoneStatusRings() -> some View {
     modifier(DropZoneStatusRingLayer())
   }

@@ -343,7 +343,7 @@ public struct DropZoneView: View {
       ) {
         ForEach(Array(model.cards.enumerated()), id: \.element.id) { index, card in
           ResultCardView(card: card, model: model, state: state, compact: compact)
-            .dropZoneEdgeBlur(liveUntil: compact ? nil : card.statusRingEnds)
+            .dropZoneEdgeBlur()
             .dropZoneStatusRings()
             .transition(motion.cardTransition(index: index, reducesMotion: reducesMotion))
         }
@@ -370,7 +370,7 @@ public struct DropZoneView: View {
       ) {
         ForEach(Array(model.cards.enumerated()), id: \.element.id) { index, card in
           ShelfCellView(card: card, model: model, state: state)
-            .dropZoneEdgeBlur(liveUntil: card.statusRingEnds)
+            .dropZoneEdgeBlur()
             .dropZoneStatusRings()
             .transition(motion.cardTransition(index: index, reducesMotion: reducesMotion))
         }

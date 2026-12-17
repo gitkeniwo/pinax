@@ -75,18 +75,16 @@ extension View {
   /// top, and under the bottom pills or to the panel's bottom edge, its
   /// content kept clear of both at the ends, clipped to the panel's shape,
   /// with the bands' wash over it. Its cards blur through
-  /// `dropZoneEdgeBlur(liveUntil:)`.
+  /// `dropZoneEdgeBlur()`.
   func dropZoneUnderBars(bottom: DropZoneEdgeBlur.Bottom) -> some View {
     modifier(DropZoneUnderBars(bottom: bottom))
   }
 
   /// One card or cell of a list under the bars: blurred where it is in a
-  /// band. A card whose thumbnail shows the status ring stays sharp until
-  /// `liveUntil`: the ring is drawn by AppKit, which a layer effect cannot
-  /// draw. The card blurs again on its own once that time passes, without
-  /// waiting for the list to redraw.
-  func dropZoneEdgeBlur(liveUntil: Date? = nil) -> some View {
-    modifier(DropZoneEdgeBlurItem(liveUntil: liveUntil))
+  /// band. A status ring is drawn over the card, sharp, by
+  /// `dropZoneStatusRings()` outside this.
+  func dropZoneEdgeBlur() -> some View {
+    modifier(DropZoneEdgeBlurItem())
   }
 }
 
@@ -165,33 +163,15 @@ private struct DropZoneUnderBars: ViewModifier {
 }
 
 private struct DropZoneEdgeBlurItem: ViewModifier {
-  let liveUntil: Date?
   @Environment(\.dropZoneEdges) private var edges
-  /// When the card last checked the clock: at its first showing, when
-  /// `liveUntil` changes, and when it passes.
-  @State private var now = Date()
 
   private typealias M = DesignMetrics.dropZone
 
   func body(content: Content) -> some View {
-    blurred(content)
-      .task(id: liveUntil) {
-        now = Date()
-        guard let liveUntil, liveUntil != .distantFuture else { return }
-        let left = liveUntil.timeIntervalSince(now)
-        guard left > 0 else { return }
-        try? await Task.sleep(for: .seconds(left))
-        if !Task.isCancelled { now = Date() }
-      }
-  }
-
-  @ViewBuilder
-  private func blurred(_ content: Content) -> some View {
     // Decided once per run, so a card never changes identity over it.
     if let library = DropZoneEdgeBlur.library {
       let edges = self.edges
-      let isLive = liveUntil.map { $0 > now } ?? false
-      let isOn = edges.blurs && !isLive
+      let isOn = edges.blurs
       content.visualEffect { effect, proxy in
         let frame = proxy.frame(in: DropZoneEdgeBlur.space)
         let height = proxy.bounds(of: DropZoneEdgeBlur.space)?.height ?? 0
@@ -217,18 +197,4 @@ private struct DropZoneEdgeBlurItem: ViewModifier {
       content
     }
   }
-}
-
-extension DropZoneModel.UploadCard {
-  /// Until when its thumbnail shows the status ring: for good while it
-  /// waits or is on the way, for a moment after it lands, else nil.
-  var statusRingEnds: Date? {
-    if phase.isPending { return .distantFuture }
-    return landedAt?.addingTimeInterval(UploadRing.finishTime)
-  }
-}
-
-extension CompressZoneModel.Card {
-  /// Until when its thumbnail shows the compressing ring.
-  var statusRingEnds: Date? { phase == .compressing ? .distantFuture : nil }
 }
