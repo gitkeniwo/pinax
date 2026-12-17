@@ -133,6 +133,30 @@ import Testing
     #expect(model.cards.first { $0.filename == "screenshot-0412.png" }?.phase == .review(useOriginal: true))
   }
 
+  @Test("The bar's summary drops the sizes, then the word, and keeps the saving")
+  func barWords() async {
+    let service = ReviewService()
+    let model = makeModel(service)
+    model.drop(
+      fileURLs: ["IMG_2817.jpg", "IMG_2041.heic", "banner-wide.jpg", "screenshot-0412.png"]
+        .map(Self.url),
+      modifiers: [.shift])
+    await waitUntil { model.cards.count == 4 && model.cards.allSatisfy(\.phase.isReview) }
+    let banner = model.cards.first { $0.filename == "banner-wide.jpg" }!.id
+    model.setCompresses(banner, false)
+
+    let words = DropZoneReviewBar.words(model.reviewSummary)
+    #expect(words.map(\.lead) == ["4 images", "4 images", "4"])
+    #expect(words[0].sizes == "\(size(8_752_000)) → \(size(1_800_000))")
+    #expect(words[1].sizes == nil && words[2].sizes == nil)
+    #expect(words.allSatisfy { $0.percent == "−79%" })
+
+    model.setAllCompress(false)
+    let originals = DropZoneReviewBar.words(model.reviewSummary)
+    #expect(originals[0].sizes == size(8_752_000))
+    #expect(originals.allSatisfy { $0.percent == nil }, "no saving, no green")
+  }
+
   // MARK: Cancel and Upload
 
   @Test("Cancel drops the batch and sends nothing; the other cards stay")

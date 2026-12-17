@@ -363,22 +363,19 @@ public enum DesignMetrics {
     /// The Shelf's convert pill: as tall as the switch's capsule.
     public static let shelfPillHeight: CGFloat = 21
     public static let shelfPillPadding: CGFloat = 8
-    /// The bottom bars: a hairline, 8 pt, then the total, 6 pt and a 22 pt
-    /// row of buttons (Review, 60 pt), or the total beside one button (the
-    /// compress zone, 38 pt), then 8 pt. The total starts 12 pt in, the
-    /// buttons end 10 pt in.
-    public static let reviewBarTop: CGFloat = 8
-    public static let reviewBarBottom: CGFloat = 8
-    public static let reviewBarLeading: CGFloat = 12
-    public static let reviewBarGap: CGFloat = 6
-    public static let reviewBarRule: CGFloat = 0.5
-    /// Review's whole bar, about: the help above it keeps clear of it.
-    public static let reviewBarHeight: CGFloat = 60
+    /// Review's bar: two rows of bar pills 6 pt apart, 8 pt above the
+    /// bottom (66 pt in all); the help above it keeps clear of it. In the
+    /// Compress All | Use Originals pill a 12 pt hairline parts the two
+    /// words, each 10 pt in. Upload's teal has a 12 % dark rim.
+    public static let reviewBarHeight: CGFloat = panelBottomInset + barHeight * 2 + barGap
+    public static let reviewPairPadding: CGFloat = 10
+    public static let reviewPairRule: CGFloat = 0.5
+    public static let reviewPairRuleHeight: CGFloat = 12
+    public static let reviewUploadRimOpacity: Double = 0.12
+    /// The empty state's Set Up button: 22 pt high, a light ground.
     public static let reviewButtonHeight: CGFloat = 22
     public static let reviewButtonRadius: CGFloat = 6
     public static let reviewButtonPadding: CGFloat = 10
-    public static let reviewPairPadding: CGFloat = 8
-    public static let reviewButtonGap: CGFloat = 6
     public static let reviewDimmedOpacity: Double = 0.4
     /// A card's hairline rim and its shadow at rest (canvas v4: 0 1 3) and
     /// hovered (0 6 18): radius and drop.

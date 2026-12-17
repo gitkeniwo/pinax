@@ -65,13 +65,4 @@ extension View {
     dropZoneHeaderInsets()
       .padding(.bottom, DesignMetrics.dropZone.panelBottomInset)
   }
-
-  /// A bottom bar's: 8 pt above and below, the total 12 pt in, the buttons
-  /// 10 pt from the edge.
-  func dropZoneBarInsets() -> some View {
-    padding(.top, DesignMetrics.dropZone.reviewBarTop)
-      .padding(.bottom, DesignMetrics.dropZone.reviewBarBottom)
-      .padding(.leading, DesignMetrics.dropZone.reviewBarLeading)
-      .padding(.trailing, DesignMetrics.dropZone.panelInset)
-  }
 }

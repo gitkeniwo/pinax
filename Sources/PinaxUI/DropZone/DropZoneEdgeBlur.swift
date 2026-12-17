@@ -10,10 +10,10 @@ import SwiftUI
 /// nothing blurs.
 enum DropZoneEdgeBlur {
   /// What lies under the list's last card: the compress zone's floating
-  /// pills, nothing (the list runs to the panel's bottom edge), or a bar
-  /// laid out below the list (Review's), where the list stops.
+  /// pills, Review's two rows of them, or nothing (the list runs to the
+  /// panel's bottom edge).
   enum Bottom {
-    case bar, edge, flush
+    case bar, review, edge
   }
 
   /// The compiled shader, or nil where the build has none (a command-line
@@ -108,30 +108,25 @@ private struct DropZoneUnderBars: ViewModifier {
   private var bottomMargin: CGFloat {
     switch bottom {
     case .bar: M.listBarMargin
+    case .review: M.listReviewMargin
     case .edge: M.panelBottomInset
-    case .flush: 0
     }
   }
 
   func body(content: Content) -> some View {
     let edges = self.edges
-    let radius = M.panelRadius
-    let bottomRadius = bottom == .flush ? 0 : radius
-    content
+    return content
       .contentMargins(.top, M.listTopMargin, for: .scrollContent)
       .contentMargins(.bottom, bottomMargin, for: .scrollContent)
       .environment(\.dropZoneEdges, edges)
       .padding(.horizontal, M.panelInset)
       .overlay { bands(edges) }
-      .clipShape(
-        UnevenRoundedRectangle(
-          topLeadingRadius: radius, bottomLeadingRadius: bottomRadius,
-          bottomTrailingRadius: bottomRadius, topTrailingRadius: radius, style: .continuous))
+      .clipShape(RoundedRectangle(cornerRadius: M.panelRadius, style: .continuous))
       .coordinateSpace(DropZoneEdgeBlur.space)
       // Out from the content area to the panel's edges.
       .padding(.top, -M.listTopMargin)
       .padding(.horizontal, -M.panelInset)
-      .padding(.bottom, bottom == .flush ? 0 : -M.panelBottomInset)
+      .padding(.bottom, -M.panelBottomInset)
   }
 
   private func bands(_ edges: DropZoneEdgeBlur.Edges) -> some View {

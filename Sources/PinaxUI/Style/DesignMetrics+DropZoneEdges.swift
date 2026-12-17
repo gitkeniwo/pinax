@@ -7,6 +7,8 @@ extension DesignMetrics.dropZone {
   /// so the first and last cards sit clear of the bars at the ends.
   static let listTopMargin: CGFloat = panelTopInset + headerHeight + headerGap
   static let listBarMargin: CGFloat = panelBottomInset + barHeight + barTop
+  /// Above Review's two rows of pills (66 pt) the list ends 72 pt up.
+  static let listReviewMargin: CGFloat = reviewBarHeight + barTop
 
   /// The progressive blur over the cards at the panel's edges: σ 8 pt from
   /// the edge to the bar's centre line, then easing to 0 by the line where

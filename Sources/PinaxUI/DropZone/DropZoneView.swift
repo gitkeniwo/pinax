@@ -209,21 +209,18 @@ public struct DropZoneView: View {
     if model.cards.isEmpty {
       emptyStateContent
     } else {
-      // No gap above the review bar: the list scrolls up to its rule.
-      VStack(spacing: DesignMetrics.spacing.none) {
+      // The cards scroll under Review's floating pills, as the compress
+      // zone's.
+      ZStack(alignment: .bottom) {
         Group {
           switch state.layout {
           case .list, .compact: cardsList
           case .shelf: shelf
           }
         }
-        // Review's bar keeps its place below the list.
-        .dropZoneUnderBars(bottom: model.isReviewing ? .flush : .edge)
+        .dropZoneUnderBars(bottom: model.isReviewing ? .review : .edge)
         if model.isReviewing {
           DropZoneReviewBar(model: model, handlesKeys: !isPreview)
-            // Edge to edge, down to the panel's bottom.
-            .padding(.horizontal, -DesignMetrics.dropZone.panelInset)
-            .padding(.bottom, -DesignMetrics.dropZone.panelBottomInset)
             .dropZoneLayout(.reviewBar)
             .transition(motion.reviewBarTransition)
         }
