@@ -481,32 +481,6 @@ import Testing
     #expect(!json.contains(Self.a))
     #expect(backup.tables.assets.isEmpty)
   }
-
-  // MARK: Whole-repo guard
-
-  @Test("The HTTP method literal \"DELETE\" appears in exactly one place: S3ObjectDeleter")
-  func deleteLiteralLivesInOnePlace() throws {
-    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-      .deletingLastPathComponent().deletingLastPathComponent()
-    let sources = root.appendingPathComponent("Sources")
-    let enumerator = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)
-    var hits: [String] = []
-    while let url = enumerator?.nextObject() as? URL {
-      guard url.pathExtension == "swift" else { continue }
-      let text = try String(contentsOf: url, encoding: .utf8)
-      let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-      for (index, line) in lines.enumerated() {
-        let code = line.trimmingCharacters(in: .whitespaces)
-        guard !code.hasPrefix("//") else { continue }
-        guard code.contains("\"DELETE\"") || code.contains("DeleteObjects")
-          || code.contains("?delete") || code.contains("DeleteBucket")
-        else { continue }
-        hits.append("\(url.path.replacingOccurrences(of: sources.path + "/", with: "")):\(index + 1)")
-      }
-    }
-    #expect(hits.count == 1)
-    #expect(hits.first?.hasPrefix("CatalogCore/Upload/S3ObjectDeleter.swift:") == true)
-  }
 }
 
 // MARK: - Fixture

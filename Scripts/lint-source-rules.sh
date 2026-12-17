@@ -141,6 +141,54 @@ require menubar-scene-wiring "the menu bar panel uses the window style" '.menuBa
 grep -A6 'static func copy' Sources/PinaxUI/AppLifecycle/PasteboardUploads.swift | grep -q 'onCopy?()' ||
   report "Sources/PinaxUI/AppLifecycle/PasteboardUploads.swift:1: [clipboard-copy-hook] Clipboard.copy must call onCopy?() after writing, or the menu bar icon never shows the copied state"
 
+# src_hits <pattern>...: "path:line" (path relative to Sources/) for every code
+# line, in any Swift file under Sources/, that contains one of the fixed strings.
+# Comment lines are skipped; a line is listed once however many patterns it has.
+src_hits() {
+  pats=$(printf '%s\n' "$@")
+  find Sources -name '*.swift' | LC_ALL=C sort | while IFS= read -r f; do
+    PATS=$pats awk -v file="${f#Sources/}" '
+      BEGIN { n = split(ENVIRON["PATS"], p, "\n") }
+      /^[ \t]*\/\// { next }
+      { for (i = 1; i <= n; i++) if (index($0, p[i]) > 0) { printf "%s:%d\n", file, FNR; break } }' "$f"
+  done
+}
+
+# only_at <rule> <message> <expected-file> <hits>: exactly one hit, in the expected file
+only_at() {
+  [ -f "Sources/$3" ] || { report "Sources/$3:1: [$1] file not found; update Scripts/lint-source-rules.sh"; return; }
+  if [ -z "$4" ]; then
+    report "Sources/$3:1: [$1] $2 (found no use at all; if the code moved, update Scripts/lint-source-rules.sh)"
+  elif [ "$(printf '%s\n' "$4" | wc -l | tr -d ' ')" -ne 1 ] || [ "${4%%:*}" != "$3" ]; then
+    printf '%s\n' "$4" | while IFS= read -r h; do
+      printf '%s\n' "Sources/$h: [$1] $2 (allowed only in $3)"
+    done
+    fail=1
+  fi
+}
+
+# --- Deleting and overwriting stored objects ---------------------------------
+# These two rules protect users' stored files, so they live in one place each.
+# Object DELETE: the HTTP verb, the multi-delete call and the bucket calls
+# appear only in S3ObjectDeleter, which is the code path that carries the
+# deletion safeguards.
+only_at object-delete-one-place \
+  "object DELETE may be issued only by S3ObjectDeleter" \
+  CatalogCore/Upload/S3ObjectDeleter.swift \
+  "$(src_hits '"DELETE"' 'DeleteObjects' '?delete' 'DeleteBucket')"
+
+# Overwrite: only CatalogOptimize passes `ifMatch:` (outside the uploaders, which
+# declare it), and only S3Uploader writes the If-Match header, so an existing
+# object is replaced only conditionally and only by the optimize flow.
+only_at overwrite-if-match-callers \
+  "only CatalogOptimize may pass ifMatch:" \
+  CatalogCore/Optimize/CatalogOptimize.swift \
+  "$(src_hits 'ifMatch:' | grep -Ev 'Uploader\.swift:[0-9]+$')"
+only_at overwrite-if-match-header \
+  "only S3Uploader may set the If-Match header" \
+  CatalogCore/Upload/S3Uploader.swift \
+  "$(src_hits '"If-Match"')"
+
 if [ "$fail" -ne 0 ]; then
   echo "lint-source-rules: FAILED (see Scripts/lint-source-rules.sh for the rules and how to allow an exception)" >&2
   exit 1

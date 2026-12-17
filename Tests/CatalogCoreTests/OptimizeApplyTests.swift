@@ -589,39 +589,7 @@ import Testing
     #expect(try CatalogOptimize.activeRun(in: fixture.database, processExists: { _ in false }) == nil)
   }
 
-  // MARK: - Whole-repo guards & README safety rule
-
-  @Test("Only CatalogOptimize passes ifMatch and only S3Uploader sets the If-Match HTTP header")
-  func ifMatchLivesInOneModule() throws {
-    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-      .deletingLastPathComponent().deletingLastPathComponent()
-    let sources = root.appendingPathComponent("Sources")
-    let enumerator = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)
-    var ifMatchCalls: [String] = []
-    var ifMatchHeaderLiterals: [String] = []
-
-    while let url = enumerator?.nextObject() as? URL {
-      guard url.pathExtension == "swift" else { continue }
-      let relative = url.path.replacingOccurrences(of: sources.path + "/", with: "")
-      let text = try String(contentsOf: url, encoding: .utf8)
-      for (index, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated()
-      {
-        let code = line.trimmingCharacters(in: .whitespaces)
-        guard !code.hasPrefix("//") else { continue }
-        if code.contains("ifMatch:") && !relative.hasSuffix("Uploader.swift") {
-          ifMatchCalls.append("\(relative):\(index + 1)")
-        }
-        if code.contains("\"If-Match\"") {
-          ifMatchHeaderLiterals.append("\(relative):\(index + 1)")
-        }
-      }
-    }
-
-    #expect(ifMatchCalls.count == 1)
-    #expect(ifMatchCalls.first?.hasPrefix("CatalogCore/Optimize/CatalogOptimize.swift:") == true)
-    #expect(ifMatchHeaderLiterals.count == 1)
-    #expect(ifMatchHeaderLiterals.first?.hasPrefix("CatalogCore/Upload/S3Uploader.swift:") == true)
-  }
+  // MARK: - README safety rule
 
   @Test("CONTRIBUTING Safety rules include the overwrite rule")
   func contributingContainsOverwriteSafetyRule() throws {
