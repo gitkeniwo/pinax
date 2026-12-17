@@ -102,23 +102,23 @@ public struct BatchCompressParameters: Hashable, Sendable {
   static func sameFormatTitle(_ value: SameFormat) -> String {
     switch value {
     case .replace: return "Replace original"
-    case .besideOriginal: return "Save beside original"
+    case .besideOriginal: return "Save next to original"
     case .folder(let url): return url.lastPathComponent
     }
   }
 
-  /// The inspector's pop-up: `Replace`, `Beside original`, a folder.
+  /// The inspector's pop-up: `Replace`, `Next to original`, a folder.
   static func sameFormatShortTitle(_ value: SameFormat) -> String {
     switch value {
     case .replace: return "Replace"
-    case .besideOriginal: return "Beside original"
+    case .besideOriginal: return "Next to original"
     case .folder(let url): return url.lastPathComponent
     }
   }
 
   static func changedFormatShortTitle(_ value: ChangedFormat) -> String {
     switch value {
-    case .besideOriginal: return "Beside original"
+    case .besideOriginal: return "Next to original"
     case .replace: return "Replace"
     case .folder(let url): return url.lastPathComponent
     }
@@ -126,7 +126,7 @@ public struct BatchCompressParameters: Hashable, Sendable {
 
   static func changedFormatTitle(_ value: ChangedFormat) -> String {
     switch value {
-    case .besideOriginal: return "Save beside original"
+    case .besideOriginal: return "Save next to original"
     case .replace: return "Replace original"
     case .folder(let url): return url.lastPathComponent
     }

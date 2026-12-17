@@ -327,7 +327,7 @@ public enum ImageCompressor {
     /// The format, when it is one that can be converted.
     public var format: ConvertibleFormat?
     public var isAnimated: Bool
-    /// Whether any pixel is less than fully opaque.
+    /// Whether any pixel is visibly transparent.
     public var isTransparent: Bool
 
     public init(format: ConvertibleFormat?, isAnimated: Bool = false, isTransparent: Bool = false) {
@@ -459,8 +459,13 @@ public enum ImageCompressor {
 
   // MARK: - Pixels
 
-  /// Whether any pixel is less than fully opaque. An alpha channel that is
-  /// opaque everywhere, common in screenshots, does not count.
+  /// The least alpha that counts as opaque. Exported art often has a few
+  /// pixels at 253 or 254, which look no different once flattened.
+  static let opaqueAlpha: UInt8 = 250
+
+  /// Whether any pixel is visibly transparent, its alpha under
+  /// `opaqueAlpha`. An alpha channel that is opaque everywhere, common in
+  /// screenshots, does not count.
   static func hasTransparentPixels(_ image: CGImage) -> Bool {
     switch image.alphaInfo {
     case .none, .noneSkipFirst, .noneSkipLast:
@@ -491,13 +496,17 @@ public enum ImageCompressor {
           var offset = 0
           while offset < pairLimit {
             let word = rowPtr.loadUnaligned(fromByteOffset: offset, as: UInt64.self)
-            if (word & wordMask) != wordMask {
+            if (word & wordMask) != wordMask,
+              rowPtr.load(fromByteOffset: offset + alphaOffset, as: UInt8.self) < opaqueAlpha
+                || rowPtr.load(fromByteOffset: offset + 4 + alphaOffset, as: UInt8.self)
+                  < opaqueAlpha
+            {
               return true
             }
             offset += 8
           }
           if (width & 1) != 0,
-            rowPtr.load(fromByteOffset: tailOffset, as: UInt8.self) != 0xFF
+            rowPtr.load(fromByteOffset: tailOffset, as: UInt8.self) < opaqueAlpha
           {
             return true
           }
@@ -526,7 +535,7 @@ public enum ImageCompressor {
     let bytes = pixels.bindMemory(to: UInt8.self, capacity: bytesPerRow * height)
     for row in 0..<height {
       let start = bytes + row * bytesPerRow + 3
-      for column in 0..<width where start[column * 4] != 0xFF {
+      for column in 0..<width where start[column * 4] < opaqueAlpha {
         return true
       }
     }

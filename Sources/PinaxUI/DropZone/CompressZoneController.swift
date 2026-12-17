@@ -56,8 +56,8 @@ public final class CompressZoneController {
       extraPlacementEvents: [compress.observePlacement])
     hub.register(
       self,
-      sample: { [weak model] urls, modifiers in
-        model?.dragDidChange(fileURLs: urls, modifiers: modifiers)
+      sample: { [weak model] drag, modifiers in
+        model?.dragDidChange(drag, modifiers: modifiers)
       },
       ended: { [weak model] in model?.dragDidEnd() })
     cancellables.append(

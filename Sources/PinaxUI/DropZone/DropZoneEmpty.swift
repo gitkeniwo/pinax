@@ -56,6 +56,9 @@ struct DropZoneEmptyState: View {
 struct DropZoneDragOverlay: View {
   /// The drag's files, as `DragMonitor` already read them.
   let fileURLs: [URL]
+  /// How many images the drag holds, where that is not the files: other
+  /// apps promise images without one.
+  var promisedImages = 0
   let projectName: String?
   /// A drop now is held for review (⇧ is down, or Always review is on).
   var reviews = false
@@ -74,7 +77,7 @@ struct DropZoneDragOverlay: View {
   /// "3 images into Blog"; no project says so. A drag the monitor did not
   /// see (none read yet) has no count to give.
   var subtitle: String {
-    let count = fileURLs.count
+    let count = DraggedImages(fileURLs: fileURLs, promisedImages: promisedImages).count
     let target = projectName.map { "into \($0)" } ?? "· No project"
     switch count {
     case 0: return projectName.map { "Into \($0)" } ?? "No project"
@@ -84,7 +87,10 @@ struct DropZoneDragOverlay: View {
   }
 
   var body: some View {
-    ZoneDragLayout(kind: .upload, fileURLs: fileURLs, reducesMotion: reducesMotion) {
+    ZoneDragLayout(
+      kind: .upload, drag: DraggedImages(fileURLs: fileURLs, promisedImages: promisedImages),
+      reducesMotion: reducesMotion
+    ) {
       VStack(spacing: M.textSpacing) {
         Text(title)
           .pinaxTitle()
@@ -149,7 +155,7 @@ struct ViewfinderBrackets: Shape {
 /// the first three files only; until (or unless) one is ready its card is
 /// a plain placeholder. The badge is the zone's colour.
 struct DragPhotoStack: View {
-  let fileURLs: [URL]
+  let drag: DraggedImages
   let accent: Color
   let placeholder: Color
   @State private var images: [URL: CGImage] = [:]
@@ -162,16 +168,16 @@ struct DragPhotoStack: View {
   ]
   nonisolated static let maxShown = 3
 
-  private var shown: [URL] { Array(fileURLs.prefix(Self.maxShown)) }
+  private var shown: [URL] { Array(drag.fileURLs.prefix(Self.maxShown)) }
 
   var body: some View {
     let shown = self.shown
     // Back to front; with nothing read yet, one blank card in front.
-    let count = max(shown.count, 1)
+    let count = max(min(drag.count, Self.maxShown), 1)
     ZStack(alignment: .topLeading) {
       ForEach(0..<count, id: \.self) { slot in
         let fan = Self.fan[Self.fan.count - count + slot]
-        let url = shown.isEmpty ? nil : shown[count - 1 - slot]
+        let url = shown.indices.contains(count - 1 - slot) ? shown[count - 1 - slot] : nil
         card(url.flatMap { images[$0] })
           .rotationEffect(.degrees(fan.tilt))
           .offset(x: fan.x, y: fan.y)
@@ -179,7 +185,7 @@ struct DragPhotoStack: View {
     }
     .frame(width: M.stackWidth, height: M.stackHeight, alignment: .topLeading)
     .overlay(alignment: .bottomTrailing) {
-      if !fileURLs.isEmpty { badge }
+      if !drag.isEmpty { badge }
     }
     .task(id: shown) { images = await Self.thumbnails(for: shown) }
   }
@@ -203,7 +209,7 @@ struct DragPhotoStack: View {
   }
 
   private var badge: some View {
-    Text("\(fileURLs.count)")
+    Text("\(drag.count)")
       .pinaxTitle()
       .fontWeight(.heavy)
       .monospacedDigit()

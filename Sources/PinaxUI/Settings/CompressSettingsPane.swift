@@ -15,14 +15,21 @@ struct CompressSettingsPane: View {
   var showHistory: (() -> Void)?
   /// The folder panel; tests pass their own.
   var chooseFolder: @MainActor () -> URL? = CompressSettingsPane.runFolderPanel
+  var photoLibrary: any PhotoAdding = SystemPhotoLibrary()
+  @State private var isPhotosRefused = false
   @State private var history: (runs: Int, bytes: Int64)?
   @State private var loadedRuns: [LocalCompressHistoryRun] = []
 
   static let switchTitle = "Compress drop zone"
   static let switchSubtitle = "Shrinks images on your Mac and keeps the originals."
   static let thresholdTitle = "Use the batch window for more than"
-  static let sameFormatTitle = "When the format stays"
-  static let changedFormatTitle = "When the format changes"
+  static let sameFormatTitle = "Not converted"
+  static let changedFormatTitle = "Converted"
+  static let receivedTitle = "Images from other apps"
+  static let photosTitle = "Images from Photos"
+  static let photosRefusedTitle = "Pinax Can’t Add to Photos"
+  static let photosRefusedMessage =
+    "You can allow access in System Settings > Privacy & Security > Photos."
   static let convertTitle = "Convert to"
   static let keepFormatNote = "HEIC, TIFF and other camera formats become JPEG if smaller."
   static let adaptiveTitle = "Adaptive (PNG ↔ JPEG)"
@@ -97,7 +104,34 @@ struct CompressSettingsPane: View {
                 ? folderName(preferences.changedFormatFolder) : preferences.changedFormat.label)
           }
         }
+        SettingsRowDivider()
+        SettingsRow(Self.receivedTitle) {
+          SettingsMenuPicker(Self.receivedTitle, selection: receivedBinding) {
+            Text(CompressReceivedChoice.downloads.label).tag(CompressReceivedChoice.downloads)
+            Divider()
+            Text(folderLabel(preferences.receivedChosenFolder)).tag(CompressReceivedChoice.folder)
+          } label: {
+            Text(
+              preferences.received == .folder
+                ? folderName(preferences.receivedChosenFolder) : preferences.received.label)
+          }
+        }
+        SettingsRowDivider()
+        SettingsRow(Self.photosTitle) {
+          SettingsMenuPicker(Self.photosTitle, selection: photosBinding) {
+            ForEach(CompressPhotosChoice.allCases, id: \.self) { choice in
+              Text(choice.label(folder: preferences.receivedFolder)).tag(choice)
+            }
+          } label: {
+            Text(preferences.photos.label(folder: preferences.receivedFolder))
+          }
+        }
       }
+    }
+    .alert(Self.photosRefusedTitle, isPresented: $isPhotosRefused) {
+      Button("OK") {}
+    } message: {
+      Text(Self.photosRefusedMessage)
     }
   }
 
@@ -272,6 +306,28 @@ struct CompressSettingsPane: View {
           preferences.changedFormatFolder = folder
         }
         preferences.changedFormat = choice
+      })
+  }
+
+  private var receivedBinding: Binding<CompressReceivedChoice> {
+    Binding(
+      get: { preferences.received },
+      set: { choice in
+        if choice == .folder {
+          guard let folder = chooseFolder() else { return }
+          preferences.receivedChosenFolder = folder
+        }
+        preferences.received = choice
+      })
+  }
+
+  private var photosBinding: Binding<CompressPhotosChoice> {
+    Binding(
+      get: { preferences.photos },
+      set: { choice in
+        Task {
+          if await !preferences.choosePhotos(choice, library: photoLibrary) { isPhotosRefused = true }
+        }
       })
   }
 

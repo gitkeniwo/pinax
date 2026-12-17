@@ -36,7 +36,7 @@ struct CompressHistoryTests {
     #expect(!model.hasOpenRun)
   }
 
-  @Test("A run saved beside its originals reads Beside originals, and Restore moves the copies to the Trash")
+  @Test("A run saved beside its originals reads Next to originals, and Restore moves the copies to the Trash")
   func besideRun() async throws {
     let box = try BatchSandbox()
     defer { box.remove() }
@@ -47,8 +47,8 @@ struct CompressHistoryTests {
     await model.load()
     let row = try #require(model.runs.first)
     #expect(row.isBesideOnly)
-    #expect(model.originalsTitle(row) == "Beside originals")
-    #expect(model.runLine(row) == "Copies saved beside the originals")
+    #expect(model.originalsTitle(row) == "Next to originals")
+    #expect(model.runLine(row) == "Copies saved next to the originals")
     let copy = try #require(run.results.first?.output)
     #expect(FileManager.default.fileExists(atPath: copy.path))
     await model.restoreAll(row)

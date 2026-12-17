@@ -169,8 +169,8 @@ import UniformTypeIdentifiers
     let hub = DragHub(pasteboard: pasteboard)
     let upload = Listener()
     let compress = Listener()
-    hub.register(upload, sample: { urls, _ in upload.samples.append(urls) }, ended: { upload.ends += 1 })
-    hub.register(compress, sample: { urls, _ in compress.samples.append(urls) }, ended: { compress.ends += 1 })
+    hub.register(upload, sample: { urls, _ in upload.samples.append(urls.fileURLs) }, ended: { upload.ends += 1 })
+    hub.register(compress, sample: { urls, _ in compress.samples.append(urls.fileURLs) }, ended: { compress.ends += 1 })
     hub.setActive(true, for: upload)
     #expect(hub.isMonitoring)
     hub.setActive(true, for: compress)
@@ -234,7 +234,7 @@ import UniformTypeIdentifiers
     let status = CompressCardStatus(card, retentionDays: 7, convertsToJPEG: ConvertibleFormat.defaults)
     #expect(status.percent == "−82%")
     #expect(status.isSaving)
-    #expect(status.meta == "1920 × 960 · Saved beside original")
+    #expect(status.meta == "1920 × 960 · Saved next to original")
     let choice = try! #require(CompressFormatChoice(card))
     #expect(choice.label == "PNG → JPEG")
     #expect(choice.shelfLabel == "PNG→JPG")
@@ -243,7 +243,7 @@ import UniformTypeIdentifiers
     #expect(choice.shortHelp == "PNG → JPEG · Change Format")
     let items = choice.items(placement: .default)
     #expect(items.map(\.title) == ["Convert to JPEG", "Keep PNG"])
-    #expect(items.map(\.note) == ["Saved beside the PNG", "Replaces the original"])
+    #expect(items.map(\.note) == ["Saved next to the PNG", "Replaces the original"])
     #expect(items.map(\.isChecked) == [true, false])
   }
 
@@ -548,7 +548,7 @@ import UniformTypeIdentifiers
     box.preferences.batchThreshold = 2
     let model = box.model()
     var handed: [URL] = []
-    model.openBatchWindow = { handed = $0 }
+    model.openBatchWindow = { handed = $0.map(\.url) }
     var shown = 0
     model.showBatchWindow = { shown += 1 }
     let folder = box.images.appendingPathComponent("trip", isDirectory: true)

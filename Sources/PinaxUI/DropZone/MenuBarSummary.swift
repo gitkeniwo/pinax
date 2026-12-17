@@ -29,6 +29,8 @@ struct ClipboardImageInfo: Equatable {
 struct ClipboardImage {
   let info: ClipboardImageInfo
   let thumbnail: CGImage?
+  /// Copied in Photos, whose file may be a small preview: not to compress.
+  var isFromPhotos = false
 }
 
 enum ClipboardImageProbe {
@@ -39,6 +41,12 @@ enum ClipboardImageProbe {
   /// order as `PasteboardUploads.collectImageFiles`). nil = no card.
   /// Pasteboard reads round-trip to the pasteboard server — call off main.
   static func probe(_ pasteboard: NSPasteboard) -> ClipboardImage? {
+    var found = uploadable(pasteboard)
+    found?.isFromPhotos = ImageDropReader.isFromPhotos(pasteboard)
+    return found
+  }
+
+  private static func uploadable(_ pasteboard: NSPasteboard) -> ClipboardImage? {
     if let urls = pasteboard.readObjects(
       forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]
     {

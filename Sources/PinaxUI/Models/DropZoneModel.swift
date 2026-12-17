@@ -39,6 +39,8 @@ public final class DropZoneModel: ObservableObject {
 
   public struct UploadCard: Identifiable {
     public enum Phase: Equatable {
+      /// Another app is still handing the image over.
+      case receiving
       case waiting
       /// The upload is being prepared: the file is read, looked up and, when
       /// its project asks, recompressed.
@@ -54,7 +56,7 @@ public final class DropZoneModel: ObservableObject {
       /// in review is not; it waits for the user instead.
       public var isPending: Bool {
         switch self {
-        case .waiting, .compressing, .uploading: return true
+        case .receiving, .waiting, .compressing, .uploading: return true
         case .review, .done, .failed: return false
         }
       }
@@ -66,8 +68,12 @@ public final class DropZoneModel: ObservableObject {
     }
 
     public let id: UUID
-    public let fileURL: URL
-    public let filename: String
+    /// Set again when an image from another app arrives.
+    public fileprivate(set) var fileURL: URL
+    public fileprivate(set) var filename: String
+    public let origin: ImageOrigin
+    /// The image another app is handing over, until it is here.
+    fileprivate(set) var pending: PendingImage?
     public var phase: Phase
     public var thumbnail: CGImage?
     /// The project this card uploads into — snapshotted at drop time so a
@@ -91,8 +97,17 @@ public final class DropZoneModel: ObservableObject {
     /// The backend this card landed on, used to look up public link health.
     public var backendSlug: String?
 
-    init(fileURL: URL, projectSlug: String?) {
+    init(image: PendingImage, projectSlug: String?) {
+      self.init(
+        fileURL: URL(fileURLWithPath: "/\(image.name)"), projectSlug: projectSlug,
+        origin: image.origin)
+      self.pending = image
+      self.phase = .receiving
+    }
+
+    init(fileURL: URL, projectSlug: String?, origin: ImageOrigin = .file) {
       self.id = UUID()
+      self.origin = origin
       self.fileURL = fileURL
       self.filename = fileURL.lastPathComponent
       self.phase = .waiting
@@ -108,6 +123,7 @@ public final class DropZoneModel: ObservableObject {
       prepared: PreparedDrop? = nil, backendSlug: String? = nil
     ) {
       self.id = UUID()
+      self.origin = .file
       self.fileURL = fileURL
       self.filename = filename
       self.phase = phase
@@ -123,10 +139,18 @@ public final class DropZoneModel: ObservableObject {
     /// A reviewed card's switch can be turned: it has a copy to choose.
     public var canCompress: Bool { prepared?.compression != nil }
 
+    /// The other app never handed the image over, so there is nothing to
+    /// try again with.
+    public var isNotReceived: Bool {
+      if case .failed = phase { return pending != nil }
+      return false
+    }
+
     init(catalogItem item: CatalogAssetItem, projectSlug: String?) {
       let asset = item.asset
       let filename = asset.originalFilename ?? (asset.key as NSString).lastPathComponent
       self.id = UUID()
+      self.origin = .file
       self.fileURL = URL(string: item.url) ?? URL(fileURLWithPath: filename)
       self.filename = filename
       self.phase = .done(
@@ -185,10 +209,11 @@ public final class DropZoneModel: ObservableObject {
   /// end copy URLs, so a batch of failures never re-copies older cards.
   private var batchHasSuccess = false
   @Published public private(set) var isDragActive = false
-  /// The live drag's image files, as `DragMonitor` already read them: the
+  /// The live drag's images, as `DragMonitor` already read them: the
   /// drag-over state's count and photo stack. Never a second read
   /// of the drag pasteboard.
-  @Published public private(set) var draggedFileURLs: [URL] = []
+  @Published public private(set) var draggedImages = DraggedImages()
+  public var draggedFileURLs: [URL] { draggedImages.fileURLs }
   /// ⇧ is down in the live drag: dropping now holds the images for review.
   @Published public private(set) var dragHoldsShift = false
   /// The cards held for review, dropped or still preparing, until Upload or
@@ -354,14 +379,18 @@ public final class DropZoneModel: ObservableObject {
   // MARK: - Drag lifecycle
 
   public func dragDidChange(fileURLs: [URL], modifiers: NSEvent.ModifierFlags) {
+    dragDidChange(DraggedImages(fileURLs: fileURLs), modifiers: modifiers)
+  }
+
+  public func dragDidChange(_ drag: DraggedImages, modifiers: NSEvent.ModifierFlags) {
     let gateSatisfied = dragVisibilityModifier?.isSatisfied(by: modifiers) ?? true
-    let active = !fileURLs.isEmpty && gateSatisfied
+    let active = !drag.isEmpty && gateSatisfied
     let wasActive = isDragActive
     isDragActive = active
     let shift = modifiers.contains(.shift)
     if shift != dragHoldsShift { dragHoldsShift = shift }
     // Gate or no gate: a pinned or revealed panel is a target either way.
-    if fileURLs != draggedFileURLs { draggedFileURLs = fileURLs }
+    if drag != draggedImages { draggedImages = drag }
     if active != wasActive {
       // A drag over the results is a new interaction: the countdown must not
       // fire mid-drag and yank the drop target away; it restarts afterwards.
@@ -376,7 +405,7 @@ public final class DropZoneModel: ObservableObject {
   /// presentation — not the drag — is what keeps the panel up afterwards.
   public func dragDidEnd() {
     isDragActive = false
-    draggedFileURLs = []
+    draggedImages = DraggedImages()
     dragHoldsShift = false
     restartCountdown()
     refreshVisibility()
@@ -389,7 +418,7 @@ public final class DropZoneModel: ObservableObject {
   /// feature the user just turned off.
   public func disable() {
     isDragActive = false
-    draggedFileURLs = []
+    draggedImages = DraggedImages()
     isShownOnDemand = false
     endPresentation()
   }
@@ -401,19 +430,31 @@ public final class DropZoneModel: ObservableObject {
   /// the keys down at the drop) or Always review on, they join the review
   /// batch. A plain drop during a review uploads at once beside it.
   public func drop(fileURLs: [URL], modifiers: NSEvent.ModifierFlags = []) {
+    add(
+      fileURLs.map { UploadCard(fileURL: $0, projectSlug: selectedProjectSlug) },
+      modifiers: modifiers)
+  }
+
+  /// The same for images another app is handing over: each gets its card
+  /// now and goes on once its file is here.
+  public func drop(images: [PendingImage], modifiers: NSEvent.ModifierFlags = []) {
+    add(
+      images.map { UploadCard(image: $0, projectSlug: selectedProjectSlug) }, modifiers: modifiers)
+  }
+
+  private func add(_ newCards: [UploadCard], modifiers: NSEvent.ModifierFlags) {
     guard !isPreview else { return }
     isDragActive = false
-    draggedFileURLs = []
+    draggedImages = DraggedImages()
     dragHoldsShift = false
     let reviews = alwaysReviews || modifiers.contains(.shift)
-    guard !fileURLs.isEmpty else {
+    guard !newCards.isEmpty else {
       refreshVisibility()
       return
     }
     // Cards Show Drop Zone brought up from the catalog were a view of it, not
     // this run's uploads; a real drop replaces them.
     cards.removeAll { $0.catalogItem != nil }
-    let newCards = fileURLs.map { UploadCard(fileURL: $0, projectSlug: selectedProjectSlug) }
     // Newest first: a drop over existing cards lands on top,
     // where the pointer that just dropped it is looking.
     if reviews {
@@ -426,7 +467,7 @@ public final class DropZoneModel: ObservableObject {
     // New pending cards: no countdown until the last of them ends.
     restartCountdown()
     refreshVisibility()
-    enqueueThumbnails(for: newCards)
+    enqueueThumbnails(for: newCards.filter { $0.pending == nil })
     if reviews {
       enqueueReviews(for: newCards)
     } else {
@@ -438,7 +479,7 @@ public final class DropZoneModel: ObservableObject {
   public func dismiss() {
     guard !isPreview else { return }
     isDragActive = false
-    draggedFileURLs = []
+    draggedImages = DraggedImages()
     isShownOnDemand = false
     endPresentation()
   }
@@ -654,7 +695,7 @@ public final class DropZoneModel: ObservableObject {
       cards[index].phase = .compressing
     }
     let batch = cards.filter { ids.contains($0.id) }
-    let compressing = batch.filter { $0.phase == .compressing }
+    let compressing = batch.filter(\.phase.isPending)
     let ready = batch.filter(\.phase.isReview)
     sendsWhenPrepared.formUnion(compressing.map(\.id))
     let total = ready.count + compressing.count
@@ -704,7 +745,7 @@ public final class DropZoneModel: ObservableObject {
   public func retry(_ id: UUID) {
     guard !isPreview else { return }
     guard let index = cards.firstIndex(where: { $0.id == id }),
-      case .failed = cards[index].phase
+      case .failed = cards[index].phase, !cards[index].isNotReceived
     else { return }
     cards[index].compression = nil
     cards[index].prepared = nil
@@ -723,7 +764,7 @@ public final class DropZoneModel: ObservableObject {
   /// the original-image downloader and its cache entirely.
   public func quickLook(_ id: UUID) {
     guard !isPreview else { return }
-    guard let card = cards.first(where: { $0.id == id }) else { return }
+    guard let card = cards.first(where: { $0.id == id }), card.pending == nil else { return }
     if let item = card.catalogItem {
       quickLook.toggleRemote([item], at: 0)
     } else {
@@ -763,9 +804,21 @@ public final class DropZoneModel: ObservableObject {
     }
   }
 
+  /// An image from another app is here: its card takes the file's name and
+  /// thumbnail.
+  private func didReceive(_ file: URL, for id: UUID) {
+    guard let index = cards.firstIndex(where: { $0.id == id }) else { return }
+    var card = cards[index]
+    card.fileURL = file
+    card.filename = file.lastPathComponent
+    card.pending = nil
+    cards[index] = card
+    enqueueThumbnails(for: [card])
+  }
+
   private func enqueueUploads(for targets: [UploadCard]) {
     let service = self.service
-    let items = targets.map { (id: $0.id, fileURL: $0.fileURL, projectSlug: $0.projectSlug) }
+    let items = targets.map(PreparingItem.init)
     let batchRunID =
       items.count >= 2
       ? service.beginUploadBatch(projectSlug: items.first?.projectSlug, fileCount: items.count)
@@ -775,21 +828,29 @@ public final class DropZoneModel: ObservableObject {
       defer { self?.uploadsUnderWay -= 1 }
       let counter = UploadBatchCounter()
       await boundedForEach(items) { item in
-        await MainActor.run { self?.setPhase(.compressing, for: item.id) }
+        var fileURL = item.fileURL
         let result: Result<UploadOutcome, Error>
         do {
-          let prepared = try await service.prepare(item.fileURL, projectSlug: item.projectSlug)
-          await MainActor.run { self?.beginUploading(prepared.compression, for: item.id) }
+          if let pending = item.pending {
+            let file = try await pending.file()
+            fileURL = file
+            await MainActor.run { self?.didReceive(file, for: item.id) }
+          }
+          await MainActor.run { self?.setPhase(.compressing, for: item.id) }
+          var prepared = try await service.prepare(fileURL, projectSlug: item.projectSlug)
+          prepared.removesLocation = item.origin == .photos
+          let compression = prepared.compression
+          await MainActor.run { self?.beginUploading(compression, for: item.id) }
           result = .success(try await service.upload(prepared, useOriginal: false))
         } catch {
           result = .failure(error)
         }
         if let batchRunID {
-          service.recordBatchUploadItem(runID: batchRunID, fileURL: item.fileURL, result: result)
+          service.recordBatchUploadItem(runID: batchRunID, fileURL: fileURL, result: result)
           await counter.record(result)
         } else if items.count == 1 {
           service.recordSingleUpload(
-            projectSlug: item.projectSlug, fileURL: item.fileURL, result: result)
+            projectSlug: item.projectSlug, fileURL: fileURL, result: result)
         }
         let phase: UploadCard.Phase
         let resolvedBackend: DropZoneBackendInfo?
@@ -817,19 +878,25 @@ public final class DropZoneModel: ObservableObject {
   /// would have it. A card Upload already sent on goes straight up.
   private func enqueueReviews(for targets: [UploadCard]) {
     let service = self.service
-    let items = targets.map { (id: $0.id, fileURL: $0.fileURL, projectSlug: $0.projectSlug) }
+    let items = targets.map(PreparingItem.init)
     Task { [weak self] in
       await boundedForEach(items) { item in
-        await MainActor.run { self?.setPhase(.compressing, for: item.id) }
+        var fileURL = item.fileURL
         do {
+          if let pending = item.pending {
+            let file = try await pending.file()
+            fileURL = file
+            await MainActor.run { self?.didReceive(file, for: item.id) }
+          }
+          await MainActor.run { self?.setPhase(.compressing, for: item.id) }
           let prepared = try await service.prepareForReview(
-            item.fileURL, projectSlug: item.projectSlug)
+            fileURL, projectSlug: item.projectSlug)
           await MainActor.run { self?.holdForReview(prepared, for: item.id) }
         } catch {
           let phase = UploadCard.Phase.failed(Self.failureMessage(error))
-          await MainActor.run {
+          await MainActor.run { [fileURL] in
             self?.recordPreparedReviewFailure(
-              for: item.id, fileURL: item.fileURL, projectSlug: item.projectSlug, error: error)
+              for: item.id, fileURL: fileURL, projectSlug: item.projectSlug, error: error)
             self?.settle(phase, for: item.id)
           }
         }
@@ -859,9 +926,10 @@ public final class DropZoneModel: ObservableObject {
     let service = self.service
     let items = reviewed.compactMap {
       card -> (id: UUID, fileURL: URL, projectSlug: String?, prepared: PreparedDrop, useOriginal: Bool)? in
-      guard case .review(let useOriginal) = card.phase, let prepared = card.prepared else {
+      guard case .review(let useOriginal) = card.phase, var prepared = card.prepared else {
         return nil
       }
+      prepared.removesLocation = card.origin == .photos
       return (card.id, card.fileURL, card.projectSlug, prepared, useOriginal)
     }
     guard !items.isEmpty else { return }
@@ -981,7 +1049,7 @@ public final class DropZoneModel: ObservableObject {
       case .done, .failed:
         updated.prepared = nil
         updated.reconversion = nil
-      case .waiting, .compressing, .uploading, .review:
+      case .receiving, .waiting, .compressing, .uploading, .review:
         break
       }
       if case .done(let outcome) = phase {
@@ -1255,7 +1323,7 @@ public final class DropZoneModel: ObservableObject {
     self.cards = cards
     // The cards held for review are the batch: a seed with none ends it.
     self.reviewBatch = Set(cards.filter(\.phase.isReview).map(\.id))
-    self.draggedFileURLs = draggedFileURLs
+    self.draggedImages = DraggedImages(fileURLs: draggedFileURLs)
     isSeedingPreview = true
     self.selectedProjectSlug = selectedProjectSlug
     isSeedingPreview = false
@@ -1314,6 +1382,23 @@ public struct ReviewSummary: Equatable {
 
   /// "4 images", the bar's leading words.
   public var countText: String { count == 1 ? "1 image" : "\(count) images" }
+}
+
+/// What preparing a card needs, apart from the card.
+private struct PreparingItem: Sendable {
+  let id: UUID
+  let fileURL: URL
+  let projectSlug: String?
+  let origin: ImageOrigin
+  let pending: PendingImage?
+
+  init(_ card: DropZoneModel.UploadCard) {
+    id = card.id
+    fileURL = card.fileURL
+    projectSlug = card.projectSlug
+    origin = card.origin
+    pending = card.pending
+  }
 }
 
 private struct ActiveReviewUploadBatch {

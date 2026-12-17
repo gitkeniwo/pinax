@@ -73,7 +73,7 @@ public final class PinaxAppModel: ObservableObject {
   /// Compress Images windows (menu bar ▸ Compress Images…, ⇧⌘K).
   public let batchCompress = BatchCompressWindows()
   /// The batch the compress zone handed over last, and its files.
-  private var zoneBatch: (model: BatchCompressModel, files: [URL])?
+  private var zoneBatch: (model: BatchCompressModel, images: [DroppedImage])?
   private var zoneBatchWatch: AnyCancellable?
   @Published public private(set) var usageSync: UsageSyncModel?
   @Published public private(set) var backends: BackendsModel?
@@ -1081,6 +1081,8 @@ public final class PinaxAppModel: ObservableObject {
       preferences: preferences.localCompress,
       activity: LocalCompressActivity(database: database, mode: .daily))
     model.onOpenSettings = { [weak self] in self?.openCompressSettings() }
+    let photoLibrary = SystemPhotoLibrary()
+    model.photoLibrary = photoLibrary
     let compress = preferences.localCompress
     let compressor = model.compressor
     compressHistory.makeModel = { [weak self] in
@@ -1098,13 +1100,20 @@ public final class PinaxAppModel: ObservableObject {
     batchCompress.showHistory = { [weak self] runIDs in self?.showCompressHistory(revealing: runIDs) }
     compressZone = CompressZoneController(model: model, preferences: preferences, hub: dragHub)
     batchCompress.defaults = { compress.settings }
-    model.openBatchWindow = { [weak self, weak model] files in
+    batchCompress.receivedFolder = { compress.receivedFolder }
+    batchCompress.addsToPhotos = { compress.photos == .addToPhotos }
+    batchCompress.photoLibrary = photoLibrary
+    model.openBatchWindow = { [weak self, weak model] images in
       guard let self, let model else { return }
-      self.handOffBatch(files, from: model)
+      self.handOffBatch(images, from: model)
     }
     model.showBatchWindow = { [weak self, weak model] in
       guard let self, let model, let batch = self.zoneBatch else { return }
-      if !self.batchCompress.reveal(batch.model) { self.handOffBatch(batch.files, from: model) }
+      // A batch with photos for Photos comes back as it was: handed off
+      // anew, it would add them again.
+      if batch.images.contains(where: \.addsToPhotos) {
+        self.batchCompress.reopen(batch.model)
+      } else if !self.batchCompress.reveal(batch.model) { self.handOffBatch(batch.images, from: model) }
     }
     model.restoreBatchOriginals = { [weak self] in
       guard let batch = self?.zoneBatch?.model else { return }
@@ -1127,14 +1136,17 @@ public final class PinaxAppModel: ObservableObject {
   /// A drop of more than the threshold on the compress zone: the batch
   /// window opens with the files, ready to start, and the zone's batch card
   /// follows it.
-  private func handOffBatch(_ files: [URL], from zone: CompressZoneModel) {
-    let batch = batchCompress.open(urls: files)
-    zoneBatch = (batch, files)
+  private func handOffBatch(_ images: [DroppedImage], from zone: CompressZoneModel) {
+    let batch = batchCompress.open(images: images)
+    zoneBatch = (batch, images)
     zoneBatchWatch = batch.objectWillChange
       .receive(on: RunLoop.main)
       .sink { [weak zone, weak batch] _ in
         guard let zone, let batch else { return }
         zone.updateBatch(Self.batchCardState(batch))
+        if let saved = batch.rows.first(where: \.isSavedInstead) {
+          zone.noteBatchSaved(to: saved.source.deletingLastPathComponent())
+        }
       }
     zone.updateBatch(Self.batchCardState(batch))
   }
@@ -1218,6 +1230,13 @@ public final class PinaxAppModel: ObservableObject {
     let files = await PasteboardUploads.collectImageFiles()
     guard !files.isEmpty else { return }
     dropZone.model.drop(fileURLs: files)
+  }
+
+  /// Menu bar → Compress, on the clipboard card. Copied files are compressed
+  /// like dropped ones; image data like an image from another app.
+  public func compressFromClipboard() async {
+    guard let zone = compressZone?.model else { return }
+    await zone.compress(from: .general)
   }
 
   // MARK: - The current project

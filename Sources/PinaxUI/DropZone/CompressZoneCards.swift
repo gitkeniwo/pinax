@@ -23,6 +23,8 @@ struct CompressCardStatus: Equatable {
   var isSaving = false
   /// A skipped card whose file Pinax made before.
   var isAlreadyCompressed = false
+  /// A photo whose temporary file is gone: only Photos has it.
+  var hasNoFile = false
   /// The second line when it is not sizes: `Compressing…`, `Not smaller · left as it is`.
   var line: String?
   var lineTone: Tone = .secondary
@@ -37,10 +39,21 @@ struct CompressCardStatus: Equatable {
   static let notRestored = "Not restored"
   static let originalGone = "Original no longer kept"
   static let movedToTrash = "Moved to Trash"
+  static let addedToPhotos = "Added to Photos"
 
   init(_ card: CompressZoneModel.Card, retentionDays: Int, convertsToJPEG: Set<ConvertibleFormat>) {
     let originalSize = PinaxFormat.fileSize(Int64(card.originalBytes))
+    hasNoFile = card.hasNoFile
     switch card.phase {
+    case .receiving:
+      kind = .waiting
+      line = DropZoneCardStatus.gettingImage
+      shelf = DropZoneCardStatus.gettingImage
+    case .notReceived:
+      kind = .failed
+      line = DropZoneCardStatus.notReceived
+      lineTone = .failed
+      shelf = DropZoneCardStatus.notReceived
     case .waiting, .compressing:
       kind = card.phase == .waiting ? .waiting : .compressing
       line = card.phase == .waiting ? Self.waiting : Self.compressing
@@ -54,14 +67,16 @@ struct CompressCardStatus: Equatable {
         sizes = "\(PinaxFormat.fileSize(Int64(result.sourceBytes))) → \(after)"
         percent = Self.percent(before: result.sourceBytes, after: result.outputBytes)
         isSaving = (result.outputBytes ?? result.sourceBytes) < result.sourceBytes
-        meta = [Self.dimensions(result), Self.destination(result)].compactMap { $0 }
-          .joined(separator: " · ")
+        meta =
+          Self.savedInstead(result)
+          ?? [Self.dimensions(result), Self.destination(result, origin: card.origin)]
+          .compactMap { $0 }.joined(separator: " · ")
         shelf = [after, percent].compactMap { $0 }.joined(separator: " · ")
       case .skipped(let skip):
         kind = .skipped
         isAlreadyCompressed = skip == .alreadyCompressed
         line = Self.reason(skip)
-        meta = [
+        meta = Self.savedInstead(result) ?? [
           result.sourceSize.flatMap { PinaxFormat.dimensions(width: $0.width, height: $0.height) },
           PinaxFormat.fileSize(Int64(result.sourceBytes)),
         ].compactMap { $0 }.joined(separator: " · ")
@@ -127,18 +142,28 @@ struct CompressCardStatus: Equatable {
     return "\(before) → \(after)"
   }
 
-  /// Where the copy went.
-  static func destination(_ result: LocalCompressResult) -> String? {
+  /// Where the copy went. An image from another app was not there before,
+  /// so nothing the person had was replaced.
+  static func destination(_ result: LocalCompressResult, origin: ImageOrigin = .file) -> String? {
+    if result.photos == .added { return addedToPhotos }
     guard let output = result.output else { return nil }
+    if origin.isReceived { return "Saved to \(output.deletingLastPathComponent().lastPathComponent)" }
     if output.standardizedFileURL.path == result.source.standardizedFileURL.path {
       return "Replaced in place"
     }
     if result.replacedOriginal { return "Replaced original" }
     let folder = output.deletingLastPathComponent().standardizedFileURL
     if folder.path == result.source.deletingLastPathComponent().standardizedFileURL.path {
-      return "Saved beside original"
+      return "Saved next to original"
     }
     return "Saved to \(folder.lastPathComponent)"
+  }
+
+  /// `Not added to Photos · saved to Downloads`.
+  static func savedInstead(_ result: LocalCompressResult) -> String? {
+    guard result.photos == .savedToFolder else { return nil }
+    let file = result.output ?? result.source
+    return "Not added to Photos · saved to \(file.deletingLastPathComponent().lastPathComponent)"
   }
 
   /// A reason a file was left alone; the compressor's own words, with
@@ -252,14 +277,14 @@ struct CompressFormatChoice: Equatable {
   static func note(_ placement: SameFormatPlacement) -> String {
     switch placement {
     case .replace: "Replaces the original"
-    case .suffix: "Saved beside the original"
+    case .suffix: "Saved next to the original"
     case .folder(let url): "Saved to \(url.lastPathComponent)"
     }
   }
 
   static func note(_ placement: ChangedFormatPlacement, sourceKind: String) -> String {
     switch placement {
-    case .nextTo: "Saved beside the \(sourceKind)"
+    case .nextTo: "Saved next to the \(sourceKind)"
     case .replace: "Replaces the original"
     case .folder(let url): "Saved to \(url.lastPathComponent)"
     }
@@ -282,10 +307,16 @@ enum CompressCardActions {
   static let remove = DropZoneCardActionSpec(
     id: "remove", symbol: "xmark.circle.fill", help: "Remove from Zone")
 
+  /// The copy has no file of its own to show.
+  static let openPhotos = DropZoneCardActionSpec(
+    id: "openPhotos", symbol: "photo.on.rectangle", help: "Open Photos")
+
   /// A failed card keeps only Show in Finder. A restored card has Compress
   /// Again in Restore's place; one whose restore failed, Show Original.
+  /// A photo added to Photos, or left there, has only Open Photos.
   static func specs(for status: CompressCardStatus) -> [DropZoneCardActionSpec] {
-    switch status.kind {
+    if status.hasNoFile { return [openPhotos] }
+    return switch status.kind {
     case .failed: [reveal]
     case .restored: [compressAgain, reveal, copy, open]
     case .notRestored: [showOriginal, reveal, copy, open]
@@ -297,7 +328,7 @@ enum CompressCardActions {
   static func isEnabled(
     _ spec: DropZoneCardActionSpec, card: CompressZoneModel.Card, status: CompressCardStatus
   ) -> Bool {
-    if status.isPending || status.kind == .trashed { return false }
+    if status.isPending || status.kind == .trashed || card.phase == .notReceived { return false }
     if spec.id == restore.id { return card.backup != nil }
     return true
   }
@@ -314,6 +345,7 @@ enum CompressCardActions {
     case showOriginal.id: model.revealOriginal(card)
     case reveal.id: model.reveal(card)
     case copy.id: model.copy(card)
+    case openPhotos.id: model.openPhotos()
     case remove.id: model.remove(card)
     default: model.open(card)
     }
@@ -461,7 +493,7 @@ struct CompressCardView: View {
           .pinaxBody()
           .lineLimit(1)
           .truncationMode(.middle)
-          .help(card.file.path)
+          .help(card.fileHelp)
           // Room for the × at all times, so nothing moves when it shows.
           .padding(.trailing, M.removeButtonSize)
         CompressStatusLine(status: status)
@@ -605,7 +637,7 @@ struct CompressFormatPill: View {
 
   var body: some View {
     Menu {
-      ForEach(choice.items(placement: model.preferences.placement)) { item in
+      ForEach(choice.items(placement: model.settings(for: card.origin).placement)) { item in
         Toggle(
           isOn: Binding(
             get: { item.isChecked },
@@ -734,7 +766,7 @@ struct CompressShelfCell: View {
         .pinaxSecondary()
         .lineLimit(1)
         .truncationMode(.middle)
-        .help(card.file.path)
+        .help(card.fileHelp)
       shelfLine(status)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -837,6 +869,14 @@ struct CompressBatchCardView: View {
     case .running: return spec != restore
     case .finished: return true
     }
+  }
+
+  /// The same for a batch whose photos are added to Photos: without
+  /// originals or a folder, those buttons have nothing to act on.
+  static func isEnabled(_ spec: DropZoneCardActionSpec, batch: CompressZoneModel.BatchCard) -> Bool {
+    if spec == restore && !batch.canRestore { return false }
+    if spec == reveal && batch.folder == nil && !batch.canRestore { return false }
+    return isEnabled(spec, state: batch.state)
   }
 
   /// The × on hover: not while the batch runs (that is the window's).
@@ -951,7 +991,7 @@ struct CompressBatchCardView: View {
       .dropZoneHelp(spec.help, alignment: DropZoneHelp.alignment(index: index, count: specs.count))
       .accessibilityLabel(spec.help)
       .fixedSize()
-      .disabled(!Self.isEnabled(spec, state: batch.state))
+      .disabled(!Self.isEnabled(spec, batch: batch))
     }
   }
 

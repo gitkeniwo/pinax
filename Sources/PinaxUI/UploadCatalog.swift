@@ -54,6 +54,9 @@ public struct PreparedDrop: Sendable {
   public let traits: ImageCompressor.SourceTraits?
   /// The formats the copy was made to convert.
   public let convertsToJPEG: Set<ConvertibleFormat>
+  /// The image came from Photos: an original sent as it is loses its GPS
+  /// position first.
+  public var removesLocation = false
   /// `UploadCatalog`'s own half-done upload; nil from any other service.
   let pending: (pipeline: UploadPipeline, upload: PreparedUpload)?
 
@@ -345,7 +348,8 @@ public struct UploadCatalog: DropZoneService {
 
   public func upload(_ prepared: PreparedDrop, useOriginal: Bool) async throws -> UploadOutcome {
     guard let pending = prepared.pending else { throw UploadCatalogError.notPrepared }
-    return try await pending.pipeline.upload(pending.upload, useOriginal: useOriginal)
+    return try await pending.pipeline.upload(
+      pending.upload, useOriginal: useOriginal, removesLocation: prepared.removesLocation)
   }
 
   /// Moves an asset's project membership atomically. `nil` sides mean "no

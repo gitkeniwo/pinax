@@ -180,16 +180,16 @@ struct ZoneSign: Shape {
 /// there. No idle motion.
 struct ZoneDragArt: View {
   let kind: DropZoneKind
-  let fileURLs: [URL]
+  let drag: DraggedImages
   let reducesMotion: Bool
   @State private var settled: Bool
   @Environment(\.colorScheme) private var colorScheme
 
   private typealias M = DesignMetrics.dropZone
 
-  init(kind: DropZoneKind, fileURLs: [URL], reducesMotion: Bool) {
+  init(kind: DropZoneKind, drag: DraggedImages, reducesMotion: Bool) {
     self.kind = kind
-    self.fileURLs = fileURLs
+    self.drag = drag
     self.reducesMotion = reducesMotion
     _settled = State(initialValue: reducesMotion)
   }
@@ -204,7 +204,7 @@ struct ZoneDragArt: View {
       ZoneTablet(kind: kind, height: kind == .compress && !settled ? 0 : 1)
         .offset(x: M.dragTabletLeading)
       DragPhotoStack(
-        fileURLs: fileURLs, accent: palette.tone(kind).zone, placeholder: palette.paper)
+        drag: drag, accent: palette.tone(kind).zone, placeholder: palette.paper)
         .offset(y: Self.stackTop(kind) - (settled ? 0 : M.dragDropDistance))
     }
     .frame(width: M.dragArtWidth, height: M.tabletTallHeight, alignment: .topLeading)
@@ -224,7 +224,7 @@ struct ZoneDragArt: View {
 /// not the words, shrinks in a short one.
 struct ZoneDragLayout<Words: View>: View {
   let kind: DropZoneKind
-  let fileURLs: [URL]
+  let drag: DraggedImages
   let reducesMotion: Bool
   @ViewBuilder let words: () -> Words
 
@@ -234,7 +234,7 @@ struct ZoneDragLayout<Words: View>: View {
     GeometryReader { geometry in
       let scale = ZoneDragArt.scale(forContentHeight: geometry.size.height)
       VStack(spacing: M.dragArtGap) {
-        ZoneDragArt(kind: kind, fileURLs: fileURLs, reducesMotion: reducesMotion)
+        ZoneDragArt(kind: kind, drag: drag, reducesMotion: reducesMotion)
           .scaleEffect(scale)
           .frame(width: M.dragArtWidth * scale, height: M.tabletTallHeight * scale)
         words()

@@ -7,6 +7,12 @@ import Foundation
 public protocol DragPasteboardReading: Sendable {
   var changeCount: Int { get }
   func fileURLs() -> [URL]
+  /// The files, and the images another app promises.
+  func draggedImages() -> DraggedImages
+}
+
+extension DragPasteboardReading {
+  public func draggedImages() -> DraggedImages { DraggedImages(fileURLs: fileURLs()) }
 }
 
 /// `NSPasteboard(name: .drag)` behind `DragPasteboardReading`. The pasteboard
@@ -23,9 +29,13 @@ public struct SystemDragPasteboard: DragPasteboardReading {
     return NSPasteboard(name: .drag)
       .readObjects(forClasses: [NSURL.self], options: options) as? [URL] ?? []
   }
+
+  public func draggedImages() -> DraggedImages {
+    ImageDropReader.draggedImages(on: NSPasteboard(name: .drag))
+  }
 }
 
-/// Detects file drags anywhere on the system via global (and local) mouse
+/// Detects drags of files and of other apps' images anywhere on the system via global (and local) mouse
 /// monitors — global *mouse* monitoring needs no Accessibility permission —
 /// and reports them to the model. The pasteboard discipline lives in
 /// `dragEventOccurred`: compare `changeCount`, never let a second read queue
@@ -137,24 +147,24 @@ public final class DragMonitor {
   }
 
   private let pasteboard: any DragPasteboardReading
-  private let onSample: @MainActor ([URL], NSEvent.ModifierFlags) -> Void
+  private let onSample: @MainActor (DraggedImages, NSEvent.ModifierFlags) -> Void
   private let onDragEnded: @MainActor () -> Void
 
   private let gate = DragEventGate()
   private var inFlight = false
   private var lastResolvedChangeCount = 0
-  /// The current drag session's resolved URLs. One drag writes the drag
-  /// pasteboard exactly once, so its changeCount — and therefore its URLs —
+  /// What the current drag session holds. One drag writes the drag
+  /// pasteboard exactly once, so its changeCount — and therefore this —
   /// are stable for the session; the flags are not, and they are what keeps
   /// changing per event.
-  private var cachedDragURLs: [URL] = []
+  private var cachedDrag = DraggedImages()
   private var globalMonitor: Any?
   private var localMonitor: Any?
   private(set) var dispatchedMonitorTaskCount = 0
 
   public init(
     pasteboard: any DragPasteboardReading = SystemDragPasteboard(),
-    onSample: @escaping @MainActor ([URL], NSEvent.ModifierFlags) -> Void,
+    onSample: @escaping @MainActor (DraggedImages, NSEvent.ModifierFlags) -> Void,
     onDragEnded: @escaping @MainActor () -> Void
   ) {
     self.pasteboard = pasteboard
@@ -180,7 +190,7 @@ public final class DragMonitor {
     if let localMonitor { NSEvent.removeMonitor(localMonitor) }
     globalMonitor = nil
     localMonitor = nil
-    cachedDragURLs = []
+    cachedDrag = DraggedImages()
     inFlight = false
     gate.reset()
   }
@@ -257,18 +267,18 @@ public final class DragMonitor {
         await MainActor.run { self.finishUnchangedSample(flags: flags) }
         return
       }
-      let urls = pasteboard.fileURLs()
+      let drag = pasteboard.draggedImages()
       let flags = NSEvent.ModifierFlags(rawValue: flagBits)
-      await MainActor.run { self.finishRead(urls: urls, changeCount: changeCount, flags: flags) }
+      await MainActor.run { self.finishRead(drag, changeCount: changeCount, flags: flags) }
     }
   }
 
-  private func finishRead(urls: [URL], changeCount: Int, flags: NSEvent.ModifierFlags) {
+  private func finishRead(_ drag: DraggedImages, changeCount: Int, flags: NSEvent.ModifierFlags) {
     inFlight = false
     lastResolvedChangeCount = changeCount
-    cachedDragURLs = urls
-    gate.markReadResult(hasURLs: !urls.isEmpty, flags: flags.rawValue)
-    onSample(urls, flags)
+    cachedDrag = drag
+    gate.markReadResult(hasURLs: !drag.isEmpty, flags: flags.rawValue)
+    onSample(drag, flags)
   }
 
   /// The drag session continues with an untouched pasteboard: its URLs are
@@ -280,15 +290,15 @@ public final class DragMonitor {
   /// placement rides on.
   private func finishUnchangedSample(flags: NSEvent.ModifierFlags) {
     inFlight = false
-    gate.markUnchangedResult(hasCachedURLs: !cachedDragURLs.isEmpty, flags: flags.rawValue)
-    guard !cachedDragURLs.isEmpty else { return }
-    onSample(cachedDragURLs, flags)
+    gate.markUnchangedResult(hasCachedURLs: !cachedDrag.isEmpty, flags: flags.rawValue)
+    guard !cachedDrag.isEmpty else { return }
+    onSample(cachedDrag, flags)
   }
 
   public func mouseUpOccurred() {
     // The session is over: without this, any later mouse drag with an
     // unchanged pasteboard would resurrect this session's sample.
-    cachedDragURLs = []
+    cachedDrag = DraggedImages()
     inFlight = false
     gate.reset()
     onDragEnded()

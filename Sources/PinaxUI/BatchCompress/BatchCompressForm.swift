@@ -11,9 +11,9 @@ struct BatchCompressForm: View {
     VStack(alignment: .leading, spacing: BatchCompressMetrics.sectionGap) {
       SettingsSection("Save") {
         SettingsGroup {
-          SettingsRow("Same format") { sameFormatMenu }
+          SettingsRow(CompressSettingsPane.sameFormatTitle) { sameFormatMenu }
           SettingsRowDivider()
-          SettingsRow("New format") { changedFormatMenu }
+          SettingsRow(CompressSettingsPane.changedFormatTitle) { changedFormatMenu }
         }
       }
       SettingsSection("Images") {
@@ -83,7 +83,7 @@ struct BatchCompressForm: View {
       choice("Replace original", model.parameters.sameFormat == .replace) {
         model.parameters.sameFormat = .replace
       }
-      choice("Save beside original", model.parameters.sameFormat == .besideOriginal) {
+      choice("Save next to original", model.parameters.sameFormat == .besideOriginal) {
         model.parameters.sameFormat = .besideOriginal
       }
       Divider()
@@ -97,12 +97,12 @@ struct BatchCompressForm: View {
     .buttonStyle(.plain)
     .menuIndicator(.hidden)
     .fixedSize()
-    .accessibilityLabel("Same format")
+    .accessibilityLabel(CompressSettingsPane.sameFormatTitle)
   }
 
   private var changedFormatMenu: some View {
     Menu {
-      choice("Save beside original", model.parameters.changedFormat == .besideOriginal) {
+      choice("Save next to original", model.parameters.changedFormat == .besideOriginal) {
         model.parameters.changedFormat = .besideOriginal
       }
       choice("Replace original", model.parameters.changedFormat == .replace) {
@@ -119,7 +119,7 @@ struct BatchCompressForm: View {
     .buttonStyle(.plain)
     .menuIndicator(.hidden)
     .fixedSize()
-    .accessibilityLabel("New format")
+    .accessibilityLabel(CompressSettingsPane.changedFormatTitle)
   }
 
   private func popUpLabel(_ title: String) -> some View {
