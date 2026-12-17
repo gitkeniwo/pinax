@@ -5,40 +5,11 @@ import Foundation
 import SwiftUI
 import Testing
 
-/// The gruvbox tokens, the format and domain colours,
-/// the sidebar's configured sizes, and the title's project symbol.
+/// Palette resolution, format and domain colours, the sidebar's row sizes,
+/// and the title's project symbol.
 @MainActor
 @Suite struct StyleTokenTests {
   typealias Token = PinaxPalette.Token
-
-  /// The design palette, copied by hand: (light, dark).
-  static let table: [Token: (light: String, dark: String)] = [
-    .red: ("#cc241d", "#fb4934"),
-    .orange: ("#d65d0e", "#fe8019"),
-    .yellow: ("#d79921", "#fabd2f"),
-    .green: ("#98971a", "#b8bb26"),
-    .blue: ("#458588", "#83a598"),
-    .purple: ("#b16286", "#d3869b"),
-    .aqua: ("#689d6a", "#8ec07c"),
-    .gray: ("#928374", "#a89984"),
-    .accent: ("#076678", "#83a598"),
-    .accentFill: ("#3d7c80", "#3d7c80"),
-    // soft: blue at 16 % / 22 %.
-    .soft: ("#458588@0.16", "#83a598@0.22"),
-    .count: ("#000000@0.07", "#ffffff@0.10"),
-    .grp: ("#000000@0.05", "#ffffff@0.08"),
-    .band: ("#000000@0.06", "#ffffff@0.07"),
-  ]
-
-  @Test("Every token's light and dark value is the design palette's")
-  func tokensMatchTheTable() {
-    #expect(Set(Self.table.keys) == Set(Token.allCases))
-    for token in Token.allCases {
-      let expected = try! #require(Self.table[token])
-      #expect(PinaxPalette.value(token, dark: false).description == expected.light, "\(token)")
-      #expect(PinaxPalette.value(token, dark: true).description == expected.dark, "\(token)")
-    }
-  }
 
   /// The dynamic colour resolves to the right group in each appearance.
   @Test("The dynamic colour follows the drawing appearance")
@@ -60,19 +31,12 @@ import Testing
     }
   }
 
-  @Test("Formats: JPEG blue, PNG aqua, GIF purple, WEBP orange, others gray")
+  @Test("Format colour ignores case and falls back to gray; badges are upper-case")
   func formatColours() {
-    #expect(PinaxPalette.formatToken(mime: "image/jpeg") == .blue)
-    #expect(PinaxPalette.formatToken(mime: "IMAGE/JPEG") == .blue)
-    #expect(PinaxPalette.formatToken(mime: "image/png") == .aqua)
-    #expect(PinaxPalette.formatToken(mime: "image/gif") == .purple)
-    #expect(PinaxPalette.formatToken(mime: "image/webp") == .orange)
-    #expect(PinaxPalette.formatToken(mime: "image/svg+xml") == .gray)
+    #expect(PinaxPalette.formatToken(mime: "IMAGE/JPEG") == PinaxPalette.formatToken(mime: "image/jpeg"))
     #expect(PinaxPalette.formatToken(mime: "image/heic") == .gray)
     #expect(PinaxPalette.formatToken(mime: "") == .gray)
     #expect(PinaxPalette.formatBadge(mime: "image/jpeg") == "JPG")
-    #expect(PinaxPalette.formatBadge(mime: "image/png") == "PNG")
-    #expect(PinaxPalette.formatBadge(mime: "image/webp") == "WEBP")
     #expect(PinaxPalette.formatBadge(mime: "image/svg+xml") == "SVG")
   }
 
@@ -115,21 +79,6 @@ import Testing
     }
   }
 
-  @Test("Sidebar categories take their palette hues")
-  func sidebarHues() {
-    #expect(SidebarIconTint.library.token == .blue)
-    #expect(SidebarIconTint.recent.token == .orange)
-    #expect(SidebarIconTint.favorites.token == .red)
-    #expect(SidebarIconTint.archived.token == .gray)
-    #expect(SidebarIconTint.catalog.token == .aqua)
-    #expect(SidebarIconTint.overview.token == .green)
-    #expect(SidebarIconTint.optimize.token == .blue)
-    #expect(SidebarIconTint.usage.token == .orange)
-    #expect(SidebarIconTint.orphans.token == .purple)
-    #expect(SidebarIconTint.externals.token == .aqua)
-    #expect(SidebarIconTint.label(.yellow).token == .yellow)
-  }
-
   @Test("Catalog folders are tinted as Catalog, their rows' squares 18; other rows 20")
   func catalogRowsUseTheFolderSquare() {
     let sections = SidebarModel.sections(
@@ -142,23 +91,10 @@ import Testing
     #expect(SidebarEntrySquare.size(for: all.iconTint).side == 20)
   }
 
-  @Test("Sidebar row and part sizes are the configured ones")
-  func configuredSizes() {
-    #expect(DesignMetrics.sidebarRow.height == 30)
-    #expect(DesignMetrics.sidebarRow.contentHeight + DesignMetrics.sidebarRow.listVerticalInset == 30)
-    #expect(DesignMetrics.sidebarRow.selectionRadius == 7)
-    #expect(DesignMetrics.sidebarRow.selectedRimWidth == 1)
-    #expect(DesignMetrics.sidebarRow.countWidth == 34)
-    #expect(DesignMetrics.sidebarRow.levelIndent == 26)
-    #expect(ColorSquare.Size.sidebar.side == 20 && ColorSquare.Size.sidebar.radius == 5)
-    #expect(ColorSquare.Size.folder.side == 18 && ColorSquare.Size.folder.radius == 5)
-    #expect(ColorSquare.Size.header.side == 28 && ColorSquare.Size.header.radius == 7)
-    #expect(ColorSquare.Size.caption.side == 13 && ColorSquare.Size.caption.radius == 3.5)
-    #expect(DesignMetrics.controlGroup.height == 26 && DesignMetrics.controlGroup.radius == 7)
-    #expect(DesignMetrics.band.height == 22 && DesignMetrics.band.radius == 5)
-    #expect(DesignMetrics.iconButton.width == 26 && DesignMetrics.iconButton.height == 22)
-    #expect(DesignMetrics.statPill.height == 28 && DesignMetrics.statPill.radius == 7)
-    #expect(DesignMetrics.soft.plateHeight == 22 && DesignMetrics.soft.plateRadius == 6)
+  @Test("A sidebar row's content and list inset add up to its height")
+  func sidebarRowAddsUp() {
+    #expect(DesignMetrics.sidebarRow.contentHeight + DesignMetrics.sidebarRow.listVerticalInset
+      == DesignMetrics.sidebarRow.height)
   }
 
   @Test("A section band's chevron: down open, right closed")

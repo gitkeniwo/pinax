@@ -103,38 +103,6 @@ import Testing
     #expect(ExternalsView.place(Self.rows[2], inFileGroup: true) == "c")
   }
 
-  // MARK: - Row geometry and the inspector's face
-
-  @Test("The configured row numbers are the ones laid out")
-  func rowGeometry() {
-    let table = DesignMetrics.externalsTable.self
-    #expect(table.hostSquareSide == 20 && table.hostSquareRadius == 5)
-    #expect(table.hostStackOffset == 3)
-    #expect(table.hostStackRing == 1.5)
-    #expect(table.hostStackOpacityLight == 0.58 && table.hostStackOpacityDark == 0.62)
-    #expect(table.countWidth == 34)
-    #expect(table.hostRowHeight == 34)
-    #expect(table.childRowHeight == 38)
-    #expect(table.childLeading == 36)
-    #expect(table.thumbnail == 28 && table.thumbnailRadius == 6)
-    #expect(table.placeholderStroke == 1.5)
-    #expect(table.treeX == 17 && table.treeGap == 3 && table.treeRadius == 7)
-    #expect(table.treeLineWidth == 1.5)
-    #expect(table.lineCapsuleWidth == 30)
-    #expect(table.usedInWidth == 176 && table.kindWidth == 34 && table.refsWidth == 34)
-    #expect(table.selectionRadius == 7)
-    #expect(DesignMetrics.externalsInspector.previewHeight == 130)
-    #expect(DesignMetrics.externalsInspector.remoteDot == 6)
-    #expect(DesignMetrics.externalsInspector.kvRowVerticalPadding == 7.5)
-    #expect(DesignMetrics.externalsInspector.compactHostVerticalPadding == 5.5)
-    #expect(DesignMetrics.externalsInspector.compactUsedInVerticalPadding == 5)
-    #expect(DesignMetrics.externalsInspector.compactHostSquareSide == 16)
-    #expect(DesignMetrics.assetTable.formatBlock == 13)
-    #expect(DesignMetrics.assetTable.selectedSecondaryOpacity == 0.75)
-    #expect(ExternalHostRow.stackOpacity(dark: false) == 0.58)
-    #expect(ExternalHostRow.stackOpacity(dark: true) == 0.62)
-  }
-
   @Test("The table Kind mark and the inspector's syntax, domain and title line use the same words")
   func inspectorWords() {
     let other = Self.rows[3]

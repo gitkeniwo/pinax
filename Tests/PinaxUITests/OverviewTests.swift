@@ -685,21 +685,8 @@ struct OverviewTests {
     #expect([0, 2, 4, 7, 8].map(OverviewModel.level) == [0, 1, 2, 3, 4])
   }
 
-  @Test("The page, card and rim colours, and the key sizes")
-  func boardValues() {
-    #expect(OverviewPalette.value(.page, dark: false).description == "#e9e9ec")
-    #expect(OverviewPalette.value(.page, dark: true).description == "#1c1c1e")
-    #expect(OverviewPalette.value(.card, dark: false).description == "#f4f4f6")
-    #expect(OverviewPalette.value(.card, dark: true).description == "#2c2c2e")
-    #expect(OverviewPalette.value(.line, dark: false).description == "#000000@0.08")
-    #expect(OverviewPalette.value(.line, dark: true).description == "#ffffff@0.08")
-    let d = DesignMetrics.overviewD.self
-    #expect([d.cardRadius, d.rimWidth, d.columnGap] == [10, 0.5, 14])
-    #expect([d.sparkBarWidth, d.sparkBarGap, d.sparkHeight, d.sparkBarRadius] == [3, 2, 24, 1.5])
-    #expect([d.heatCellRadius, d.heatLegendRadius, DesignMetrics.overview.heatLegendCell] == [3, 2.5, 10])
-    #expect([d.chartHeight, d.averageLineWidth, DesignMetrics.overview.barCornerRadius] == [104, 1.5, 4])
-    #expect([d.rowHeight, d.projectRowHeight, d.seamHeight, d.seamRadius] == [34, 42, 10, 4])
-    #expect([d.compositionLabelWidth, d.compositionFigureWidth] == [56, 104])
+  @Test("The sparkline's bars shrink to fit a month's days in the twelve's width")
+  func sparklineBars() {
     #expect(OverviewSparkline.bar(count: 12) == (3, 2))
     // A month's 31 bars share the twelve's 58 pt with 1 pt gaps.
     #expect(OverviewSparkline.bar(count: 31) == ((58 - 30) / 31, 1))

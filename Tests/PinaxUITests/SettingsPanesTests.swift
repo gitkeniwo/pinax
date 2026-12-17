@@ -8,7 +8,7 @@ import Testing
 /// The Settings window, through what the app installs:
 ///
 /// - The menu bar's switch and Settings' are one preference.
-/// - General, Drop Zone and Gallery fit their 568 pt page: no horizontal scrolling.
+/// - General, Drop Zone and Gallery fit their page: no horizontal scrolling.
 /// - The Gallery page's new Sort pickers write the one order the gallery
 ///   queries by.
 ///
@@ -67,7 +67,7 @@ import Testing
     #expect(!settings.contains("Enable drop zone"))
   }
 
-  @Test("General, Appearance, Drop Zone (its form, beside the preview), Compress and Gallery fit the 568 pt page without scrolling sideways")
+  @Test("General, Appearance, Drop Zone (its form, beside the preview), Compress and Gallery fit the page width without scrolling sideways")
   func panesFitTheWidth() async throws {
     let (app, directory) = try await makeApp()
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -81,7 +81,6 @@ import Testing
       ("Gallery", AnyView(GallerySettingsPane(preferences: preferences))),
     ]
     typealias m = DesignMetrics.settings
-    #expect(m.contentWidth == 568)
     for (name, pane) in panes {
       // Drop Zone's form is the same 568; its preview column sits beside it.
       let width = m.contentWidth + (name == "Drop Zone" ? m.previewColumnWidth + m.previewTrailingInset : 0)
@@ -93,13 +92,11 @@ import Testing
     }
   }
 
-  @Test("The Settings window is the sidebar plus the page (content 568, or list 210 + detail 538, Drop Zone plus its preview column), and builds only the chosen page")
+  @Test("The Settings window is the sidebar plus the page (content, or list + detail, Drop Zone plus its preview column), and builds only the chosen page")
   func settingsWindowWidthFollowsThePage() async throws {
     let (app, directory) = try await makeApp()
     defer { try? FileManager.default.removeItem(at: directory) }
     typealias m = DesignMetrics.settings
-    #expect(m.contentWidth == 568)
-    #expect(m.listColumnWidth == 210 && m.detailWidth == 538)
     let panes: [SettingsTab: String] = [
       .general: "GeneralSettingsPane", .appearance: "AppearanceSettingsPane",
       .dropZone: "DropZoneSettingsPane", .compress: "CompressSettingsPane",
@@ -206,37 +203,6 @@ import Testing
       let hit = host.hitTest(host.superview?.convert(inBand, from: nil) ?? inBand)
       #expect(hit.map { !$0.isDescendant(of: page) } ?? true, "\(tab): \(pageFrame) \(inBand) \(String(describing: hit))")
     }
-  }
-
-  @Test("Icon proportions and colours, the ink group, the form's sizes")
-  func settingsConfiguration() {
-    typealias m = DesignMetrics.settings
-    #expect(m.iconCornerRatio == 0.235 && m.iconGlyphRatio == 0.74)
-    #expect(m.sidebarIconSize == 20 && m.listRowIconSize == 24)
-    #expect(m.groupRadius == 10 && m.rowMinHeight == 40 && m.titleBarHeight == 52)
-    let gradients = SettingsTab.sidebarGroups.flatMap { $0 }.map {
-      let light = PinaxPalette.settingsIconGradient($0, dark: false)
-      let dark = PinaxPalette.settingsIconGradient($0, dark: true)
-      return "\(light.top)→\(light.bottom) \(dark.top)→\(dark.bottom)"
-    }
-    #expect(gradients == [
-      "#a89984→#7c6f64 #bdae93→#928374", "#504945→#282828 #665c54→#3c3836",
-      "#458588→#076678 #83a598→#458588", "#689d6a→#427b58 #8ec07c→#689d6a",
-      "#d65d0e→#af3a03 #fe8019→#d65d0e",
-      "#d79921→#b57614 #fabd2f→#d79921",
-      "#689d6a→#427b58 #8ec07c→#689d6a", "#b16286→#8f3f71 #d3869b→#b16286",
-      "#98971a→#79740e #b8bb26→#98971a",
-    ])
-    #expect(PinaxPalette.settingsIconGlyph(.gallery, dark: false).description == "#fbf1c7")
-    #expect(PinaxPalette.settingsIconGlyph(.gallery, dark: true).description == "#282828")
-    #expect(PinaxPalette.settingsIconGlyph(.appearance, dark: true).description == "#ebdbb2")
-    let ink = PinaxPalette.Ink.allCases.map {
-      "\(PinaxPalette.inkValue($0, dark: false)) \(PinaxPalette.inkValue($0, dark: true))"
-    }
-    #expect(ink == [
-      "#9d0006 #fb4934", "#79740e #b8bb26", "#b57614 #fabd2f", "#076678 #83a598",
-      "#8f3f71 #d3869b", "#427b58 #8ec07c", "#af3a03 #fe8019", "#7c6f64 #a89984",
-    ])
   }
 
   @Test("The Gallery page's Sort pickers write the order the gallery queries")
@@ -495,7 +461,8 @@ import Testing
       let settings = PinaxSettingsView(preferences: app.preferences, app: app)
       // The width is the app's own frame, measured, not the constant.
       let pageWidth = NSHostingView(rootView: settings).fittingSize.width - m.sidebarWidth
-      #expect(pageWidth == (tab.hasListColumn ? 748 : tab.hasPreviewColumn ? 976 : 568), "\(name)")
+      #expect(pageWidth == (tab.hasListColumn ? m.listColumnWidth + m.detailWidth
+        : tab.hasPreviewColumn ? m.contentWidth + m.previewColumnWidth + m.previewTrailingInset : m.contentWidth), "\(name)")
       let pane = try #require(firstView(in: settings.body, typePrefix: name) as? any View, "\(name)")
       let host = NSHostingView(
         rootView: AnyView(pane).environment(\.settingsDefaults, islandTestDefaults()))

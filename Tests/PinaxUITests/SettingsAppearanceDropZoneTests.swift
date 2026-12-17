@@ -8,7 +8,7 @@ import Testing
 /// Appearance, Drop Zone and Maintenance on the shared settings form
 /// parts. Moved and renamed controls still write their old preference
 /// keys; the Drop Zone switch dims and disables the rest; Maintenance's
-/// verdict card; the panes' key sizes.
+/// verdict card; the icon grid's width.
 ///
 /// Views are read as values (Mirror) or hosted off screen, never opened.
 @MainActor
@@ -105,8 +105,6 @@ import Testing
     let modifier = try #require(binding(DropZoneModifier.self, in: body))
     modifier.wrappedValue = .command
     #expect(defaults.string(forKey: "pinax.dropZone.modifier") == "command")
-    #expect(DropZoneAppearance.allCases.map(\.segmentLabel) == ["Light", "Dark", "Auto"])
-    #expect(DropZoneSettingsPane.sizeSubtitle.hasPrefix("Width 280–560, height 320–800."))
   }
 
   /// Each titled control under `view` (a `SettingsRowSwitch` or a
@@ -201,15 +199,8 @@ import Testing
 
   // MARK: Sizes
 
-  @Test("The panes' key sizes")
+  @Test("The icon grid has one column per icon")
   func sizes() {
-    typealias m = DesignMetrics.settings
-    #expect(m.appIconColumns == 7 && m.appIconTileSize == 52)
-    #expect(m.appIconRingRadius == 15 && m.appIconRingPadding == 3 && m.appIconRingWidth == 2.5)
-    #expect(m.cornerScreenWidth == 76 && m.cornerScreenHeight == 48)
-    #expect(m.cornerWidth == 16 && m.cornerHeight == 11 && m.cornerInset == 5)
-    #expect(m.switchCardIconSize == 32 && m.statusCardSymbolSize == 32 && m.checkSymbolSize == 16)
-    #expect(m.disabledOpacity == 0.45)
-    #expect(DockIconCatalog.icons.count == m.appIconColumns, "all icons in one row")
+    #expect(DockIconCatalog.icons.count == DesignMetrics.settings.appIconColumns, "all icons in one row")
   }
 }

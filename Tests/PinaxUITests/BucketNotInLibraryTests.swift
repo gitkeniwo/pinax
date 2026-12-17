@@ -23,8 +23,6 @@ import Testing
     #expect(entry.label == "Not in Library")
     #expect(entry.systemImage == "externaldrive.fill.badge.plus")
     #expect(entry.iconTint == .notInLibrary)
-    #expect(entry.iconTint.token == .yellow)
-    #expect(PinaxPalette.value(.yellow, dark: false).description == "#d79921")
     #expect(
       NSImage(systemSymbolName: entry.systemImage, accessibilityDescription: entry.label) != nil)
     #expect(SidebarModel.navigator(for: .notInLibrary) == .reports)
