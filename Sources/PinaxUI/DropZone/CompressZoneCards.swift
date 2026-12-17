@@ -463,13 +463,9 @@ struct CompressCardView: View {
   @ObservedObject var model: CompressZoneModel
   @ObservedObject var state: DropZoneViewState
   @Environment(\.colorScheme) private var colorScheme
-  @State private var pointer = false
+  @State private var hovered = false
   /// The format pill's choices are out.
-  @State private var formatOut = false
-  @Environment(\.dropZonePose) private var pose
-
-  private var hovered: Bool { pointer || pose?.card == card.filename }
-  private var formatOpen: Bool { formatOut || pose?.format == card.filename }
+  @State private var formatOpen = false
 
   private var palette: DropZonePalette { .of(colorScheme) }
   private typealias M = DesignMetrics.dropZone
@@ -512,7 +508,6 @@ struct CompressCardView: View {
             .lineLimit(1)
             .truncationMode(.tail)
             .dropZoneFullText(status.meta)
-            .environment(\.dropZoneCardHovered, hovered)
         }
         actionRow(status)
           .padding(.leading, -M.actionRowLead)
@@ -545,7 +540,7 @@ struct CompressCardView: View {
       }
     }
     .opacity(status.kind == .trashed ? M.reviewDimmedOpacity : 1)
-    .onHover { pointer = $0 }
+    .onHover { hovered = $0 }
     .contextMenu { CompressCardContextMenu(card: card, status: status, model: model) }
     .accessibilityElement(children: .contain)
     .accessibilityAction(named: CompressCardActions.remove.help) {
@@ -601,7 +596,7 @@ struct CompressCardView: View {
     case .compressed, .skipped:
       if let choice = CompressFormatChoice(card) {
         CompressFormatChooser(
-          card: card, choice: choice, model: model, short: short, isOpen: Binding(get: { formatOpen }, set: { formatOut = $0 }))
+          card: card, choice: choice, model: model, short: short, isOpen: $formatOpen)
       }
     default:
       EmptyView()

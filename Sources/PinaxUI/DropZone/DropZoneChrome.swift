@@ -56,28 +56,6 @@ struct AnimatedFontSize: ViewModifier, Animatable {
 extension EnvironmentValues {
   /// The pointer is on the card these buttons belong to.
   @Entry var dropZoneCardHovered = false
-  /// A state drawn without the pointer; nil in the app.
-  @Entry var dropZonePose: DropZonePose? = nil
-}
-
-/// A panel state drawn without the pointer, named by what it shows: the
-/// card drawn hovered (by file name), the icon hovered on it or in the
-/// header (by symbol), the help shown (by its words), the card whose
-/// formats are out, the posed card's cut-off line opened, and the bottom
-/// bar's button hovered. Each part only adds to what the pointer does.
-struct DropZonePose: Equatable {
-  var card: String?
-  var symbol: String?
-  var help: String?
-  var format: String?
-  var fullText = false
-  var bar = false
-
-  /// A part that belongs to a card is posed only on the posed card; the
-  /// header's only while no card is posed.
-  func symbol(_ name: String, onCard: Bool, cardHovered: Bool) -> Bool {
-    symbol == name && (onCard ? cardHovered : card == nil)
-  }
 }
 
 /// The header's and a List card's icon buttons: a semibold monochrome
@@ -91,17 +69,14 @@ struct DropZoneGlyphButtonStyle: ButtonStyle {
   var place: Place = .card
 
   func makeBody(configuration: Configuration) -> some View {
-    Face(
-      configuration: configuration, symbol: symbol, spec: DropZoneGlyph.spec(symbol), place: place)
+    Face(configuration: configuration, spec: DropZoneGlyph.spec(symbol), place: place)
   }
 
   private struct Face: View {
     let configuration: Configuration
-    let symbol: String
     let spec: DropZoneGlyph.Spec
     let place: Place
-    @State private var pointer = false
-    @Environment(\.dropZonePose) private var pose
+    @State private var hovered = false
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
@@ -110,11 +85,6 @@ struct DropZoneGlyphButtonStyle: ButtonStyle {
     private typealias M = DesignMetrics.dropZone
 
     private var isHeader: Bool { place == .header }
-
-    private var hovered: Bool {
-      pointer
-        || pose?.symbol(symbol, onCard: !isHeader, cardHovered: cardHovered) == true
-    }
 
     var body: some View {
       let palette = DropZonePalette.of(colorScheme)
@@ -148,7 +118,7 @@ struct DropZoneGlyphButtonStyle: ButtonStyle {
         .animation(.easeOut(duration: DropZoneChromeMotion.capsuleFade), value: cardHovered)
         .animation(.easeOut(duration: DropZoneChromeMotion.capsuleFade), value: active)
         .contentShape(Rectangle())
-        .onHover { pointer = $0 }
+        .onHover { hovered = $0 }
     }
 
     private var opacity: Double {
@@ -268,14 +238,8 @@ struct DropZoneHelpKey: PreferenceKey {
 struct DropZoneHelp: ViewModifier {
   let text: String
   var alignment: HorizontalAlignment = .center
-  @State private var pointer = false
+  @State private var shown = false
   @State private var pending: Task<Void, Never>?
-  @Environment(\.dropZonePose) private var pose
-  @Environment(\.dropZoneCardHovered) private var cardHovered
-
-  private var shown: Bool {
-    pointer || (pose?.help == text && (pose?.card == nil || cardHovered))
-  }
 
   static let delay: Duration = .milliseconds(600)
 
@@ -292,15 +256,15 @@ struct DropZoneHelp: ViewModifier {
           pending = Task { @MainActor in
             try? await Task.sleep(for: Self.delay)
             if !Task.isCancelled {
-              withAnimation(.easeOut(duration: DropZoneChromeMotion.helpFade)) { pointer = true }
+              withAnimation(.easeOut(duration: DropZoneChromeMotion.helpFade)) { shown = true }
             }
           }
         } else {
-          pointer = false
+          shown = false
         }
       }
-      .simultaneousGesture(TapGesture().onEnded { pending?.cancel(); pointer = false })
-      .onDisappear { pending?.cancel(); pointer = false }
+      .simultaneousGesture(TapGesture().onEnded { pending?.cancel(); shown = false })
+      .onDisappear { pending?.cancel(); shown = false }
       .anchorPreference(key: DropZoneHelpKey.self, value: .bounds) { anchor in
         shown ? [DropZoneHelpEntry(text: text, kind: .button(alignment), anchor: anchor)] : []
       }
@@ -313,13 +277,10 @@ struct DropZoneFullText: ViewModifier {
   let text: String
   @State private var width: CGFloat = 0
   @State private var ideal: CGFloat = 0
-  @State private var pointer = false
+  @State private var shown = false
   @State private var pending: Task<Void, Never>?
-  @Environment(\.dropZonePose) private var pose
-  @Environment(\.dropZoneCardHovered) private var cardHovered
 
   private var isCut: Bool { ideal > width + 0.5 }
-  private var shown: Bool { pointer || (pose?.fullText == true && cardHovered) }
 
   func body(content: Content) -> some View {
     content
@@ -336,14 +297,14 @@ struct DropZoneFullText: ViewModifier {
           pending = Task { @MainActor in
             try? await Task.sleep(for: DropZoneHelp.delay)
             if !Task.isCancelled && isCut {
-              withAnimation(.easeOut(duration: DropZoneChromeMotion.helpFade)) { pointer = true }
+              withAnimation(.easeOut(duration: DropZoneChromeMotion.helpFade)) { shown = true }
             }
           }
         } else {
-          pointer = false
+          shown = false
         }
       }
-      .onDisappear { pending?.cancel(); pointer = false }
+      .onDisappear { pending?.cancel(); shown = false }
       .anchorPreference(key: DropZoneHelpKey.self, value: .bounds) { anchor in
         shown && isCut ? [DropZoneHelpEntry(text: text, kind: .fullText, anchor: anchor)] : []
       }
@@ -531,11 +492,8 @@ struct DropZoneBarButtonStyle: ButtonStyle {
 
   private struct Face: View {
     let configuration: Configuration
-    @State private var pointer = false
+    @State private var hovered = false
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.dropZonePose) private var pose
-
-    private var hovered: Bool { pointer || pose?.bar == true }
 
     var body: some View {
       let palette = DropZonePalette.of(colorScheme)
@@ -550,7 +508,7 @@ struct DropZoneBarButtonStyle: ButtonStyle {
         .opacity(configuration.isPressed ? 0.7 : 1)
         .contentShape(Rectangle())
         .animation(.easeOut(duration: DropZoneChromeMotion.stepBack), value: hovered)
-        .onHover { pointer = $0 }
+        .onHover { hovered = $0 }
     }
   }
 }
