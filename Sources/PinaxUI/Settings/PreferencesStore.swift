@@ -19,8 +19,10 @@ public final class PreferencesStore: ObservableObject {
   private static let dropZoneAutoHideSecondsKey = "pinax.dropZone.autoHideSeconds"
   private static let copiesURLsOnUploadKey = "pinax.dropZone.copiesURLsOnUpload"
   private static let dropZoneAlwaysReviewsKey = "pinax.dropZone.alwaysReviews"
+  private static let dropZoneReviewCompressionKey = "pinax.dropZone.reviewCompression"
   private static let dropZoneAppearanceKey = "pinax.dropZone.appearance"
   private static let dropZoneLayoutKey = "pinax.dropZone.layout"
+  private static let dropZoneTransparencyKey = "pinax.dropZone.transparency"
   private static let dropZoneWidthKey = "pinax.dropZone.width"
   private static let dropZoneHeightKey = "pinax.dropZone.height"
   private static let gridColumnsKey = "pinax.grid.columns"
@@ -135,6 +137,17 @@ public final class PreferencesStore: ObservableObject {
     }
   }
 
+  /// How a card's switch starts in review: on for Compress all (the
+  /// default), off for Keep originals. A card with no smaller copy is off
+  /// either way.
+  @Published public var dropZoneReviewCompression: DropZoneReviewCompression {
+    didSet {
+      guard oldValue != dropZoneReviewCompression else { return }
+      defaults.set(dropZoneReviewCompression.rawValue, forKey: Self.dropZoneReviewCompressionKey)
+      dropZoneBehaviourChanged.send()
+    }
+  }
+
   /// The panel's look — Match System and List by
   /// default. Applied by `DropZoneController`; the main window never reads
   /// them.
@@ -150,6 +163,17 @@ public final class PreferencesStore: ObservableObject {
     didSet {
       guard oldValue != dropZoneLayout else { return }
       defaults.set(dropZoneLayout.rawValue, forKey: Self.dropZoneLayoutKey)
+      dropZoneLookChanged.send()
+    }
+  }
+
+  /// Settings ▸ Drop Zone ▸ Look ▸ Transparency, on its 5 % steps.
+  @Published public var dropZoneTransparency: Int {
+    didSet {
+      let clamped = DropZoneTransparency.clamped(dropZoneTransparency)
+      if clamped != dropZoneTransparency { dropZoneTransparency = clamped }
+      guard oldValue != clamped else { return }
+      defaults.set(clamped, forKey: Self.dropZoneTransparencyKey)
       dropZoneLookChanged.send()
     }
   }
@@ -523,12 +547,19 @@ public final class PreferencesStore: ObservableObject {
       wrappedValue: defaults.object(forKey: Self.copiesURLsOnUploadKey) as? Bool ?? true)
     _dropZoneAlwaysReviews = Published(
       wrappedValue: defaults.object(forKey: Self.dropZoneAlwaysReviewsKey) as? Bool ?? false)
+    _dropZoneReviewCompression = Published(
+      wrappedValue: DropZoneReviewCompression(
+        rawValue: defaults.string(forKey: Self.dropZoneReviewCompressionKey) ?? "") ?? .compressAll)
     _dropZoneAppearance = Published(
       wrappedValue: DropZoneAppearance(
         rawValue: defaults.string(forKey: Self.dropZoneAppearanceKey) ?? "") ?? .system)
     _dropZoneLayout = Published(
       wrappedValue: DropZoneLayout(
         rawValue: defaults.string(forKey: Self.dropZoneLayoutKey) ?? "") ?? .list)
+    _dropZoneTransparency = Published(
+      wrappedValue: DropZoneTransparency.clamped(
+        defaults.object(forKey: Self.dropZoneTransparencyKey) as? Int
+          ?? DropZoneTransparency.standard))
     _dropZoneUploadInto = Published(
       wrappedValue: DropZoneUploadInto(
         rawValue: library.string(forKey: LibraryDefaults.dropZoneUploadIntoKey) ?? ""))

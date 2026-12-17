@@ -86,6 +86,9 @@ public final class PinaxAppModel: ObservableObject {
   }
   /// Opens or brings back the main window; its own view sets it.
   public var openGalleryWindow: (() -> Void)?
+  /// Opens or brings back Settings; the main window's and the menu bar's
+  /// views set it (the panel is outside every scene).
+  public var openSettingsWindow: (() -> Void)?
   @Published public private(set) var linkHealth: PublicLinkHealthStore?
   @Published public internal(set) var openState: LibraryOpenState = .opening
   @Published public private(set) var recentUploads: [RecentUpload] = [] {
@@ -103,6 +106,9 @@ public final class PinaxAppModel: ObservableObject {
   /// The Settings window's page; Add Source… and Open Project Settings…
   /// on the reports turn it to Projects.
   @Published public var settingsTab: SettingsTab = .general
+  /// Which zone Settings ▸ Drop Zone's preview shows when it opens: the
+  /// zone whose Settings button opened it.
+  @Published var dropZoneSettingsZone: DropZonePreviewZone = .upload
   /// The catalog's projects, for the Project menu;
   /// mirrored from the drop zone's list, which the same menu writes into.
   @Published public private(set) var projects: [Project] = [] {
@@ -533,6 +539,10 @@ public final class PinaxAppModel: ObservableObject {
     zoneModel.libraryName = panelLibraryName
     zoneModel.onOpenBackendSettings = { [weak self] slug in
       self?.openBackendSettings(slug: slug)
+    }
+    zoneModel.onOpenGallery = { [weak self] in self?.showGalleryWindow() }
+    zoneModel.onOpenDropZoneSettings = { [weak self] in
+      self?.openDropZoneSettings(zone: .upload)
     }
     zoneModel.onUploadsSettled = { [weak galleryModel, weak self] in
       guard let galleryModel else { return }
@@ -1081,6 +1091,8 @@ public final class PinaxAppModel: ObservableObject {
       preferences: preferences.localCompress,
       activity: LocalCompressActivity(database: database, mode: .daily))
     model.onOpenSettings = { [weak self] in self?.openCompressSettings() }
+    model.onOpenGallery = { [weak self] in self?.showGalleryWindow() }
+    model.onOpenDropZoneSettings = { [weak self] in self?.openDropZoneSettings(zone: .compress) }
     let photoLibrary = SystemPhotoLibrary()
     model.photoLibrary = photoLibrary
     let compress = preferences.localCompress
@@ -1173,17 +1185,39 @@ public final class PinaxAppModel: ObservableObject {
 
   /// Selects Settings ▸ Drop Zone and brings the Settings window forward.
   public func openDropZoneSettings() {
+    openDropZoneSettings(zone: .upload)
+  }
+
+  /// The same, its preview and Look on `zone`.
+  func openDropZoneSettings(zone: DropZonePreviewZone) {
+    dropZoneSettingsZone = zone
     settingsTab = .dropZone
-    NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-    NSApp.activate(ignoringOtherApps: true)
+    showSettingsWindow()
+  }
+
+  /// The panel's Gallery button: the main window, in front.
+  func showGalleryWindow() {
+    AppActivation.makeRegularNow()
+    openGalleryWindow?()
+  }
+
+  /// Opens or brings forward the Settings window from outside a scene.
+  /// SwiftUI's `openSettings` is the way in; the responder-chain action
+  /// reaches nothing from an accessory app's panel.
+  private func showSettingsWindow() {
+    AppActivation.makeRegularNow()
+    if let openSettingsWindow {
+      openSettingsWindow()
+    } else {
+      NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+    }
   }
 
   /// Settings ▸ Compress, from the compress zone and the history's
   /// status bar.
   public func openCompressSettings() {
     settingsTab = .compress
-    NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-    NSApp.activate(ignoringOtherApps: true)
+    showSettingsWindow()
   }
 
   /// Compress History (⌥⇧⌘K): the window, with the row holding
@@ -1205,6 +1239,7 @@ public final class PinaxAppModel: ObservableObject {
     zoneModel.autoHidesResultsAfter = TimeInterval(preferences.dropZoneAutoHideSeconds)
     zoneModel.copiesURLsAutomatically = preferences.copiesURLsOnUpload
     zoneModel.alwaysReviews = preferences.dropZoneAlwaysReviews
+    zoneModel.reviewCompresses = preferences.dropZoneReviewCompression.compresses
   }
 
   // MARK: - Shell actions (menu commands and the menu bar)

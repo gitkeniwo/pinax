@@ -83,6 +83,22 @@ extension View {
     font(.system(size: 8.5, weight: .heavy))
   }
 
+  /// The drop zone's in-panel help (canvas 10.5 medium).
+  func pinaxHelpCaption() -> some View {
+    font(.system(size: 10.5, weight: .medium))
+  }
+
+  /// A drop zone chip: the format pill and its choices (canvas 10.5
+  /// semibold), the saving mark (10.5 bold).
+  func pinaxChipLabel(weight: Font.Weight = .semibold, size: CGFloat = 10.5) -> some View {
+    font(.system(size: size, weight: weight))
+  }
+
+  /// The drop zone's bottom pills (canvas 11.5).
+  func pinaxBarLabel() -> some View {
+    font(.system(size: 11.5))
+  }
+
   /// A glyph drawn at a part's own point size.
   func pinaxGlyph(_ size: CGFloat, weight: Font.Weight = .regular) -> some View {
     font(.system(size: size, weight: weight))

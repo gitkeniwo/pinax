@@ -13,7 +13,7 @@ public struct DropZonePalette {
   /// The accent: system blue in light, Pinax green in dark.
   public let accent: Color
   /// The tint laid over the behind-window material, and its 1 pt rim.
-  public let panelTint: Color
+  public internal(set) var panelTint: Color
   public let panelRim: Color
   /// The header's project pill.
   public let pillFill: Color
@@ -22,9 +22,9 @@ public struct DropZonePalette {
   public let buttonHover: Color
   /// A card at rest and hovered:
   /// fill, hairline rim, shadow — standing off the panel's glass.
-  public let cardFill: Color
+  public internal(set) var cardFill: Color
   public let cardRim: Color
-  public let cardHoverFill: Color
+  public internal(set) var cardHoverFill: Color
   public let cardHoverRim: Color
   public let cardShadow: Color
   public let cardHoverShadow: Color
@@ -55,6 +55,19 @@ public struct DropZonePalette {
   public let compress: ZoneTone
   /// The signs cut into a tablet, in both appearances.
   public let tabletSign: Color
+  /// An icon button's round hover ground (header and card rows).
+  public let iconHover: Color
+  /// The bottom bar's buttons under the pointer: the pill's fill, lighter.
+  public let pillHover: Color
+  /// Opaque chrome over the cards: the help captions, the format choices
+  /// and the icon row's capsule, with their hairline.
+  public let solid: Color
+  public let solidRim: Color
+  /// A small capsule's hairline: the format pill and a grey saving mark.
+  public let chipRim: Color
+  /// The saving mark: its green ground and words.
+  public let savingFill: Color
+  public let savingText: Color
 
   /// One zone's colours. `zone` is its colour (the drag badge, its glyph);
   /// the tablet is glazed `glazeTop` to `glazeBottom` with its side facet
@@ -103,7 +116,14 @@ public struct DropZonePalette {
     compress: ZoneTone(
       zone: Color(hex: 0xb04a2c), zoneDeep: Color(hex: 0x8c4025),
       glazeTop: Color(hex: 0xd47c50), glazeBottom: Color(hex: 0xb65832)),
-    tabletSign: Color(hex: 0xf6efe2))
+    tabletSign: Color(hex: 0xf6efe2),
+    iconHover: Color.black.opacity(0.09),
+    pillHover: Color.white.opacity(0.8),
+    solid: Color.white,
+    solidRim: Color.black.opacity(0.12),
+    chipRim: Color.black.opacity(0.10),
+    savingFill: Color(hex: 0x47755a, opacity: 0.15),
+    savingText: Color(hex: 0x47755a))
 
   public static let dark = DropZonePalette(
     primary: Color(hex: 0xf5f5f7),
@@ -138,7 +158,14 @@ public struct DropZonePalette {
     compress: ZoneTone(
       zone: Color(hex: 0xe08c66), zoneDeep: Color(hex: 0x72341e),
       glazeTop: Color(hex: 0xc26d44), glazeBottom: Color(hex: 0x9b4a2b)),
-    tabletSign: Color(hex: 0xf6efe2))
+    tabletSign: Color(hex: 0xf6efe2),
+    iconHover: Color.white.opacity(0.16),
+    pillHover: Color.white.opacity(0.16),
+    solid: Color(hex: 0x3a3a40),
+    solidRim: Color.white.opacity(0.18),
+    chipRim: Color.white.opacity(0.14),
+    savingFill: Color(hex: 0x93c09f, opacity: 0.2),
+    savingText: Color(hex: 0xa3d0af))
 
   public static func of(_ scheme: ColorScheme) -> DropZonePalette {
     scheme == .dark ? dark : light

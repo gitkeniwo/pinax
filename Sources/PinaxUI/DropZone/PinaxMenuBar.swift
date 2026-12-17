@@ -123,6 +123,8 @@ public struct PinaxMenuBarContent: View {
     }
     // The refresh point: the panel's own window becoming key.
     .background(PanelWindowReader { [panel, app] window in panel.attach(window: window, app: app) })
+    // The drop zone's panel opens Settings through this, as the menu does.
+    .onAppear { [openSettings] in app.openSettingsWindow = { openSettings() } }
   }
 
   /// One spring each way; with Reduce Motion, a cross-fade.

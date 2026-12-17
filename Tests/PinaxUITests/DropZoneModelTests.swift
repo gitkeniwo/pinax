@@ -3,7 +3,7 @@ import CatalogCore
 import CoreGraphics
 import Foundation
 import GRDB
-import PinaxUI
+@testable import PinaxUI
 import Testing
 
 @MainActor
@@ -1023,13 +1023,28 @@ private final class CountingPasteboard: DragPasteboardReading, @unchecked Sendab
     #expect(!model.isPointerInside)
   }
 
-  @Test("The panel's header pin and × buttons pin, unpin and close the zone")
+  @Test("The panel's header pin, settings and × buttons pin, unpin, open Settings and close")
   func headerButtonsDriveTheModel() async throws {
     let model = try await settledModel(clock: FakeClock(), delay: 30)
-    // The body the panel hosts (`DropZoneController` → `DropZoneView(model:)`).
+    var settingsOpened = 0
+    model.onOpenDropZoneSettings = { settingsOpened += 1 }
+    var galleryOpened = 0
+    model.onOpenGallery = { galleryOpened += 1 }
+    // The body the panel hosts (`DropZoneController` → `DropZoneView(model:)`),
+    // down to its header's buttons.
+    func headerButtons(in view: Any) -> DropZoneHeaderButtons? {
+      if let buttons = view as? DropZoneHeaderButtons { return buttons }
+      let mirror = Mirror(reflecting: view)
+      if mirror.displayStyle == .class { return nil }
+      for child in mirror.children {
+        if let found = headerButtons(in: child.value) { return found }
+      }
+      return nil
+    }
     func press(_ symbol: String) throws {
+      let header = try #require(headerButtons(in: DropZoneView(model: model).body))
       let action = buttonAction(
-        in: DropZoneView(model: model).body,
+        in: header.body,
         label: { Mirror(reflecting: $0).descendant("provider", "base", "name") as? String == symbol })
       let pressed = try #require(action, "\(symbol)")
       pressed()
@@ -1038,6 +1053,12 @@ private final class CountingPasteboard: DragPasteboardReading, @unchecked Sendab
     #expect(model.isPinned)
     try press("pin.fill")
     #expect(!model.isPinned)
+    try press(DropZoneHeaderButtons.settingsSymbol)
+    #expect(settingsOpened == 1)
+    #expect(galleryOpened == 0)
+    try press(DropZoneHeaderButtons.gallerySymbol)
+    #expect(galleryOpened == 1)
+    #expect(settingsOpened == 1)
     try press("pin")
     try press("xmark.circle.fill")
     #expect(!model.isWindowVisible)

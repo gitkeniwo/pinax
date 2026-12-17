@@ -75,6 +75,7 @@ public final class LocalCompressPreferences: ObservableObject {
   private static let photosKey = prefix + "photos"
   private static let appearanceKey = prefix + "appearance"
   private static let layoutKey = prefix + "layout"
+  private static let transparencyKey = prefix + "transparency"
   private static let widthKey = prefix + "width"
   private static let heightKey = prefix + "height"
   /// The upload zone's look, which the compress zone starts from.
@@ -247,6 +248,17 @@ public final class LocalCompressPreferences: ObservableObject {
     }
   }
 
+  /// Settings ▸ Drop Zone ▸ Look ▸ Transparency, on its 5 % steps.
+  @Published public var transparency: Int {
+    didSet {
+      let clamped = DropZoneTransparency.clamped(transparency)
+      if clamped != transparency { transparency = clamped }
+      guard oldValue != clamped else { return }
+      defaults.set(clamped, forKey: Self.transparencyKey)
+      lookChanged.send()
+    }
+  }
+
   /// The panel's size, always inside `DropZoneSize`'s ranges.
   @Published public private(set) var size: CGSize {
     didSet {
@@ -331,6 +343,10 @@ public final class LocalCompressPreferences: ObservableObject {
     _layout = Published(
       wrappedValue: DropZoneLayout(rawValue: string(Self.layoutKey, else: Self.uploadLayoutKey))
         ?? .list)
+    _transparency = Published(
+      wrappedValue: DropZoneTransparency.clamped(
+        defaults.object(forKey: Self.transparencyKey) as? Int
+          ?? DropZoneTransparency.standard))
     _size = Published(
       wrappedValue: DropZoneSize.clamped(
         CGSize(

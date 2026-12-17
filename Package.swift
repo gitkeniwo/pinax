@@ -22,6 +22,10 @@ let package = Package(
     .target(
       name: "PinaxUI",
       dependencies: ["CatalogCore"],
+      // Xcode compiles the shader into the bundle's default.metallib; a
+      // command-line build only copies it, and the drop zone draws its
+      // edges without the blur.
+      resources: [.process("DropZone/DropZoneEdgeBlur.metal")],
       swiftSettings: [.swiftLanguageMode(.v5)]
     ),
     .executableTarget(

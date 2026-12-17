@@ -201,8 +201,11 @@ public enum DesignMetrics {
     public static let thumbnail: CGFloat = 54
     public static let thumbnailRadius: CGFloat = 9
     public static let cardRadius: CGFloat = 14
-    /// A List card's inner padding: 8 round, 10 at the trailing edge.
-    public static let cardPadding = EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 10)
+    /// A List card's inner padding: 8 at the top and leading edge, 7 at
+    /// the bottom, 10 at the trailing edge.
+    public static let cardPadding = EdgeInsets(top: 8, leading: 8, bottom: 7, trailing: 10)
+    /// A List card's text over its icon row: 3 pt between.
+    public static let cardRowGap: CGFloat = 3
     public static let cardGap: CGFloat = 10
     /// The gap between List cards.
     public static let listGap: CGFloat = 6
@@ -217,27 +220,94 @@ public enum DesignMetrics {
     public static let cardLineSpacing: CGFloat = 2
     /// The gap between the meta text and the project token.
     public static let metaSpacing: CGFloat = 6
-    /// Icon buttons: a card's are 28 × 24 with a 6 pt hover ground, the
-    /// header's 28 × 26 with a 7 pt one, set 2 pt apart; the card's row
-    /// starts 6 pt left so the first symbol lines up with the text above it.
+    /// The Shelf's icon buttons: 28 × 24 with a 6 pt hover ground, set
+    /// 2 pt apart.
     public static let iconButtonWidth: CGFloat = 28
     public static let iconButtonHeight: CGFloat = 24
     public static let iconButtonRadius: CGFloat = 6
-    public static let headerButtonHeight: CGFloat = 26
-    public static let headerButtonRadius: CGFloat = 7
     /// A finished card's remove button: a 20 pt square 6 pt inside its
     /// top-right corner with a 15 pt glyph; the name keeps its width clear.
     public static let removeButtonSize: CGFloat = 20
     public static let removeButtonInset: CGFloat = 6
     public static let removeGlyphSize: CGFloat = 15
-    /// The panels' in-panel button help: its distance from the button
-    /// and its side padding.
-    public static let helpGap: CGFloat = 4
-    public static let helpPadding: CGFloat = 6
+    public static let removeInsets = EdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6)
+    /// The panels' in-panel help: 3 pt below its button (above it near
+    /// the panel's bottom), 7 × 2 pt padding, 6 pt rounding; a cut-off line
+    /// opens 7 pt left of and 2 pt above where it stands, padded 6 × 2.
+    public static let helpGap: CGFloat = 3
+    public static let helpPadding: CGFloat = 7
+    public static let helpPaddingV: CGFloat = 2
+    public static let helpRadius: CGFloat = 6
+    public static let helpEdgeInset: CGFloat = 6
+    public static let fullTextLead: CGFloat = 7
+    public static let fullTextRise: CGFloat = 2
+    public static let fullTextPadding: CGFloat = 6
+    /// Chrome over the cards: its shadow at rest (0 1 2, 14 %) and raised
+    /// (0 2 6, 20 %).
+    public static let chromeShadowRadius: CGFloat = 1
+    public static let chromeShadowOffset: CGFloat = 1
+    public static let chromeShadowOpacity: Double = 0.14
+    public static let raisedShadowRadius: CGFloat = 3
+    public static let raisedShadowOffset: CGFloat = 2
+    public static let raisedShadowOpacity: Double = 0.2
+    /// The header's buttons: 24 pt squares 1 pt apart, a 22 pt round hover
+    /// ground. A List card's: 28 × 22 with a 20 pt one, at rest at half
+    /// strength, 82 % on a hovered card, 22 % disabled.
+    public static let headerGlyphButton: CGFloat = 24
+    public static let headerGlyphGap: CGFloat = 1
+    public static let headerGlyphGround: CGFloat = 22
+    public static let cardGlyphWidth: CGFloat = 28
+    public static let cardGlyphHeight: CGFloat = 22
+    public static let cardGlyphGround: CGFloat = 20
+    public static let glyphRestOpacity: Double = 0.5
+    public static let glyphCardHoverOpacity: Double = 0.82
+    public static let glyphDisabledOpacity: Double = 0.22
+    /// Under the pointer a header glyph grows 12 %, a card's 14 %; pressed,
+    /// it shrinks to 88 %. The ground grows from 70 %.
+    public static let headerGlyphHoverScale: CGFloat = 1.12
+    public static let cardGlyphHoverScale: CGFloat = 1.14
+    public static let glyphPressScale: CGFloat = 0.88
+    public static let glyphGroundStartScale: CGFloat = 0.7
+    /// A hovered card's icon row stands on a capsule: 11 pt rounding, 1 pt
+    /// past the buttons, growing from 94 % of its width.
+    public static let actionCapsuleRadius: CGFloat = 11
+    public static let actionCapsulePadding: CGFloat = 1
+    public static let actionCapsuleStartWidth: CGFloat = 0.94
+    /// The format pill: 18 pt high, 7 pt in, 9 pt rounding; its chevron's
+    /// glyph and the 3 pt before it. Its choices open 7 pt to its left, 7 pt
+    /// apart, from 10 pt nearer at 60 %, each 18 ms after the one before;
+    /// one under the pointer grows to 12 pt.
+    public static let formatPillHeight: CGFloat = 18
+    public static let formatPillPadding: CGFloat = 7
+    public static let formatPillGap: CGFloat = 3
+    public static let formatChevron: CGFloat = 7.5
+    public static let formatChoiceGap: CGFloat = 7
+    public static let formatChoiceTravel: CGFloat = 10
+    public static let formatChoiceStartScale: CGFloat = 0.6
+    public static let formatChoiceStagger: Double = 0.018
+    public static let formatChoiceFont: CGFloat = 10.5
+    public static let formatChoiceHoverFont: CGFloat = 12
+    public static let formatChoiceHoverRim: CGFloat = 1.25
+    /// While the choices are out the icons beside them step back to 25 %.
+    public static let formatOpenIconOpacity: Double = 0.25
+    /// The saving mark: 14 pt high, 5 pt in, 6 pt after the sizes.
+    public static let savingHeight: CGFloat = 14
+    public static let savingPadding: CGFloat = 5
+    public static let savingGap: CGFloat = 6
+    /// The compress zone's bottom: two floating pills, 26 pt high and 6 pt
+    /// apart, 6 pt under the list; the total 11 pt in with 5 pt gaps, the
+    /// button 12 pt in. Below 310 pt the size before goes.
+    public static let barHeight: CGFloat = 26
+    public static let barGap: CGFloat = 6
+    public static let barTop: CGFloat = 6
+    public static let barSummaryPadding: CGFloat = 11
+    public static let barSummaryGap: CGFloat = 5
+    public static let barButtonPadding: CGFloat = 12
     public static let iconButtonGap: CGFloat = 2
-    /// A card's icon row: its 28 pt buttons sit edge to edge.
+    /// A card's icon row: its 28 pt buttons sit edge to edge, the row 7 pt
+    /// left so the first symbol lines up with the text above it.
     public static let cardButtonGap: CGFloat = 0
-    public static let actionRowLead: CGFloat = 6
+    public static let actionRowLead: CGFloat = 7
     /// The header's framed project pill.
     public static let pillHeight: CGFloat = 26
     /// The header's row: the pill's height, so the content area below it is
@@ -277,37 +347,25 @@ public enum DesignMetrics {
     public static let knobList: CGFloat = 20
     public static let knobShelf: CGFloat = 40
     public static let knobScrim: Double = 0.45
-    /// Shelf: the hover action bar floats 6 pt inside the image's bottom.
-    public static let shelfBarInset: CGFloat = 6
-    public static let shelfBarPadding: CGFloat = 3
-    public static let shelfBarRadius: CGFloat = 10
-    public static let shelfBarButtonWidth: CGFloat = 28
-    /// The compress shelf's four buttons in a cell at the narrowest panel.
-    public static let shelfBarButtonNarrowWidth: CGFloat = 24
-    public static let shelfBarButtonHeight: CGFloat = 24
-    public static let shelfBarScrim: Double = 0.5
-    /// Review: the Shelf's switch sits in a glass capsule 6 pt inside the
-    /// image's top-right corner.
-    public static let reviewSwitchInset: CGFloat = 6
-    public static let reviewSwitchPadding: CGFloat = 3
-    /// The Shelf's convert pill: as tall as the switch's capsule.
-    public static let shelfPillHeight: CGFloat = 21
-    public static let shelfPillPadding: CGFloat = 8
-    /// The bottom bars: a hairline, 8 pt, then the total, 6 pt and a 22 pt
-    /// row of buttons (Review, 60 pt), or the total beside one button (the
-    /// compress zone, 38 pt), then 8 pt. The total starts 12 pt in, the
-    /// buttons end 10 pt in.
-    public static let reviewBarTop: CGFloat = 8
-    public static let reviewBarBottom: CGFloat = 8
-    public static let reviewBarLeading: CGFloat = 12
-    public static let reviewBarGap: CGFloat = 6
-    public static let reviewBarRule: CGFloat = 0.5
+    // The pills on a Shelf thumbnail: DesignMetrics+DropZoneImagePills.swift.
+    /// Review's bar: two rows of bar pills 6 pt apart, 8 pt above the
+    /// bottom (66 pt in all); the help above it keeps clear of it. In the
+    /// Compress All | Use Originals pill a 12 pt hairline parts the two
+    /// words, each 10 pt in. Upload's teal has a 12 % dark rim.
+    public static let reviewBarHeight: CGFloat = panelBottomInset + barHeight * 2 + barGap
+    public static let reviewPairPadding: CGFloat = 10
+    public static let reviewPairShortPadding: CGFloat = 8
+    public static let reviewPairRule: CGFloat = 0.5
+    public static let reviewPairRuleHeight: CGFloat = 12
+    public static let reviewUploadRimOpacity: Double = 0.12
+    /// The empty state's Set Up button: 22 pt high, a light ground.
     public static let reviewButtonHeight: CGFloat = 22
     public static let reviewButtonRadius: CGFloat = 6
     public static let reviewButtonPadding: CGFloat = 10
-    public static let reviewPairPadding: CGFloat = 8
-    public static let reviewButtonGap: CGFloat = 6
     public static let reviewDimmedOpacity: Double = 0.4
+    /// A card beside a review that is not part of it: thumbnail and words
+    /// at half strength.
+    public static let reviewAsideOpacity: Double = 0.5
     /// A card's hairline rim and its shadow at rest (canvas v4: 0 1 3) and
     /// hovered (0 6 18): radius and drop.
     public static let cardRimWidth: CGFloat = 0.5
@@ -394,6 +452,47 @@ public enum DesignMetrics {
     /// preview and the panel's edge (the shadow must not be cut off there).
     public static let previewPointerGap: CGFloat = 12
     public static let previewEdgeInset: CGFloat = 16
+    /// List and Compact show the hover preview beside the panel, 12 pt off
+    /// its outer side, level with the card, never taller than 300 pt; it
+    /// waits 0.25 s the first time, then follows from card to card at once
+    /// until the pointer has been off the cards for 0.3 s.
+    public static let besideGap: CGFloat = 12
+    public static let besideMaxHeight: CGFloat = 300
+    public static let besideDelay: Double = 0.25
+    public static let besideCooling: Double = 0.3
+    public static let besideStartScale: CGFloat = 0.96
+    /// Room round the preview's window for its shadow.
+    public static let besideMargin: CGFloat = 28
+
+    /// Compact: a small card per image, 66 pt high and 4 pt apart, rounded
+    /// 10, no thumbnail. 66 = 5 + 17 name + 1 + 15 status + 3 + 21 icons + 4.
+    public static let compactHeight: CGFloat = 66
+    public static let compactRadius: CGFloat = 10
+    public static let compactGap: CGFloat = 4
+    public static let compactPadding = EdgeInsets(top: 5, leading: 12, bottom: 4, trailing: 10)
+    public static let compactNameHeight: CGFloat = 17
+    public static let compactStatusTop: CGFloat = 1
+    public static let compactStatusHeight: CGFloat = 15
+    public static let compactStatusGap: CGFloat = 6
+    public static let compactRowTop: CGFloat = 3
+    public static let compactRowHeight: CGFloat = 21
+    public static let compactRowLead: CGFloat = 6
+    /// The pixel size at the status line's end, 11 pt.
+    public static let compactDetailSize: CGFloat = 11
+    /// Its icons on a 12.5 pt grid (List's is 13.5): 26 × 21 buttons, a
+    /// 19 pt ground.
+    public static let compactGlyphScale: CGFloat = 12.5 / 13.5
+    public static let compactGlyphWidth: CGFloat = 26
+    public static let compactGlyphHeight: CGFloat = 21
+    public static let compactGlyphGround: CGFloat = 19
+    /// The × 5 pt from the top and 7 pt from the trailing edge.
+    public static let compactRemoveInsets = EdgeInsets(top: 3, leading: 0, bottom: 0, trailing: 5)
+    /// The progress ring before the status: 11 pt; an empty ring waits, a
+    /// quarter turns once a second while work is under way.
+    public static let ringSize: CGFloat = 11
+    public static let compactRingWidth: CGFloat = 1.8
+    public static let ringArc: CGFloat = 0.25
+    public static let ringTurn: Double = 1
   }
 
   /// The menu bar panel's statistics card and Library page.

@@ -237,7 +237,6 @@ import UniformTypeIdentifiers
     #expect(status.meta == "1920 × 960 · Saved next to original")
     let choice = try! #require(CompressFormatChoice(card))
     #expect(choice.label == "PNG → JPEG")
-    #expect(choice.shelfLabel == "PNG→JPG")
     // Too narrow for the full pill: `→ JPEG`, the full words in its help.
     #expect(choice.shortLabel == "→ JPEG")
     #expect(choice.shortHelp == "PNG → JPEG · Change Format")
@@ -794,6 +793,53 @@ import UniformTypeIdentifiers
     }
   }
 
+  @Test("Compact rows are 66 pt and 4 pt apart, and fit the narrowest panel")
+  func compactRows() async throws {
+    for width in [DropZonePanel.defaultSize.width, DropZoneSize.widthRange.lowerBound] {
+      let frames = try await hostCompressZone(width: width, layout: .compact)
+      let cards = frames.filter { $0.key.role == .card }.values.sorted { $0.minY < $1.minY }
+      #expect(cards.count == 4)
+      #expect(frames.filter { $0.key.role == .thumbnail }.isEmpty, "no thumbnail in Compact")
+      let inset = DesignMetrics.dropZone.panelInset
+      for card in cards {
+        #expect(abs(card.height - DesignMetrics.dropZone.compactHeight) < 0.5, "\(width): \(card)")
+        #expect(card.minX >= inset - 0.5 && card.maxX <= width - inset + 0.5, "\(width): \(card)")
+      }
+      for (upper, lower) in zip(cards, cards.dropFirst()) {
+        #expect(abs(lower.minY - upper.maxY - DesignMetrics.dropZone.compactGap) < 0.5)
+      }
+    }
+  }
+
+  @Test("Compact words: a failure is one red line, a skipped image adds its size, the pixel size at the end")
+  func compactWords() {
+    let source = URL(fileURLWithPath: "/tmp/pics/pier-dawn.jpg")
+    func card(_ phase: CompressZoneModel.Card.Phase, _ result: LocalCompressResult? = nil)
+      -> CompressCardStatus
+    {
+      CompressCardStatus(
+        CompressZoneModel.Card(original: source, phase: phase, originalBytes: 342_000, result: result),
+        retentionDays: 7, convertsToJPEG: ConvertibleFormat.defaults)
+    }
+    let skipped = LocalCompressResult(
+      source: source, outcome: .skipped(.alreadyCompressed), output: nil, sourceBytes: 342_000,
+      outputBytes: nil, sourceSize: LocalPixelSize(width: 2048, height: 1365), outputSize: nil,
+      sourceFormat: "image/jpeg", outputFormat: "image/jpeg")
+    let status = card(.done(skipped), skipped)
+    #expect(status.compactLine == "Already compressed · 342 kB")
+    #expect(status.compactDetail == "2048 × 1365")
+    let failed = LocalCompressResult(
+      source: source, outcome: .failed("Can’t write to this folder"), output: nil,
+      sourceBytes: 342_000, outputBytes: nil, sourceSize: nil, outputSize: nil,
+      sourceFormat: "image/jpeg", outputFormat: "image/jpeg")
+    let failure = card(.done(failed), failed)
+    #expect(failure.compactLine == failure.meta && !failure.meta.isEmpty)
+    #expect(failure.compactDetail.isEmpty)
+    let waiting = card(.waiting)
+    #expect(waiting.compactLine == "Waiting")
+    #expect(waiting.compactDetail == "342 kB")
+  }
+
   @Test("At the narrowest panel shelf cells fit, and the hover bar fits a cell")
   func narrowShelfCells() async throws {
     let width = DropZoneSize.widthRange.lowerBound
@@ -806,9 +852,10 @@ import UniformTypeIdentifiers
     }
     typealias M = DesignMetrics.dropZone
     let cell = try #require(cells.map(\.width).min())
+    // The Compact card's buttons, where the List card's do not fit.
     let bar =
-      4 * M.shelfBarButtonNarrowWidth + 3 * M.iconButtonGap + 2 * M.shelfBarPadding
-      + 2 * M.shelfBarInset
+      4 * M.compactGlyphWidth + 3 * M.imagePillButtonGap + 2 * M.imagePillPadding
+      + 2 * M.imagePillInset
     #expect(bar <= cell)
   }
 
@@ -818,6 +865,51 @@ import UniformTypeIdentifiers
     #expect(DropZoneHelp.alignment(index: 1, count: 4) == .center)
     #expect(DropZoneHelp.alignment(index: 3, count: 4) == .trailing)
     #expect(DropZoneHelp.alignment(index: 0, count: 1) == .leading)
+  }
+
+  @Test("Help goes 3 pt below its button, above it near the bottom pills, and stays in the panel")
+  func helpPlacement() {
+    let panel = CGSize(width: 345, height: 480)
+    let size = CGSize(width: 60, height: 18)
+    let reserve = DesignMetrics.dropZone.panelBottomInset + DesignMetrics.dropZone.barHeight
+    let button = CGRect(x: 100, y: 200, width: 28, height: 22)
+    let below = DropZoneHelpPlacement.origin(
+      target: button, size: size, kind: .button(.center), panel: panel, bottomReserve: reserve)
+    #expect(below.y == button.maxY + 3)
+    #expect(below.x == button.midX - size.width / 2)
+    // Near the bottom: above, clear of the pills.
+    let low = CGRect(x: 100, y: 420, width: 28, height: 22)
+    let above = DropZoneHelpPlacement.origin(
+      target: low, size: size, kind: .button(.center), panel: panel, bottomReserve: reserve)
+    #expect(above.y == low.minY - 3 - size.height)
+    // The header's Close: its trailing edge, inside the panel.
+    let close = CGRect(x: 311, y: 9, width: 24, height: 24)
+    let trailing = DropZoneHelpPlacement.origin(
+      target: close, size: size, kind: .button(.trailing), panel: panel, bottomReserve: reserve)
+    #expect(trailing.x + size.width <= panel.width - DesignMetrics.dropZone.helpEdgeInset)
+    #expect(trailing.y == close.maxY + 3)
+    // A cut-off line opens over itself, 7 pt left and 2 pt up.
+    let line = CGRect(x: 80, y: 150, width: 200, height: 15)
+    let full = DropZoneHelpPlacement.origin(
+      target: line, size: CGSize(width: 240, height: 19), kind: .fullText, panel: panel,
+      bottomReserve: reserve)
+    #expect(full == CGPoint(x: 73, y: 148))
+  }
+
+  @Test("Card and header glyphs take their own sizes and offsets")
+  func glyphTable() {
+    #expect(DropZoneGlyph.spec("doc.on.doc") == .init(size: 10, offset: 0.1))
+    #expect(DropZoneGlyph.spec("folder") == .init(size: 11.5, offset: 0.3))
+    #expect(DropZoneGlyph.spec("arrow.uturn.backward") == .init(size: 12, offset: -0.6))
+    #expect(DropZoneGlyph.spec("gearshape") == .init(size: 12, offset: 0.2))
+    #expect(DropZoneGlyph.spec("pin.fill") == DropZoneGlyph.spec("pin"))
+  }
+
+  @Test("The format pill's choices are named by the format they make")
+  func formatChoiceLabels() {
+    #expect(CompressFormatChooser.label(.jpeg, sourceKind: "PNG") == "JPEG")
+    #expect(CompressFormatChooser.label(.png, sourceKind: "JPEG") == "PNG")
+    #expect(CompressFormatChooser.label(.keepFormat, sourceKind: "PNG") == "PNG")
   }
 
   private func hostCompressZone(width: CGFloat, layout: DropZoneLayout) async throws

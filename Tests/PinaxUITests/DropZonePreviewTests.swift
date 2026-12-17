@@ -367,6 +367,12 @@ import Testing
             guard let inner = frames[.init(card: part.card, role: role)] else { continue }
             #expect(inner.maxX <= card.maxX + 0.5, "\(tag) \(role): \(inner) in \(card)")
           }
+          // Shelf: the token always on its own line, under the status.
+          if layout == .shelf, let status = frames[.init(card: part.card, role: .statusText)],
+            let token = frames[.init(card: part.card, role: .projectToken)]
+          {
+            #expect(token.minY >= status.maxY - 0.5, "\(tag): token \(token) under \(status)")
+          }
         }
         if stage == .review {
           let bar = try #require(frames[.init(card: nil, role: .reviewBar)], "\(tag)")

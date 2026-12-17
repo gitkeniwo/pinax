@@ -6,6 +6,7 @@ import SwiftUI
 public struct GalleryRootView: View {
   @ObservedObject public var app: PinaxAppModel
   @Environment(\.openWindow) private var openWindow
+  @Environment(\.openSettings) private var openSettings
 
   public init(app: PinaxAppModel) {
     self.app = app
@@ -32,6 +33,7 @@ public struct GalleryRootView: View {
     .task {
       // The drop zone's panel is outside every scene and cannot open one.
       app.openGalleryWindow = { [openWindow] in openWindow(id: "gallery") }
+      app.openSettingsWindow = { [openSettings] in openSettings() }
       await app.startAndAsk()
     }
   }

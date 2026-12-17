@@ -72,6 +72,8 @@ extension DesignMetrics.settings {
   /// `.s`: the subtitle 2 under the title.
   public static let rowSubtitleSpacing: CGFloat = 2
   public static let rowDividerWidth: CGFloat = 0.5
+  /// A row that only shows while the switch above it is on sits 20 in.
+  public static let subRowIndent: CGFloat = 20
 
   /// The header card (`New-General`: 14 × 16 in, 14 to the icon, a 44 pt
   /// icon with radius 10).

@@ -449,8 +449,7 @@ struct StatusThumbnail: View {
       .brightness(status.kind == .failed ? M.failedImageBrightness : 0)
       .background { dedupeCopy }
       .overlay { paperRing }
-      .overlay { ring }
-      .overlay { compressingRing }
+      .dropZoneStatusRing(statusRing, id: card.id)
       .overlay { compressingKnob }
       .overlay { retryKnob }
       .overlay {
@@ -521,23 +520,9 @@ struct StatusThumbnail: View {
   }
 
   /// The picture in a box that takes the size it is offered: a filled
-  /// image never widens the box (it is clipped to it), and an item without
-  /// a picture shows the photo symbol on the paper ground.
+  /// image never widens the box (it is clipped to it).
   private var image: some View {
-    Color.clear
-      .overlay {
-        if let thumbnail = card.thumbnail {
-          Image(decorative: thumbnail, scale: 1)
-            .resizable()
-            .aspectRatio(contentMode: .fill)
-        } else {
-          Image(systemName: "photo")
-            .foregroundStyle(.tertiary)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(palette.paper)
-        }
-      }
-      .clipped()
+    DropZoneThumbnailImage(thumbnail: card.thumbnail)
   }
 
   @ViewBuilder
@@ -560,53 +545,28 @@ struct StatusThumbnail: View {
     }
   }
 
-  /// The upload ring: a thin
-  /// ring just outside the image, its track faint while waiting; while
-  /// uploading it fills clockwise from 12 o'clock; once landed it closes
-  /// and fades out. The upload pipeline reports no byte progress: the fill
-  /// is the time
-  /// since the upload began (`UploadRing.fill`), never reaching full until
-  /// the upload lands.
-  @ViewBuilder
-  private var ring: some View {
+  /// The ring just outside the image: its track faint while waiting;
+  /// while uploading it fills clockwise from 12 o'clock; once landed it
+  /// closes and fades out. The upload pipeline reports no byte progress:
+  /// the fill is the time since the upload began (`UploadRing.fill`),
+  /// never reaching full until the upload lands. Compression reports no
+  /// progress either, so its dots only travel round; with Reduce Motion
+  /// they stand still.
+  private var statusRing: DropZoneStatusRing? {
     let fresh = status.kind == .uploaded && card.landedAt != nil && !ringFinished
-    if status.kind == .waiting || status.kind == .uploading || fresh {
-      let mode: StatusRingMode =
-        if status.kind == .waiting {
-          .waiting
-        } else if status.kind == .uploading {
-          .uploading(startedAt: uploadStart)
-        } else {
-          .landing(startedAt: uploadStart, landedAt: card.landedAt!)
-        }
-      StatusRingView(
-        radius: radius + M.ringOutset,
-        mode: mode,
-        reducesMotion: reducesMotion,
-        trackColor: palette.track,
-        activeColor: palette.uploading
-      )
-      .padding(-M.ringOutset)
-      .allowsHitTesting(false)
+    let mode: StatusRingMode
+    switch status.kind {
+    case .waiting: mode = .waiting
+    case .uploading: mode = .uploading(startedAt: uploadStart)
+    case .compressing:
+      mode = .compressing(dotPitch: knob > M.knobList ? M.ringDotPitchLarge : M.ringDotPitch)
+    case .uploaded where fresh:
+      mode = .landing(startedAt: uploadStart, landedAt: card.landedAt!)
+    default: return nil
     }
-  }
-
-  /// Compression reports no progress, so the dots only travel round; with
-  /// Reduce Motion they stand still.
-  @ViewBuilder
-  private var compressingRing: some View {
-    if status.kind == .compressing {
-      let pitch = knob > M.knobList ? M.ringDotPitchLarge : M.ringDotPitch
-      StatusRingView(
-        radius: radius + M.ringOutset,
-        mode: .compressing(dotPitch: pitch),
-        reducesMotion: reducesMotion,
-        trackColor: palette.track,
-        activeColor: palette.uploading
-      )
-      .padding(-M.ringOutset)
-      .allowsHitTesting(false)
-    }
+    return DropZoneStatusRing(
+      radius: radius + M.ringOutset, mode: mode, reducesMotion: reducesMotion,
+      trackColor: palette.track, activeColor: palette.uploading)
   }
 
   @ViewBuilder
@@ -1252,90 +1212,15 @@ struct DropZoneCardAction: Identifiable {
 
 /// An icon button with a rounded hover ground and the canvas's weight.
 /// The control is a plain `Button`; no system style draws a hover ground on
-/// macOS 15, so this style only adds that ground and the size.
-/// The panels' button help. A drop zone panel never becomes key and is
-/// up while another app is active, where AppKit shows no tooltips; so
-/// after the same short pause the words are drawn in the panel, above the
-/// button (below it in the header). `alignment` keeps them inside the
-/// panel at the ends of a row.
-struct DropZoneHelp: ViewModifier {
-  let text: String
-  var alignment: HorizontalAlignment = .center
-  var below = false
-  @State private var shown = false
-  @State private var pending: Task<Void, Never>?
-  @Environment(\.colorScheme) private var colorScheme
-
-  static let delay: Duration = .milliseconds(600)
-
-  /// The ends of a row of `count` buttons align their help to that end.
-  static func alignment(index: Int, count: Int) -> HorizontalAlignment {
-    index == 0 ? .leading : index == count - 1 ? .trailing : .center
-  }
-
-  func body(content: Content) -> some View {
-    content
-      .onHover { inside in
-        pending?.cancel()
-        if inside {
-          pending = Task { @MainActor in
-            try? await Task.sleep(for: Self.delay)
-            if !Task.isCancelled { shown = true }
-          }
-        } else {
-          shown = false
-        }
-      }
-      .simultaneousGesture(TapGesture().onEnded { pending?.cancel(); shown = false })
-      .overlay(alignment: Alignment(horizontal: alignment, vertical: below ? .bottom : .top)) {
-        if shown { caption }
-      }
-      .zIndex(shown ? 1 : 0)
-  }
-
-  private var caption: some View {
-    let palette = DropZonePalette.of(colorScheme)
-    let shape = RoundedRectangle(cornerRadius: DesignMetrics.dropZone.tokenRadius, style: .continuous)
-    let gap = DesignMetrics.dropZone.helpGap
-    return Text(text)
-      .pinaxCaption()
-      .foregroundStyle(palette.primary)
-      .lineLimit(1)
-      .fixedSize()
-      .padding(.horizontal, DesignMetrics.dropZone.helpPadding)
-      .padding(.vertical, DesignMetrics.dropZone.helpPadding / 2)
-      .background(.regularMaterial, in: shape)
-      .overlay(shape.strokeBorder(palette.cardRim, lineWidth: DesignMetrics.dropZone.cardRimWidth))
-      .alignmentGuide(.top) { $0[.bottom] + gap }
-      .alignmentGuide(.bottom) { $0[.top] - gap }
-      .allowsHitTesting(false)
-      .accessibilityHidden(true)
-      .transition(.opacity)
-  }
-}
-
-extension View {
-  /// `.help` for a button in a drop zone panel; see `DropZoneHelp`.
-  func dropZoneHelp(
-    _ text: String, alignment: HorizontalAlignment = .center, below: Bool = false
-  ) -> some View {
-    modifier(DropZoneHelp(text: text, alignment: alignment, below: below))
-  }
-}
-
+/// macOS 15, so this style only adds that ground and the size. The Shelf's
+/// bars and the remove button keep it; the header and List rows use
+/// `DropZoneGlyphButtonStyle`.
 struct DropZoneIconButtonStyle: ButtonStyle {
   var width: CGFloat = DesignMetrics.dropZone.iconButtonWidth
   var height: CGFloat = DesignMetrics.dropZone.iconButtonHeight
   var radius: CGFloat = DesignMetrics.dropZone.iconButtonRadius
   /// Over an image (the Shelf bar): white symbols on a dark scrim.
   var onImage = false
-
-  /// The header's pin and close: a little taller than a card's buttons.
-  static var header: DropZoneIconButtonStyle {
-    DropZoneIconButtonStyle(
-      height: DesignMetrics.dropZone.headerButtonHeight,
-      radius: DesignMetrics.dropZone.headerButtonRadius)
-  }
 
   func makeBody(configuration: Configuration) -> some View {
     HoverGround(
@@ -1582,6 +1467,7 @@ struct ResultCardView: View {
   let card: DropZoneModel.UploadCard
   @ObservedObject var model: DropZoneModel
   @ObservedObject var state: DropZoneViewState
+  var compact = false
   @Environment(\.colorScheme) private var colorScheme
   @State private var hovered = false
 
@@ -1590,72 +1476,133 @@ struct ResultCardView: View {
   private typealias M = DesignMetrics.dropZone
 
   var body: some View {
-    HStack(alignment: .top, spacing: M.cardGap) {
+    Group {
+      if compact {
+        compactRow.opacity(asideOpacity)
+      } else {
+        listRow
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    // The drop zone panel's container kind; lighter under the pointer.
+    .modifier(DropZoneCardGround(hovered: hovered, compact: compact))
+    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(DropZoneView.space)) } action: {
+      state.hover.cardFrames[card.id] = $0
+    }
+    .overlay(alignment: .topTrailing) {
+      if hovered && canRemove {
+        DropZoneRemoveButton { model.removeCard(card.id) }
+          .padding(compact ? M.compactRemoveInsets : M.removeInsets)
+          .dropZoneLayout(.remove, card: card.id)
+      }
+    }
+    .onHover { inside in
+      hovered = inside
+      if compact { state.hover.cardHover(inside, cardID: card.id, image: card.thumbnail) }
+    }
+    .onDisappear { state.hover.forget(card.id) }
+    .contextMenu {
+      DropZoneCardContextMenu(
+        card: card, model: model, actions: actions, retry: retryAction,
+        canMove: model.canChangeProject(card))
+    }
+    .accessibilityAction(named: DropZoneRemoveButton.help) {
+      if canRemove { model.removeCard(card.id) }
+    }
+    .dropZoneLayout(.card, card: card.id)
+  }
+
+  private var listRow: some View {
+    // The thumbnail centred on the card's height.
+    HStack(alignment: .center, spacing: M.cardGap) {
       StatusThumbnail(
         card: card, width: M.thumbnail, height: M.thumbnail, radius: M.thumbnailRadius,
         knob: M.knobList, reducesMotion: state.reducesMotion, retry: retryAction
       )
-      .onContinuousHover(coordinateSpace: .named(DropZoneView.space)) { phase in
-        state.thumbnailHover(
-          phase, cardID: card.id,
-          imageSize: card.thumbnail.map { CGSize(width: $0.width, height: $0.height) })
+      .onHover { inside in
+        state.hover.cardHover(inside, cardID: card.id, image: card.thumbnail)
       }
+      .opacity(asideOpacity)
       .dropZoneLayout(.thumbnail, card: card.id)
-      VStack(alignment: .leading, spacing: M.cardLineSpacing) {
-        Text(card.filename)
-          .fontWeight(.semibold)
-          .pinaxBody()
-          .lineLimit(1)
-          .truncationMode(.middle)
-          .help(card.fileURL.path)
-          // Room for the × at all times, so nothing moves when it shows.
-          .padding(.trailing, M.removeButtonSize)
-          .dropZoneLayout(.filename, card: card.id)
-        Group {
-          statusLine
-            .dropZoneLayout(.statusText, card: card.id)
-          metaRow
+      VStack(alignment: .leading, spacing: M.cardRowGap) {
+        VStack(alignment: .leading, spacing: M.cardLineSpacing) {
+          Text(card.filename)
+            .fontWeight(.semibold)
+            .pinaxBody()
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .help(card.fileURL.path)
+            // Room for the × at all times, so nothing moves when it shows.
+            .padding(.trailing, M.removeButtonSize)
+            .dropZoneLayout(.filename, card: card.id)
+          Group {
+            statusLine
+              .dropZoneLayout(.statusText, card: card.id)
+            metaRow
+          }
+          .animation(
+            DropZonePanelMotion.status(reducesMotion: state.reducesMotion), value: status.kind)
         }
-        .animation(
-          DropZonePanelMotion.status(reducesMotion: state.reducesMotion), value: status.kind)
+        .opacity(asideOpacity)
         actionRow
           .padding(.leading, -M.actionRowLead)
+          .environment(\.dropZoneCardHovered, hovered)
           .dropZoneLayout(.buttons, card: card.id)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .dropZoneLayout(.text, card: card.id)
     }
     .padding(M.cardPadding)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    // The drop zone panel's container kind; lifted under the pointer.
-    .background {
-      let shape = RoundedRectangle(cornerRadius: M.cardRadius, style: .continuous)
-      shape
-        .fill(hovered ? palette.cardHoverFill : palette.cardFill)
-        .overlay(
-          shape.strokeBorder(
-            hovered ? palette.cardHoverRim : palette.cardRim, lineWidth: M.cardRimWidth))
-        .shadow(
-          color: hovered ? palette.cardHoverShadow : palette.cardShadow,
-          radius: hovered ? M.cardHoverShadowRadius : M.cardShadowRadius,
-          y: hovered ? M.cardHoverShadowOffset : M.cardShadowOffset)
-    }
-    .overlay(alignment: .topTrailing) {
-      if hovered && canRemove {
-        DropZoneRemoveButton { model.removeCard(card.id) }
-          .padding(M.removeButtonInset)
-          .dropZoneLayout(.remove, card: card.id)
+  }
+
+  /// A Compact row: the ring before the status while it is under way,
+  /// the pixel size at the line's end, and the icons with the project
+  /// token on one line.
+  private var compactRow: some View {
+    DropZoneCompactCard(name: card.filename, nameHelp: card.fileURL.path, detail: compactDetail) {
+      HStack(spacing: M.compactStatusGap) {
+        if card.phase.isPending {
+          DropZoneProgressRing(
+            waiting: card.phase == .waiting || card.phase == .receiving,
+            tint: palette.upload.zone, reducesMotion: state.reducesMotion)
+        }
+        statusLine
+          .dropZoneLayout(.statusText, card: card.id)
       }
+      .animation(DropZonePanelMotion.status(reducesMotion: state.reducesMotion), value: status.kind)
+    } row: {
+      HStack(spacing: M.cardButtonGap) {
+        actionControls
+          .onHover { state.hover.controlHover($0, cardID: card.id) }
+        Spacer(minLength: M.iconButtonGap)
+        projectToken
+          .onHover { state.hover.controlHover($0, cardID: card.id) }
+      }
+      .environment(\.dropZoneCardHovered, hovered)
+      .dropZoneLayout(.buttons, card: card.id)
     }
-    .onHover { hovered = $0 }
-    .contextMenu {
-      DropZoneCardContextMenu(
-        card: card, model: model, actions: actions, retry: retryAction, canMove: isDone)
+    .contentShape(Rectangle())
+  }
+
+  /// What a Compact row shows at its status line's end: the pixel size
+  /// once it is known.
+  private var compactDetail: String {
+    switch card.phase {
+    case .done(let outcome):
+      return PinaxFormat.dimensions(width: outcome.width, height: outcome.height) ?? ""
+    case .review:
+      guard let prepared = card.prepared, let width = prepared.sourceWidth,
+        let height = prepared.sourceHeight
+      else { return "" }
+      return PinaxFormat.dimensions(width: width, height: height) ?? ""
+    default:
+      return ""
     }
-    .accessibilityAction(named: DropZoneRemoveButton.help) {
-      if canRemove { model.removeCard(card.id) }
-    }
-    .dropZoneLayout(.card, card: card.id)
+  }
+
+  /// Dimmed beside a review it is not part of; its own actions still work.
+  private var asideOpacity: Double {
+    model.isAsideFromReview(card.id) ? M.reviewAsideOpacity : 1
   }
 
   /// Uploaded or failed, and not in a review: the × shows under the pointer.
@@ -1898,20 +1845,23 @@ struct ResultCardView: View {
     if model.reviewBatch.contains(card.id) {
       DropZoneReviewSwitch(card: card, model: model)
         .padding(.leading, M.actionRowLead)
-        .frame(height: M.iconButtonHeight)
+        .frame(height: M.cardGlyphHeight)
     } else {
       let actions = self.actions
-      ForEach(Array(actions.enumerated()), id: \.element.id) { index, action in
-        actionButton(
-          action, alignment: DropZoneHelp.alignment(index: index, count: actions.count))
-          .disabled(!isDone)
-          .dropZoneLayout(.action(action.id), card: card.id)
+      HStack(spacing: M.cardButtonGap) {
+        ForEach(Array(actions.enumerated()), id: \.element.id) { index, action in
+          actionButton(
+            action, alignment: DropZoneHelp.alignment(index: index, count: actions.count))
+            .disabled(!isDone)
+            .dropZoneLayout(.action(action.id), card: card.id)
+        }
       }
+      .modifier(DropZoneActionCapsule(shown: hovered, isActive: isDone))
     }
   }
 
   private var projectToken: some View {
-    DropZoneProjectToken(card: card, model: model, canMove: isDone)
+    DropZoneProjectToken(card: card, model: model, canMove: model.canChangeProject(card))
       .dropZoneLayout(.projectToken, card: card.id)
   }
 
@@ -1919,7 +1869,7 @@ struct ResultCardView: View {
     Button(action: action.perform) {
       Image(systemName: action.symbol)
     }
-    .buttonStyle(DropZoneIconButtonStyle())
+    .buttonStyle(DropZoneGlyphButtonStyle(symbol: action.symbol))
     .dropZoneHelp(action.help, alignment: alignment)
     .accessibilityLabel(action.help)
     .fixedSize()
@@ -1930,7 +1880,7 @@ struct ResultCardView: View {
 /// (on the Shelf, the thumbnail's): the header close button's glyph, help
 /// "Remove from Zone". It takes the card out of the zone only.
 struct DropZoneRemoveButton: View {
-  /// On a Shelf thumbnail: on the hover bar's dark glass.
+  /// On a Shelf thumbnail: on the picture's glass, as its other pills.
   var onImage = false
   let action: () -> Void
   @Environment(\.colorScheme) private var colorScheme
@@ -1948,15 +1898,18 @@ struct DropZoneRemoveButton: View {
         width: M.removeButtonSize, height: M.removeButtonSize,
         radius: onImage ? M.removeButtonSize / 2 : M.iconButtonRadius, onImage: onImage)
     )
-    .background {
-      if onImage {
-        Circle().fill(.ultraThinMaterial)
-          .overlay(Circle().fill(Color.black.opacity(M.shelfBarScrim)))
-      }
-    }
+    .modifier(OnImageGlass(onImage: onImage))
     .environment(\.colorScheme, onImage ? .dark : colorScheme)
     .dropZoneHelp(Self.help, alignment: .trailing)
     .accessibilityLabel(Self.help)
     .transition(.opacity)
+  }
+}
+
+private struct OnImageGlass: ViewModifier {
+  let onImage: Bool
+
+  func body(content: Content) -> some View {
+    if onImage { content.dropZoneImageGlass(Circle()) } else { content }
   }
 }

@@ -105,11 +105,17 @@ struct DropZonePreviewColumn: View {
     .onChange(of: preferences.dropZoneLayout, initial: true) { _, layout in
       preview.state.layout = layout
     }
+    .onChange(of: preferences.dropZoneTransparency, initial: true) { _, transparency in
+      preview.state.transparency = transparency
+    }
     .onChange(of: preferences.dropZoneSize, initial: true) { _, size in
       preview.state.panelSize = size
     }
     .onChange(of: compress.layout, initial: true) { _, layout in
       compressPreview.state.layout = layout
+    }
+    .onChange(of: compress.transparency, initial: true) { _, transparency in
+      compressPreview.state.transparency = transparency
     }
     .onChange(of: compress.size, initial: true) { _, size in
       compressPreview.state.panelSize = size
@@ -189,6 +195,7 @@ struct DropZonePreviewDesktop: View {
       menuBar
       panel(scale: scale, frame: frame)
         .offset(x: frame.minX, y: frame.minY)
+      beside(scale: scale, frame: frame)
     }
     .frame(width: Geometry.desktop.width, height: Geometry.desktop.height, alignment: .topLeading)
     .clipShape(RoundedRectangle(cornerRadius: Metrics.previewDesktopRadius, style: .continuous))
@@ -223,6 +230,20 @@ struct DropZonePreviewDesktop: View {
     Capsule()
       .fill(palette.menuBarMark)
       .frame(width: width, height: Metrics.previewMenuBarMark)
+  }
+
+  /// The hover preview beside the panel, on the side facing the middle,
+  /// shrunk with the panel.
+  private func beside(scale: CGFloat, frame: CGRect) -> some View {
+    let state = compress?.state ?? preview.state
+    let side: HorizontalEdge = frame.midX > Geometry.desktop.width / 2 ? .leading : .trailing
+    let box = DropZoneBesideView.size(panel: size)
+    return DropZoneBesideView(hover: state.hover, side: side, panelSize: size)
+      .scaleEffect(scale, anchor: .topLeading)
+      .frame(width: box.width * scale, height: box.height * scale, alignment: .topLeading)
+      .offset(
+        x: side == .leading ? frame.minX - box.width * scale : frame.maxX,
+        y: frame.minY - DesignMetrics.dropZone.besideMargin * scale)
   }
 
   /// The real panel at its own size, shrunk from its top-left corner.

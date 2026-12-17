@@ -32,6 +32,9 @@ struct CompressCardStatus: Equatable {
   var metaTone: Tone = .secondary
   /// The Shelf's line under the name: `250 kB · −82%`, or the reason.
   var shelf: String = ""
+  /// The original's size, and its pixel size once known.
+  var originalSize: String = ""
+  var pixels: String?
 
   static let waiting = "Waiting"
   static let compressing = "Compressing…"
@@ -43,6 +46,7 @@ struct CompressCardStatus: Equatable {
 
   init(_ card: CompressZoneModel.Card, retentionDays: Int, convertsToJPEG: Set<ConvertibleFormat>) {
     let originalSize = PinaxFormat.fileSize(Int64(card.originalBytes))
+    self.originalSize = originalSize
     hasNoFile = card.hasNoFile
     switch card.phase {
     case .receiving:
@@ -67,6 +71,7 @@ struct CompressCardStatus: Equatable {
         sizes = "\(PinaxFormat.fileSize(Int64(result.sourceBytes))) → \(after)"
         percent = Self.percent(before: result.sourceBytes, after: result.outputBytes)
         isSaving = (result.outputBytes ?? result.sourceBytes) < result.sourceBytes
+        pixels = Self.dimensions(result)
         meta =
           Self.savedInstead(result)
           ?? [Self.dimensions(result), Self.destination(result, origin: card.origin)]
@@ -76,6 +81,7 @@ struct CompressCardStatus: Equatable {
         kind = .skipped
         isAlreadyCompressed = skip == .alreadyCompressed
         line = Self.reason(skip)
+        pixels = result.sourceSize.flatMap { PinaxFormat.dimensions(width: $0.width, height: $0.height) }
         meta = Self.savedInstead(result) ?? [
           result.sourceSize.flatMap { PinaxFormat.dimensions(width: $0.width, height: $0.height) },
           PinaxFormat.fileSize(Int64(result.sourceBytes)),
@@ -117,6 +123,27 @@ struct CompressCardStatus: Equatable {
   }
 
   var isPending: Bool { kind == .waiting || kind == .compressing }
+
+  /// A Compact row's status when it is not sizes: a failure is one red
+  /// line saying what went wrong; a skipped image adds its size.
+  var compactLine: String {
+    switch kind {
+    case .failed, .notRestored: return meta.isEmpty ? line ?? "" : meta
+    case .skipped: return [line, originalSize].compactMap { $0 }.joined(separator: " · ")
+    default: return line ?? ""
+    }
+  }
+
+  /// What a Compact row shows at the status line's end: the pixel size,
+  /// or the size while the image waits its turn.
+  var compactDetail: String {
+    switch kind {
+    case .compressed, .skipped: return pixels ?? ""
+    case .restored: return meta
+    case .waiting, .compressing: return originalSize
+    default: return ""
+    }
+  }
 
   /// The second line as one string, for help and accessibility.
   var lineText: String {
@@ -250,11 +277,6 @@ struct CompressFormatChoice: Equatable {
   /// The shortened pill's help: the full label, then what it does.
   static let changeFormat = "Change Format"
   var shortHelp: String { "\(label) · \(Self.changeFormat)" }
-
-  /// The Shelf's, which has less room: `PNG→JPG`.
-  var shelfLabel: String {
-    label.replacingOccurrences(of: " → ", with: "→").replacingOccurrences(of: "JPEG", with: "JPG")
-  }
 
   /// A PNG: Convert to JPEG, Keep PNG. A JPEG: Keep JPEG, Convert to PNG.
   /// Another format cannot be kept: Convert to JPEG, Convert to PNG.
@@ -390,7 +412,7 @@ struct CompressStatusThumbnail: View {
       .saturation(isGrey ? 0 : 1)
       .brightness(isGrey ? M.failedImageBrightness : 0)
       .overlay { waitingRing }
-      .overlay { compressingRing }
+      .dropZoneStatusRing(compressingRing, id: card.id)
       .overlay {
         if kind == .compressing {
           Image(systemName: CompressingRing.symbol)
@@ -408,21 +430,9 @@ struct CompressStatusThumbnail: View {
       .animation(DropZonePanelMotion.status(reducesMotion: reducesMotion), value: kind)
   }
 
+  /// The original's thumbnail until the copy exists, then the copy's.
   private var image: some View {
-    Color.clear
-      .overlay {
-        if let thumbnail = card.thumbnail {
-          Image(decorative: thumbnail, scale: 1)
-            .resizable()
-            .aspectRatio(contentMode: .fill)
-        } else {
-          Image(systemName: "photo")
-            .foregroundStyle(.tertiary)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(palette.paper)
-        }
-      }
-      .clipped()
+    DropZoneThumbnailImage(thumbnail: card.thumbnail)
   }
 
   @ViewBuilder
@@ -435,20 +445,12 @@ struct CompressStatusThumbnail: View {
     }
   }
 
-  @ViewBuilder
-  private var compressingRing: some View {
-    if kind == .compressing {
-      let pitch = knob > M.knobList ? M.ringDotPitchLarge : M.ringDotPitch
-      StatusRingView(
-        radius: radius + M.ringOutset,
-        mode: .compressing(dotPitch: pitch),
-        reducesMotion: reducesMotion,
-        trackColor: palette.track,
-        activeColor: palette.uploading
-      )
-      .padding(-M.ringOutset)
-      .allowsHitTesting(false)
-    }
+  private var compressingRing: DropZoneStatusRing? {
+    guard kind == .compressing else { return nil }
+    return DropZoneStatusRing(
+      radius: radius + M.ringOutset,
+      mode: .compressing(dotPitch: knob > M.knobList ? M.ringDotPitchLarge : M.ringDotPitch),
+      reducesMotion: reducesMotion, trackColor: palette.track, activeColor: palette.uploading)
   }
 }
 
@@ -457,13 +459,18 @@ struct CompressStatusThumbnail: View {
 /// One image as a List row, laid out as the upload zone's card: the
 /// thumbnail; the name; sizes and saving (or the status); pixel size and
 /// where the copy went (or why not); the icon buttons and, at the end, the
-/// format pill, or Compress Again / Show Original after a restore.
+/// format pill, or Compress Again / Show Original after a restore. As a
+/// Compact row: no thumbnail, the pixel size at the status line's end, a
+/// ring before the status while work is under way.
 struct CompressCardView: View {
   let card: CompressZoneModel.Card
   @ObservedObject var model: CompressZoneModel
   @ObservedObject var state: DropZoneViewState
+  var compact = false
   @Environment(\.colorScheme) private var colorScheme
   @State private var hovered = false
+  /// The format pill's choices are out.
+  @State private var formatOpen = false
 
   private var palette: DropZonePalette { .of(colorScheme) }
   private typealias M = DesignMetrics.dropZone
@@ -476,65 +483,28 @@ struct CompressCardView: View {
 
   var body: some View {
     let status = self.status
-    HStack(alignment: .top, spacing: M.cardGap) {
-      CompressStatusThumbnail(
-        card: card, kind: status.kind, width: M.thumbnail, height: M.thumbnail,
-        radius: M.thumbnailRadius, knob: M.knobList, reducesMotion: state.reducesMotion
-      )
-      .onContinuousHover(coordinateSpace: .named(DropZoneView.space)) { phase in
-        state.thumbnailHover(
-          phase, cardID: card.id,
-          imageSize: card.thumbnail.map { CGSize(width: $0.width, height: $0.height) })
-      }
-      .dropZoneLayout(.thumbnail, card: card.id)
-      VStack(alignment: .leading, spacing: M.cardLineSpacing) {
-        Text(card.filename)
-          .fontWeight(.semibold)
-          .pinaxBody()
-          .lineLimit(1)
-          .truncationMode(.middle)
-          .help(card.fileHelp)
-          // Room for the × at all times, so nothing moves when it shows.
-          .padding(.trailing, M.removeButtonSize)
-        CompressStatusLine(status: status)
-        Text(status.meta.isEmpty ? " " : status.meta)
-          .foregroundStyle(status.metaTone == .failed ? palette.failed : palette.secondary)
-          .pinaxSecondary()
-          .monospacedDigit()
-          .lineLimit(1)
-          .truncationMode(.tail)
-          .help(status.meta)
-        actionRow(status)
-          .padding(.leading, -M.actionRowLead)
-          .dropZoneLayout(.buttons, card: card.id)
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .dropZoneLayout(.text, card: card.id)
+    Group {
+      if compact { compactRow(status) } else { listRow(status) }
     }
-    .padding(M.cardPadding)
     .frame(maxWidth: .infinity, alignment: .leading)
     .dropZoneLayout(.card, card: card.id)
-    .background {
-      let shape = RoundedRectangle(cornerRadius: M.cardRadius, style: .continuous)
-      shape
-        .fill(hovered ? palette.cardHoverFill : palette.cardFill)
-        .overlay(
-          shape.strokeBorder(
-            hovered ? palette.cardHoverRim : palette.cardRim, lineWidth: M.cardRimWidth))
-        .shadow(
-          color: hovered ? palette.cardHoverShadow : palette.cardShadow,
-          radius: hovered ? M.cardHoverShadowRadius : M.cardShadowRadius,
-          y: hovered ? M.cardHoverShadowOffset : M.cardShadowOffset)
+    .modifier(DropZoneCardGround(hovered: hovered, compact: compact))
+    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(DropZoneView.space)) } action: {
+      state.hover.cardFrames[card.id] = $0
     }
     .overlay(alignment: .topTrailing) {
       if hovered && CompressCardActions.canRemove(status) {
         DropZoneRemoveButton { model.remove(card.id) }
-          .padding(M.removeButtonInset)
+          .padding(compact ? M.compactRemoveInsets : M.removeInsets)
           .dropZoneLayout(.remove, card: card.id)
       }
     }
     .opacity(status.kind == .trashed ? M.reviewDimmedOpacity : 1)
-    .onHover { hovered = $0 }
+    .onHover { inside in
+      hovered = inside
+      if compact { state.hover.cardHover(inside, cardID: card.id, image: card.thumbnail) }
+    }
+    .onDisappear { state.hover.forget(card.id) }
     .contextMenu { CompressCardContextMenu(card: card, status: status, model: model) }
     .accessibilityElement(children: .contain)
     .accessibilityAction(named: CompressCardActions.remove.help) {
@@ -542,9 +512,80 @@ struct CompressCardView: View {
     }
   }
 
-  /// The icons with the format pill at their end, on one line: where the
-  /// pill does not fit it shortens to `→ JPEG`, and the card never grows
-  /// past the panel.
+  private func listRow(_ status: CompressCardStatus) -> some View {
+    // The thumbnail centred on the card's height.
+    HStack(alignment: .center, spacing: M.cardGap) {
+      CompressStatusThumbnail(
+        card: card, kind: status.kind, width: M.thumbnail, height: M.thumbnail,
+        radius: M.thumbnailRadius, knob: M.knobList, reducesMotion: state.reducesMotion
+      )
+      .onHover { inside in
+        state.hover.cardHover(inside, cardID: card.id, image: card.thumbnail)
+      }
+      .dropZoneLayout(.thumbnail, card: card.id)
+      VStack(alignment: .leading, spacing: M.cardRowGap) {
+        VStack(alignment: .leading, spacing: M.cardLineSpacing) {
+          Text(card.filename)
+            .fontWeight(.semibold)
+            .pinaxBody()
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .help(card.fileHelp)
+            // Room for the × at all times, so nothing moves when it shows.
+            .padding(.trailing, M.removeButtonSize)
+          CompressStatusLine(status: status)
+          Text(status.meta.isEmpty ? " " : status.meta)
+            .foregroundStyle(status.metaTone == .failed ? palette.failed : palette.secondary)
+            .pinaxSecondary()
+            .monospacedDigit()
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .dropZoneFullText(status.meta)
+        }
+        actionRow(status)
+          .padding(.leading, -M.actionRowLead)
+          .environment(\.dropZoneCardHovered, hovered)
+          .dropZoneLayout(.buttons, card: card.id)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .dropZoneLayout(.text, card: card.id)
+    }
+    .padding(M.cardPadding)
+  }
+
+  private func compactRow(_ status: CompressCardStatus) -> some View {
+    DropZoneCompactCard(name: card.filename, nameHelp: card.fileHelp, detail: status.compactDetail) {
+      HStack(spacing: M.compactStatusGap) {
+        if status.isPending {
+          DropZoneProgressRing(
+            waiting: status.kind == .waiting, tint: palette.compress.zone,
+            reducesMotion: state.reducesMotion)
+        }
+        if status.sizes != nil {
+          CompressStatusLine(status: status)
+        } else {
+          let failed = status.kind == .failed || status.kind == .notRestored
+          Text(status.compactLine)
+            .foregroundStyle(failed ? palette.failed : palette.secondary)
+            .pinaxSecondary()
+            .monospacedDigit()
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .help(status.compactLine)
+        }
+      }
+    } row: {
+      actionRow(status)
+        .environment(\.dropZoneCardHovered, hovered)
+        .dropZoneLayout(.buttons, card: card.id)
+    }
+    .contentShape(Rectangle())
+  }
+
+  /// The icons with the format pill at the card's bottom right, on one
+  /// line: where the pill does not fit it shortens to `→ JPEG`, and the
+  /// card never grows past the panel. While the pill's choices are out
+  /// the icons step back to 25 %.
   private func actionRow(_ status: CompressCardStatus) -> some View {
     ViewThatFits(in: .horizontal) {
       HStack(spacing: M.cardButtonGap) {
@@ -560,21 +601,28 @@ struct CompressCardView: View {
     }
   }
 
-  @ViewBuilder
   private func actionButtons(_ status: CompressCardStatus) -> some View {
     let specs = CompressCardActions.specs(for: status)
-    ForEach(Array(specs.enumerated()), id: \.element.id) { index, spec in
-      Button {
-        CompressCardActions.perform(spec, card: card.id, model: model)
-      } label: {
-        Image(systemName: spec.symbol)
+    let enabled = specs.contains { CompressCardActions.isEnabled($0, card: card, status: status) }
+    return HStack(spacing: M.cardButtonGap) {
+      ForEach(Array(specs.enumerated()), id: \.element.id) { index, spec in
+        Button {
+          CompressCardActions.perform(spec, card: card.id, model: model)
+        } label: {
+          Image(systemName: spec.symbol)
+        }
+        .buttonStyle(DropZoneGlyphButtonStyle(symbol: spec.symbol))
+        .dropZoneHelp(spec.help, alignment: DropZoneHelp.alignment(index: index, count: specs.count))
+        .accessibilityLabel(spec.help)
+        .fixedSize()
+        .disabled(!CompressCardActions.isEnabled(spec, card: card, status: status))
       }
-      .buttonStyle(DropZoneIconButtonStyle())
-      .dropZoneHelp(spec.help, alignment: DropZoneHelp.alignment(index: index, count: specs.count))
-      .accessibilityLabel(spec.help)
-      .fixedSize()
-      .disabled(!CompressCardActions.isEnabled(spec, card: card, status: status))
     }
+    .modifier(DropZoneActionCapsule(shown: hovered, isActive: enabled))
+    .animation(.easeOut(duration: DropZoneChromeMotion.stepBack)) {
+      $0.opacity(formatOpen ? M.formatOpenIconOpacity : 1)
+    }
+    .onHover { state.hover.controlHover($0, cardID: card.id) }
   }
 
   @ViewBuilder
@@ -582,7 +630,10 @@ struct CompressCardView: View {
     switch status.kind {
     case .compressed, .skipped:
       if let choice = CompressFormatChoice(card) {
-        CompressFormatPill(card: card, choice: choice, model: model, shelf: false, short: short)
+        CompressFormatChooser(
+          card: card, choice: choice, model: model, short: short, isOpen: $formatOpen
+        )
+        .onHover { state.hover.controlHover($0, cardID: card.id) }
       }
     default:
       EmptyView()
@@ -590,33 +641,45 @@ struct CompressCardView: View {
   }
 }
 
-/// The second line: sizes with the saving in the done green, or the status.
+/// The second line: the sizes, the new one in the primary ink, and the
+/// saving on its pill; or the status.
 struct CompressStatusLine: View {
   let status: CompressCardStatus
-  var caption = false
   @Environment(\.colorScheme) private var colorScheme
+
+  private typealias M = DesignMetrics.dropZone
 
   var body: some View {
     let palette = DropZonePalette.of(colorScheme)
     Group {
       if let sizes = status.sizes {
-        if let percent = status.percent {
-          let mark = Text(percent).fontWeight(.semibold)
-            .foregroundStyle(status.isSaving ? palette.done : palette.secondary)
-          Text("\(sizes) · \(mark)")
-        } else {
-          Text(sizes)
+        HStack(spacing: M.savingGap) {
+          Self.sizesText(sizes, palette: palette)
+            .lineLimit(1)
+            .layoutPriority(1)
+          if let percent = status.percent {
+            DropZoneSavingMark(percent: percent, isSaving: status.isSaving)
+          }
         }
       } else {
         Text(status.line ?? " ")
           .foregroundStyle(status.lineTone == .failed ? palette.failed : palette.secondary)
+          .lineLimit(1)
       }
     }
     .foregroundStyle(palette.secondary)
     .pinaxSecondary()
     .monospacedDigit()
-    .lineLimit(1)
-    .help(status.lineText)
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel(status.lineText)
+  }
+
+  /// `1,4 MB → 250 kB`, the size after semibold in the primary ink.
+  static func sizesText(_ sizes: String, palette: DropZonePalette) -> Text {
+    guard let arrow = sizes.range(of: "→ ") else { return Text(sizes) }
+    let after = Text(String(sizes[arrow.upperBound...]))
+      .fontWeight(.semibold).foregroundStyle(palette.primary)
+    return Text("\(String(sizes[..<arrow.upperBound]))\(after)")
   }
 }
 
@@ -629,6 +692,8 @@ struct CompressFormatPill: View {
   let shelf: Bool
   /// The List's pill where the full label does not fit: `→ JPEG`.
   var short = false
+  /// The Shelf's words: the label, or the short one where it does not fit.
+  var shelfWords: String?
   @Environment(\.colorScheme) private var colorScheme
 
   private typealias M = DesignMetrics.dropZone
@@ -649,21 +714,7 @@ struct CompressFormatPill: View {
       }
     } label: {
       if shelf {
-        HStack(spacing: M.tokenGap) {
-          Text(choice.shelfLabel).lineLimit(1)
-          Image(systemName: "chevron.down").imageScale(.small)
-        }
-        .foregroundStyle(.white)
-        .pinaxCaption()
-        .fontWeight(.semibold)
-        .padding(.horizontal, M.shelfPillPadding)
-        .frame(height: M.shelfPillHeight)
-        .background {
-          Capsule().fill(.ultraThinMaterial)
-            .overlay(Capsule().fill(Color.black.opacity(M.shelfBarScrim)))
-        }
-        .contentShape(Capsule())
-        .environment(\.colorScheme, .dark)
+        DropZoneImageFormatFace(text: shelfWords ?? choice.label)
       } else {
         HStack(spacing: M.tokenGap) {
           Text(shortens ? choice.shortLabel : choice.label).lineLimit(1)
@@ -678,7 +729,7 @@ struct CompressFormatPill: View {
     .menuIndicator(.hidden)
     .modifier(PillStyle(shelf: shelf))
     .fixedSize()
-    .help(shortens ? choice.shortHelp : choice.label)
+    .help(shortens || (shelf && shelfWords != choice.label) ? choice.shortHelp : choice.label)
     .accessibilityLabel("\(choice.label) \(card.filename)")
   }
 
@@ -738,14 +789,15 @@ struct CompressShelfCell: View {
         radius: M.shelfThumbnailRadius, knob: M.knobShelf, reducesMotion: state.reducesMotion
       )
       .onContinuousHover(coordinateSpace: .named(DropZoneView.space)) { phase in
-        state.thumbnailHover(
+        state.hover.thumbnailHover(
           phase, cardID: card.id,
           imageSize: card.thumbnail.map { CGSize(width: $0.width, height: $0.height) })
       }
       .overlay(alignment: .topLeading) {
         if let choice = CompressFormatChoice(card) {
-          CompressFormatPill(card: card, choice: choice, model: model, shelf: true)
-            .padding(M.reviewSwitchInset)
+          DropZoneImageFormatFit(full: choice.label, short: choice.shortLabel) { words in
+            CompressFormatPill(card: card, choice: choice, model: model, shelf: true, shelfWords: words)
+          }
         }
       }
       .overlay(alignment: .bottomTrailing) {
@@ -756,10 +808,11 @@ struct CompressShelfCell: View {
       .overlay(alignment: .topTrailing) {
         if hovered && CompressCardActions.canRemove(status) {
           DropZoneRemoveButton(onImage: true) { model.remove(card.id) }
-            .padding(M.reviewSwitchInset)
+            .padding(M.imagePillInset)
             .dropZoneLayout(.remove, card: card.id)
         }
       }
+      .dropZoneImageBackdrop(card.thumbnail)
       Text(card.filename)
         .fontWeight(.semibold)
         .foregroundStyle(palette.primary)
@@ -802,40 +855,37 @@ struct CompressShelfCell: View {
     }
   }
 
-  /// The hover bar; narrower buttons where the cell is too narrow for it.
+  /// The hover bar: the List card's buttons on the picture's glass, the
+  /// Compact card's where the cell is too narrow for them.
   private func actionBar(_ status: CompressCardStatus) -> some View {
     ViewThatFits(in: .horizontal) {
-      actionBar(status, buttonWidth: M.shelfBarButtonWidth)
-      actionBar(status, buttonWidth: M.shelfBarButtonNarrowWidth)
+      actionBar(status, compact: false)
+      actionBar(status, compact: true)
     }
   }
 
-  private func actionBar(_ status: CompressCardStatus, buttonWidth: CGFloat) -> some View {
+  private func actionBar(_ status: CompressCardStatus, compact: Bool) -> some View {
     let specs = CompressCardActions.specs(for: status)
-    return HStack(spacing: M.iconButtonGap) {
+    return HStack(spacing: M.imagePillButtonGap) {
       ForEach(Array(specs.enumerated()), id: \.element.id) { index, spec in
         Button {
           CompressCardActions.perform(spec, card: card.id, model: model)
         } label: {
           Image(systemName: spec.symbol)
         }
-        .buttonStyle(
-          DropZoneIconButtonStyle(
-            width: buttonWidth, height: M.shelfBarButtonHeight, onImage: true))
+        .buttonStyle(DropZoneGlyphButtonStyle(symbol: spec.symbol))
         // Over the picture; the trailing end of the bar is the cell's.
         .dropZoneHelp(spec.help, alignment: index == 0 ? .center : .trailing)
         .accessibilityLabel(spec.help)
         .disabled(!CompressCardActions.isEnabled(spec, card: card, status: status))
       }
     }
-    .padding(M.shelfBarPadding)
-    .background {
-      let shape = RoundedRectangle(cornerRadius: M.shelfBarRadius, style: .continuous)
-      shape.fill(.ultraThinMaterial)
-        .overlay(shape.fill(Color.black.opacity(M.shelfBarScrim)))
-    }
-    .environment(\.colorScheme, .dark)
-    .padding(M.shelfBarInset)
+    .environment(\.dropZoneCompact, compact)
+    .environment(\.dropZoneCardHovered, true)
+    .padding(M.imagePillPadding)
+    .dropZoneImageGlass(RoundedRectangle(cornerRadius: M.imagePillRadius, style: .continuous))
+    .fixedSize()
+    .padding(M.imagePillInset)
   }
 }
 
@@ -849,6 +899,7 @@ struct CompressBatchCardView: View {
   let batch: CompressZoneModel.BatchCard
   @ObservedObject var model: CompressZoneModel
   @ObservedObject var state: DropZoneViewState
+  var compact = false
   @Environment(\.colorScheme) private var colorScheme
   @State private var hovered = false
 
@@ -909,45 +960,15 @@ struct CompressBatchCardView: View {
 
   var body: some View {
     let lines = Self.lines(batch)
-    HStack(alignment: .top, spacing: M.cardGap) {
-      stack
-      VStack(alignment: .leading, spacing: M.cardLineSpacing) {
-        Text(batch.count == 1 ? "1 image" : "\(batch.count) images")
-          .fontWeight(.semibold)
-          .pinaxBody()
-          .lineLimit(1)
-          .padding(.trailing, M.removeButtonSize)
-        stateLine(lines.state)
-        Text(lines.detail)
-          .foregroundStyle(palette.secondary)
-          .pinaxSecondary()
-          .monospacedDigit()
-          .lineLimit(1)
-          .truncationMode(.tail)
-          .help(lines.detail)
-        HStack(spacing: M.cardButtonGap) { actionButtons }
-          .padding(.leading, -M.actionRowLead)
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
+    Group {
+      if compact { compactRow(lines) } else { listRow(lines) }
     }
-    .padding(M.cardPadding)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background {
-      let shape = RoundedRectangle(cornerRadius: M.cardRadius, style: .continuous)
-      shape
-        .fill(hovered ? palette.cardHoverFill : palette.cardFill)
-        .overlay(
-          shape.strokeBorder(
-            hovered ? palette.cardHoverRim : palette.cardRim, lineWidth: M.cardRimWidth))
-        .shadow(
-          color: hovered ? palette.cardHoverShadow : palette.cardShadow,
-          radius: hovered ? M.cardHoverShadowRadius : M.cardShadowRadius,
-          y: hovered ? M.cardHoverShadowOffset : M.cardShadowOffset)
-    }
+    .modifier(DropZoneCardGround(hovered: hovered, compact: compact))
     .overlay(alignment: .topTrailing) {
       if hovered && Self.canRemove(batch.state) {
         DropZoneRemoveButton { model.removeBatch() }
-          .padding(M.removeButtonInset)
+          .padding(compact ? M.compactRemoveInsets : M.removeInsets)
       }
     }
     .contentShape(Rectangle())
@@ -959,15 +980,77 @@ struct CompressBatchCardView: View {
     }
   }
 
-  /// The second line: `38 MB → 6,1 MB · −84%`, the saving in the done
-  /// green, or the state.
+  private var title: String { batch.count == 1 ? "1 image" : "\(batch.count) images" }
+
+  private func listRow(_ lines: (state: String, detail: String)) -> some View {
+    HStack(alignment: .center, spacing: M.cardGap) {
+      stack
+      VStack(alignment: .leading, spacing: M.cardRowGap) {
+        VStack(alignment: .leading, spacing: M.cardLineSpacing) {
+          Text(title)
+            .fontWeight(.semibold)
+            .pinaxBody()
+            .lineLimit(1)
+            .padding(.trailing, M.removeButtonSize)
+          stateLine(lines.state)
+          Text(lines.detail)
+            .foregroundStyle(palette.secondary)
+            .pinaxSecondary()
+            .monospacedDigit()
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .dropZoneFullText(lines.detail)
+        }
+        buttonRow
+          .padding(.leading, -M.actionRowLead)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .padding(M.cardPadding)
+  }
+
+  /// One Compact row like an image's: the count; the ring and the state,
+  /// the counts at its end; the icons.
+  private func compactRow(_ lines: (state: String, detail: String)) -> some View {
+    DropZoneCompactCard(name: title, detail: lines.detail) {
+      HStack(spacing: M.compactStatusGap) {
+        switch batch.state {
+        case .notStarted:
+          DropZoneProgressRing(
+            waiting: true, tint: palette.compress.zone, reducesMotion: state.reducesMotion)
+        case .running(let done, let total):
+          DropZoneProgressRing(
+            waiting: false, share: total > 0 ? Double(done) / Double(total) : 0,
+            tint: palette.compress.zone, reducesMotion: state.reducesMotion)
+        case .finished:
+          EmptyView()
+        }
+        stateLine(lines.state)
+      }
+    } row: {
+      buttonRow
+    }
+  }
+
+  private var buttonRow: some View {
+    HStack(spacing: M.cardButtonGap) { actionButtons }
+      .modifier(DropZoneActionCapsule(shown: hovered))
+      .environment(\.dropZoneCardHovered, hovered)
+  }
+
+  /// The second line: `38 MB → 6,1 MB` and the saving on its pill, or
+  /// the state.
   @ViewBuilder
   private func stateLine(_ text: String) -> some View {
     let parts = text.components(separatedBy: " · ")
     Group {
-      if case .finished = batch.state, parts.count == 2, parts[1].hasPrefix("−") {
-        Text(parts[0] + " · ").foregroundStyle(palette.secondary)
-          + Text(parts[1]).fontWeight(.semibold).foregroundStyle(palette.done)
+      if case .finished = batch.state, parts.count == 2 {
+        HStack(spacing: M.savingGap) {
+          CompressStatusLine.sizesText(parts[0], palette: palette)
+            .foregroundStyle(palette.secondary)
+            .layoutPriority(1)
+          DropZoneSavingMark(percent: parts[1], isSaving: parts[1].hasPrefix("−"))
+        }
       } else {
         Text(text).foregroundStyle(palette.secondary)
       }
@@ -987,7 +1070,7 @@ struct CompressBatchCardView: View {
       } label: {
         Image(systemName: spec.symbol)
       }
-      .buttonStyle(DropZoneIconButtonStyle())
+      .buttonStyle(DropZoneGlyphButtonStyle(symbol: spec.symbol))
       .dropZoneHelp(spec.help, alignment: DropZoneHelp.alignment(index: index, count: specs.count))
       .accessibilityLabel(spec.help)
       .fixedSize()

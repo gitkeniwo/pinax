@@ -144,6 +144,24 @@ require menubar-scene-wiring "the menu bar panel uses the window style" '.menuBa
 grep -A6 'static func copy' Sources/PinaxUI/AppLifecycle/PasteboardUploads.swift | grep -q 'onCopy?()' ||
   report "Sources/PinaxUI/AppLifecycle/PasteboardUploads.swift:1: [clipboard-copy-hook] Clipboard.copy must call onCopy?() after writing, or the menu bar icon never shows the copied state"
 
+# --- Drop zone cards under the edge blur ---------------------------------------
+# The cards blur through a layer effect, which never makes an AppKit view inside
+# it (enabled or not): SwiftUI draws a yellow placeholder there instead. The
+# command-line build has no compiled shader, so tests cannot see it. Status
+# rings are lifted out of the card (DropZoneStatusRingLift.swift); switches are
+# drawn by DropZoneSwitchStyle.
+DZ=Sources/PinaxUI/DropZone
+for f in "$DZ/DropZoneCards.swift" "$DZ/CompressZoneCards.swift" "$DZ/ShelfCellView.swift" \
+  "$DZ/DropZoneReview.swift"; do
+  forbid dropzone-card-no-appkit "a status ring in a card goes through dropZoneStatusRing(_:id:)" \
+    'StatusRingView(' "$f"
+  forbid dropzone-card-no-appkit "a switch in a card uses DropZoneSwitchStyle" '.toggleStyle(.switch)' "$f"
+done
+for f in "$DZ/DropZoneView.swift" "$DZ/CompressZoneView.swift"; do
+  exactly dropzone-card-no-appkit "each list's thumbnail cards draw their lifted rings" \
+    '.dropZoneStatusRings()' 2 "$f"
+done
+
 # src_hits <pattern>...: "path:line" (path relative to Sources/) for every code
 # line, in any Swift file under Sources/, that contains one of the fixed strings.
 # Comment lines are skipped; a line is listed once however many patterns it has.

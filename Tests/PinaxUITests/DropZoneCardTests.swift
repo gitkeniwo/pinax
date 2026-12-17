@@ -228,10 +228,10 @@ import Testing
     let panel = DropZonePanel.defaultSize
     let inset = DesignMetrics.dropZone.previewEdgeInset
     let bounds = CGRect(origin: .zero, size: panel).insetBy(dx: inset, dy: inset)
-    let size = DropZoneViewState.previewSize(image: CGSize(width: 400, height: 300), panel: panel)
+    let size = DropZoneHoverPreview.previewSize(image: CGSize(width: 400, height: 300), panel: panel)
     #expect(size.width >= panel.width / 3 && size.width <= panel.width / 2, "\(size)")
     #expect(DesignMetrics.dropZone.previewRadius > DesignMetrics.radius.panel)
-    let tall = DropZoneViewState.previewSize(image: CGSize(width: 100, height: 5000), panel: panel)
+    let tall = DropZoneHoverPreview.previewSize(image: CGSize(width: 100, height: 5000), panel: panel)
     #expect(tall.height <= bounds.height)
 
     let state = DropZoneViewState()
@@ -240,26 +240,26 @@ import Testing
     for x in stride(from: 0, through: panel.width, by: 17) {
       for y in stride(from: 0, through: panel.height, by: 23) {
         let pointer = CGPoint(x: x, y: y)
-        state.thumbnailHover(.active(pointer), cardID: id, imageSize: CGSize(width: 400, height: 300))
-        let frame = try? #require(state.preview?.frame)
+        state.hover.thumbnailHover(.active(pointer), cardID: id, imageSize: CGSize(width: 400, height: 300))
+        let frame = try? #require(state.hover.preview?.frame)
         guard let frame else { return }
         sizes.insert("\(frame.size)")
         #expect(bounds.insetBy(dx: -0.01, dy: -0.01).contains(frame), "\(pointer) → \(frame)")
-        #expect(frame == DropZoneViewState.previewFrame(pointer: pointer, size: size, panel: panel))
+        #expect(frame == DropZoneHoverPreview.previewFrame(pointer: pointer, size: size, panel: panel))
       }
     }
     #expect(sizes.count == 1, "\(sizes)")
     // Where there is room, it follows the pointer below-right.
-    let follow = DropZoneViewState.previewFrame(pointer: CGPoint(x: 40, y: 60), size: size, panel: panel)
+    let follow = DropZoneHoverPreview.previewFrame(pointer: CGPoint(x: 40, y: 60), size: size, panel: panel)
     #expect(follow.minX == 40 + DesignMetrics.dropZone.previewPointerGap)
     #expect(follow.minY == 60 + DesignMetrics.dropZone.previewPointerGap)
 
-    state.thumbnailHover(.ended, cardID: UUID(), imageSize: nil)
-    #expect(state.preview != nil, "another card's exit must not hide this one")
-    state.thumbnailHover(.ended, cardID: id, imageSize: nil)
-    #expect(state.preview == nil)
-    state.thumbnailHover(.active(.zero), cardID: id, imageSize: nil)
-    #expect(state.preview == nil, "no cached thumbnail, no preview")
+    state.hover.thumbnailHover(.ended, cardID: UUID(), imageSize: nil)
+    #expect(state.hover.preview != nil, "another card's exit must not hide this one")
+    state.hover.thumbnailHover(.ended, cardID: id, imageSize: nil)
+    #expect(state.hover.preview == nil)
+    state.hover.thumbnailHover(.active(.zero), cardID: id, imageSize: nil)
+    #expect(state.hover.preview == nil, "no cached thumbnail, no preview")
   }
 
   @Test("Hosted, the preview renders at the state's frame from the cached thumbnail; zero fetches")
@@ -285,58 +285,88 @@ import Testing
     await pump()
     #expect(box.frames[Part(card: nil, role: .preview)] == nil)
     for pointer in [CGPoint(x: 30, y: 70), CGPoint(x: 40, y: 80), CGPoint(x: 300, y: 400)] {
-      state.thumbnailHover(.active(pointer), cardID: card.id, imageSize: imageSize)
+      state.hover.thumbnailHover(.active(pointer), cardID: card.id, imageSize: imageSize)
       await pump()
       let frame = try #require(box.frames[Part(card: nil, role: .preview)], "no preview at \(pointer)")
-      let expected = try #require(state.preview?.frame)
+      let expected = try #require(state.hover.preview?.frame)
       #expect(abs(frame.minX - expected.minX) < 0.5 && abs(frame.minY - expected.minY) < 0.5, "\(frame) vs \(expected)")
       rendered.append(frame)
     }
     #expect(Set(rendered.map { "\($0.size)" }).count == 1, "\(rendered)")
-    state.thumbnailHover(.ended, cardID: card.id, imageSize: imageSize)
+    state.hover.thumbnailHover(.ended, cardID: card.id, imageSize: imageSize)
     await pump()
     #expect(box.frames[Part(card: nil, role: .preview)] == nil)
     #expect(fetches.value == 0)
   }
 
-  @Test("The card's own thumbnail hover shows that card's preview, and its exit hides it")
-  func cardHoverWiring() async throws {
-    let (model, _, _) = try makeModel()
-    let directory = FileManager.default.temporaryDirectory
-      .appendingPathComponent("pinaxui-hover-\(UUID().uuidString)", isDirectory: true)
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let files = ["a.png", "b.png"].map { directory.appendingPathComponent($0) }
-    for file in files { try pngData(width: 400, height: 300).write(to: file) }
-    model.drop(fileURLs: files)
-    await waitUntil { model.cards.count == 2 && model.cards.allSatisfy { $0.thumbnail != nil } }
-    let state = DropZoneViewState()
+  @Test("Beside the panel: the first card waits, the next shows at once, controls and exits hide it")
+  func besidePreviewTiming() async throws {
+    let hover = DropZoneHoverPreview()
+    hover.delay = .milliseconds(40)
+    hover.cooling = .milliseconds(40)
+    let image = try #require(makeCGImage(width: 40, height: 30))
+    let (a, b) = (UUID(), UUID())
+    hover.cardFrames[a] = CGRect(x: 10, y: 50, width: 320, height: 66)
+    hover.cardFrames[b] = CGRect(x: 10, y: 120, width: 320, height: 66)
 
-    for card in model.cards {
-      // The hover closure the app's card view declares on its thumbnail.
-      // The `as?` cast gives a function type that does not match the one
-      // stored, so the point passed through it is not trustworthy: only
-      // that a preview appears, whose card it is, and that exit clears it
-      // are asserted. The frame's rules are `previewGeometry`'s.
-      let hover = try #require(hoverAction(in: ResultCardView(card: card, model: model, state: state).body))
-      hover(.active(CGPoint(x: 30, y: 42)))
-      let preview = try #require(state.preview, "\(card.filename): no preview")
-      #expect(preview.cardID == card.id, "\(card.filename)")
-      hover(.ended)
-      #expect(state.preview == nil, "\(card.filename): exit left the preview up")
-    }
+    hover.cardHover(true, cardID: a, image: image)
+    #expect(hover.beside == nil, "the first preview waits")
+    await waitUntil { hover.beside != nil }
+    #expect(hover.beside?.cardID == a)
+    #expect(hover.beside?.card == hover.cardFrames[a])
+
+    // From card to card: at once.
+    hover.cardHover(false, cardID: a, image: nil)
+    hover.cardHover(true, cardID: b, image: image)
+    #expect(hover.beside?.cardID == b)
+
+    // On the card's own icons or format pill: none.
+    hover.controlHover(true, cardID: b)
+    #expect(hover.beside == nil)
+    hover.controlHover(false, cardID: b)
+    #expect(hover.beside?.cardID == b)
+
+    // Off the cards long enough: the next one waits again.
+    hover.cardHover(false, cardID: b, image: nil)
+    #expect(hover.beside == nil)
+    await waitUntil { !hover.isWarm }
+    hover.cardHover(true, cardID: a, image: image)
+    #expect(hover.beside == nil)
+
+    // No cached thumbnail: nothing.
+    hover.cardHover(false, cardID: a, image: nil)
+    hover.cardHover(true, cardID: b, image: nil)
+    try await Task.sleep(for: .milliseconds(80))
+    #expect(hover.beside == nil)
   }
 
-  /// The first `onContinuousHover` callback in a view body. Stops at class
-  /// instances: the card's observed objects are not view content.
-  private func hoverAction(in view: Any) -> ((HoverPhase) -> Void)? {
-    let mirror = Mirror(reflecting: view)
-    if mirror.displayStyle == .class { return nil }
-    if let action = mirror.descendant("callback", "spatial") as? (HoverPhase) -> Void { return action }
-    for child in mirror.children {
-      if let found = hoverAction(in: child.value) { return found }
-    }
-    return nil
+  @Test("Beside the panel: a share of the panel's width, at most 300 pt tall, level with the card")
+  func besideGeometry() {
+    let panel = CGSize(width: 345, height: 480)
+    let wide = DropZoneHoverPreview.besideSize(image: CGSize(width: 400, height: 200), panel: panel)
+    #expect(wide == CGSize(width: 155, height: 78))
+    let tall = DropZoneHoverPreview.besideSize(image: CGSize(width: 100, height: 900), panel: panel)
+    #expect(tall.height == DesignMetrics.dropZone.besideMaxHeight)
+    let card = CGRect(x: 10, y: 200, width: 320, height: 66)
+    #expect(abs(DropZoneHoverPreview.besideTop(card: card, height: 78, panel: panel) - 194) < 0.01)
+    // Kept within the panel's height at either end.
+    #expect(DropZoneHoverPreview.besideTop(card: card.offsetBy(dx: 0, dy: -200), height: 300, panel: panel) == 0)
+    #expect(DropZoneHoverPreview.besideTop(card: card.offsetBy(dx: 0, dy: 300), height: 300, panel: panel) == 180)
+    // The thumbnail is big enough for the widest preview at 2x.
+    let widest = DropZoneHoverPreview.besideSize(
+      image: CGSize(width: 1, height: 1), panel: CGSize(width: DropZoneSize.widthRange.upperBound, height: 800))
+    #expect(CGFloat(CompressZoneModel.thumbnailPixels) >= widest.width * 2)
+    #expect(CGFloat(CompressZoneModel.thumbnailPixels) >= DesignMetrics.dropZone.besideMaxHeight * 2)
+  }
+
+  /// A plain grey image of the given pixel size.
+  private func makeCGImage(width: Int, height: Int) -> CGImage? {
+    let context = CGContext(
+      data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    context?.setFillColor(CGColor(gray: 0.5, alpha: 1))
+    context?.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    return context?.makeImage()
   }
 
   // MARK: - Upload progress in the main window's status bar

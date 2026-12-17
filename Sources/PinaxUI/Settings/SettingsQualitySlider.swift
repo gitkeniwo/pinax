@@ -3,46 +3,31 @@ import SwiftUI
 
 private typealias Metrics = DesignMetrics.settings
 
-/// Custom capsule-fill quality control over 40%–100%, shared between
-/// Projects ▸ Compression and Maintenance ▸ Optimize Images.
-///
-/// The full 220 × 24 area accepts clicks and drags; drags update only local
-/// state with implicit animations disabled and commit once on release.
-/// No magnetic snapping is applied. Arrow keys step by 1% and commit
-/// immediately.
+/// The quality capsule over 40%–100%, shared between Projects ▸
+/// Compression and Maintenance ▸ Optimize Images: every whole percent, no
+/// magnetic snapping, preset ticks at 60, 75 and 85.
 struct SettingsQualitySlider: View {
   let title: String
   @Binding var quality: CompressionQuality
-
-  @Environment(\.isEnabled) private var isEnabled
-  @FocusState private var isFocused: Bool
-  /// The percentage shown mid-drag; nil at rest so the control reflects the binding.
-  @State private var dragPercent: Int?
-  @State private var tickCrossCount = 0
 
   init(_ title: String, quality: Binding<CompressionQuality>) {
     self.title = title
     self._quality = quality
   }
 
+  static let scale = SettingsCapsuleSlider.Scale(
+    range: CompressionQuality.range, step: 1, ticks: CompressionQuality.ticks)
   static let bounds = Double(CompressionQuality.range.lowerBound)...Double(CompressionQuality.range.upperBound)
 
   /// Horizontal fill width (pt) for `percent` (clamped to 40...100).
   /// Formula: `x = (p - 40) * 220 / 60`.
   static func x(forPercent percent: Int) -> CGFloat {
-    let clamped = CompressionQuality(percent).percent
-    let lower = CompressionQuality.range.lowerBound
-    let span = CGFloat(CompressionQuality.range.upperBound - lower)
-    return CGFloat(clamped - lower) * Metrics.qualityCapsuleWidth / span
+    SettingsCapsuleSlider.x(for: percent, in: scale)
   }
 
   /// Whole percentage (clamped to 40...100, rounded without snapping) for a horizontal point `x`.
   static func percent(forX x: CGFloat) -> Int {
-    let lower = Double(CompressionQuality.range.lowerBound)
-    let span = Double(CompressionQuality.range.upperBound - CompressionQuality.range.lowerBound)
-    let fraction = Double(x / Metrics.qualityCapsuleWidth)
-    let raw = lower + fraction * span
-    return CompressionQuality(Int(raw.rounded())).percent
+    SettingsCapsuleSlider.value(forX: x, in: scale)
   }
 
   /// Display preset label shown at the trailing edge for exact reference values only.
@@ -57,15 +42,12 @@ struct SettingsQualitySlider: View {
 
   /// Spoken accessibility value, e.g. `"85%, High"` or `"74%"`.
   static func accessibilityValue(for quality: CompressionQuality) -> String {
-    if let preset = presetLabel(for: quality.percent) {
-      return "\(quality.percent)%, \(preset)"
-    }
-    return "\(quality.percent)%"
+    SettingsCapsuleSlider.accessibilityValue(for: quality.percent, preset: presetLabel)
   }
 
   /// The inner edge handle is drawn only when the fill is at least 16 pt wide.
   static func showsEdgeLine(forPercent percent: Int) -> Bool {
-    x(forPercent: percent) >= Metrics.qualityEdgeLineMinFillWidth
+    SettingsCapsuleSlider.showsEdgeLine(for: percent, in: scale)
   }
 
   /// Whether a preset tick notch falls inside the filled portion of the capsule.
@@ -73,19 +55,112 @@ struct SettingsQualitySlider: View {
     CompressionQuality(tickPercent).percent <= CompressionQuality(currentPercent).percent
   }
 
-  private var shown: CompressionQuality {
-    dragPercent.map { CompressionQuality($0) } ?? quality
+  var body: some View {
+    SettingsCapsuleSlider(
+      title,
+      value: Binding(get: { quality.percent }, set: { quality = CompressionQuality($0) }),
+      scale: Self.scale, preset: Self.presetLabel)
+  }
+}
+
+/// Settings ▸ Drop Zone ▸ Look ▸ Transparency: the quality capsule's look
+/// over 0%–100% in steps of 5.
+struct SettingsTransparencySlider: View {
+  let title: String
+  @Binding var value: Int
+
+  init(_ title: String, value: Binding<Int>) {
+    self.title = title
+    self._value = value
   }
 
-  private func commit(_ percent: Int) {
-    let next = CompressionQuality(percent)
-    if next != quality { quality = next }
+  static let scale = SettingsCapsuleSlider.Scale(
+    range: DropZoneTransparency.range, step: DropZoneTransparency.step, ticks: [])
+
+  var body: some View {
+    SettingsCapsuleSlider(title, value: $value, scale: Self.scale, preset: { _ in nil })
+  }
+}
+
+/// A custom capsule-fill control over a range of whole numbers, shown as
+/// percentages.
+///
+/// The full 220 × 24 area accepts clicks and drags; drags update only local
+/// state with implicit animations disabled and commit once on release.
+/// Values land on the scale's steps, with no magnetic snapping beyond them.
+/// Arrow keys move one step and commit immediately.
+struct SettingsCapsuleSlider: View {
+  /// The values the control can take, and the preset notches drawn on it.
+  struct Scale: Equatable {
+    let range: ClosedRange<Int>
+    let step: Int
+    let ticks: [Int]
+
+    func clamped(_ value: Int) -> Int {
+      let stepped = range.lowerBound
+        + Int((Double(value - range.lowerBound) / Double(step)).rounded()) * step
+      return min(max(stepped, range.lowerBound), range.upperBound)
+    }
   }
 
-  private func step(by delta: Int) -> KeyPress.Result {
+  let title: String
+  @Binding var value: Int
+  let scale: Scale
+  let preset: (Int) -> String?
+
+  @Environment(\.isEnabled) private var isEnabled
+  @FocusState private var isFocused: Bool
+  /// The value shown mid-drag; nil at rest so the control reflects the binding.
+  @State private var dragValue: Int?
+  @State private var tickCrossCount = 0
+
+  init(_ title: String, value: Binding<Int>, scale: Scale, preset: @escaping (Int) -> String?) {
+    self.title = title
+    self._value = value
+    self.scale = scale
+    self.preset = preset
+  }
+
+  /// Horizontal fill width (pt) for `value`, clamped to the scale.
+  static func x(for value: Int, in scale: Scale) -> CGFloat {
+    let clamped = min(max(value, scale.range.lowerBound), scale.range.upperBound)
+    let span = CGFloat(scale.range.upperBound - scale.range.lowerBound)
+    return CGFloat(clamped - scale.range.lowerBound) * Metrics.qualityCapsuleWidth / span
+  }
+
+  /// The value on the scale's steps nearest a horizontal point `x`.
+  static func value(forX x: CGFloat, in scale: Scale) -> Int {
+    let span = Double(scale.range.upperBound - scale.range.lowerBound)
+    let fraction = Double(x / Metrics.qualityCapsuleWidth)
+    let raw = Double(scale.range.lowerBound) + fraction * span
+    return scale.clamped(Int(raw.rounded()))
+  }
+
+  /// Spoken accessibility value, e.g. `"85%, High"` or `"74%"`.
+  static func accessibilityValue(for value: Int, preset: (Int) -> String?) -> String {
+    if let preset = preset(value) {
+      return "\(value)%, \(preset)"
+    }
+    return "\(value)%"
+  }
+
+  /// The inner edge handle is drawn only when the fill is at least 16 pt wide.
+  static func showsEdgeLine(for value: Int, in scale: Scale) -> Bool {
+    x(for: value, in: scale) >= Metrics.qualityEdgeLineMinFillWidth
+  }
+
+  private var shown: Int {
+    dragValue ?? scale.clamped(value)
+  }
+
+  private func commit(_ next: Int) {
+    if next != value { value = next }
+  }
+
+  private func step(by steps: Int) -> KeyPress.Result {
     guard isEnabled else { return .ignored }
-    let next = CompressionQuality(shown.percent + delta).percent
-    dragPercent = nil
+    let next = scale.clamped(shown + steps * scale.step)
+    dragValue = nil
     commit(next)
     return .handled
   }
@@ -94,28 +169,28 @@ struct SettingsQualitySlider: View {
     DragGesture(minimumDistance: 0)
       .onChanged { value in
         guard isEnabled else { return }
-        let next = Self.percent(forX: value.location.x)
+        let next = Self.value(forX: value.location.x, in: scale)
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {
-          dragPercent = next
+          dragValue = next
         }
       }
       .onEnded { value in
         guard isEnabled else { return }
-        let finalPercent = Self.percent(forX: value.location.x)
+        let final = Self.value(forX: value.location.x, in: scale)
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {
-          dragPercent = nil
+          dragValue = nil
         }
-        commit(finalPercent)
+        commit(final)
       }
   }
 
   var body: some View {
     let current = shown
-    let fillWidth = Self.x(forPercent: current.percent)
+    let fillWidth = Self.x(for: current, in: scale)
     let capsuleShape = Capsule()
 
     ZStack(alignment: .leading) {
@@ -137,18 +212,18 @@ struct SettingsQualitySlider: View {
         )
         .frame(width: fillWidth, height: Metrics.qualityCapsuleHeight)
 
-        ForEach(CompressionQuality.ticks, id: \.self) { tick in
+        ForEach(scale.ticks, id: \.self) { tick in
           Rectangle()
             .fill(
-              Self.isTickInFill(tickPercent: tick, currentPercent: current.percent)
+              tick <= current
                 ? PinaxPalette.Settings.qualityTickFilled
                 : PinaxPalette.Settings.qualityTick
             )
             .frame(width: Metrics.qualityTickWidth, height: Metrics.qualityTickHeight)
-            .position(x: Self.x(forPercent: tick), y: Metrics.qualityCapsuleHeight / 2)
+            .position(x: Self.x(for: tick, in: scale), y: Metrics.qualityCapsuleHeight / 2)
         }
 
-        if Self.showsEdgeLine(forPercent: current.percent) {
+        if Self.showsEdgeLine(for: current, in: scale) {
           RoundedRectangle(cornerRadius: Metrics.qualityEdgeLineRadius, style: .continuous)
             .fill(PinaxPalette.Settings.qualityEdgeLine)
             .frame(width: Metrics.qualityEdgeLineWidth, height: Metrics.qualityEdgeLineHeight)
@@ -160,12 +235,12 @@ struct SettingsQualitySlider: View {
         }
 
         HStack {
-          Text("\(current.percent)%")
+          Text("\(current)%")
             .font(.system(size: Metrics.qualityLabelFontSize, weight: .semibold))
             .monospacedDigit()
             .foregroundStyle(Color.white)
           Spacer(minLength: 0)
-          if let preset = Self.presetLabel(for: current.percent) {
+          if let preset = preset(current) {
             Text(preset)
               .font(.system(size: Metrics.qualityLabelFontSize, weight: .regular))
               .foregroundStyle(PinaxPalette.Settings.qualityPresetText)
@@ -191,9 +266,9 @@ struct SettingsQualitySlider: View {
     .focusEffectDisabled()
     .onKeyPress(.leftArrow) { step(by: -1) }
     .onKeyPress(.rightArrow) { step(by: 1) }
-    .onChange(of: current.percent) { oldValue, newValue in
+    .onChange(of: current) { oldValue, newValue in
       guard oldValue != newValue else { return }
-      let crossed = CompressionQuality.ticks.contains { tick in
+      let crossed = scale.ticks.contains { tick in
         (oldValue < tick && newValue >= tick) || (oldValue > tick && newValue <= tick)
       }
       if crossed { tickCrossCount += 1 }
@@ -201,16 +276,16 @@ struct SettingsQualitySlider: View {
     .sensoryFeedback(.alignment, trigger: tickCrossCount)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(title)
-    .accessibilityValue(Self.accessibilityValue(for: current))
+    .accessibilityValue(Self.accessibilityValue(for: current, preset: preset))
     .accessibilityAdjustableAction { direction in
       guard isEnabled else { return }
       switch direction {
       case .increment:
-        dragPercent = nil
-        commit(CompressionQuality(current.percent + 1).percent)
+        dragValue = nil
+        commit(scale.clamped(current + scale.step))
       case .decrement:
-        dragPercent = nil
-        commit(CompressionQuality(current.percent - 1).percent)
+        dragValue = nil
+        commit(scale.clamped(current - scale.step))
       @unknown default:
         break
       }

@@ -173,6 +173,10 @@ public final class DropZoneModel: ObservableObject {
   public var onOpenBackendSettings: ((String) -> Void)?
   /// Set Up Backend…: the main window's first-run flow.
   public var onSetUpBackend: (() -> Void)?
+  /// The header's Gallery button: the main window.
+  public var onOpenGallery: (() -> Void)?
+  /// The header's Settings button: Settings ▸ Drop Zone.
+  public var onOpenDropZoneSettings: (() -> Void)?
   /// Without a backend the panel takes no drop and says so; the shell pushes
   /// it in.
   @Published public var hasBackend = true
@@ -292,9 +296,13 @@ public final class DropZoneModel: ObservableObject {
   /// clipboard, newline-joined — the batch shown on the panel is the batch
   /// copied.
   public var copiesURLsAutomatically = true
-  /// Settings ▸ Drop Zone ▸ Always review: every drop is held for review,
-  /// as if ⇧ were down.
+  /// Settings ▸ Drop Zone ▸ Review before uploading: every drop is held
+  /// for review, as if ⇧ were down.
   public var alwaysReviews = false
+  /// Settings ▸ Drop Zone ▸ Default compression preference: a card that
+  /// enters review starts on its smaller copy (Compress all) or on its
+  /// original (Keep originals), whatever its project would send.
+  public var reviewCompresses = true
   /// The copier seam: production gets the real clipboard; tests get a spy so
   /// no test ever writes the user's pasteboard.
   public var urlCopier: ((String) -> Void)?
@@ -584,6 +592,19 @@ public final class DropZoneModel: ObservableObject {
 
   public var isReviewing: Bool { !reviewBatch.isEmpty }
 
+  /// A card shown beside a review that is not part of it (already uploaded,
+  /// already in the library): drawn dimmed so the batch stands out.
+  public func isAsideFromReview(_ id: UUID) -> Bool {
+    isReviewing && !reviewBatch.contains(id)
+  }
+
+  /// Its project menu works: an uploaded card moves its asset; a reviewed
+  /// card that is ready is prepared again for the project it goes to.
+  public func canChangeProject(_ card: UploadCard) -> Bool {
+    if case .done = card.phase { return true }
+    return reviewBatch.contains(card.id) && card.phase.isReview && card.reconversion == nil
+  }
+
   /// Whether anything is on its way to a bucket or still being recorded. What
   /// is only prepared for review does not count.
   var isUploading: Bool {
@@ -629,8 +650,31 @@ public final class DropZoneModel: ObservableObject {
     if converts { formats.insert(choice.format) } else { formats.remove(choice.format) }
     let reconversion = Reconversion(converts: converts)
     cards[index].reconversion = reconversion
+    reprepare(
+      id, fileURL: card.fileURL, projectSlug: card.projectSlug, formats: formats,
+      reconversion: reconversion)
+  }
+
+  /// A reviewed card's project menu: the card is prepared again for the
+  /// new project, keeping its switch and its formats; Upload waits for it.
+  private func retargetReviewed(at index: Int, to slug: String?) {
+    let card = cards[index]
+    guard card.projectSlug != slug, card.reconversion == nil, let prepared = card.prepared
+    else { return }
+    let reconversion = Reconversion(
+      converts: DropZoneConvertChoice(prepared: prepared)?.converts ?? false)
+    cards[index].projectSlug = slug
+    cards[index].reconversion = reconversion
+    reprepare(
+      card.id, fileURL: card.fileURL, projectSlug: slug, formats: prepared.convertsToJPEG,
+      reconversion: reconversion)
+  }
+
+  private func reprepare(
+    _ id: UUID, fileURL: URL, projectSlug: String?, formats: Set<ConvertibleFormat>,
+    reconversion: Reconversion
+  ) {
     let service = self.service
-    let (fileURL, projectSlug) = (card.fileURL, card.projectSlug)
     Task { [weak self] in
       do {
         let prepared = try await service.prepareForReview(
@@ -777,6 +821,12 @@ public final class DropZoneModel: ObservableObject {
   /// reverts the picker and is shown on the card, never swallowed.
   public func changeProject(_ id: UUID, to slug: String?) {
     guard !isPreview else { return }
+    if let index = cards.firstIndex(where: { $0.id == id }), reviewBatch.contains(id),
+      cards[index].phase.isReview
+    {
+      retargetReviewed(at: index, to: slug)
+      return
+    }
     guard let index = cards.firstIndex(where: { $0.id == id }),
       case .done(let outcome) = cards[index].phase,
       cards[index].projectSlug != slug
@@ -912,7 +962,7 @@ public final class DropZoneModel: ObservableObject {
     var card = cards[index]
     card.prepared = prepared
     card.compression = prepared.compression
-    card.phase = .review(useOriginal: !(prepared.compressesByDefault && card.canCompress))
+    card.phase = .review(useOriginal: !(reviewCompresses && card.canCompress))
     cards[index] = card
     if sendsWhenPrepared.remove(id) != nil {
       send([card])

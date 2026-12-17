@@ -16,6 +16,7 @@ public struct DropZoneView: View {
   /// and nothing reported back for the app's own panel to read.
   let isPreview: Bool
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
   public init(model: DropZoneModel) {
     self.init(model: model, state: DropZoneViewState())
@@ -27,7 +28,10 @@ public struct DropZoneView: View {
     self.isPreview = isPreview
   }
 
-  private var palette: DropZonePalette { .of(colorScheme) }
+  private var glass: DropZoneGlass {
+    DropZoneGlass(transparency: state.transparency, reduceTransparency: reduceTransparency)
+  }
+  private var palette: DropZonePalette { .of(colorScheme).glass(glass) }
 
   /// The panel's layers and their stacking order, back to front: what is
   /// there; under a drag the scrim over the whole
@@ -69,6 +73,7 @@ public struct DropZoneView: View {
     .animation(cardsClear, value: model.cards.isEmpty)
     .foregroundStyle(palette.primary)
     .tint(palette.accent)
+    .environment(\.dropZoneGlass, glass)
     // Settings ▸ Size: the panel sets the size; the root fills it.
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .dropZoneLayout(.panel)
@@ -76,6 +81,10 @@ public struct DropZoneView: View {
       in: RoundedRectangle(cornerRadius: DesignMetrics.dropZone.panelRadius, style: .continuous),
       tint: palette.panelTint, rim: palette.panelRim)
     .overlay(alignment: .topLeading) { preview }
+    // Help that would reach Review's bar goes above its button.
+    .dropZoneHelpLayer(
+      bottomReserve: model.isReviewing
+        ? DesignMetrics.dropZone.reviewBarHeight : DesignMetrics.dropZone.panelBottomInset)
     .coordinateSpace(name: Self.space)
     .modifier(PanelMotionReporter(report: motionReport))
     .modifier(PanelHookup(
@@ -200,17 +209,18 @@ public struct DropZoneView: View {
     if model.cards.isEmpty {
       emptyStateContent
     } else {
-      // No gap above the review bar: the list scrolls up to its rule.
-      VStack(spacing: DesignMetrics.spacing.none) {
-        switch state.layout {
-        case .list: cardsList
-        case .shelf: shelf
+      // The cards scroll under Review's floating pills, as the compress
+      // zone's.
+      ZStack(alignment: .bottom) {
+        Group {
+          switch state.layout {
+          case .list, .compact: cardsList
+          case .shelf: shelf
+          }
         }
+        .dropZoneUnderBars(bottom: model.isReviewing ? .review : .edge)
         if model.isReviewing {
           DropZoneReviewBar(model: model, handlesKeys: !isPreview)
-            // Edge to edge, down to the panel's bottom.
-            .padding(.horizontal, -DesignMetrics.dropZone.panelInset)
-            .padding(.bottom, -DesignMetrics.dropZone.panelBottomInset)
             .dropZoneLayout(.reviewBar)
             .transition(motion.reviewBarTransition)
         }
@@ -224,25 +234,11 @@ public struct DropZoneView: View {
   private var header: some View {
     HStack(spacing: DesignMetrics.dropZone.headerSpacing) {
       projectPicker
-      // Pinned, the panel never hides on its own (this run only).
-      Button {
-        model.togglePin()
-      } label: {
-        Image(systemName: model.isPinned ? "pin.fill" : "pin")
-      }
-      .buttonStyle(DropZoneIconButtonStyle.header)
-      .dropZoneHelp(model.isPinned ? "Unpin" : "Pin", below: true)
-      .accessibilityLabel(model.isPinned ? "Unpin" : "Pin")
-      .dropZoneLayout(.action("Pin"))
-      Button {
-        model.dismiss()
-      } label: {
-        Image(systemName: "xmark.circle.fill")
-      }
-      .buttonStyle(DropZoneIconButtonStyle.header)
-      .dropZoneHelp("Close", alignment: .trailing, below: true)
-      .accessibilityLabel("Close")
-      .dropZoneLayout(.action("Close"))
+      DropZoneHeaderButtons(
+        isPinned: model.isPinned, togglePin: model.togglePin,
+        openGallery: { [model] in model.onOpenGallery?() },
+        openSettings: { [model] in model.onOpenDropZoneSettings?() },
+        close: model.dismiss)
     }
   }
 
@@ -342,9 +338,14 @@ public struct DropZoneView: View {
 
   private var cardsList: some View {
     ScrollView {
-      LazyVStack(spacing: DesignMetrics.dropZone.listGap) {
+      let compact = state.layout == .compact
+      LazyVStack(
+        spacing: compact ? DesignMetrics.dropZone.compactGap : DesignMetrics.dropZone.listGap
+      ) {
         ForEach(Array(model.cards.enumerated()), id: \.element.id) { index, card in
-          ResultCardView(card: card, model: model, state: state)
+          ResultCardView(card: card, model: model, state: state, compact: compact)
+            .dropZoneEdgeBlur()
+            .dropZoneStatusRings()
             .transition(motion.cardTransition(index: index, reducesMotion: reducesMotion))
         }
       }
@@ -370,6 +371,8 @@ public struct DropZoneView: View {
       ) {
         ForEach(Array(model.cards.enumerated()), id: \.element.id) { index, card in
           ShelfCellView(card: card, model: model, state: state)
+            .dropZoneEdgeBlur()
+            .dropZoneStatusRings()
             .transition(motion.cardTransition(index: index, reducesMotion: reducesMotion))
         }
       }
@@ -385,28 +388,10 @@ public struct DropZoneView: View {
     .frame(maxHeight: .infinity)
   }
 
-  /// The hovered thumbnail, enlarged, over the panel. It lives here
-  /// rather than in the card so the list's scroll clip cannot cut it.
-  @ViewBuilder
+  /// The Shelf's hovered thumbnail, enlarged, over the panel.
   private var preview: some View {
-    if let preview = state.preview,
-      let image = model.cards.first(where: { $0.id == preview.cardID })?.thumbnail
-    {
-      Image(decorative: image, scale: 1)
-        .resizable()
-        .aspectRatio(contentMode: .fill)
-        .frame(width: preview.frame.width, height: preview.frame.height)
-        .clipShape(
-          RoundedRectangle(cornerRadius: DesignMetrics.dropZone.previewRadius, style: .continuous))
-        .opacity(DesignMetrics.dropZone.previewOpacity)
-        .shadow(
-          color: Color(nsColor: .shadowColor).opacity(DesignMetrics.dropZone.previewShadowOpacity),
-          radius: DesignMetrics.dropZone.previewShadowRadius,
-          y: DesignMetrics.dropZone.previewShadowOffset)
-        .dropZoneLayout(.preview)
-        .padding(.leading, preview.frame.minX)
-        .padding(.top, preview.frame.minY)
-        .allowsHitTesting(false)
+    DropZoneShelfPreview(hover: state.hover) { [model] id in
+      model.cards.first(where: { $0.id == id })?.thumbnail
     }
   }
 }
@@ -417,17 +402,18 @@ public struct DropZoneView: View {
 /// nor a real pointer can be driven under test.
 @MainActor
 final class DropZoneViewState: ObservableObject {
-  struct Preview: Equatable {
-    let cardID: UUID
-    let frame: CGRect
-  }
-
   @Published var isDropTargeted = false
-  /// Settings ▸ Size, pushed by the controller: the hover preview's bounds.
-  @Published var panelSize = DropZonePanel.defaultSize
-  @Published private(set) var preview: Preview?
+  /// Settings ▸ Size, pushed by the controller: the hover previews' bounds.
+  @Published var panelSize = DropZonePanel.defaultSize {
+    didSet { hover.panelSize = panelSize }
+  }
+  /// The hovered image, enlarged. Its own object, which the cards do not
+  /// observe, so the pointer's moves never redraw the list.
+  let hover = DropZoneHoverPreview()
   /// Settings ▸ Drop Zone ▸ Layout, pushed by the controller.
   @Published var layout: DropZoneLayout = .list
+  /// Settings ▸ Drop Zone ▸ Look ▸ Transparency, pushed by the controller.
+  @Published var transparency = DropZoneTransparency.standard
   /// System Settings ▸ Accessibility ▸ Reduce motion, pushed by the
   /// controller: the upload arc stands still and the fresh-upload glow
   /// goes without fading.
@@ -445,55 +431,6 @@ final class DropZoneViewState: ObservableObject {
   /// published — nothing redraws from it; a test reads it from the panel
   /// the app itself hosts.
   var layoutFrames: [DropZoneLayoutKey.Part: CGRect] = [:]
-
-  /// A thumbnail's hover: shown at once on entry, following the
-  /// pointer at a fixed size, gone at once on exit. `location` is in the
-  /// panel's space. A card without a cached thumbnail shows nothing — the
-  /// preview never fetches.
-  func thumbnailHover(
-    _ phase: HoverPhase, cardID: UUID, imageSize: CGSize?,
-    panelSize: CGSize? = nil
-  ) {
-    let panelSize = panelSize ?? self.panelSize
-    switch phase {
-    case .active(let location):
-      guard let imageSize, imageSize.width > 0, imageSize.height > 0 else {
-        preview = nil
-        return
-      }
-      let size = Self.previewSize(image: imageSize, panel: panelSize)
-      preview = Preview(
-        cardID: cardID, frame: Self.previewFrame(pointer: location, size: size, panel: panelSize))
-    case .ended:
-      if preview?.cardID == cardID { preview = nil }
-    }
-  }
-
-  /// Fixed width (a share of the panel's), the image's aspect, never taller
-  /// than the panel allows.
-  static func previewSize(image: CGSize, panel: CGSize) -> CGSize {
-    let inset = DesignMetrics.dropZone.previewEdgeInset
-    let width = panel.width * DesignMetrics.dropZone.previewWidthFraction
-    let height = min(width * image.height / image.width, panel.height - 2 * inset)
-    return CGSize(width: width, height: height)
-  }
-
-  /// Below-right of the pointer; flipped to the other side where it would
-  /// leave the panel; then clamped so it stays wholly inside, the inset
-  /// leaving room for the shadow.
-  static func previewFrame(pointer: CGPoint, size: CGSize, panel: CGSize) -> CGRect {
-    let gap = DesignMetrics.dropZone.previewPointerGap
-    let inset = DesignMetrics.dropZone.previewEdgeInset
-    func place(_ pointer: CGFloat, _ length: CGFloat, _ panel: CGFloat) -> CGFloat {
-      var origin = pointer + gap
-      if origin + length > panel - inset { origin = pointer - gap - length }
-      return min(max(origin, inset), panel - inset - length)
-    }
-    return CGRect(
-      x: place(pointer.x, size.width, panel.width),
-      y: place(pointer.y, size.height, panel.height),
-      width: size.width, height: size.height)
-  }
 }
 
 /// Where each part of the panel landed, in the panel's space. The panel
@@ -553,5 +490,55 @@ enum PasteboardWriter {
   static func copy(_ string: String, to pasteboard: NSPasteboard = .general) {
     pasteboard.clearContents()
     pasteboard.setString(string, forType: .string)
+  }
+}
+
+/// The header's four buttons after the pill: Pin, Gallery, Settings ▸ Drop
+/// Zone and Close, 24 pt each, 1 pt apart, their help below them.
+struct DropZoneHeaderButtons: View {
+  let isPinned: Bool
+  let togglePin: () -> Void
+  let openGallery: () -> Void
+  let openSettings: () -> Void
+  let close: () -> Void
+
+  static let gallerySymbol = "photo.stack"
+  static let galleryHelp = "Gallery"
+  static let settingsSymbol = "gearshape"
+  static let settingsHelp = "Settings"
+
+  var body: some View {
+    HStack(spacing: DesignMetrics.dropZone.headerGlyphGap) {
+      // Pinned, the panel never hides on its own (this run only).
+      let pin = isPinned ? "pin.fill" : "pin"
+      Button(action: togglePin) {
+        Image(systemName: pin)
+      }
+      .buttonStyle(DropZoneGlyphButtonStyle(symbol: pin, place: .header))
+      .dropZoneHelp(isPinned ? "Unpin" : "Pin")
+      .accessibilityLabel(isPinned ? "Unpin" : "Pin")
+      .dropZoneLayout(.action("Pin"))
+      Button(action: openGallery) {
+        Image(systemName: Self.gallerySymbol)
+      }
+      .buttonStyle(DropZoneGlyphButtonStyle(symbol: Self.gallerySymbol, place: .header))
+      .dropZoneHelp(Self.galleryHelp)
+      .accessibilityLabel(Self.galleryHelp)
+      .dropZoneLayout(.action("Gallery"))
+      Button(action: openSettings) {
+        Image(systemName: Self.settingsSymbol)
+      }
+      .buttonStyle(DropZoneGlyphButtonStyle(symbol: Self.settingsSymbol, place: .header))
+      .dropZoneHelp(Self.settingsHelp)
+      .accessibilityLabel(Self.settingsHelp)
+      .dropZoneLayout(.action("Settings"))
+      Button(action: close) {
+        Image(systemName: "xmark.circle.fill")
+      }
+      .buttonStyle(DropZoneGlyphButtonStyle(symbol: "xmark.circle.fill", place: .header))
+      .dropZoneHelp("Close", alignment: .trailing)
+      .accessibilityLabel("Close")
+      .dropZoneLayout(.action("Close"))
+    }
   }
 }
