@@ -90,20 +90,76 @@ import Testing
 
   // MARK: Edges
 
-  @Test("The blur is 8 at the edge and eases to 0 across 52 pt at the top and 64 pt at the bottom")
+  @Test("The blur is full to the bar's centre line and gone by the line where the list begins")
   func sigma() {
-    let edges = DropZoneEdgeBlur.Edges(top: M.edgeTopBand, bottom: M.edgeBottomBand, blurs: true)
+    let edges = DropZoneEdgeBlur.Edges(
+      topFull: M.edgeTopFull, topClear: M.edgeTopClear,
+      bottomFull: M.edgeBottomFull, bottomClear: M.edgeBottomClear, blurs: true)
     let height: CGFloat = 420
-    #expect(DropZoneEdgeBlur.sigma(at: 0, edges: edges, height: height) == 8)
-    #expect(DropZoneEdgeBlur.sigma(at: 52, edges: edges, height: height) == 0)
-    #expect(DropZoneEdgeBlur.sigma(at: 200, edges: edges, height: height) == 0)
-    #expect(DropZoneEdgeBlur.sigma(at: height - 64, edges: edges, height: height) == 0)
-    #expect(DropZoneEdgeBlur.sigma(at: height, edges: edges, height: height) == 8)
-    let top = stride(from: 0, through: 52, by: 1).map {
+    #expect(M.listTopMargin == 40 && M.listBarMargin == 40)
+    #expect(M.edgeTopFull == 21 && M.edgeTopClear == 40)
+    #expect(M.edgeBottomFull == 21 && M.edgeBottomClear == 40)
+    for y: CGFloat in [0, 10, 21] {
+      #expect(DropZoneEdgeBlur.sigma(at: y, edges: edges, height: height) == 8)
+      #expect(DropZoneEdgeBlur.sigma(at: height - y, edges: edges, height: height) == 8)
+    }
+    for y: CGFloat in [40, 41, 200, height - 40] {
+      #expect(DropZoneEdgeBlur.sigma(at: y, edges: edges, height: height) == 0)
+    }
+    let mid = DropZoneEdgeBlur.sigma(at: 30.5, edges: edges, height: height)
+    #expect(abs(mid - 4) < 1e-9)
+    let top = stride(from: 0, through: 40, by: 0.5).map {
       DropZoneEdgeBlur.sigma(at: CGFloat($0), edges: edges, height: height)
     }
     #expect(zip(top, top.dropFirst()).allSatisfy { $0 >= $1 })
-    #expect(M.listTopMargin == 40 && M.listBarMargin == 40)
+    // A card resting at either end of the list does not reach a band.
+    #expect(!edges.reaches(minY: 40, maxY: 120, height: height))
+    #expect(!edges.reaches(minY: 300, maxY: height - 40, height: height))
+    #expect(edges.reaches(minY: 39, maxY: 120, height: height))
+    let none = DropZoneEdgeBlur.Edges(topFull: M.edgeTopFull, topClear: M.edgeTopClear)
+    #expect(DropZoneEdgeBlur.sigma(at: height, edges: none, height: height) == 0)
+    #expect(!none.reaches(minY: 300, maxY: height, height: height))
+  }
+
+  @Test("The cards measure the bands from the panel's edges, not from inside the list's margins")
+  func visibleFrame() async throws {
+    let box = Frames()
+    let part = DropZoneLayoutKey.Part(card: nil, role: .card)
+    let height: CGFloat = 420
+    let root = VStack(spacing: 0) {
+      Color.clear.frame(height: M.listTopMargin)
+      ScrollView {
+        LazyVStack(spacing: 8) {
+          Color.gray.frame(height: 80)
+            .onGeometryChange(for: CGRect.self) { proxy in
+              // x: unused; y: the card's top; height: the visible frame's.
+              let frame = proxy.frame(in: DropZoneEdgeBlur.space)
+              let bounds = proxy.bounds(of: DropZoneEdgeBlur.space) ?? .zero
+              return CGRect(x: 0, y: frame.minY, width: 0, height: bounds.height)
+            } action: { box.frames[part] = $0 }
+          ForEach(0..<8) { _ in Color.gray.frame(height: 80) }
+        }
+      }
+      .dropZoneUnderBars(bottom: .bar)
+      // As in the compress zone: the content stops 8 pt above the bottom.
+      .padding(.bottom, M.panelBottomInset)
+    }
+    .frame(width: 300, height: height)
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 300, height: height), styleMask: [.borderless],
+      backing: .buffered, defer: false)
+    window.contentView = NSHostingView(rootView: root)
+    window.orderFront(nil)
+    defer { window.orderOut(nil) }
+    let deadline = Date().addingTimeInterval(3)
+    while Date() < deadline, box.frames[part] == nil {
+      try? await Task.sleep(nanoseconds: 10_000_000)
+    }
+    let first = try #require(box.frames[part])
+    // At rest the first card starts where the list begins, in a visible
+    // frame as tall as the panel, so nothing of it blurs.
+    #expect(abs(first.minY - M.listTopMargin) < 0.5, "\(first)")
+    #expect(abs(first.height - height) < 0.5, "\(first)")
   }
 
   @Test("In List and Compact the compress zone's first card sits just below the header")

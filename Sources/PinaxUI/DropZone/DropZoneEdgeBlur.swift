@@ -1,8 +1,9 @@
 import SwiftUI
 
 /// The cards scroll under the header and the bottom pills, and blur there
-/// progressively: most at the panel's edge, clear again 52 pt in at the
-/// top and 64 pt in at the bottom. Only the cards blur — each through a
+/// progressively: fully from the panel's edge to the bar's centre line,
+/// easing to clear by the line where the list begins, so a card resting at
+/// either end of the list is sharp. Only the cards blur — each through a
 /// layer effect keyed to where it is in the list's visible frame — never
 /// the panel's glass. A faint wash of the panel's tint lies over each band
 /// so the bars read; with Reduce Transparency the wash turns solid and
@@ -24,24 +25,44 @@ enum DropZoneEdgeBlur {
     return ShaderLibrary(url: url)
   }()
 
+  /// The list's visible frame, clipped to the panel: its top is the
+  /// panel's top edge. The cards measure where they are in it. The scroll
+  /// view's own space will not do: it starts below the content margin and
+  /// ends above the bottom one, so the bands would land a margin deep.
+  static let space = NamedCoordinateSpace.named("DropZoneEdgeBlur.visibleFrame")
+
   /// The blur's σ at height `y` in the list's visible frame, as the shader
-  /// works it out: `edgeBlurRadius` at an edge, eased in to 0 across the
-  /// band.
+  /// works it out: `edgeBlurRadius` from an edge to its band's full line,
+  /// easing to 0 by its clear line.
   static func sigma(at y: CGFloat, edges: Edges, height: CGFloat) -> CGFloat {
-    var t: CGFloat = 0
-    if edges.top > 0 { t = max(t, min(max((edges.top - y) / edges.top, 0), 1)) }
-    if edges.bottom > 0 {
-      t = max(t, min(max((y - (height - edges.bottom)) / edges.bottom, 0), 1))
-    }
-    return DesignMetrics.dropZone.edgeBlurRadius * t * t
+    let e = max(
+      ease(y, full: edges.topFull, clear: edges.topClear),
+      ease(height - y, full: edges.bottomFull, clear: edges.bottomClear))
+    return DesignMetrics.dropZone.edgeBlurRadius * e
+  }
+
+  /// 1 up to `full` in from the edge, smoothly to 0 at `clear`.
+  private static func ease(_ inset: CGFloat, full: CGFloat, clear: CGFloat) -> CGFloat {
+    guard clear > 0 else { return 0 }
+    let t = min(max((clear - inset) / max(clear - full, 0.001), 0), 1)
+    return t * t * (3 - 2 * t)
   }
 
   /// The bands a list has, set by `dropZoneUnderBars` for its cards.
   struct Edges: Equatable, Sendable {
-    /// Each band's height; 0 for none.
-    var top: CGFloat = 0
-    var bottom: CGFloat = 0
+    /// How far in from each edge the blur is full, and where it is gone;
+    /// 0 for none.
+    var topFull: CGFloat = 0
+    var topClear: CGFloat = 0
+    var bottomFull: CGFloat = 0
+    var bottomClear: CGFloat = 0
     var blurs = false
+
+    /// A card from `minY` to `maxY` in a visible frame `height` tall
+    /// reaches into a band.
+    func reaches(minY: CGFloat, maxY: CGFloat, height: CGFloat) -> Bool {
+      minY < topClear || (bottomClear > 0 && maxY > height - bottomClear)
+    }
   }
 }
 
@@ -75,8 +96,10 @@ private struct DropZoneUnderBars: ViewModifier {
   private typealias M = DesignMetrics.dropZone
 
   private var edges: DropZoneEdgeBlur.Edges {
-    DropZoneEdgeBlur.Edges(
-      top: M.edgeTopBand, bottom: bottom == .bar ? M.edgeBottomBand : 0,
+    let bar = bottom == .bar
+    return DropZoneEdgeBlur.Edges(
+      topFull: M.edgeTopFull, topClear: M.edgeTopClear,
+      bottomFull: bar ? M.edgeBottomFull : 0, bottomClear: bar ? M.edgeBottomClear : 0,
       blurs: !reduceTransparency && DropZoneEdgeBlur.library != nil)
   }
 
@@ -102,6 +125,7 @@ private struct DropZoneUnderBars: ViewModifier {
         UnevenRoundedRectangle(
           topLeadingRadius: radius, bottomLeadingRadius: bottomRadius,
           bottomTrailingRadius: bottomRadius, topTrailingRadius: radius, style: .continuous))
+      .coordinateSpace(DropZoneEdgeBlur.space)
       // Out from the content area to the panel's edges.
       .padding(.top, -M.listTopMargin)
       .padding(.horizontal, -M.panelInset)
@@ -110,30 +134,31 @@ private struct DropZoneUnderBars: ViewModifier {
 
   private func bands(_ edges: DropZoneEdgeBlur.Edges) -> some View {
     VStack(spacing: DesignMetrics.spacing.none) {
-      band(height: edges.top, edgeAtTop: true)
+      band(full: edges.topFull, clear: edges.topClear, edgeAtTop: true)
       Spacer(minLength: 0)
-      if edges.bottom > 0 {
-        band(height: edges.bottom, edgeAtTop: false)
+      if edges.bottomClear > 0 {
+        band(full: edges.bottomFull, clear: edges.bottomClear, edgeAtTop: false)
       }
     }
     .allowsHitTesting(false)
     .accessibilityHidden(true)
   }
 
-  /// Clear over the band's inner 30 %, then the panel's tint rising to the
-  /// edge: 22 %, or solid with Reduce Transparency.
-  private func band(height: CGFloat, edgeAtTop: Bool) -> some View {
+  /// The panel's tint from the edge to the bar's centre line, 22 % or solid
+  /// with Reduce Transparency, fading out by the line where the list begins.
+  private func band(full: CGFloat, clear: CGFloat, edgeAtTop: Bool) -> some View {
     let palette = DropZonePalette.of(colorScheme)
     let edge = palette.panelTint(opacity: reduceTransparency ? 1 : M.edgeTintOpacity)
-    let clear = palette.panelTint(opacity: 0)
+    let transparent = palette.panelTint(opacity: 0)
     return LinearGradient(
       stops: [
         .init(color: edge, location: 0),
-        .init(color: clear, location: 1 - M.edgeTintStart),
+        .init(color: edge, location: full / clear),
+        .init(color: transparent, location: 1),
       ],
       startPoint: edgeAtTop ? .top : .bottom, endPoint: edgeAtTop ? .bottom : .top
     )
-    .frame(height: height)
+    .frame(height: clear)
   }
 }
 
@@ -149,15 +174,14 @@ private struct DropZoneEdgeBlurItem: ViewModifier {
       let edges = self.edges
       let isOn = edges.blurs && !isLive
       content.visualEffect { effect, proxy in
-        let frame = proxy.frame(in: .scrollView(axis: .vertical))
-        let height = proxy.bounds(of: .scrollView(axis: .vertical))?.height ?? 0
-        let inBand =
-          isOn
-          && (frame.minY < edges.top || (edges.bottom > 0 && frame.maxY > height - edges.bottom))
+        let frame = proxy.frame(in: DropZoneEdgeBlur.space)
+        let height = proxy.bounds(of: DropZoneEdgeBlur.space)?.height ?? 0
+        let inBand = isOn && edges.reaches(minY: frame.minY, maxY: frame.maxY, height: height)
         let reach = M.edgeBlurReach * M.edgeBlurRadius
         func pass(_ axis: CGPoint, saturation: Double) -> Shader {
           library.dropZoneEdgeBlur(
-            .float4(edges.top, edges.bottom, height, frame.minY),
+            .float4(edges.topFull, edges.topClear, edges.bottomFull, edges.bottomClear),
+            .float2(height, frame.minY),
             .float2(axis), .float(M.edgeBlurRadius), .float(M.edgeBlurStep),
             .float(M.edgeBlurReach), .float(saturation))
         }

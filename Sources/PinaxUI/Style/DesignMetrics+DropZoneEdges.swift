@@ -8,11 +8,15 @@ extension DesignMetrics.dropZone {
   static let listTopMargin: CGFloat = panelTopInset + headerHeight + headerGap
   static let listBarMargin: CGFloat = panelBottomInset + barHeight + barTop
 
-  /// The progressive blur over the cards at the panel's edges: σ 8 pt at
-  /// the edge, easing to 0 over 52 pt at the top and 64 pt at the bottom.
+  /// The progressive blur over the cards at the panel's edges: σ 8 pt from
+  /// the edge to the bar's centre line, then easing to 0 by the line where
+  /// the bar ends and the list begins. The first and last cards, at rest
+  /// at the ends of the list, are clear of it.
   static let edgeBlurRadius: CGFloat = 8
-  static let edgeTopBand: CGFloat = 52
-  static let edgeBottomBand: CGFloat = 64
+  static let edgeTopFull: CGFloat = panelTopInset + headerHeight / 2
+  static let edgeTopClear: CGFloat = listTopMargin
+  static let edgeBottomFull: CGFloat = panelBottomInset + barHeight / 2
+  static let edgeBottomClear: CGFloat = listBarMargin
   /// How far the blur reads, in σ: the layer grows by this much along each
   /// pass's axis and no more.
   static let edgeBlurReach: CGFloat = 2.5
@@ -22,8 +26,8 @@ extension DesignMetrics.dropZone {
   /// At the edge the blurred cards gain 15 % saturation, so they keep
   /// their colour instead of greying.
   static let edgeBlurSaturation: Double = 0.15
-  /// The panel-tint wash over each band: clear over its inner 30 %, then
-  /// rising to 22 % at the edge (to solid with Reduce Transparency).
-  static let edgeTintStart: CGFloat = 0.3
+  /// The panel-tint wash over each band follows the blur: 22 % up to the
+  /// bar's centre line (solid with Reduce Transparency), clear by the line
+  /// where the list begins.
   static let edgeTintOpacity: Double = 0.22
 }
