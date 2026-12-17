@@ -1508,7 +1508,10 @@ struct ResultCardView: View {
   @ObservedObject var model: DropZoneModel
   @ObservedObject var state: DropZoneViewState
   @Environment(\.colorScheme) private var colorScheme
-  @State private var hovered = false
+  @State private var pointer = false
+  @Environment(\.dropZonePose) private var pose
+
+  private var hovered: Bool { pointer || pose?.card == card.filename }
 
   typealias Action = DropZoneCardAction
   private var palette: DropZonePalette { .of(colorScheme) }
@@ -1576,7 +1579,7 @@ struct ResultCardView: View {
           .dropZoneLayout(.remove, card: card.id)
       }
     }
-    .onHover { hovered = $0 }
+    .onHover { pointer = $0 }
     .contextMenu {
       DropZoneCardContextMenu(
         card: card, model: model, actions: actions, retry: retryAction, canMove: isDone)
