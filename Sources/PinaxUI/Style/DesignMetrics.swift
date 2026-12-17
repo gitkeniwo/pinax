@@ -347,22 +347,7 @@ public enum DesignMetrics {
     public static let knobList: CGFloat = 20
     public static let knobShelf: CGFloat = 40
     public static let knobScrim: Double = 0.45
-    /// Shelf: the hover action bar floats 6 pt inside the image's bottom.
-    public static let shelfBarInset: CGFloat = 6
-    public static let shelfBarPadding: CGFloat = 3
-    public static let shelfBarRadius: CGFloat = 10
-    public static let shelfBarButtonWidth: CGFloat = 28
-    /// The compress shelf's four buttons in a cell at the narrowest panel.
-    public static let shelfBarButtonNarrowWidth: CGFloat = 24
-    public static let shelfBarButtonHeight: CGFloat = 24
-    public static let shelfBarScrim: Double = 0.5
-    /// Review: the Shelf's switch sits in a glass capsule 6 pt inside the
-    /// image's top-right corner.
-    public static let reviewSwitchInset: CGFloat = 6
-    public static let reviewSwitchPadding: CGFloat = 3
-    /// The Shelf's convert pill: as tall as the switch's capsule.
-    public static let shelfPillHeight: CGFloat = 21
-    public static let shelfPillPadding: CGFloat = 8
+    // The pills on a Shelf thumbnail: DesignMetrics+DropZoneImagePills.swift.
     /// Review's bar: two rows of bar pills 6 pt apart, 8 pt above the
     /// bottom (66 pt in all); the help above it keeps clear of it. In the
     /// Compress All | Use Originals pill a 12 pt hairline parts the two

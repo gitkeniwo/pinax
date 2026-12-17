@@ -237,7 +237,6 @@ import UniformTypeIdentifiers
     #expect(status.meta == "1920 × 960 · Saved next to original")
     let choice = try! #require(CompressFormatChoice(card))
     #expect(choice.label == "PNG → JPEG")
-    #expect(choice.shelfLabel == "PNG→JPG")
     // Too narrow for the full pill: `→ JPEG`, the full words in its help.
     #expect(choice.shortLabel == "→ JPEG")
     #expect(choice.shortHelp == "PNG → JPEG · Change Format")
@@ -853,9 +852,10 @@ import UniformTypeIdentifiers
     }
     typealias M = DesignMetrics.dropZone
     let cell = try #require(cells.map(\.width).min())
+    // The Compact card's buttons, where the List card's do not fit.
     let bar =
-      4 * M.shelfBarButtonNarrowWidth + 3 * M.iconButtonGap + 2 * M.shelfBarPadding
-      + 2 * M.shelfBarInset
+      4 * M.compactGlyphWidth + 3 * M.imagePillButtonGap + 2 * M.imagePillPadding
+      + 2 * M.imagePillInset
     #expect(bar <= cell)
   }
 

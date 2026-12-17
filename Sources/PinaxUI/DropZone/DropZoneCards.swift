@@ -1880,7 +1880,7 @@ struct ResultCardView: View {
 /// (on the Shelf, the thumbnail's): the header close button's glyph, help
 /// "Remove from Zone". It takes the card out of the zone only.
 struct DropZoneRemoveButton: View {
-  /// On a Shelf thumbnail: on the hover bar's dark glass.
+  /// On a Shelf thumbnail: on the picture's glass, as its other pills.
   var onImage = false
   let action: () -> Void
   @Environment(\.colorScheme) private var colorScheme
@@ -1898,15 +1898,18 @@ struct DropZoneRemoveButton: View {
         width: M.removeButtonSize, height: M.removeButtonSize,
         radius: onImage ? M.removeButtonSize / 2 : M.iconButtonRadius, onImage: onImage)
     )
-    .background {
-      if onImage {
-        Circle().fill(.ultraThinMaterial)
-          .overlay(Circle().fill(Color.black.opacity(M.shelfBarScrim)))
-      }
-    }
+    .modifier(OnImageGlass(onImage: onImage))
     .environment(\.colorScheme, onImage ? .dark : colorScheme)
     .dropZoneHelp(Self.help, alignment: .trailing)
     .accessibilityLabel(Self.help)
     .transition(.opacity)
+  }
+}
+
+private struct OnImageGlass: ViewModifier {
+  let onImage: Bool
+
+  func body(content: Content) -> some View {
+    if onImage { content.dropZoneImageGlass(Circle()) } else { content }
   }
 }

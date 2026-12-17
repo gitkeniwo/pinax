@@ -565,13 +565,7 @@ struct CompressFormatChooser: View {
         }
       }
     } label: {
-      HStack(spacing: M.formatPillGap) {
-        Text(shortens ? choice.shortLabel : choice.label)
-          .pinaxChipLabel()
-          .lineLimit(1)
-        Image(systemName: "chevron.down")
-          .pinaxGlyph(M.formatChevron, weight: .bold)
-      }
+      DropZoneFormatPillLabel(text: shortens ? choice.shortLabel : choice.label)
     }
     .menuStyle(.button)
     .menuIndicator(.hidden)

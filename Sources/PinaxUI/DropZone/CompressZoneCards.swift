@@ -278,11 +278,6 @@ struct CompressFormatChoice: Equatable {
   static let changeFormat = "Change Format"
   var shortHelp: String { "\(label) · \(Self.changeFormat)" }
 
-  /// The Shelf's, which has less room: `PNG→JPG`.
-  var shelfLabel: String {
-    label.replacingOccurrences(of: " → ", with: "→").replacingOccurrences(of: "JPEG", with: "JPG")
-  }
-
   /// A PNG: Convert to JPEG, Keep PNG. A JPEG: Keep JPEG, Convert to PNG.
   /// Another format cannot be kept: Convert to JPEG, Convert to PNG.
   func items(placement: LocalPlacement) -> [Item] {
@@ -697,6 +692,8 @@ struct CompressFormatPill: View {
   let shelf: Bool
   /// The List's pill where the full label does not fit: `→ JPEG`.
   var short = false
+  /// The Shelf's words: the label, or the short one where it does not fit.
+  var shelfWords: String?
   @Environment(\.colorScheme) private var colorScheme
 
   private typealias M = DesignMetrics.dropZone
@@ -717,21 +714,7 @@ struct CompressFormatPill: View {
       }
     } label: {
       if shelf {
-        HStack(spacing: M.tokenGap) {
-          Text(choice.shelfLabel).lineLimit(1)
-          Image(systemName: "chevron.down").imageScale(.small)
-        }
-        .foregroundStyle(.white)
-        .pinaxCaption()
-        .fontWeight(.semibold)
-        .padding(.horizontal, M.shelfPillPadding)
-        .frame(height: M.shelfPillHeight)
-        .background {
-          Capsule().fill(.ultraThinMaterial)
-            .overlay(Capsule().fill(Color.black.opacity(M.shelfBarScrim)))
-        }
-        .contentShape(Capsule())
-        .environment(\.colorScheme, .dark)
+        DropZoneImageFormatFace(text: shelfWords ?? choice.label)
       } else {
         HStack(spacing: M.tokenGap) {
           Text(shortens ? choice.shortLabel : choice.label).lineLimit(1)
@@ -746,7 +729,7 @@ struct CompressFormatPill: View {
     .menuIndicator(.hidden)
     .modifier(PillStyle(shelf: shelf))
     .fixedSize()
-    .help(shortens ? choice.shortHelp : choice.label)
+    .help(shortens || (shelf && shelfWords != choice.label) ? choice.shortHelp : choice.label)
     .accessibilityLabel("\(choice.label) \(card.filename)")
   }
 
@@ -812,8 +795,9 @@ struct CompressShelfCell: View {
       }
       .overlay(alignment: .topLeading) {
         if let choice = CompressFormatChoice(card) {
-          CompressFormatPill(card: card, choice: choice, model: model, shelf: true)
-            .padding(M.reviewSwitchInset)
+          DropZoneImageFormatFit(full: choice.label, short: choice.shortLabel) { words in
+            CompressFormatPill(card: card, choice: choice, model: model, shelf: true, shelfWords: words)
+          }
         }
       }
       .overlay(alignment: .bottomTrailing) {
@@ -824,10 +808,11 @@ struct CompressShelfCell: View {
       .overlay(alignment: .topTrailing) {
         if hovered && CompressCardActions.canRemove(status) {
           DropZoneRemoveButton(onImage: true) { model.remove(card.id) }
-            .padding(M.reviewSwitchInset)
+            .padding(M.imagePillInset)
             .dropZoneLayout(.remove, card: card.id)
         }
       }
+      .dropZoneImageBackdrop(card.thumbnail)
       Text(card.filename)
         .fontWeight(.semibold)
         .foregroundStyle(palette.primary)
@@ -870,40 +855,37 @@ struct CompressShelfCell: View {
     }
   }
 
-  /// The hover bar; narrower buttons where the cell is too narrow for it.
+  /// The hover bar: the List card's buttons on the picture's glass, the
+  /// Compact card's where the cell is too narrow for them.
   private func actionBar(_ status: CompressCardStatus) -> some View {
     ViewThatFits(in: .horizontal) {
-      actionBar(status, buttonWidth: M.shelfBarButtonWidth)
-      actionBar(status, buttonWidth: M.shelfBarButtonNarrowWidth)
+      actionBar(status, compact: false)
+      actionBar(status, compact: true)
     }
   }
 
-  private func actionBar(_ status: CompressCardStatus, buttonWidth: CGFloat) -> some View {
+  private func actionBar(_ status: CompressCardStatus, compact: Bool) -> some View {
     let specs = CompressCardActions.specs(for: status)
-    return HStack(spacing: M.iconButtonGap) {
+    return HStack(spacing: M.imagePillButtonGap) {
       ForEach(Array(specs.enumerated()), id: \.element.id) { index, spec in
         Button {
           CompressCardActions.perform(spec, card: card.id, model: model)
         } label: {
           Image(systemName: spec.symbol)
         }
-        .buttonStyle(
-          DropZoneIconButtonStyle(
-            width: buttonWidth, height: M.shelfBarButtonHeight, onImage: true))
+        .buttonStyle(DropZoneGlyphButtonStyle(symbol: spec.symbol))
         // Over the picture; the trailing end of the bar is the cell's.
         .dropZoneHelp(spec.help, alignment: index == 0 ? .center : .trailing)
         .accessibilityLabel(spec.help)
         .disabled(!CompressCardActions.isEnabled(spec, card: card, status: status))
       }
     }
-    .padding(M.shelfBarPadding)
-    .background {
-      let shape = RoundedRectangle(cornerRadius: M.shelfBarRadius, style: .continuous)
-      shape.fill(.ultraThinMaterial)
-        .overlay(shape.fill(Color.black.opacity(M.shelfBarScrim)))
-    }
-    .environment(\.colorScheme, .dark)
-    .padding(M.shelfBarInset)
+    .environment(\.dropZoneCompact, compact)
+    .environment(\.dropZoneCardHovered, true)
+    .padding(M.imagePillPadding)
+    .dropZoneImageGlass(RoundedRectangle(cornerRadius: M.imagePillRadius, style: .continuous))
+    .fixedSize()
+    .padding(M.imagePillInset)
   }
 }
 

@@ -81,7 +81,6 @@ import Testing
     let choice = try #require(
       model.cards[0].prepared.flatMap(DropZoneConvertChoice.init(prepared:)))
     #expect(choice.listLabel == "WEBP → JPEG")
-    #expect(choice.shelfLabel == "WEBP→JPG")
     #expect(choice.shortLabel == "→ JPEG")
     #expect(choice.shortHelp == "WEBP → JPEG · Change Format")
 

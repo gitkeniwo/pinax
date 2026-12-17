@@ -4,8 +4,8 @@ import SwiftUI
 
 /// One dropped item on the Shelf: a large status thumbnail, then the name, then
 /// one status word and the project token. Under the pointer the actions float
-/// on a glass bar inside the image's bottom edge, clear of the status; the full
-/// words are in the tooltips.
+/// on a glass pill inside the image's bottom edge, clear of the status; the
+/// full words are in the tooltips.
 struct ShelfCellView: View {
   let card: DropZoneModel.UploadCard
   @ObservedObject var model: DropZoneModel
@@ -47,7 +47,7 @@ struct ShelfCellView: View {
           reviewSwitch
         } else if hovered && DropZoneModel.canRemove(card) {
           DropZoneRemoveButton(onImage: true) { model.removeCard(card.id) }
-            .padding(M.reviewSwitchInset)
+            .padding(M.imagePillInset)
             .dropZoneLayout(.remove, card: card.id)
         }
       }
@@ -58,6 +58,7 @@ struct ShelfCellView: View {
           DropZoneShelfConvertPill(card: card, choice: choice, model: model)
         }
       }
+      .dropZoneImageBackdrop(card.thumbnail)
       .dropZoneLayout(.thumbnail, card: card.id)
       Text(card.filename)
         .fontWeight(.semibold)
@@ -163,47 +164,38 @@ struct ShelfCellView: View {
     }
   }
 
-  /// In review, always shown: the switch on a small capsule of the hover
-  /// bar's dark glass, inside the image's top-right corner.
+  /// In review, always shown: the switch on a capsule of the picture's
+  /// glass, the format pill's height, inside the image's top-right corner.
   private var reviewSwitch: some View {
     DropZoneReviewSwitch(card: card, model: model, showsLabel: false)
-      .padding(M.reviewSwitchPadding)
-      .background {
-        Capsule().fill(.ultraThinMaterial)
-          .overlay(Capsule().fill(Color.black.opacity(M.shelfBarScrim)))
-      }
-      .environment(\.colorScheme, .dark)
-      .padding(M.reviewSwitchInset)
+      .padding(.horizontal, M.imageSwitchPadding)
+      .frame(height: M.formatPillHeight)
+      .dropZoneImageGlass(Capsule())
+      .padding(M.imagePillInset)
   }
 
-  /// The hover bar: the List row's actions, white on a dark glass scrim
-  /// inside the image's bottom edge. Moving is the token's (and the context
+  /// The hover bar: the List card's buttons on the picture's glass, inside
+  /// the image's bottom edge. Moving is the token's (and the context
   /// menu's), as in List.
   private var actionBar: some View {
-    HStack(spacing: M.iconButtonGap) {
+    HStack(spacing: M.imagePillButtonGap) {
       let actions = ResultCardView.actions(card.id, model)
       ForEach(Array(actions.enumerated()), id: \.element.id) { index, action in
         Button(action: action.perform) {
           Image(systemName: action.symbol)
         }
-        .buttonStyle(
-          DropZoneIconButtonStyle(
-            width: M.shelfBarButtonWidth, height: M.shelfBarButtonHeight, onImage: true))
+        .buttonStyle(DropZoneGlyphButtonStyle(symbol: action.symbol))
         .dropZoneHelp(
           action.help, alignment: DropZoneHelp.alignment(index: index, count: actions.count))
         .accessibilityLabel(action.help)
       }
     }
     .disabled(!isDone)
-    .padding(M.shelfBarPadding)
-    .frame(maxWidth: .infinity)
-    .background {
-      let shape = RoundedRectangle(cornerRadius: M.shelfBarRadius, style: .continuous)
-      shape.fill(.ultraThinMaterial)
-        .overlay(shape.fill(Color.black.opacity(M.shelfBarScrim)))
-    }
-    .environment(\.colorScheme, .dark)
-    .padding(M.shelfBarInset)
+    .environment(\.dropZoneCardHovered, true)
+    .padding(M.imagePillPadding)
+    .dropZoneImageGlass(RoundedRectangle(cornerRadius: M.imagePillRadius, style: .continuous))
+    .fixedSize()
+    .padding(M.imagePillInset)
     .dropZoneLayout(.shelfBar, card: card.id)
   }
 }

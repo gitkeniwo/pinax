@@ -40,12 +40,6 @@ struct DropZoneConvertChoice: Equatable {
   /// The shortened pill's help: the full label, then what it does.
   var shortHelp: String { "\(listLabel) · Change Format" }
 
-  /// The Shelf's, which has less room: "HEIC→JPG".
-  var shelfLabel: String {
-    listLabel.replacingOccurrences(of: " → ", with: "→")
-      .replacingOccurrences(of: "JPEG", with: "JPG")
-  }
-
   struct Item: Equatable, Identifiable {
     let converts: Bool
     let title: String
@@ -141,8 +135,8 @@ struct DropZoneConvertPill: View {
   }
 }
 
-/// The Shelf's pill, on the thumbnail opposite the Compress switch and on
-/// the same dark glass.
+/// The Shelf's pill, on the thumbnail opposite the Compress switch: the
+/// List's format chip on the picture's glass.
 struct DropZoneShelfConvertPill: View {
   let card: DropZoneModel.UploadCard
   let choice: DropZoneConvertChoice
@@ -152,32 +146,17 @@ struct DropZoneShelfConvertPill: View {
 
   var body: some View {
     let enabled = DropZoneConvertChoice.isEnabled(card)
-    DropZoneConvertMenu(card: card, choice: choice, model: model) {
-      HStack(spacing: M.tokenGap) {
-        Text(choice.shelfLabel)
-          .lineLimit(1)
-        Image(systemName: "chevron.down")
-          .imageScale(.small)
+    DropZoneImageFormatFit(full: choice.listLabel, short: choice.shortLabel) { words in
+      DropZoneConvertMenu(card: card, choice: choice, model: model) {
+        DropZoneImageFormatFace(text: words)
+          .opacity(enabled ? 1 : M.reviewDimmedOpacity)
       }
-      .foregroundStyle(.white)
-      .pinaxCaption()
-      .fontWeight(.semibold)
-      .opacity(enabled ? 1 : M.reviewDimmedOpacity)
-      .padding(.horizontal, M.shelfPillPadding)
-      .frame(height: M.shelfPillHeight)
-      .background {
-        Capsule().fill(.ultraThinMaterial)
-          .overlay(Capsule().fill(Color.black.opacity(M.shelfBarScrim)))
-      }
-      .contentShape(Capsule())
+      .buttonStyle(.plain)
+      .fixedSize()
+      .disabled(!enabled)
+      .help(words == choice.listLabel ? choice.listLabel : choice.shortHelp)
     }
-    .buttonStyle(.plain)
-    .fixedSize()
-    .disabled(!enabled)
-    .environment(\.colorScheme, .dark)
-    .help(choice.listLabel)
     .accessibilityLabel("\(choice.listLabel) \(card.filename)")
     .dropZoneLayout(.convertPill, card: card.id)
-    .padding(M.reviewSwitchInset)
   }
 }
