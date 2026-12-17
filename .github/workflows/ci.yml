@@ -9,18 +9,100 @@ on:
 permissions:
   contents: read
 
-# Concurrency is set per job. A workflow-level group would cover `nightly` too,
-# and the next push to main would wait for its build before starting its tests.
+# A new push to a pull request cancels its whole older run, so that run's
+# `changes` job cannot finish late and start macOS jobs that would then cancel
+# the newer run's. Every other run gets a group of its own here; on main the
+# per-job groups below decide what waits.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# macOS runners are scarce, so on a pull request `changes` decides which of
+# the macOS jobs its files need. Their conditions fail open: they run unless
+# `changes` succeeded and said `false`, which covers a failed `changes` and
+# the events it is skipped for. A push or a manual run is never filtered;
+# releases need a `test` job that ran on the exact commit.
 jobs:
+  changes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      test: ${{ steps.filter.outputs.test }}
+      ui-tests: ${{ steps.filter.outputs.ui-tests }}
+      build-app: ${{ steps.filter.outputs.build-app }}
+    steps:
+      - id: filter
+        # On the step: a step that times out fails the job.
+        timeout-minutes: 3
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          EXPECTED: ${{ github.event.pull_request.changed_files }}
+        run: |
+          # One line per file: its path, then its old path if it was renamed.
+          files="$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" \
+            --jq '.[] | [.filename, .previous_filename // empty] | @tsv')"
+
+          listed=0 test=false ui=false app=false
+          while IFS=$'\t' read -r name previous; do
+            [ -n "$name" ] || continue
+            listed=$((listed + 1))
+            for path in "$name" ${previous:+"$previous"}; do
+              case "$path" in
+                PinaxApp/* | Package.swift | Package.resolved | Scripts/build-helpers.sh | .github/workflows/ci.yml)
+                  app=true ;;
+              esac
+              case "$path" in
+                # Read by the UI tests, so not design material.
+                Design/AppIcon/dock-icons.json | Design/MenuBarIcon/menu-bar-icons.json)
+                  test=true ui=true ;;
+                # Documentation and design material. CONTRIBUTING.md is not
+                # here: a test reads it.
+                docs/* | Design/* | skills/* | README.md | CHANGELOG.md | LICENSE) ;;
+                Tests/CatalogCoreTests/* | Tests/PinaxCLITests/*)
+                  test=true ;;
+                Sources/* | Tests/* | Scripts/* | Schemas/* | Packaging/* | PinaxApp/* | .github/* | \
+                  Package.swift | Package.resolved | CONTRIBUTING.md | .gitignore)
+                  test=true ui=true ;;
+                # A path this list doesn't know runs everything.
+                *)
+                  test=true ui=true app=true ;;
+              esac
+            done
+          done <<< "$files"
+
+          # An empty or short list (the API stops at 3000 files) proves nothing.
+          if [ "$listed" -eq 0 ] || [ "$listed" != "$EXPECTED" ]; then
+            echo "listed $listed of ${EXPECTED:-?} changed files; running everything"
+            test=true ui=true app=true
+          fi
+
+          printf 'test=%s\nui-tests=%s\nbuild-app=%s\n' "$test" "$ui" "$app" | tee -a "$GITHUB_OUTPUT"
+
+  # Needs no Xcode and takes seconds, so it always runs.
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint source rules
+        run: Scripts/lint-source-rules.sh
+
   test:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.test != 'false') }}
     runs-on: macos-26
     timeout-minutes: 45
     concurrency:
       group: ci-test-${{ github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     env:
-      # Leaves PinaxUITests out of the package, so this job doesn't compile
-      # tests it never runs. Set for the whole job: the build and both
+      # Leaves the UI out of the package (the PinaxUI target and its tests),
+      # so this job doesn't compile it. Set for the whole job: the build and both
       # `--skip-build` test steps have to see the same package.
       PINAX_SKIP_UI_TESTS: "1"
     steps:
@@ -40,8 +122,6 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: 1
           HOMEBREW_NO_ENV_HINTS: 1
         run: brew install mozjpeg oxipng && /opt/homebrew/opt/mozjpeg/bin/cjpeg -version && oxipng --version
-      - name: Lint source rules
-        run: Scripts/lint-source-rules.sh
       # Everything but the UI tests, which need a different macOS version and
       # run in `ui-tests` below. One build, then a step per test target, so a
       # red check shows which part failed. FocusSerial tests need a focused
@@ -65,6 +145,8 @@ jobs:
   # flake on shared runners, so they are skipped here and run nightly in
   # `ui-stability.yml`; Scripts/ui-stability-set.sh names them.
   ui-tests:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ui-tests != 'false') }}
     runs-on: macos-15
     timeout-minutes: 40
     concurrency:
@@ -87,8 +169,12 @@ jobs:
       - name: UI tests
         run: swift test --skip-build --no-parallel --filter PinaxUITests --skip FocusSerial --skip "$(Scripts/ui-stability-set.sh)"
 
+  # On a pull request, only for changes to the app project, the package or the
+  # helpers. Every push to main builds it, which is where other changes get
+  # compiled into the app with the newest Xcode.
   build-app:
-    if: github.event_name == 'pull_request'
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.build-app != 'false') }}
     runs-on: macos-26
     timeout-minutes: 45
     concurrency:
@@ -96,8 +182,8 @@ jobs:
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@v4
-      # Pull requests check one architecture. The `nightly` job and releases
-      # build both, through Scripts/build-dist.sh.
+      # One architecture is enough here. The nightly build and releases build
+      # both, through Scripts/build-dist.sh.
       - run: |
           xcodebuild -quiet -project PinaxApp/PinaxApp.xcodeproj -scheme PinaxApp \
             -configuration Release -destination "generic/platform=macOS" \
@@ -105,73 +191,15 @@ jobs:
             ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
       # The encoders release builds put in the app and the CLI zip.
       - uses: actions/cache@v4
+        id: helpers
         with:
           path: .build/helpers
           key: helpers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Scripts/build-helpers.sh') }}
+      # build-helpers.sh needs it only when there is something to build.
       - name: Install nasm
+        if: steps.helpers.outputs.cache-hit != 'true'
         env:
           HOMEBREW_NO_INSTALL_CLEANUP: 1
           HOMEBREW_NO_ENV_HINTS: 1
         run: brew install nasm
       - run: Scripts/build-helpers.sh .build/helpers
-
-  # Rolling prerelease: the `nightly` tag and release always point at the
-  # latest main commit that passed the tests.
-  nightly:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: test
-    runs-on: macos-26
-    timeout-minutes: 60
-    permissions:
-      contents: write
-    # Never cancelled once started: that could stop it halfway through
-    # publishing. A newer nightly waits for it instead.
-    concurrency:
-      group: nightly
-      cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Import signing certificate
-        env:
-          SIGNING_CERT_P12: ${{ secrets.SIGNING_CERT_P12 }}
-          SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
-        run: Scripts/ci-import-cert.sh
-      - uses: actions/cache@v4
-        with:
-          path: .build/helpers
-          key: helpers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Scripts/build-helpers.sh') }}
-      - name: Install nasm
-        env:
-          HOMEBREW_NO_INSTALL_CLEANUP: 1
-          HOMEBREW_NO_ENV_HINTS: 1
-        run: brew install nasm
-      - name: Build
-        run: |
-          VERSION="$(sed -n 's/.*static let current = "\(.*\)".*/\1/p' Sources/CatalogCore/CatalogCore.swift)"
-          Scripts/build-dist.sh "$VERSION" nightly "$RUNNER_TEMP/dist"
-      - name: Publish the nightly prerelease
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          DIST="$RUNNER_TEMP/dist"
-          SHORT="$(git rev-parse --short HEAD)"
-          cat > "$DIST/NOTES.md" <<NOTES
-          Automated build of \`main\` at ${SHORT}, $(date -u '+%Y-%m-%d %H:%M UTC').
-
-          Untested beyond CI and not notarized. For stable versions use Homebrew:
-          \`brew install --cask gitkeniwo/pinax/pinax\`.
-          NOTES
-          git tag -f nightly
-          git push -f origin refs/tags/nightly
-          if gh release view nightly >/dev/null 2>&1; then
-            gh release edit nightly --prerelease --title "Pinax nightly" --notes-file "$DIST/NOTES.md"
-            gh release upload nightly --clobber "$DIST/Pinax-nightly.zip" "$DIST/pinax-cli-nightly.zip" "$DIST/SHA256SUMS"
-          else
-            gh release create nightly --prerelease --title "Pinax nightly" --notes-file "$DIST/NOTES.md" \
-              "$DIST/Pinax-nightly.zip" "$DIST/pinax-cli-nightly.zip" "$DIST/SHA256SUMS"
-          fi
-      - name: Remove the signing keychain
-        if: always()
-        run: '[ -z "${PINAX_SIGN_KEYCHAIN:-}" ] || security delete-keychain "$PINAX_SIGN_KEYCHAIN"'
