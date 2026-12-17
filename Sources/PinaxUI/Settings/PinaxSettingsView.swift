@@ -101,7 +101,8 @@ public struct PinaxSettingsView: View {
     case .appearance: AppearanceSettingsPane(preferences: preferences)
     case .dropZone:
       DropZoneSettingsPane(
-        preferences: preferences, projects: app.projects, libraryName: app.panelLibraryName)
+        preferences: preferences, projects: app.projects, libraryName: app.panelLibraryName,
+        requestedZone: app.dropZoneSettingsZone)
     case .compress:
       CompressSettingsPane(
         preferences: preferences.localCompress, showHistory: app.onShowCompressHistory)

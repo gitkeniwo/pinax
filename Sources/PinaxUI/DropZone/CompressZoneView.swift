@@ -73,6 +73,9 @@ struct CompressZoneView: View {
       in: RoundedRectangle(cornerRadius: M.panelRadius, style: .continuous),
       tint: palette.panelTint, rim: palette.panelRim)
     .overlay(alignment: .topLeading) { preview }
+    // Help that would reach the bottom pills goes above its button.
+    .dropZoneHelpLayer(
+      bottomReserve: isEmpty ? M.panelBottomInset : M.panelBottomInset + M.barHeight)
     .coordinateSpace(name: DropZoneView.space)
     .modifier(DropTarget(model: model, state: state, isOn: !isPreview))
   }
@@ -111,15 +114,13 @@ struct CompressZoneView: View {
     if isEmpty {
       emptyState
     } else {
-      // No gap above the footer: the list scrolls up to its rule.
-      VStack(spacing: DesignMetrics.spacing.none) {
+      // The list stops 6 pt above the two bottom pills.
+      VStack(spacing: M.barTop) {
         switch state.layout {
         case .list: list
         case .shelf: shelf
         }
         CompressZoneFooter(model: model)
-          .padding(.horizontal, -M.panelInset)
-          .padding(.bottom, -M.panelBottomInset)
       }
     }
   }
@@ -206,22 +207,10 @@ struct CompressZoneView: View {
   private var header: some View {
     HStack(spacing: M.headerSpacing) {
       quickMenu
-      Button {
-        model.togglePin()
-      } label: {
-        Image(systemName: model.isPinned ? "pin.fill" : "pin")
-      }
-      .buttonStyle(DropZoneIconButtonStyle.header)
-      .dropZoneHelp(model.isPinned ? "Unpin" : "Pin", below: true)
-      .accessibilityLabel(model.isPinned ? "Unpin" : "Pin")
-      Button {
-        model.dismiss()
-      } label: {
-        Image(systemName: "xmark.circle.fill")
-      }
-      .buttonStyle(DropZoneIconButtonStyle.header)
-      .dropZoneHelp("Close", alignment: .trailing, below: true)
-      .accessibilityLabel("Close")
+      DropZoneHeaderButtons(
+        isPinned: model.isPinned, togglePin: model.togglePin,
+        openSettings: { [model] in model.onOpenDropZoneSettings?() },
+        close: model.dismiss)
     }
   }
 
@@ -328,44 +317,48 @@ struct CompressZoneFooter: View {
   }
 
   var body: some View {
-    let palette = DropZonePalette.of(colorScheme)
     let processing = model.isProcessing
     let words = Self.words(processing: processing, progress: model.progress, totals: model.totals)
-    HStack(spacing: M.reviewButtonGap) {
-      summary(words, palette)
-      Spacer(minLength: 0)
+    HStack(spacing: M.barGap) {
+      // Where the whole total does not fit, the size before goes first;
+      // the saving always stays.
+      ViewThatFits(in: .horizontal) {
+        summary(words, before: true)
+        summary(words, before: false)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.horizontal, M.barSummaryPadding)
+      .modifier(DropZoneBarPill())
       if processing {
         Button(CompressZoneView.stopAll) { model.stopAll() }
-          .buttonStyle(ReviewButtonStyle(isPrimary: false))
+          .buttonStyle(DropZoneBarButtonStyle())
       } else if !model.cards.isEmpty || model.batch != nil {
         Button(CompressZoneView.clearAll) { model.clearAll() }
-          .buttonStyle(ReviewButtonStyle(isPrimary: false))
+          .buttonStyle(DropZoneBarButtonStyle())
       }
     }
-    .dropZoneBarInsets()
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .overlay(alignment: .top) {
-      Rectangle().fill(palette.rule).frame(height: M.reviewBarRule)
-    }
+    .frame(maxWidth: .infinity)
   }
 
-  private func summary(_ words: Words, _ palette: DropZonePalette) -> some View {
-    var text = Text(words.lead).fontWeight(.semibold).foregroundStyle(palette.primary)
-    if !words.rest.isEmpty {
-      text = Text("\(text) · \(words.rest)")
+  private func summary(_ words: Words, before: Bool) -> some View {
+    let palette = DropZonePalette.of(colorScheme)
+    let rest = before ? words.rest : (words.rest.components(separatedBy: " → ").last ?? "")
+    return HStack(spacing: M.barSummaryGap) {
+      Text(words.lead).fontWeight(.semibold).foregroundStyle(palette.primary)
+      if !rest.isEmpty {
+        Text(rest)
+      }
+      if let percent = words.percent {
+        DropZoneSavingMark(percent: percent, isSaving: words.isSaving)
+      }
+      if let failed = words.failed {
+        Text(failed).foregroundStyle(palette.failed)
+      }
     }
-    if let percent = words.percent {
-      let mark = Text(percent).fontWeight(.semibold)
-        .foregroundStyle(words.isSaving ? palette.done : palette.secondary)
-      text = Text("\(text) · \(mark)")
-    }
-    if let failed = words.failed {
-      text = Text("\(text) · \(Text(failed).foregroundStyle(palette.failed))")
-    }
-    return text
-      .foregroundStyle(palette.secondary)
-      .pinaxSecondary()
-      .monospacedDigit()
-      .lineLimit(1)
+    .foregroundStyle(palette.secondary)
+    .pinaxBarLabel()
+    .monospacedDigit()
+    .lineLimit(1)
+    .fixedSize()
   }
 }

@@ -196,8 +196,10 @@ public final class CompressZoneModel: ObservableObject {
   public var restoreBatchOriginals: (() -> Void)?
   /// Called when the batch card is removed or cleared from the zone.
   public var onBatchCleared: (() -> Void)?
-  /// Settings ▸ Drop Zone, from the header menu's Compress Settings….
+  /// Settings ▸ Compress, from the header menu's Compress Settings….
   public var onOpenSettings: (() -> Void)?
+  /// The header's Settings button: Settings ▸ Drop Zone, on this zone.
+  public var onOpenDropZoneSettings: (() -> Void)?
 
   // MARK: Seams
 

@@ -76,6 +76,10 @@ public struct DropZoneView: View {
       in: RoundedRectangle(cornerRadius: DesignMetrics.dropZone.panelRadius, style: .continuous),
       tint: palette.panelTint, rim: palette.panelRim)
     .overlay(alignment: .topLeading) { preview }
+    // Help that would reach Review's bar goes above its button.
+    .dropZoneHelpLayer(
+      bottomReserve: model.isReviewing
+        ? DesignMetrics.dropZone.reviewBarHeight : DesignMetrics.dropZone.panelBottomInset)
     .coordinateSpace(name: Self.space)
     .modifier(PanelMotionReporter(report: motionReport))
     .modifier(PanelHookup(
@@ -224,25 +228,10 @@ public struct DropZoneView: View {
   private var header: some View {
     HStack(spacing: DesignMetrics.dropZone.headerSpacing) {
       projectPicker
-      // Pinned, the panel never hides on its own (this run only).
-      Button {
-        model.togglePin()
-      } label: {
-        Image(systemName: model.isPinned ? "pin.fill" : "pin")
-      }
-      .buttonStyle(DropZoneIconButtonStyle.header)
-      .dropZoneHelp(model.isPinned ? "Unpin" : "Pin", below: true)
-      .accessibilityLabel(model.isPinned ? "Unpin" : "Pin")
-      .dropZoneLayout(.action("Pin"))
-      Button {
-        model.dismiss()
-      } label: {
-        Image(systemName: "xmark.circle.fill")
-      }
-      .buttonStyle(DropZoneIconButtonStyle.header)
-      .dropZoneHelp("Close", alignment: .trailing, below: true)
-      .accessibilityLabel("Close")
-      .dropZoneLayout(.action("Close"))
+      DropZoneHeaderButtons(
+        isPinned: model.isPinned, togglePin: model.togglePin,
+        openSettings: { [model] in model.onOpenDropZoneSettings?() },
+        close: model.dismiss)
     }
   }
 
@@ -553,5 +542,45 @@ enum PasteboardWriter {
   static func copy(_ string: String, to pasteboard: NSPasteboard = .general) {
     pasteboard.clearContents()
     pasteboard.setString(string, forType: .string)
+  }
+}
+
+/// The header's three buttons after the pill: Pin, Settings ▸ Drop Zone
+/// and Close, 24 pt each, 1 pt apart, their help below them.
+struct DropZoneHeaderButtons: View {
+  let isPinned: Bool
+  let togglePin: () -> Void
+  let openSettings: () -> Void
+  let close: () -> Void
+
+  static let settingsSymbol = "gearshape"
+  static let settingsHelp = "Settings"
+
+  var body: some View {
+    HStack(spacing: DesignMetrics.dropZone.headerGlyphGap) {
+      // Pinned, the panel never hides on its own (this run only).
+      let pin = isPinned ? "pin.fill" : "pin"
+      Button(action: togglePin) {
+        Image(systemName: pin)
+      }
+      .buttonStyle(DropZoneGlyphButtonStyle(symbol: pin, place: .header))
+      .dropZoneHelp(isPinned ? "Unpin" : "Pin")
+      .accessibilityLabel(isPinned ? "Unpin" : "Pin")
+      .dropZoneLayout(.action("Pin"))
+      Button(action: openSettings) {
+        Image(systemName: Self.settingsSymbol)
+      }
+      .buttonStyle(DropZoneGlyphButtonStyle(symbol: Self.settingsSymbol, place: .header))
+      .dropZoneHelp(Self.settingsHelp)
+      .accessibilityLabel(Self.settingsHelp)
+      .dropZoneLayout(.action("Settings"))
+      Button(action: close) {
+        Image(systemName: "xmark.circle.fill")
+      }
+      .buttonStyle(DropZoneGlyphButtonStyle(symbol: "xmark.circle.fill", place: .header))
+      .dropZoneHelp("Close", alignment: .trailing)
+      .accessibilityLabel("Close")
+      .dropZoneLayout(.action("Close"))
+    }
   }
 }

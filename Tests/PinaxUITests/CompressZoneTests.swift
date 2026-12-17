@@ -820,6 +820,51 @@ import UniformTypeIdentifiers
     #expect(DropZoneHelp.alignment(index: 0, count: 1) == .leading)
   }
 
+  @Test("Help goes 3 pt below its button, above it near the bottom pills, and stays in the panel")
+  func helpPlacement() {
+    let panel = CGSize(width: 345, height: 480)
+    let size = CGSize(width: 60, height: 18)
+    let reserve = DesignMetrics.dropZone.panelBottomInset + DesignMetrics.dropZone.barHeight
+    let button = CGRect(x: 100, y: 200, width: 28, height: 22)
+    let below = DropZoneHelpPlacement.origin(
+      target: button, size: size, kind: .button(.center), panel: panel, bottomReserve: reserve)
+    #expect(below.y == button.maxY + 3)
+    #expect(below.x == button.midX - size.width / 2)
+    // Near the bottom: above, clear of the pills.
+    let low = CGRect(x: 100, y: 420, width: 28, height: 22)
+    let above = DropZoneHelpPlacement.origin(
+      target: low, size: size, kind: .button(.center), panel: panel, bottomReserve: reserve)
+    #expect(above.y == low.minY - 3 - size.height)
+    // The header's Close: its trailing edge, inside the panel.
+    let close = CGRect(x: 311, y: 9, width: 24, height: 24)
+    let trailing = DropZoneHelpPlacement.origin(
+      target: close, size: size, kind: .button(.trailing), panel: panel, bottomReserve: reserve)
+    #expect(trailing.x + size.width <= panel.width - DesignMetrics.dropZone.helpEdgeInset)
+    #expect(trailing.y == close.maxY + 3)
+    // A cut-off line opens over itself, 7 pt left and 2 pt up.
+    let line = CGRect(x: 80, y: 150, width: 200, height: 15)
+    let full = DropZoneHelpPlacement.origin(
+      target: line, size: CGSize(width: 240, height: 19), kind: .fullText, panel: panel,
+      bottomReserve: reserve)
+    #expect(full == CGPoint(x: 73, y: 148))
+  }
+
+  @Test("Card and header glyphs take their own sizes and offsets")
+  func glyphTable() {
+    #expect(DropZoneGlyph.spec("doc.on.doc") == .init(size: 10, offset: 0.1))
+    #expect(DropZoneGlyph.spec("folder") == .init(size: 11.5, offset: 0.3))
+    #expect(DropZoneGlyph.spec("arrow.uturn.backward") == .init(size: 12, offset: -0.6))
+    #expect(DropZoneGlyph.spec("gearshape") == .init(size: 12, offset: 0.2))
+    #expect(DropZoneGlyph.spec("pin.fill") == DropZoneGlyph.spec("pin"))
+  }
+
+  @Test("The format pill's choices are named by the format they make")
+  func formatChoiceLabels() {
+    #expect(CompressFormatChooser.label(.jpeg, sourceKind: "PNG") == "JPEG")
+    #expect(CompressFormatChooser.label(.png, sourceKind: "JPEG") == "PNG")
+    #expect(CompressFormatChooser.label(.keepFormat, sourceKind: "PNG") == "PNG")
+  }
+
   private func hostCompressZone(width: CGFloat, layout: DropZoneLayout) async throws
     -> [DropZoneLayoutKey.Part: CGRect]
   {

@@ -19,13 +19,20 @@ struct DropZoneSettingsPane: View {
   var libraryName: String?
   @ObservedObject private var compress: LocalCompressPreferences
   /// Which zone the preview shows and Look edits.
-  @State private var previewZone: DropZonePreviewZone = .upload
+  @State private var previewZone: DropZonePreviewZone
+  /// The zone whose header button opened the page: the preview turns to it.
+  private let requestedZone: DropZonePreviewZone
 
-  init(preferences: PreferencesStore, projects: [Project] = [], libraryName: String? = nil) {
+  init(
+    preferences: PreferencesStore, projects: [Project] = [], libraryName: String? = nil,
+    requestedZone: DropZonePreviewZone = .upload
+  ) {
     self.preferences = preferences
     self.projects = projects
     self.libraryName = libraryName
     self.compress = preferences.localCompress
+    self.requestedZone = requestedZone
+    _previewZone = State(initialValue: requestedZone)
   }
 
   /// A fixed project that is gone shows as Current Project, which is what
@@ -94,6 +101,7 @@ struct DropZoneSettingsPane: View {
         .padding(.top, Metrics.pageTopInset)
         .padding(.trailing, Metrics.previewTrailingInset)
     }
+    .onChange(of: requestedZone) { _, zone in previewZone = zone }
   }
 
   private var form: some View {

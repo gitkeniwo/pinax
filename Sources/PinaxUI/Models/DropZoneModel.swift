@@ -173,6 +173,8 @@ public final class DropZoneModel: ObservableObject {
   public var onOpenBackendSettings: ((String) -> Void)?
   /// Set Up Backend…: the main window's first-run flow.
   public var onSetUpBackend: (() -> Void)?
+  /// The header's Settings button: Settings ▸ Drop Zone.
+  public var onOpenDropZoneSettings: (() -> Void)?
   /// Without a backend the panel takes no drop and says so; the shell pushes
   /// it in.
   @Published public var hasBackend = true

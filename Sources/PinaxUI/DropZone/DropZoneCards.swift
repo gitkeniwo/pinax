@@ -1252,90 +1252,15 @@ struct DropZoneCardAction: Identifiable {
 
 /// An icon button with a rounded hover ground and the canvas's weight.
 /// The control is a plain `Button`; no system style draws a hover ground on
-/// macOS 15, so this style only adds that ground and the size.
-/// The panels' button help. A drop zone panel never becomes key and is
-/// up while another app is active, where AppKit shows no tooltips; so
-/// after the same short pause the words are drawn in the panel, above the
-/// button (below it in the header). `alignment` keeps them inside the
-/// panel at the ends of a row.
-struct DropZoneHelp: ViewModifier {
-  let text: String
-  var alignment: HorizontalAlignment = .center
-  var below = false
-  @State private var shown = false
-  @State private var pending: Task<Void, Never>?
-  @Environment(\.colorScheme) private var colorScheme
-
-  static let delay: Duration = .milliseconds(600)
-
-  /// The ends of a row of `count` buttons align their help to that end.
-  static func alignment(index: Int, count: Int) -> HorizontalAlignment {
-    index == 0 ? .leading : index == count - 1 ? .trailing : .center
-  }
-
-  func body(content: Content) -> some View {
-    content
-      .onHover { inside in
-        pending?.cancel()
-        if inside {
-          pending = Task { @MainActor in
-            try? await Task.sleep(for: Self.delay)
-            if !Task.isCancelled { shown = true }
-          }
-        } else {
-          shown = false
-        }
-      }
-      .simultaneousGesture(TapGesture().onEnded { pending?.cancel(); shown = false })
-      .overlay(alignment: Alignment(horizontal: alignment, vertical: below ? .bottom : .top)) {
-        if shown { caption }
-      }
-      .zIndex(shown ? 1 : 0)
-  }
-
-  private var caption: some View {
-    let palette = DropZonePalette.of(colorScheme)
-    let shape = RoundedRectangle(cornerRadius: DesignMetrics.dropZone.tokenRadius, style: .continuous)
-    let gap = DesignMetrics.dropZone.helpGap
-    return Text(text)
-      .pinaxCaption()
-      .foregroundStyle(palette.primary)
-      .lineLimit(1)
-      .fixedSize()
-      .padding(.horizontal, DesignMetrics.dropZone.helpPadding)
-      .padding(.vertical, DesignMetrics.dropZone.helpPadding / 2)
-      .background(.regularMaterial, in: shape)
-      .overlay(shape.strokeBorder(palette.cardRim, lineWidth: DesignMetrics.dropZone.cardRimWidth))
-      .alignmentGuide(.top) { $0[.bottom] + gap }
-      .alignmentGuide(.bottom) { $0[.top] - gap }
-      .allowsHitTesting(false)
-      .accessibilityHidden(true)
-      .transition(.opacity)
-  }
-}
-
-extension View {
-  /// `.help` for a button in a drop zone panel; see `DropZoneHelp`.
-  func dropZoneHelp(
-    _ text: String, alignment: HorizontalAlignment = .center, below: Bool = false
-  ) -> some View {
-    modifier(DropZoneHelp(text: text, alignment: alignment, below: below))
-  }
-}
-
+/// macOS 15, so this style only adds that ground and the size. The Shelf's
+/// bars and the remove button keep it; the header and List rows use
+/// `DropZoneGlyphButtonStyle`.
 struct DropZoneIconButtonStyle: ButtonStyle {
   var width: CGFloat = DesignMetrics.dropZone.iconButtonWidth
   var height: CGFloat = DesignMetrics.dropZone.iconButtonHeight
   var radius: CGFloat = DesignMetrics.dropZone.iconButtonRadius
   /// Over an image (the Shelf bar): white symbols on a dark scrim.
   var onImage = false
-
-  /// The header's pin and close: a little taller than a card's buttons.
-  static var header: DropZoneIconButtonStyle {
-    DropZoneIconButtonStyle(
-      height: DesignMetrics.dropZone.headerButtonHeight,
-      radius: DesignMetrics.dropZone.headerButtonRadius)
-  }
 
   func makeBody(configuration: Configuration) -> some View {
     HoverGround(
@@ -1590,7 +1515,8 @@ struct ResultCardView: View {
   private typealias M = DesignMetrics.dropZone
 
   var body: some View {
-    HStack(alignment: .top, spacing: M.cardGap) {
+    // The thumbnail centred on the card's height.
+    HStack(alignment: .center, spacing: M.cardGap) {
       StatusThumbnail(
         card: card, width: M.thumbnail, height: M.thumbnail, radius: M.thumbnailRadius,
         knob: M.knobList, reducesMotion: state.reducesMotion, retry: retryAction
@@ -1601,25 +1527,28 @@ struct ResultCardView: View {
           imageSize: card.thumbnail.map { CGSize(width: $0.width, height: $0.height) })
       }
       .dropZoneLayout(.thumbnail, card: card.id)
-      VStack(alignment: .leading, spacing: M.cardLineSpacing) {
-        Text(card.filename)
-          .fontWeight(.semibold)
-          .pinaxBody()
-          .lineLimit(1)
-          .truncationMode(.middle)
-          .help(card.fileURL.path)
-          // Room for the × at all times, so nothing moves when it shows.
-          .padding(.trailing, M.removeButtonSize)
-          .dropZoneLayout(.filename, card: card.id)
-        Group {
-          statusLine
-            .dropZoneLayout(.statusText, card: card.id)
-          metaRow
+      VStack(alignment: .leading, spacing: M.cardRowGap) {
+        VStack(alignment: .leading, spacing: M.cardLineSpacing) {
+          Text(card.filename)
+            .fontWeight(.semibold)
+            .pinaxBody()
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .help(card.fileURL.path)
+            // Room for the × at all times, so nothing moves when it shows.
+            .padding(.trailing, M.removeButtonSize)
+            .dropZoneLayout(.filename, card: card.id)
+          Group {
+            statusLine
+              .dropZoneLayout(.statusText, card: card.id)
+            metaRow
+          }
+          .animation(
+            DropZonePanelMotion.status(reducesMotion: state.reducesMotion), value: status.kind)
         }
-        .animation(
-          DropZonePanelMotion.status(reducesMotion: state.reducesMotion), value: status.kind)
         actionRow
           .padding(.leading, -M.actionRowLead)
+          .environment(\.dropZoneCardHovered, hovered)
           .dropZoneLayout(.buttons, card: card.id)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
@@ -1898,15 +1827,18 @@ struct ResultCardView: View {
     if model.reviewBatch.contains(card.id) {
       DropZoneReviewSwitch(card: card, model: model)
         .padding(.leading, M.actionRowLead)
-        .frame(height: M.iconButtonHeight)
+        .frame(height: M.cardGlyphHeight)
     } else {
       let actions = self.actions
-      ForEach(Array(actions.enumerated()), id: \.element.id) { index, action in
-        actionButton(
-          action, alignment: DropZoneHelp.alignment(index: index, count: actions.count))
-          .disabled(!isDone)
-          .dropZoneLayout(.action(action.id), card: card.id)
+      HStack(spacing: M.cardButtonGap) {
+        ForEach(Array(actions.enumerated()), id: \.element.id) { index, action in
+          actionButton(
+            action, alignment: DropZoneHelp.alignment(index: index, count: actions.count))
+            .disabled(!isDone)
+            .dropZoneLayout(.action(action.id), card: card.id)
+        }
       }
+      .modifier(DropZoneActionCapsule(shown: hovered, isActive: isDone))
     }
   }
 
@@ -1919,7 +1851,7 @@ struct ResultCardView: View {
     Button(action: action.perform) {
       Image(systemName: action.symbol)
     }
-    .buttonStyle(DropZoneIconButtonStyle())
+    .buttonStyle(DropZoneGlyphButtonStyle(symbol: action.symbol))
     .dropZoneHelp(action.help, alignment: alignment)
     .accessibilityLabel(action.help)
     .fixedSize()

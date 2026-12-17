@@ -103,6 +103,9 @@ public final class PinaxAppModel: ObservableObject {
   /// The Settings window's page; Add Source… and Open Project Settings…
   /// on the reports turn it to Projects.
   @Published public var settingsTab: SettingsTab = .general
+  /// Which zone Settings ▸ Drop Zone's preview shows when it opens: the
+  /// zone whose Settings button opened it.
+  @Published var dropZoneSettingsZone: DropZonePreviewZone = .upload
   /// The catalog's projects, for the Project menu;
   /// mirrored from the drop zone's list, which the same menu writes into.
   @Published public private(set) var projects: [Project] = [] {
@@ -533,6 +536,9 @@ public final class PinaxAppModel: ObservableObject {
     zoneModel.libraryName = panelLibraryName
     zoneModel.onOpenBackendSettings = { [weak self] slug in
       self?.openBackendSettings(slug: slug)
+    }
+    zoneModel.onOpenDropZoneSettings = { [weak self] in
+      self?.openDropZoneSettings(zone: .upload)
     }
     zoneModel.onUploadsSettled = { [weak galleryModel, weak self] in
       guard let galleryModel else { return }
@@ -1081,6 +1087,7 @@ public final class PinaxAppModel: ObservableObject {
       preferences: preferences.localCompress,
       activity: LocalCompressActivity(database: database, mode: .daily))
     model.onOpenSettings = { [weak self] in self?.openCompressSettings() }
+    model.onOpenDropZoneSettings = { [weak self] in self?.openDropZoneSettings(zone: .compress) }
     let photoLibrary = SystemPhotoLibrary()
     model.photoLibrary = photoLibrary
     let compress = preferences.localCompress
@@ -1173,6 +1180,12 @@ public final class PinaxAppModel: ObservableObject {
 
   /// Selects Settings ▸ Drop Zone and brings the Settings window forward.
   public func openDropZoneSettings() {
+    openDropZoneSettings(zone: .upload)
+  }
+
+  /// The same, its preview and Look on `zone`.
+  func openDropZoneSettings(zone: DropZonePreviewZone) {
+    dropZoneSettingsZone = zone
     settingsTab = .dropZone
     NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
     NSApp.activate(ignoringOtherApps: true)
