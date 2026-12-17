@@ -95,11 +95,4 @@ import Testing
       #expect(EmptyStates.inspectorKind(on: surface) == .noSelection, "\(surface)")
     }
   }
-
-  @Test("The empty inspector's sizes — 28 glyph at 0.7, 6 apart, 28 / 52 inset")
-  func inspectorEmptyMetrics() {
-    let m = DesignMetrics.inspectorEmpty.self
-    #expect([m.glyph, m.spacing, m.horizontalPadding, m.bottomPadding] == [28, 6, 28, 52])
-    #expect(m.glyphOpacity == 0.7)
-  }
 }

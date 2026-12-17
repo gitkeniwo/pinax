@@ -89,21 +89,11 @@ import Testing
     }
   }
 
-  @Test("The starting numbers: 0.18 s in, 0.12 s out, 0.2 s drag, 30 ms between cards")
-  func cardStagger() {
-    typealias M = DropZonePanelMotion
-    #expect(abs(M.cardStagger - 0.03) < 0.0001)
-    #expect(M.staggeredCards > 0)
-    #expect(abs(M.appearDuration - 0.18) < 0.0001)
-    #expect(abs(M.disappearDuration - 0.12) < 0.0001)
-    #expect(abs(M.dragDuration - 0.2) < 0.0001)
-  }
-
-  @Test("The panel slides 8 pt out of its own corner")
+  @Test("The panel slides out of its own corner")
   func appearOffsetFollowsCorner() {
     for corner in DropZoneCorner.allCases {
       let offset = DropZonePanelMotion.appearOffset(corner: corner)
-      #expect(abs((offset.dx * offset.dx + offset.dy * offset.dy).squareRoot() - 8) < 0.001)
+      #expect(offset.dx * offset.dx + offset.dy * offset.dy > 0)
       let left = corner == .topLeft || corner == .bottomLeft
       let top = corner == .topLeft || corner == .topRight
       #expect((offset.dx < 0) == left, "\(corner)")

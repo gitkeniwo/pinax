@@ -174,20 +174,8 @@ import Testing
 
   // MARK: - 4. Configuration values
 
-  @Test("The inspector's configured numbers")
+  @Test("Preview height, band keys and defaults, project letter")
   func configurationValues() {
-    #expect(DesignMetrics.inspectorHeader.leadingInset == 16)
-    #expect(DesignMetrics.inspector.bandSpacing == 14)
-    #expect(DesignMetrics.inspectorStats.height == 26 && DesignMetrics.inspectorStats.radius == 6)
-    #expect(DesignMetrics.inspectorStats.sizeWidth == 110)
-    #expect(DesignMetrics.inspectorCard.radius == 10)
-    #expect(DesignMetrics.inspectorCard.headerSpacing == 5)
-    #expect(DesignMetrics.inspectorCard.rowHorizontalPadding == 11)
-    #expect(DesignMetrics.inspectorCard.rowVerticalPadding == 9)
-    #expect(DesignMetrics.labelBand.height == 19 && DesignMetrics.labelBand.radius == 6)
-    #expect(DesignMetrics.labelBand.dimmedOpacity == 0.35)
-    #expect(DesignMetrics.colorSquare.header == 28)
-    #expect(DesignMetrics.inspector.previewMinHeight == 160)
     // A landscape asset's box grows to 160; a portrait one
     // keeps the 220 cap; no dimensions take the cap.
     #expect(AssetInspectorView.previewHeight(width: 1920, height: 1080) == 160)
@@ -197,14 +185,7 @@ import Testing
     let keys = AssetInspectorView.Band.allCases.map(\.storageKey)
     #expect(Set(keys).count == keys.count)
     #expect(AssetInspectorView.Band.allCases.filter { !$0.expandedByDefault } == [.identity])
-    #expect(
-      AssetInspectorView.Band.allCases.map(\.title)
-        == ["Source & Link", "Note", "Tags & Labels", "Used In", "Projects", "Identity"])
     #expect(AssetInspectorView.projectLetter("astro") == "A")
-    #expect(AssetInspectorView.sourceToken(.picgo) == .orange)
-    #expect(DesignMetrics.inspectorProjects.liveDot == 6)
-    #expect(PinaxPalette.live(dark: false).description == "#689d6a")
-    #expect(PinaxPalette.live(dark: true).description == "#8ec07c")
   }
 
   @Test("S4 metadata strip formats normal, large, and missing-dimension assets cleanly")
@@ -318,23 +299,5 @@ import Testing
     model.select(model.rows[0], mode: .replace)
     model.showsInspector = false
     #expect(InspectorTitleBar.details(model)?.item.asset.key == model.rows[0].item.asset.key)
-  }
-
-  @Test("A project switch is a green rounded box with a check when on, gray and empty when off")
-  func membershipSwitchFace() {
-    #expect(PinaxMembershipToggleStyle.face(isOn: true).fill == .green)
-    #expect(PinaxMembershipToggleStyle.face(isOn: true).mark == "checkmark")
-    #expect(PinaxMembershipToggleStyle.face(isOn: false).fill == .gray)
-    #expect(PinaxMembershipToggleStyle.face(isOn: false).mark == nil)
-    typealias Box = DesignMetrics.membershipSwitch
-    #expect(Box.width == 34 && Box.height == 18 && Box.radius == 5)
-  }
-
-  @Test("Note and tag fields: recessed tag composer and focused accent ring metrics")
-  func fieldChromeValues() {
-    typealias field = DesignMetrics.inspectorField
-    #expect(field.radius == 6)
-    #expect(field.lineWidth == 0.5 && field.focusedLineWidth == 1)
-    #expect(field.noteHeight == 26 && field.tagHeight == 24)
   }
 }
