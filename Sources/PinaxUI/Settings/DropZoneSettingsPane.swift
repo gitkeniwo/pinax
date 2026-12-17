@@ -26,6 +26,11 @@ struct DropZoneSettingsPane: View {
   /// The zone whose header button opened the page: the preview turns to it.
   private let requestedZone: DropZonePreviewZone
 
+  static let reviewTitle = "Review before uploading"
+  static let reviewSubtitle = "Check sizes and compression before uploading. Or hold ⇧ when you drop."
+  static let reviewCompressionTitle = "Default compression preference"
+  static let reviewCompressionSubtitle = "You can still change each image."
+
   init(
     preferences: PreferencesStore, projects: [Project] = [], libraryName: String? = nil,
     requestedZone: DropZonePreviewZone = .upload
@@ -178,8 +183,24 @@ struct DropZoneSettingsPane: View {
           }
         }
         SettingsRowDivider()
-        SettingsRow("Always review", subtitle: "Or hold ⇧ when you drop.") {
-          SettingsRowSwitch("Always review", isOn: $preferences.dropZoneAlwaysReviews)
+        SettingsRow(Self.reviewTitle, subtitle: Self.reviewSubtitle) {
+          SettingsRowSwitch(Self.reviewTitle, isOn: $preferences.dropZoneAlwaysReviews)
+        }
+        if preferences.dropZoneAlwaysReviews {
+          SettingsRowDivider()
+          SettingsRow(Self.reviewCompressionTitle, subtitle: Self.reviewCompressionSubtitle) {
+            SettingsMenuPicker(
+              Self.reviewCompressionTitle, selection: $preferences.dropZoneReviewCompression
+            ) {
+              ForEach(DropZoneReviewCompression.allCases, id: \.self) { choice in
+                Text(choice.label).tag(choice)
+              }
+            } label: {
+              Text(preferences.dropZoneReviewCompression.label)
+            }
+          }
+          // Under the switch it belongs to.
+          .padding(.leading, Metrics.subRowIndent)
         }
       }
     }

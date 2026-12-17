@@ -77,7 +77,7 @@ import Testing
 
   // MARK: The switches
 
-  @Test("Each switch starts as its project would send it; a card with no copy is off for good")
+  @Test("Each switch starts on its copy (Compress all), whatever its project; a card with no copy is off for good")
   func switchDefaults() async {
     let service = ReviewService()
     let model = makeModel(service)
@@ -89,16 +89,32 @@ import Testing
       model.cards.first { $0.filename == name }!
     }
     #expect(card("IMG_2817.jpg").phase == .review(useOriginal: false))
-    #expect(card("notes.jpg").phase == .review(useOriginal: true), "its project does not compress")
+    #expect(card("notes.jpg").phase == .review(useOriginal: false), "the preference, not its project")
     #expect(card("notes.jpg").canCompress)
     #expect(card("screenshot-0412.png").phase == .review(useOriginal: true))
     #expect(!card("screenshot-0412.png").canCompress)
     #expect(!DropZoneReviewSwitch.isEnabled(card("screenshot-0412.png")))
 
-    model.setCompresses(card("notes.jpg").id, true)
-    #expect(card("notes.jpg").phase == .review(useOriginal: false))
+    model.setCompresses(card("notes.jpg").id, false)
+    #expect(card("notes.jpg").phase == .review(useOriginal: true))
     model.setCompresses(card("screenshot-0412.png").id, true)
     #expect(card("screenshot-0412.png").phase == .review(useOriginal: true))
+  }
+
+  @Test("Keep originals starts every switch off; a card with no copy still says why")
+  func keepOriginalsDefault() async {
+    let service = ReviewService()
+    let model = makeModel(service)
+    model.reviewCompresses = false
+    model.drop(
+      fileURLs: ["IMG_2817.jpg", "notes.jpg", "screenshot-0412.png"].map(Self.url),
+      modifiers: [.shift])
+    await waitUntil { model.cards.count == 3 && model.cards.allSatisfy(\.phase.isReview) }
+    #expect(model.cards.allSatisfy { $0.phase == .review(useOriginal: true) })
+    let shot = model.cards.first { $0.filename == "screenshot-0412.png" }!
+    #expect(DropZoneReviewSwitch.disabledReason(shot) == "Compressing wouldn't make this image smaller.")
+    let photo = model.cards.first { $0.filename == "IMG_2817.jpg" }!
+    #expect(DropZoneReviewSwitch.isEnabled(photo), "still changeable per image")
   }
 
   @Test("The total counts only what will be sent; Compress All and Use Originals act on every copy")
@@ -360,6 +376,18 @@ import Testing
     store.dropZoneAlwaysReviews = true
     #expect(defaults.bool(forKey: "pinax.dropZone.alwaysReviews"))
     #expect(PreferencesStore(defaults: defaults).dropZoneAlwaysReviews)
+  }
+
+  @Test("The default compression preference is Compress all and kept in its own key")
+  func compressionPreference() throws {
+    let defaults = try #require(UserDefaults(suiteName: "pinaxui-review-\(UUID().uuidString)"))
+    let store = PreferencesStore(defaults: defaults)
+    #expect(store.dropZoneReviewCompression == .compressAll)
+    #expect(store.dropZoneReviewCompression.compresses)
+    store.dropZoneReviewCompression = .keepOriginals
+    #expect(defaults.string(forKey: "pinax.dropZone.reviewCompression") == "keepOriginals")
+    #expect(PreferencesStore(defaults: defaults).dropZoneReviewCompression == .keepOriginals)
+    #expect(DropZoneReviewCompression.allCases.map(\.label) == ["Compress all", "Keep originals"])
   }
 
   @Test("Settling a reviewed card clears prepared and reconversion on both .done and .failed")

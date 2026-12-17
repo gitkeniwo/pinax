@@ -103,6 +103,23 @@ public enum DropZoneAutoHide {
   }
 }
 
+/// Settings ▸ Drop Zone ▸ Uploads ▸ Default compression preference: how
+/// each card's Compress switch starts in review.
+public enum DropZoneReviewCompression: String, CaseIterable, Sendable {
+  case compressAll
+  case keepOriginals
+
+  public var label: String {
+    switch self {
+    case .compressAll: "Compress all"
+    case .keepOriginals: "Keep originals"
+    }
+  }
+
+  /// Whether a card that has a smaller copy starts on it.
+  public var compresses: Bool { self == .compressAll }
+}
+
 /// Settings ▸ Drop Zone ▸ Look: the panel's own
 /// appearance, independent of the system's and of the main window's.
 public enum DropZoneAppearance: String, CaseIterable, Sendable {

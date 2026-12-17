@@ -19,6 +19,7 @@ public final class PreferencesStore: ObservableObject {
   private static let dropZoneAutoHideSecondsKey = "pinax.dropZone.autoHideSeconds"
   private static let copiesURLsOnUploadKey = "pinax.dropZone.copiesURLsOnUpload"
   private static let dropZoneAlwaysReviewsKey = "pinax.dropZone.alwaysReviews"
+  private static let dropZoneReviewCompressionKey = "pinax.dropZone.reviewCompression"
   private static let dropZoneAppearanceKey = "pinax.dropZone.appearance"
   private static let dropZoneLayoutKey = "pinax.dropZone.layout"
   private static let dropZoneTransparencyKey = "pinax.dropZone.transparency"
@@ -132,6 +133,17 @@ public final class PreferencesStore: ObservableObject {
     didSet {
       guard oldValue != dropZoneAlwaysReviews else { return }
       defaults.set(dropZoneAlwaysReviews, forKey: Self.dropZoneAlwaysReviewsKey)
+      dropZoneBehaviourChanged.send()
+    }
+  }
+
+  /// How a card's switch starts in review: on for Compress all (the
+  /// default), off for Keep originals. A card with no smaller copy is off
+  /// either way.
+  @Published public var dropZoneReviewCompression: DropZoneReviewCompression {
+    didSet {
+      guard oldValue != dropZoneReviewCompression else { return }
+      defaults.set(dropZoneReviewCompression.rawValue, forKey: Self.dropZoneReviewCompressionKey)
       dropZoneBehaviourChanged.send()
     }
   }
@@ -535,6 +547,9 @@ public final class PreferencesStore: ObservableObject {
       wrappedValue: defaults.object(forKey: Self.copiesURLsOnUploadKey) as? Bool ?? true)
     _dropZoneAlwaysReviews = Published(
       wrappedValue: defaults.object(forKey: Self.dropZoneAlwaysReviewsKey) as? Bool ?? false)
+    _dropZoneReviewCompression = Published(
+      wrappedValue: DropZoneReviewCompression(
+        rawValue: defaults.string(forKey: Self.dropZoneReviewCompressionKey) ?? "") ?? .compressAll)
     _dropZoneAppearance = Published(
       wrappedValue: DropZoneAppearance(
         rawValue: defaults.string(forKey: Self.dropZoneAppearanceKey) ?? "") ?? .system)

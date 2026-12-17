@@ -1239,6 +1239,7 @@ public final class PinaxAppModel: ObservableObject {
     zoneModel.autoHidesResultsAfter = TimeInterval(preferences.dropZoneAutoHideSeconds)
     zoneModel.copiesURLsAutomatically = preferences.copiesURLsOnUpload
     zoneModel.alwaysReviews = preferences.dropZoneAlwaysReviews
+    zoneModel.reviewCompresses = preferences.dropZoneReviewCompression.compresses
   }
 
   // MARK: - Shell actions (menu commands and the menu bar)

@@ -44,8 +44,8 @@ public struct PreparedDrop: Sendable {
   public let sourceByteSize: Int64?
   public let sourceWidth: Int?
   public let sourceHeight: Int?
-  /// Whether the project itself would send the copy: a reviewed card's
-  /// switch starts here.
+  /// Whether the project itself would send the copy. A reviewed card's
+  /// switch starts from Settings ▸ Drop Zone instead.
   public let compressesByDefault: Bool
   /// Set only when there is no copy to choose.
   public let originalReason: OriginalReason?

@@ -296,9 +296,13 @@ public final class DropZoneModel: ObservableObject {
   /// clipboard, newline-joined — the batch shown on the panel is the batch
   /// copied.
   public var copiesURLsAutomatically = true
-  /// Settings ▸ Drop Zone ▸ Always review: every drop is held for review,
-  /// as if ⇧ were down.
+  /// Settings ▸ Drop Zone ▸ Review before uploading: every drop is held
+  /// for review, as if ⇧ were down.
   public var alwaysReviews = false
+  /// Settings ▸ Drop Zone ▸ Default compression preference: a card that
+  /// enters review starts on its smaller copy (Compress all) or on its
+  /// original (Keep originals), whatever its project would send.
+  public var reviewCompresses = true
   /// The copier seam: production gets the real clipboard; tests get a spy so
   /// no test ever writes the user's pasteboard.
   public var urlCopier: ((String) -> Void)?
@@ -958,7 +962,7 @@ public final class DropZoneModel: ObservableObject {
     var card = cards[index]
     card.prepared = prepared
     card.compression = prepared.compression
-    card.phase = .review(useOriginal: !(prepared.compressesByDefault && card.canCompress))
+    card.phase = .review(useOriginal: !(reviewCompresses && card.canCompress))
     cards[index] = card
     if sendsWhenPrepared.remove(id) != nil {
       send([card])
