@@ -211,10 +211,14 @@ public struct DropZoneView: View {
     } else {
       // No gap above the review bar: the list scrolls up to its rule.
       VStack(spacing: DesignMetrics.spacing.none) {
-        switch state.layout {
-        case .list, .compact: cardsList
-        case .shelf: shelf
+        Group {
+          switch state.layout {
+          case .list, .compact: cardsList
+          case .shelf: shelf
+          }
         }
+        // Review's bar keeps its place below the list.
+        .dropZoneUnderBars(bottom: model.isReviewing ? .flush : .edge)
         if model.isReviewing {
           DropZoneReviewBar(model: model, handlesKeys: !isPreview)
             // Edge to edge, down to the panel's bottom.
@@ -342,6 +346,7 @@ public struct DropZoneView: View {
       ) {
         ForEach(Array(model.cards.enumerated()), id: \.element.id) { index, card in
           ResultCardView(card: card, model: model, state: state, compact: compact)
+            .dropZoneEdgeBlur(isLive: !compact && card.showsStatusRing)
             .transition(motion.cardTransition(index: index, reducesMotion: reducesMotion))
         }
       }
@@ -367,6 +372,7 @@ public struct DropZoneView: View {
       ) {
         ForEach(Array(model.cards.enumerated()), id: \.element.id) { index, card in
           ShelfCellView(card: card, model: model, state: state)
+            .dropZoneEdgeBlur(isLive: card.showsStatusRing)
             .transition(motion.cardTransition(index: index, reducesMotion: reducesMotion))
         }
       }

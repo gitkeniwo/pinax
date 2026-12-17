@@ -119,12 +119,15 @@ struct CompressZoneView: View {
     if isEmpty {
       emptyState
     } else {
-      // The list stops 6 pt above the two bottom pills.
-      VStack(spacing: M.barTop) {
-        switch state.layout {
-        case .list, .compact: list
-        case .shelf: shelf
+      // The cards scroll under the two bottom pills.
+      ZStack(alignment: .bottom) {
+        Group {
+          switch state.layout {
+          case .list, .compact: list
+          case .shelf: shelf
+          }
         }
+        .dropZoneUnderBars(bottom: .bar)
         CompressZoneFooter(model: model)
       }
     }
@@ -170,9 +173,11 @@ struct CompressZoneView: View {
       LazyVStack(spacing: compact ? M.compactGap : M.listGap) {
         if let batch = model.batch {
           CompressBatchCardView(batch: batch, model: model, state: state, compact: compact)
+            .dropZoneEdgeBlur()
         }
         ForEach(Array(model.cards.enumerated()), id: \.element.id) { index, card in
           CompressCardView(card: card, model: model, state: state, compact: compact)
+            .dropZoneEdgeBlur(isLive: !compact && card.showsStatusRing)
             .transition(motion.cardTransition(index: index, reducesMotion: reducesMotion))
         }
       }
@@ -190,6 +195,7 @@ struct CompressZoneView: View {
       VStack(spacing: M.shelfRowGap) {
         if let batch = model.batch {
           CompressBatchCardView(batch: batch, model: model, state: state)
+            .dropZoneEdgeBlur()
         }
         LazyVGrid(
           columns: Array(
@@ -198,6 +204,7 @@ struct CompressZoneView: View {
         ) {
           ForEach(Array(model.cards.enumerated()), id: \.element.id) { index, card in
             CompressShelfCell(card: card, model: model, state: state)
+              .dropZoneEdgeBlur(isLive: card.showsStatusRing)
               .transition(motion.cardTransition(index: index, reducesMotion: reducesMotion))
           }
         }
