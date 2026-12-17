@@ -68,6 +68,17 @@ import Testing
     "upload.wikimedia.org": .blue,
   ]
 
+  @Test("Finder's seven labels take their gruvbox namesakes")
+  func labelColours() {
+    let expected: [AssetLabel: Token] = [
+      .red: .red, .orange: .orange, .yellow: .yellow, .green: .green,
+      .blue: .blue, .purple: .purple, .gray: .gray,
+    ]
+    for label in AssetLabel.allCases {
+      #expect(label.token == expected[label], "\(label)")
+    }
+  }
+
   @Test("Catalog folders are tinted as Catalog, their rows' squares 18; other rows 20")
   func catalogRowsUseTheFolderSquare() {
     let sections = SidebarModel.sections(
@@ -84,6 +95,12 @@ import Testing
   func sidebarRowAddsUp() {
     #expect(DesignMetrics.sidebarRow.contentHeight + DesignMetrics.sidebarRow.listVerticalInset
       == DesignMetrics.sidebarRow.height)
+  }
+
+  @Test("A section band's chevron: down open, right closed")
+  func bandChevron() {
+    #expect(SectionBand.chevron(expanded: true) == "chevron.down")
+    #expect(SectionBand.chevron(expanded: false) == "chevron.right")
   }
 
   /// The title's project line shows the stack for All Projects and a

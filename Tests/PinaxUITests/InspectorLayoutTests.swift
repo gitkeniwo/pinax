@@ -300,4 +300,12 @@ import Testing
     model.showsInspector = false
     #expect(InspectorTitleBar.details(model)?.item.asset.key == model.rows[0].item.asset.key)
   }
+
+  @Test("A project switch is a green rounded box with a check when on, gray and empty when off")
+  func membershipSwitchFace() {
+    #expect(PinaxMembershipToggleStyle.face(isOn: true).fill == .green)
+    #expect(PinaxMembershipToggleStyle.face(isOn: true).mark == "checkmark")
+    #expect(PinaxMembershipToggleStyle.face(isOn: false).fill == .gray)
+    #expect(PinaxMembershipToggleStyle.face(isOn: false).mark == nil)
+  }
 }

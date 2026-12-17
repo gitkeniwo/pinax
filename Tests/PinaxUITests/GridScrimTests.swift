@@ -187,6 +187,12 @@ import Testing
 
   // MARK: - 4. Jump bar
 
+  @Test("A grid cell's corners default to file size and format")
+  func defaultCorners() {
+    #expect(GridOverlayOptions().leadingCorner == .fileSize)
+    #expect(GridOverlayOptions().trailingCorner == .format)
+  }
+
   @Test("The jump bar's current-place indicator is a real symbol")
   func currentIndicatorSymbol() {
     #expect(NSImage(systemSymbolName: JumpBar.currentIndicator, accessibilityDescription: nil) != nil)
