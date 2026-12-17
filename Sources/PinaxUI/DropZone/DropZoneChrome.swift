@@ -24,6 +24,7 @@ enum DropZoneGlyph {
     case "arrow.up.forward.square": Spec(size: 12, offset: -0.2)
     case "arrow.clockwise": Spec(size: 11, offset: 0.4)
     case "pin", "pin.fill": Spec(size: 11, offset: 0)
+    case "square.grid.2x2": Spec(size: 11, offset: 0)
     case "gearshape": Spec(size: 12, offset: 0.2)
     case "xmark.circle.fill": Spec(size: 13, offset: 0)
     case "link": Spec(size: 11.5, offset: 0)

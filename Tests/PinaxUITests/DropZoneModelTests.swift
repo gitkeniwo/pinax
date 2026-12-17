@@ -1028,6 +1028,8 @@ private final class CountingPasteboard: DragPasteboardReading, @unchecked Sendab
     let model = try await settledModel(clock: FakeClock(), delay: 30)
     var settingsOpened = 0
     model.onOpenDropZoneSettings = { settingsOpened += 1 }
+    var galleryOpened = 0
+    model.onOpenGallery = { galleryOpened += 1 }
     // The body the panel hosts (`DropZoneController` → `DropZoneView(model:)`),
     // down to its header's buttons.
     func headerButtons(in view: Any) -> DropZoneHeaderButtons? {
@@ -1052,6 +1054,10 @@ private final class CountingPasteboard: DragPasteboardReading, @unchecked Sendab
     try press("pin.fill")
     #expect(!model.isPinned)
     try press(DropZoneHeaderButtons.settingsSymbol)
+    #expect(settingsOpened == 1)
+    #expect(galleryOpened == 0)
+    try press(DropZoneHeaderButtons.gallerySymbol)
+    #expect(galleryOpened == 1)
     #expect(settingsOpened == 1)
     try press("pin")
     try press("xmark.circle.fill")

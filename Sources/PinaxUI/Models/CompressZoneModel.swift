@@ -200,6 +200,8 @@ public final class CompressZoneModel: ObservableObject {
   public var onBatchCleared: (() -> Void)?
   /// Settings ▸ Compress, from the header menu's Compress Settings….
   public var onOpenSettings: (() -> Void)?
+  /// The header's Gallery button: the main window.
+  public var onOpenGallery: (() -> Void)?
   /// The header's Settings button: Settings ▸ Drop Zone, on this zone.
   public var onOpenDropZoneSettings: (() -> Void)?
 

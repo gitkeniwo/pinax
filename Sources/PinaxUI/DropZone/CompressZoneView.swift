@@ -224,6 +224,7 @@ struct CompressZoneView: View {
       quickMenu
       DropZoneHeaderButtons(
         isPinned: model.isPinned, togglePin: model.togglePin,
+        openGallery: { [model] in model.onOpenGallery?() },
         openSettings: { [model] in model.onOpenDropZoneSettings?() },
         close: model.dismiss)
     }

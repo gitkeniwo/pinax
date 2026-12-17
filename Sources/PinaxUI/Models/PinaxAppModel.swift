@@ -86,6 +86,9 @@ public final class PinaxAppModel: ObservableObject {
   }
   /// Opens or brings back the main window; its own view sets it.
   public var openGalleryWindow: (() -> Void)?
+  /// Opens or brings back Settings; the main window's and the menu bar's
+  /// views set it (the panel is outside every scene).
+  public var openSettingsWindow: (() -> Void)?
   @Published public private(set) var linkHealth: PublicLinkHealthStore?
   @Published public internal(set) var openState: LibraryOpenState = .opening
   @Published public private(set) var recentUploads: [RecentUpload] = [] {
@@ -537,6 +540,7 @@ public final class PinaxAppModel: ObservableObject {
     zoneModel.onOpenBackendSettings = { [weak self] slug in
       self?.openBackendSettings(slug: slug)
     }
+    zoneModel.onOpenGallery = { [weak self] in self?.showGalleryWindow() }
     zoneModel.onOpenDropZoneSettings = { [weak self] in
       self?.openDropZoneSettings(zone: .upload)
     }
@@ -1087,6 +1091,7 @@ public final class PinaxAppModel: ObservableObject {
       preferences: preferences.localCompress,
       activity: LocalCompressActivity(database: database, mode: .daily))
     model.onOpenSettings = { [weak self] in self?.openCompressSettings() }
+    model.onOpenGallery = { [weak self] in self?.showGalleryWindow() }
     model.onOpenDropZoneSettings = { [weak self] in self?.openDropZoneSettings(zone: .compress) }
     let photoLibrary = SystemPhotoLibrary()
     model.photoLibrary = photoLibrary
@@ -1187,16 +1192,32 @@ public final class PinaxAppModel: ObservableObject {
   func openDropZoneSettings(zone: DropZonePreviewZone) {
     dropZoneSettingsZone = zone
     settingsTab = .dropZone
-    NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-    NSApp.activate(ignoringOtherApps: true)
+    showSettingsWindow()
+  }
+
+  /// The panel's Gallery button: the main window, in front.
+  func showGalleryWindow() {
+    AppActivation.makeRegularNow()
+    openGalleryWindow?()
+  }
+
+  /// Opens or brings forward the Settings window from outside a scene.
+  /// SwiftUI's `openSettings` is the way in; the responder-chain action
+  /// reaches nothing from an accessory app's panel.
+  private func showSettingsWindow() {
+    AppActivation.makeRegularNow()
+    if let openSettingsWindow {
+      openSettingsWindow()
+    } else {
+      NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+    }
   }
 
   /// Settings ▸ Compress, from the compress zone and the history's
   /// status bar.
   public func openCompressSettings() {
     settingsTab = .compress
-    NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-    NSApp.activate(ignoringOtherApps: true)
+    showSettingsWindow()
   }
 
   /// Compress History (⌥⇧⌘K): the window, with the row holding

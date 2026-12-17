@@ -236,6 +236,7 @@ public struct DropZoneView: View {
       projectPicker
       DropZoneHeaderButtons(
         isPinned: model.isPinned, togglePin: model.togglePin,
+        openGallery: { [model] in model.onOpenGallery?() },
         openSettings: { [model] in model.onOpenDropZoneSettings?() },
         close: model.dismiss)
     }
@@ -492,14 +493,17 @@ enum PasteboardWriter {
   }
 }
 
-/// The header's three buttons after the pill: Pin, Settings ▸ Drop Zone
-/// and Close, 24 pt each, 1 pt apart, their help below them.
+/// The header's four buttons after the pill: Pin, Gallery, Settings ▸ Drop
+/// Zone and Close, 24 pt each, 1 pt apart, their help below them.
 struct DropZoneHeaderButtons: View {
   let isPinned: Bool
   let togglePin: () -> Void
+  let openGallery: () -> Void
   let openSettings: () -> Void
   let close: () -> Void
 
+  static let gallerySymbol = "square.grid.2x2"
+  static let galleryHelp = "Gallery"
   static let settingsSymbol = "gearshape"
   static let settingsHelp = "Settings"
 
@@ -514,6 +518,13 @@ struct DropZoneHeaderButtons: View {
       .dropZoneHelp(isPinned ? "Unpin" : "Pin")
       .accessibilityLabel(isPinned ? "Unpin" : "Pin")
       .dropZoneLayout(.action("Pin"))
+      Button(action: openGallery) {
+        Image(systemName: Self.gallerySymbol)
+      }
+      .buttonStyle(DropZoneGlyphButtonStyle(symbol: Self.gallerySymbol, place: .header))
+      .dropZoneHelp(Self.galleryHelp)
+      .accessibilityLabel(Self.galleryHelp)
+      .dropZoneLayout(.action("Gallery"))
       Button(action: openSettings) {
         Image(systemName: Self.settingsSymbol)
       }
