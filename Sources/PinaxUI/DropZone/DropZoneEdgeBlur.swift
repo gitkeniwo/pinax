@@ -98,10 +98,15 @@ private struct DropZoneUnderBars: ViewModifier {
   private typealias M = DesignMetrics.dropZone
 
   private var edges: DropZoneEdgeBlur.Edges {
-    let bar = bottom == .bar
+    let (full, clear): (CGFloat, CGFloat) =
+      switch bottom {
+      case .bar: (M.edgeBottomFull, M.edgeBottomClear)
+      case .review: (M.edgeReviewFull, M.edgeReviewClear)
+      case .edge: (0, 0)
+      }
     return DropZoneEdgeBlur.Edges(
       topFull: M.edgeTopFull, topClear: M.edgeTopClear,
-      bottomFull: bar ? M.edgeBottomFull : 0, bottomClear: bar ? M.edgeBottomClear : 0,
+      bottomFull: full, bottomClear: clear,
       blurs: !reduceTransparency && DropZoneEdgeBlur.library != nil)
   }
 

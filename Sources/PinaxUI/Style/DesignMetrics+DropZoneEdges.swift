@@ -19,6 +19,10 @@ extension DesignMetrics.dropZone {
   static let edgeTopClear: CGFloat = listTopMargin
   static let edgeBottomFull: CGFloat = panelBottomInset + barHeight / 2
   static let edgeBottomClear: CGFloat = listBarMargin
+  /// Under Review's two rows: full to the upper row's centre line (53 pt),
+  /// clear by the bar's top (72 pt).
+  static let edgeReviewFull: CGFloat = panelBottomInset + barHeight + barGap + barHeight / 2
+  static let edgeReviewClear: CGFloat = listReviewMargin
   /// How far the blur reads, in σ: the layer grows by this much along each
   /// pass's axis and no more.
   static let edgeBlurReach: CGFloat = 2.5

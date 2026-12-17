@@ -121,6 +121,22 @@ import Testing
     #expect(!none.reaches(minY: 300, maxY: height, height: height))
   }
 
+  @Test("Under Review's two rows the blur is full to the upper row's centre line and gone by the bar's top")
+  func reviewSigma() {
+    let edges = DropZoneEdgeBlur.Edges(
+      topFull: M.edgeTopFull, topClear: M.edgeTopClear,
+      bottomFull: M.edgeReviewFull, bottomClear: M.edgeReviewClear, blurs: true)
+    let height: CGFloat = 420
+    #expect(M.reviewBarHeight == 66 && M.listReviewMargin == 72)
+    #expect(M.edgeReviewFull == 53 && M.edgeReviewClear == 72)
+    for inset: CGFloat in [0, 30, 53] {
+      #expect(DropZoneEdgeBlur.sigma(at: height - inset, edges: edges, height: height) == 8)
+    }
+    #expect(DropZoneEdgeBlur.sigma(at: height - 72, edges: edges, height: height) == 0)
+    #expect(!edges.reaches(minY: 300, maxY: height - 72, height: height))
+    #expect(edges.reaches(minY: 300, maxY: height - 71, height: height))
+  }
+
   @Test("The cards measure the bands from the panel's edges, not from inside the list's margins")
   func visibleFrame() async throws {
     let box = Frames()
