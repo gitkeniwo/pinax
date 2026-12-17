@@ -33,7 +33,7 @@ struct ShelfCellView: View {
         retry: ResultCardView.retryAction(card.id, model)
       )
       .onContinuousHover(coordinateSpace: .named(DropZoneView.space)) { phase in
-        state.thumbnailHover(
+        state.hover.thumbnailHover(
           phase, cardID: card.id,
           imageSize: card.thumbnail.map { CGSize(width: $0.width, height: $0.height) })
       }

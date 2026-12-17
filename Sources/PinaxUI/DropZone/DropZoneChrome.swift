@@ -56,6 +56,8 @@ struct AnimatedFontSize: ViewModifier, Animatable {
 extension EnvironmentValues {
   /// The pointer is on the card these buttons belong to.
   @Entry var dropZoneCardHovered = false
+  /// The card is a Compact row: its icons sit on the smaller grid.
+  @Entry var dropZoneCompact = false
 }
 
 /// The header's and a List card's icon buttons: a semibold monochrome
@@ -81,10 +83,12 @@ struct DropZoneGlyphButtonStyle: ButtonStyle {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
     @Environment(\.dropZoneCardHovered) private var cardHovered
+    @Environment(\.dropZoneCompact) private var compact
 
     private typealias M = DesignMetrics.dropZone
 
     private var isHeader: Bool { place == .header }
+    private var isCompact: Bool { compact && !isHeader }
 
     var body: some View {
       let palette = DropZonePalette.of(colorScheme)
@@ -92,18 +96,21 @@ struct DropZoneGlyphButtonStyle: ButtonStyle {
       let pressed = configuration.isPressed && isEnabled
       let grow = isHeader ? M.headerGlyphHoverScale : M.cardGlyphHoverScale
       let scale = reducesMotion ? 1 : pressed ? M.glyphPressScale : active ? grow : 1
-      let ground = isHeader ? M.headerGlyphGround : M.cardGlyphGround
+      let ground =
+        isHeader ? M.headerGlyphGround : isCompact ? M.compactGlyphGround : M.cardGlyphGround
+      let size = spec.size * (isCompact ? M.compactGlyphScale : 1)
       configuration.label
         .symbolRenderingMode(.monochrome)
         .animation(DropZoneChromeMotion.spring(reducesMotion: reducesMotion)) {
-          $0.modifier(AnimatedFontSize(size: spec.size * scale, weight: .semibold))
+          $0.modifier(AnimatedFontSize(size: size * scale, weight: .semibold))
         }
         .offset(y: spec.offset)
         .foregroundStyle(isHeader && !active ? palette.secondary : palette.primary)
         .opacity(opacity)
         .frame(
-          width: isHeader ? M.headerGlyphButton : M.cardGlyphWidth,
-          height: isHeader ? M.headerGlyphButton : M.cardGlyphHeight)
+          width: isHeader ? M.headerGlyphButton : isCompact ? M.compactGlyphWidth : M.cardGlyphWidth,
+          height: isHeader
+            ? M.headerGlyphButton : isCompact ? M.compactGlyphHeight : M.cardGlyphHeight)
         .background {
           Circle()
             .fill(palette.iconHover)
@@ -136,6 +143,8 @@ struct DropZoneGlyphButtonStyle: ButtonStyle {
 /// With Reduce Motion only the fades are left.
 enum DropZoneChromeMotion {
   static let groundFade: Double = 0.1
+  /// A card's ground under the pointer.
+  static let cardFade: Double = 0.12
   static let stepBack: Double = 0.12
   static let capsuleFade: Double = 0.15
   static let choiceFade: Double = 0.09
@@ -713,4 +722,125 @@ private struct FormatChoiceButton: View {
   }
 
   private var delay: Double { reducesMotion ? 0 : Double(index) * M.formatChoiceStagger }
+}
+
+// MARK: - Cards
+
+/// A card's ground: its fill and hairline, lighter under the pointer. A
+/// List card is rounded 14 and lifted by a shadow; a Compact row is
+/// rounded 10 and lies flat.
+struct DropZoneCardGround: ViewModifier {
+  let hovered: Bool
+  var compact = false
+  @Environment(\.colorScheme) private var colorScheme
+
+  private typealias M = DesignMetrics.dropZone
+
+  func body(content: Content) -> some View {
+    let palette = DropZonePalette.of(colorScheme)
+    content.background {
+      let shape = RoundedRectangle(
+        cornerRadius: compact ? M.compactRadius : M.cardRadius, style: .continuous)
+      shape
+        .fill(hovered ? palette.cardHoverFill : palette.cardFill)
+        .overlay(
+          shape.strokeBorder(
+            hovered ? palette.cardHoverRim : palette.cardRim, lineWidth: M.cardRimWidth))
+        .shadow(
+          color: compact ? .clear : hovered ? palette.cardHoverShadow : palette.cardShadow,
+          radius: hovered ? M.cardHoverShadowRadius : M.cardShadowRadius,
+          y: hovered ? M.cardHoverShadowOffset : M.cardShadowOffset)
+        .animation(.easeOut(duration: DropZoneChromeMotion.cardFade), value: hovered)
+    }
+  }
+}
+
+/// A Compact row, 66 pt high: the name; the status with the pixel size at
+/// its end; the icon row. The name keeps room for the ×.
+struct DropZoneCompactCard<Status: View, Row: View>: View {
+  let name: String
+  var nameHelp: String?
+  let detail: String
+  @ViewBuilder let status: () -> Status
+  @ViewBuilder let row: () -> Row
+  @Environment(\.colorScheme) private var colorScheme
+
+  private typealias M = DesignMetrics.dropZone
+
+  var body: some View {
+    let palette = DropZonePalette.of(colorScheme)
+    VStack(alignment: .leading, spacing: 0) {
+      Text(name)
+        .fontWeight(.semibold)
+        .pinaxBody()
+        .lineLimit(1)
+        .truncationMode(.middle)
+        .help(nameHelp ?? name)
+        .padding(.trailing, M.removeButtonSize)
+        .frame(height: M.compactNameHeight)
+      HStack(spacing: M.compactStatusGap) {
+        status()
+          .layoutPriority(1)
+        Spacer(minLength: 0)
+        if !detail.isEmpty {
+          Text(detail)
+            .font(.system(size: M.compactDetailSize))
+            .foregroundStyle(palette.tertiary)
+            .monospacedDigit()
+            .lineLimit(1)
+            .fixedSize()
+        }
+      }
+      .frame(height: M.compactStatusHeight)
+      .padding(.top, M.compactStatusTop)
+      row()
+        .frame(height: M.compactRowHeight)
+        .padding(.top, M.compactRowTop)
+        .padding(.leading, -M.compactRowLead)
+    }
+    .padding(M.compactPadding)
+    .frame(maxWidth: .infinity, minHeight: M.compactHeight, alignment: .topLeading)
+    .environment(\.dropZoneCompact, true)
+  }
+}
+
+/// The ring before a Compact row's status: empty while the image waits;
+/// filled to its share where the share is known (a batch); otherwise a
+/// quarter in the zone's colour turning once a second, still under Reduce
+/// Motion.
+struct DropZoneProgressRing: View {
+  let waiting: Bool
+  var share: Double?
+  let tint: Color
+  let reducesMotion: Bool
+  @State private var turning = false
+  @Environment(\.colorScheme) private var colorScheme
+
+  private typealias M = DesignMetrics.dropZone
+
+  var body: some View {
+    let palette = DropZonePalette.of(colorScheme)
+    ZStack {
+      Circle().stroke(palette.chipRim, lineWidth: M.compactRingWidth)
+      if let share {
+        Circle()
+          .trim(from: 0, to: min(max(share, 0), 1))
+          .stroke(tint, style: StrokeStyle(lineWidth: M.compactRingWidth, lineCap: .butt))
+          .rotationEffect(.degrees(-90))
+      } else if !waiting {
+        Circle()
+          .trim(from: 0, to: M.ringArc)
+          .stroke(tint, style: StrokeStyle(lineWidth: M.compactRingWidth, lineCap: .butt))
+          .rotationEffect(.degrees(turning ? 270 : -90))
+      }
+    }
+    .frame(width: M.ringSize, height: M.ringSize)
+    .onAppear {
+      guard !waiting, share == nil, !reducesMotion else { return }
+      withAnimation(.linear(duration: M.ringTurn).repeatForever(autoreverses: false)) {
+        turning = true
+      }
+    }
+    .accessibilityHidden(true)
+  }
 }

@@ -250,7 +250,7 @@ struct DropZoneSettingsPane: View {
           .fixedSize()
         }
         SettingsRowDivider()
-        SettingsRow("Layout", subtitle: "Shelf shows two columns of large thumbnails.") {
+        SettingsRow("Layout", subtitle: "Compact fits more images, Shelf larger ones.") {
           Picker("Layout", selection: layout) {
             ForEach(DropZoneLayout.allCases, id: \.self) { layout in
               Text(layout.label).tag(layout)

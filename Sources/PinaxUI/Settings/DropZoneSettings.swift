@@ -129,15 +129,17 @@ public enum DropZoneAppearance: String, CaseIterable, Sendable {
   }
 }
 
-/// Settings ▸ Drop Zone ▸ Look: card rows, or a two-column shelf of large
-/// thumbnails.
+/// Settings ▸ Drop Zone ▸ Look: card rows with a thumbnail, small cards
+/// without one, or a two-column shelf of large thumbnails.
 public enum DropZoneLayout: String, CaseIterable, Sendable {
   case list
+  case compact
   case shelf
 
   public var label: String {
     switch self {
     case .list: "List"
+    case .compact: "Compact"
     case .shelf: "Shelf"
     }
   }

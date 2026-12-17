@@ -1507,6 +1507,7 @@ struct ResultCardView: View {
   let card: DropZoneModel.UploadCard
   @ObservedObject var model: DropZoneModel
   @ObservedObject var state: DropZoneViewState
+  var compact = false
   @Environment(\.colorScheme) private var colorScheme
   @State private var hovered = false
 
@@ -1515,16 +1516,46 @@ struct ResultCardView: View {
   private typealias M = DesignMetrics.dropZone
 
   var body: some View {
+    Group {
+      if compact { compactRow } else { listRow }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    // The drop zone panel's container kind; lighter under the pointer.
+    .modifier(DropZoneCardGround(hovered: hovered, compact: compact))
+    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(DropZoneView.space)) } action: {
+      state.hover.cardFrames[card.id] = $0
+    }
+    .overlay(alignment: .topTrailing) {
+      if hovered && canRemove {
+        DropZoneRemoveButton { model.removeCard(card.id) }
+          .padding(compact ? M.compactRemoveInsets : M.removeInsets)
+          .dropZoneLayout(.remove, card: card.id)
+      }
+    }
+    .onHover { inside in
+      hovered = inside
+      if compact { state.hover.cardHover(inside, cardID: card.id, image: card.thumbnail) }
+    }
+    .onDisappear { state.hover.forget(card.id) }
+    .contextMenu {
+      DropZoneCardContextMenu(
+        card: card, model: model, actions: actions, retry: retryAction, canMove: isDone)
+    }
+    .accessibilityAction(named: DropZoneRemoveButton.help) {
+      if canRemove { model.removeCard(card.id) }
+    }
+    .dropZoneLayout(.card, card: card.id)
+  }
+
+  private var listRow: some View {
     // The thumbnail centred on the card's height.
     HStack(alignment: .center, spacing: M.cardGap) {
       StatusThumbnail(
         card: card, width: M.thumbnail, height: M.thumbnail, radius: M.thumbnailRadius,
         knob: M.knobList, reducesMotion: state.reducesMotion, retry: retryAction
       )
-      .onContinuousHover(coordinateSpace: .named(DropZoneView.space)) { phase in
-        state.thumbnailHover(
-          phase, cardID: card.id,
-          imageSize: card.thumbnail.map { CGSize(width: $0.width, height: $0.height) })
+      .onHover { inside in
+        state.hover.cardHover(inside, cardID: card.id, image: card.thumbnail)
       }
       .dropZoneLayout(.thumbnail, card: card.id)
       VStack(alignment: .leading, spacing: M.cardRowGap) {
@@ -1555,36 +1586,51 @@ struct ResultCardView: View {
       .dropZoneLayout(.text, card: card.id)
     }
     .padding(M.cardPadding)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    // The drop zone panel's container kind; lifted under the pointer.
-    .background {
-      let shape = RoundedRectangle(cornerRadius: M.cardRadius, style: .continuous)
-      shape
-        .fill(hovered ? palette.cardHoverFill : palette.cardFill)
-        .overlay(
-          shape.strokeBorder(
-            hovered ? palette.cardHoverRim : palette.cardRim, lineWidth: M.cardRimWidth))
-        .shadow(
-          color: hovered ? palette.cardHoverShadow : palette.cardShadow,
-          radius: hovered ? M.cardHoverShadowRadius : M.cardShadowRadius,
-          y: hovered ? M.cardHoverShadowOffset : M.cardShadowOffset)
-    }
-    .overlay(alignment: .topTrailing) {
-      if hovered && canRemove {
-        DropZoneRemoveButton { model.removeCard(card.id) }
-          .padding(M.removeButtonInset)
-          .dropZoneLayout(.remove, card: card.id)
+  }
+
+  /// A Compact row: the ring before the status while it is under way,
+  /// the pixel size at the line's end, and the icons with the project
+  /// token on one line.
+  private var compactRow: some View {
+    DropZoneCompactCard(name: card.filename, nameHelp: card.fileURL.path, detail: compactDetail) {
+      HStack(spacing: M.compactStatusGap) {
+        if card.phase.isPending {
+          DropZoneProgressRing(
+            waiting: card.phase == .waiting || card.phase == .receiving,
+            tint: palette.upload.zone, reducesMotion: state.reducesMotion)
+        }
+        statusLine
+          .dropZoneLayout(.statusText, card: card.id)
       }
+      .animation(DropZonePanelMotion.status(reducesMotion: state.reducesMotion), value: status.kind)
+    } row: {
+      HStack(spacing: M.cardButtonGap) {
+        actionControls
+          .onHover { state.hover.controlHover($0, cardID: card.id) }
+        Spacer(minLength: M.iconButtonGap)
+        projectToken
+          .onHover { state.hover.controlHover($0, cardID: card.id) }
+      }
+      .environment(\.dropZoneCardHovered, hovered)
+      .dropZoneLayout(.buttons, card: card.id)
     }
-    .onHover { hovered = $0 }
-    .contextMenu {
-      DropZoneCardContextMenu(
-        card: card, model: model, actions: actions, retry: retryAction, canMove: isDone)
+    .contentShape(Rectangle())
+  }
+
+  /// What a Compact row shows at its status line's end: the pixel size
+  /// once it is known.
+  private var compactDetail: String {
+    switch card.phase {
+    case .done(let outcome):
+      return PinaxFormat.dimensions(width: outcome.width, height: outcome.height) ?? ""
+    case .review:
+      guard let prepared = card.prepared, let width = prepared.sourceWidth,
+        let height = prepared.sourceHeight
+      else { return "" }
+      return PinaxFormat.dimensions(width: width, height: height) ?? ""
+    default:
+      return ""
     }
-    .accessibilityAction(named: DropZoneRemoveButton.help) {
-      if canRemove { model.removeCard(card.id) }
-    }
-    .dropZoneLayout(.card, card: card.id)
   }
 
   /// Uploaded or failed, and not in a review: the × shows under the pointer.

@@ -230,6 +230,7 @@ public enum DesignMetrics {
     public static let removeButtonSize: CGFloat = 20
     public static let removeButtonInset: CGFloat = 6
     public static let removeGlyphSize: CGFloat = 15
+    public static let removeInsets = EdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6)
     /// The panels' in-panel help: 3 pt below its button (above it near
     /// the panel's bottom), 7 × 2 pt padding, 6 pt rounding; a cut-off line
     /// opens 7 pt left of and 2 pt above where it stands, padded 6 × 2.
@@ -465,6 +466,47 @@ public enum DesignMetrics {
     /// preview and the panel's edge (the shadow must not be cut off there).
     public static let previewPointerGap: CGFloat = 12
     public static let previewEdgeInset: CGFloat = 16
+    /// List and Compact show the hover preview beside the panel, 12 pt off
+    /// its outer side, level with the card, never taller than 300 pt; it
+    /// waits 0.25 s the first time, then follows from card to card at once
+    /// until the pointer has been off the cards for 0.3 s.
+    public static let besideGap: CGFloat = 12
+    public static let besideMaxHeight: CGFloat = 300
+    public static let besideDelay: Double = 0.25
+    public static let besideCooling: Double = 0.3
+    public static let besideStartScale: CGFloat = 0.96
+    /// Room round the preview's window for its shadow.
+    public static let besideMargin: CGFloat = 28
+
+    /// Compact: a small card per image, 66 pt high and 4 pt apart, rounded
+    /// 10, no thumbnail. 66 = 5 + 17 name + 1 + 15 status + 3 + 21 icons + 4.
+    public static let compactHeight: CGFloat = 66
+    public static let compactRadius: CGFloat = 10
+    public static let compactGap: CGFloat = 4
+    public static let compactPadding = EdgeInsets(top: 5, leading: 12, bottom: 4, trailing: 10)
+    public static let compactNameHeight: CGFloat = 17
+    public static let compactStatusTop: CGFloat = 1
+    public static let compactStatusHeight: CGFloat = 15
+    public static let compactStatusGap: CGFloat = 6
+    public static let compactRowTop: CGFloat = 3
+    public static let compactRowHeight: CGFloat = 21
+    public static let compactRowLead: CGFloat = 6
+    /// The pixel size at the status line's end, 11 pt.
+    public static let compactDetailSize: CGFloat = 11
+    /// Its icons on a 12.5 pt grid (List's is 13.5): 26 × 21 buttons, a
+    /// 19 pt ground.
+    public static let compactGlyphScale: CGFloat = 12.5 / 13.5
+    public static let compactGlyphWidth: CGFloat = 26
+    public static let compactGlyphHeight: CGFloat = 21
+    public static let compactGlyphGround: CGFloat = 19
+    /// The × 5 pt from the top and 7 pt from the trailing edge.
+    public static let compactRemoveInsets = EdgeInsets(top: 3, leading: 0, bottom: 0, trailing: 5)
+    /// The progress ring before the status: 11 pt; an empty ring waits, a
+    /// quarter turns once a second while work is under way.
+    public static let ringSize: CGFloat = 11
+    public static let compactRingWidth: CGFloat = 1.8
+    public static let ringArc: CGFloat = 0.25
+    public static let ringTurn: Double = 1
   }
 
   /// The menu bar panel's statistics card and Library page.

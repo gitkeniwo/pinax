@@ -153,8 +153,10 @@ public final class CompressZoneModel: ObservableObject {
     }
   }
 
-  /// The longest side of a card's thumbnail, in pixels.
-  nonisolated public static let thumbnailPixels = 256
+  /// The longest side of a card's thumbnail, in pixels: enough for the
+  /// hover preview beside the panel at 2x, which is up to 0.45 of the
+  /// widest panel across and 300 pt tall.
+  nonisolated public static let thumbnailPixels = 640
 
   public let preferences: LocalCompressPreferences
   public let compressor: LocalCompressor

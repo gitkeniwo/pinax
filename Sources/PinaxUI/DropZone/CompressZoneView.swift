@@ -117,7 +117,7 @@ struct CompressZoneView: View {
       // The list stops 6 pt above the two bottom pills.
       VStack(spacing: M.barTop) {
         switch state.layout {
-        case .list: list
+        case .list, .compact: list
         case .shelf: shelf
         }
         CompressZoneFooter(model: model)
@@ -161,12 +161,13 @@ struct CompressZoneView: View {
 
   private var list: some View {
     ScrollView {
-      LazyVStack(spacing: M.listGap) {
+      let compact = state.layout == .compact
+      LazyVStack(spacing: compact ? M.compactGap : M.listGap) {
         if let batch = model.batch {
-          CompressBatchCardView(batch: batch, model: model, state: state)
+          CompressBatchCardView(batch: batch, model: model, state: state, compact: compact)
         }
         ForEach(Array(model.cards.enumerated()), id: \.element.id) { index, card in
-          CompressCardView(card: card, model: model, state: state)
+          CompressCardView(card: card, model: model, state: state, compact: compact)
             .transition(motion.cardTransition(index: index, reducesMotion: reducesMotion))
         }
       }
@@ -260,23 +261,10 @@ struct CompressZoneView: View {
     return choices.sorted()
   }
 
-  @ViewBuilder
+  /// The Shelf's hovered thumbnail, enlarged, over the panel.
   private var preview: some View {
-    if let preview = state.preview,
-      let image = model.cards.first(where: { $0.id == preview.cardID })?.thumbnail
-    {
-      Image(decorative: image, scale: 1)
-        .resizable()
-        .aspectRatio(contentMode: .fill)
-        .frame(width: preview.frame.width, height: preview.frame.height)
-        .clipShape(RoundedRectangle(cornerRadius: M.previewRadius, style: .continuous))
-        .opacity(M.previewOpacity)
-        .shadow(
-          color: Color(nsColor: .shadowColor).opacity(M.previewShadowOpacity),
-          radius: M.previewShadowRadius, y: M.previewShadowOffset)
-        .padding(.leading, preview.frame.minX)
-        .padding(.top, preview.frame.minY)
-        .allowsHitTesting(false)
+    DropZoneShelfPreview(hover: state.hover) { [model] id in
+      model.cards.first(where: { $0.id == id })?.thumbnail
     }
   }
 }

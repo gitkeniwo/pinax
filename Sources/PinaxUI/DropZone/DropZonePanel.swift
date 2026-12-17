@@ -198,6 +198,11 @@ final class DropZonePanelHost {
   /// two zones share a side and the snap on release would shrink it.
   private let maxHeight: @MainActor (NSRect) -> CGFloat
   private(set) var panel: DropZonePanel?
+  /// The hover preview beside the panel: its own window, attached to the
+  /// panel, never taking a click.
+  private(set) var besideWindow: NSPanel?
+  private let besidePlacement = DropZoneBesidePlacement()
+  private var besideCancellable: AnyCancellable?
   private var lookCancellable: AnyCancellable?
   private var placementCancellables: [AnyCancellable] = []
   private var screenObserver: (any NSObjectProtocol)?
@@ -426,7 +431,52 @@ final class DropZonePanelHost {
       Task { @MainActor [weak self] in self?.panelDidEndResize() }
     }
     applyLook()
+    besideCancellable = viewState.hover.$beside
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] beside in
+        MainActor.assumeIsolated {
+          if beside != nil { self?.placeBeside() }
+        }
+      }
     return panel
+  }
+
+  /// Puts the preview's window against the panel's side that faces the
+  /// screen's middle, as tall as the panel, and attaches it.
+  private func placeBeside() {
+    guard let panel, panel.isVisible else { return }
+    let window = besideWindow ?? makeBesideWindow()
+    let visible = (panel.screen ?? targetScreen())?.visibleFrame ?? panel.frame
+    let side: HorizontalEdge = panel.frame.midX > visible.midX ? .leading : .trailing
+    if besidePlacement.side != side { besidePlacement.side = side }
+    let size = DropZoneBesideView.size(panel: viewState.panelSize)
+    let frame = NSRect(
+      x: side == .leading ? panel.frame.minX - size.width : panel.frame.maxX,
+      y: panel.frame.maxY + DesignMetrics.dropZone.besideMargin - size.height,
+      width: size.width, height: size.height)
+    if window.frame != frame { window.setFrame(frame, display: false) }
+    window.appearance = panel.appearance
+    if window.parent !== panel { panel.addChildWindow(window, ordered: .above) }
+  }
+
+  private func makeBesideWindow() -> NSPanel {
+    let window = NSPanel(
+      contentRect: .zero, styleMask: [.nonactivatingPanel, .borderless], backing: .buffered,
+      defer: false)
+    window.isOpaque = false
+    window.backgroundColor = .clear
+    window.hasShadow = false
+    window.ignoresMouseEvents = true
+    window.hidesOnDeactivate = false
+    window.level = .floating
+    window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+    let hosting = NSHostingView(
+      rootView: DropZoneBesideRoot(
+        hover: viewState.hover, state: viewState, placement: besidePlacement))
+    hosting.sizingOptions = []
+    window.contentView = hosting
+    besideWindow = window
+    return window
   }
 
   /// The size the user left the panel at, clamped, becomes this zone's
@@ -648,5 +698,23 @@ private final class PointerTrackingView: NSView {
 private extension NSScreen {
   var displayID: CGDirectDisplayID? {
     deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+  }
+}
+
+/// Which side of its panel the side preview stands on.
+@MainActor
+final class DropZoneBesidePlacement: ObservableObject {
+  @Published var side: HorizontalEdge = .leading
+}
+
+/// The side preview's window content.
+struct DropZoneBesideRoot: View {
+  let hover: DropZoneHoverPreview
+  @ObservedObject var state: DropZoneViewState
+  @ObservedObject var placement: DropZoneBesidePlacement
+
+  var body: some View {
+    DropZoneBesideView(hover: hover, side: placement.side, panelSize: state.panelSize)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
   }
 }

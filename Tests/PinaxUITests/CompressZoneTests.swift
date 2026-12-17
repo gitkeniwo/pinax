@@ -794,6 +794,53 @@ import UniformTypeIdentifiers
     }
   }
 
+  @Test("Compact rows are 66 pt and 4 pt apart, and fit the narrowest panel")
+  func compactRows() async throws {
+    for width in [DropZonePanel.defaultSize.width, DropZoneSize.widthRange.lowerBound] {
+      let frames = try await hostCompressZone(width: width, layout: .compact)
+      let cards = frames.filter { $0.key.role == .card }.values.sorted { $0.minY < $1.minY }
+      #expect(cards.count == 4)
+      #expect(frames.filter { $0.key.role == .thumbnail }.isEmpty, "no thumbnail in Compact")
+      let inset = DesignMetrics.dropZone.panelInset
+      for card in cards {
+        #expect(abs(card.height - DesignMetrics.dropZone.compactHeight) < 0.5, "\(width): \(card)")
+        #expect(card.minX >= inset - 0.5 && card.maxX <= width - inset + 0.5, "\(width): \(card)")
+      }
+      for (upper, lower) in zip(cards, cards.dropFirst()) {
+        #expect(abs(lower.minY - upper.maxY - DesignMetrics.dropZone.compactGap) < 0.5)
+      }
+    }
+  }
+
+  @Test("Compact words: a failure is one red line, a skipped image adds its size, the pixel size at the end")
+  func compactWords() {
+    let source = URL(fileURLWithPath: "/tmp/pics/pier-dawn.jpg")
+    func card(_ phase: CompressZoneModel.Card.Phase, _ result: LocalCompressResult? = nil)
+      -> CompressCardStatus
+    {
+      CompressCardStatus(
+        CompressZoneModel.Card(original: source, phase: phase, originalBytes: 342_000, result: result),
+        retentionDays: 7, convertsToJPEG: ConvertibleFormat.defaults)
+    }
+    let skipped = LocalCompressResult(
+      source: source, outcome: .skipped(.alreadyCompressed), output: nil, sourceBytes: 342_000,
+      outputBytes: nil, sourceSize: LocalPixelSize(width: 2048, height: 1365), outputSize: nil,
+      sourceFormat: "image/jpeg", outputFormat: "image/jpeg")
+    let status = card(.done(skipped), skipped)
+    #expect(status.compactLine == "Already compressed · 342 kB")
+    #expect(status.compactDetail == "2048 × 1365")
+    let failed = LocalCompressResult(
+      source: source, outcome: .failed("Can’t write to this folder"), output: nil,
+      sourceBytes: 342_000, outputBytes: nil, sourceSize: nil, outputSize: nil,
+      sourceFormat: "image/jpeg", outputFormat: "image/jpeg")
+    let failure = card(.done(failed), failed)
+    #expect(failure.compactLine == failure.meta && !failure.meta.isEmpty)
+    #expect(failure.compactDetail.isEmpty)
+    let waiting = card(.waiting)
+    #expect(waiting.compactLine == "Waiting")
+    #expect(waiting.compactDetail == "342 kB")
+  }
+
   @Test("At the narrowest panel shelf cells fit, and the hover bar fits a cell")
   func narrowShelfCells() async throws {
     let width = DropZoneSize.widthRange.lowerBound
