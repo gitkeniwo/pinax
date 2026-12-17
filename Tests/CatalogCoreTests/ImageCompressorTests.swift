@@ -324,6 +324,29 @@ import Testing
       CompressionOptions.normalizedFingerprint("e2048-qhigh-m1") == CompressionOptions.default.fingerprint)
   }
 
+  @Test("A few pixels just short of opaque do not keep a PNG from becoming a JPEG")
+  func nearlyOpaquePNGBecomesJPEG() throws {
+    func convert(alpha: Int) throws -> CompressionResult {
+      let image = try F.photo(width: 400, height: 300, noise: 2, alphaInfo: .premultipliedLast) {
+        x, y in (y == 150 && (x == 10 || x == 11)) ? alpha : 255
+      }
+      var rules = ImageCompressor.FormatRules.default
+      rules.prefersJPEG = true
+      rules.keepsAnySize = true
+      return ImageCompressor.compress(
+        try F.png(image), options: CompressionOptions(longestEdge: nil, quality: 40),
+        rules: rules, encoders: .builtIn, notSmallerSize: nil)
+    }
+    guard case .compressed(let nearly) = try convert(alpha: 253) else {
+      Issue.record("Not compressed")
+      return
+    }
+    #expect(nearly.mime == "image/jpeg")
+    if case .compressed(let transparent) = try convert(alpha: 200) {
+      #expect(transparent.mime == "image/png")
+    }
+  }
+
   // MARK: - Fast paths
 
   @Test("Opaque PNG single-decode and 8-bit fast-path match standard compression semantics across pixel layouts")
@@ -338,7 +361,7 @@ import Testing
 
     // 2. Odd-width PNG with a single non-opaque trailing pixel at (width - 1, height - 1).
     let tailTransparent = try F.photo(width: 401, height: 301, noise: 10, alphaInfo: .premultipliedLast) {
-      x, y in (x == 400 && y == 300) ? 254 : 255
+      x, y in (x == 400 && y == 300) ? 200 : 255
     }
     #expect(
       CompressionFixtures.compressBuiltIn(try F.png(tailTransparent), options: .default)
