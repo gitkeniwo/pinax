@@ -6,15 +6,22 @@ Entries marked **Upgrade note** need action before or after upgrading.
 
 ## Unreleased
 
+## 0.4.6 — 2026-12-18
+
 ### Added
 - Drop images from other apps on the upload zone, the compress zone and the batch window: photos from Photos at full size, images from Safari and Chrome, and the screenshot thumbnail. Dragging one shows the zones, as a file does. Videos are left out, and a Live Photo gives its still.
 - Compressed images from other apps are saved in Downloads, or the folder set in Settings › Compress › Images from other apps. The original is kept like any other, so Restore Original and Compress Again work.
 - Settings › Compress › Images from Photos can add the compressed copy of a photo dragged from Photos to Photos as a new item, with the original's date taken, instead of saving it to a folder. The original photo is never changed. If Photos does not allow it, the copy is saved to the folder. Off by default.
 - Compress, beside Upload on the menu bar's clipboard card, compresses the image on the clipboard on your Mac. Copied files follow your placement settings; a copied image is saved with the images from other apps.
 - A photo from Photos that is uploaded as it is loses its GPS position first, without being encoded again. If that fails, so does the upload.
+- Settings › Drop Zone › Look adds a Compact layout and a Transparency slider, and shows a live preview beside the page.
+- Settings › Drop Zone › Uploads › Default compression preference sets whether reviewed uploads start with Compress all or Keep originals.
+- The Drop Zone header adds buttons to open the Gallery and Drop Zone settings.
 
 ### Changed
 - Settings › Compress names where copies go in plainer words: Not converted, Converted and Save next to original.
+- Refreshed the Drop Zone and Compress Zone panels with glass header and bottom pills, progressive edge blur as cards scroll, floating review controls, and updated card and shelf layouts.
+- Updated the app icon and Dock icon choices (`Linenas`, `Linenas*`, `Museumas*`, `Glyphas`).
 
 ### Fixed
 - A PNG with a few almost opaque pixels, which look no different, now becomes a JPEG like any other opaque PNG.
