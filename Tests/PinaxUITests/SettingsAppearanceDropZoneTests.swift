@@ -58,8 +58,8 @@ import Testing
     picker.$selection.wrappedValue = ids[2]
     #expect(defaults.string(forKey: "pinax.appearance.dockIcon.light") == ids[2])
     picker = try #require(firstPicker(in: AppearanceSettingsPane(preferences: store, editing: .dark)))
-    picker.$selection.wrappedValue = ids[5]
-    #expect(defaults.string(forKey: "pinax.appearance.dockIcon.dark") == ids[5])
+    picker.$selection.wrappedValue = ids[3]
+    #expect(defaults.string(forKey: "pinax.appearance.dockIcon.dark") == ids[3])
     #expect(defaults.string(forKey: "pinax.appearance.dockIcon.light") == ids[2], "Dark leaves Light alone")
     #expect(defaults.string(forKey: "pinax.appearance.dockIcon") == ids[1])
   }

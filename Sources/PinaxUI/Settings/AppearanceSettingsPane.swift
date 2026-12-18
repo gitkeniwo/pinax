@@ -137,7 +137,7 @@ struct AppearanceSettingsPane: View {
   }
 }
 
-/// The app icons in one row of seven: a 52 pt tile, its name on one line
+/// The app icons in one row: a 52 pt tile, its name on one line
 /// under it, the chosen one ringed and named in the accent.
 struct DockIconPicker: View {
   @Binding var selection: String

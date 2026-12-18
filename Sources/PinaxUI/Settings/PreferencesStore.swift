@@ -418,7 +418,7 @@ public final class PreferencesStore: ObservableObject {
   }
 
   /// The first time this turns on, Light takes the current icon (Dark
-  /// already defaults to Ivory Glyph).
+  /// already defaults to Linenas).
   @Published public var dockIconMatchesSystem: Bool {
     didSet {
       guard oldValue != dockIconMatchesSystem else { return }

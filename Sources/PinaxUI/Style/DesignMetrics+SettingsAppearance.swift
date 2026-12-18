@@ -9,10 +9,10 @@ extension DesignMetrics.settings {
   public static let appIconRowTopPadding: CGFloat = 14
   public static let appIconRowBottomPadding: CGFloat = 18
   public static let appIconRowSpacing: CGFloat = 18
-  /// Seven columns 4 apart (`grid-template-columns: repeat(7, …)`, tier
+  /// Four columns 4 apart (`grid-template-columns: repeat(4, …)`, tier
   /// `xs`); a 52 pt tile, 3 pt inside its ring (`.ring`: radius 15, 2.5
   /// wide), its name 7 under it (tier `s`, 8) and at most 68 wide.
-  public static let appIconColumns = 7
+  public static let appIconColumns = 4
   public static let appIconColumnSpacing = DesignMetrics.spacing.xs
   public static let appIconTileSize: CGFloat = 52
   public static let appIconRingPadding: CGFloat = 3

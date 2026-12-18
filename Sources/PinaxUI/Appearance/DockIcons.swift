@@ -22,19 +22,16 @@ public struct DockIcon: Identifiable, Hashable, Sendable {
 /// `Scripts/add-dock-icon.sh` makes all three from a tuner recipe.
 public enum DockIconCatalog {
   public static let icons: [DockIcon] = [
-    DockIcon(id: "ivory-linen", name: "Ivory Linen", isBundle: false),
-    DockIcon(id: "museum-spotlight", name: "Museum Spotlight", isBundle: false),
-    DockIcon(id: "sage-linen", name: "Sage Linen", isBundle: false),
-    DockIcon(id: "ivory-glyph", name: "Ivory Glyph", isBundle: true),
-    DockIcon(id: "ivory-glyph-spotlight", name: "Ivory Glyph Spotlight", isBundle: false),
-    DockIcon(id: "limestone", name: "Limestone", isBundle: false),
-    DockIcon(id: "limestone-spotlight", name: "Limestone Spotlight", isBundle: false),
+    DockIcon(id: "museum-spotlight", name: "Museumas*", isBundle: false),
+    DockIcon(id: "ivory-glyph", name: "Glyphas", isBundle: false),
+    DockIcon(id: "limestone", name: "Linenas", isBundle: true),
+    DockIcon(id: "limestone-spotlight", name: "Linenas*", isBundle: false),
   ]
 
-  public static let bundleID = "ivory-glyph"
+  public static let bundleID = "limestone"
   /// What the Dark slot takes the first time Match System Appearance is on:
-  /// every default is Ivory Glyph, the app's own icon.
-  public static let darkDefaultID = "ivory-glyph"
+  /// every default is Linenas, the app's own icon.
+  public static let darkDefaultID = "limestone"
 
   /// `id` if it is still offered, else nil.
   public static func known(_ id: String?) -> String? {

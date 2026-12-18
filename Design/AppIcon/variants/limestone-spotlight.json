@@ -3,8 +3,8 @@
  "clayLo": "#B5532C",
  "ink": "#1F130D",
  "cloth": "石灰白",
- "weave": "麂皮",
- "texture": 2.5,
+ "weave": "亚麻",
+ "texture": 1.2,
  "spot": "柔光",
  "tabX": 0,
  "tabY": 22,
@@ -46,5 +46,7 @@
  "showText": false,
  "showAten": false,
  "showChev": false,
- "showFrame": false
+ "showFrame": false,
+ "tablet": "几何",
+ "shape": "J2"
 }

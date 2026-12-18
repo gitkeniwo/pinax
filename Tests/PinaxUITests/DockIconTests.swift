@@ -15,44 +15,44 @@ import Testing
   @Test("Defaults are match off and the bundle icon everywhere, the dark slot included")
   func defaults() throws {
     let store = PreferencesStore(defaults: try makeDefaults())
-    #expect(store.dockIconID == "ivory-glyph")
+    #expect(store.dockIconID == "limestone")
     #expect(store.dockIconMatchesSystem == false)
     #expect(store.dockIconLightID == nil)
-    #expect(store.effectiveDockIconLightID == "ivory-glyph")
-    #expect(store.dockIconDarkID == "ivory-glyph")
+    #expect(store.effectiveDockIconLightID == "limestone")
+    #expect(store.dockIconDarkID == "limestone")
   }
 
   @Test("Every field survives a relaunch")
   func roundTrip() throws {
     let defaults = try makeDefaults()
     let first = PreferencesStore(defaults: defaults)
-    first.dockIconID = "sage-linen"
+    first.dockIconID = "ivory-glyph"
     first.dockIconMatchesSystem = true
-    first.dockIconLightID = "limestone"
+    first.dockIconLightID = "limestone-spotlight"
     first.dockIconDarkID = "museum-spotlight"
 
     let second = PreferencesStore(defaults: defaults)
-    #expect(second.dockIconID == "sage-linen")
+    #expect(second.dockIconID == "ivory-glyph")
     #expect(second.dockIconMatchesSystem == true)
-    #expect(second.dockIconLightID == "limestone")
+    #expect(second.dockIconLightID == "limestone-spotlight")
     #expect(second.dockIconDarkID == "museum-spotlight")
   }
 
-  @Test("The first time Match System Appearance is turned on, Light takes the current icon and Dark Ivory Glyph")
+  @Test("The first time Match System Appearance is turned on, Light takes the current icon and Dark Linenas")
   func firstMatchSeedsTheSlots() throws {
     let defaults = try makeDefaults()
     let store = PreferencesStore(defaults: defaults)
-    store.dockIconID = "sage-linen"
+    store.dockIconID = "ivory-glyph"
     store.dockIconMatchesSystem = true
-    #expect(store.dockIconLightID == "sage-linen")
-    #expect(store.dockIconDarkID == "ivory-glyph")
-    #expect(PreferencesStore(defaults: defaults).dockIconLightID == "sage-linen")
+    #expect(store.dockIconLightID == "ivory-glyph")
+    #expect(store.dockIconDarkID == "limestone")
+    #expect(PreferencesStore(defaults: defaults).dockIconLightID == "ivory-glyph")
 
     // Only the first time: a Light chosen since stays when the icon changes.
     store.dockIconMatchesSystem = false
-    store.dockIconID = "limestone"
+    store.dockIconID = "limestone-spotlight"
     store.dockIconMatchesSystem = true
-    #expect(store.dockIconLightID == "sage-linen")
+    #expect(store.dockIconLightID == "ivory-glyph")
   }
 
   @Test("A stored id that is no longer offered reads as that slot's default")
@@ -65,17 +65,20 @@ import Testing
       defaults.set("retired-icon", forKey: key)
     }
     let store = PreferencesStore(defaults: defaults)
-    #expect(store.dockIconID == "ivory-glyph")
+    #expect(store.dockIconID == "limestone")
     #expect(store.dockIconLightID == nil)
-    #expect(store.effectiveDockIconLightID == "ivory-glyph")
-    #expect(store.dockIconDarkID == "ivory-glyph")
+    #expect(store.effectiveDockIconLightID == "limestone")
+    #expect(store.dockIconDarkID == "limestone")
   }
 
-  static let removedIDs = ["spotlight", "gilded-damask", "crimson-velvet", "midnight-polychrome"]
+  static let removedIDs = [
+    "spotlight", "gilded-damask", "crimson-velvet", "midnight-polychrome",
+    "ivory-linen", "sage-linen", "ivory-glyph-spotlight",
+  ]
 
-  @Test("The four removed icons are in none of the three lists")
+  @Test("The seven removed icons are in none of the three lists")
   func removedIconsAreGone() throws {
-    #expect(DockIconCatalog.icons.count == 7)
+    #expect(DockIconCatalog.icons.count == 4)
     for id in Self.removedIDs {
       #expect(!DockIconCatalog.icons.contains { $0.id == id }, "\(id) in icons")
       let manifest = try String(
@@ -88,23 +91,23 @@ import Testing
     }
   }
 
-  @Test("With fresh preferences the single pick, and Light and Dark once Match System Appearance is on, are all Ivory Glyph")
-  func freshPreferencesAreIvoryGlyphEverywhere() throws {
+  @Test("With fresh preferences the single pick, and Light and Dark once Match System Appearance is on, are all Linenas")
+  func freshPreferencesAreLinenasEverywhere() throws {
     let store = PreferencesStore(defaults: try makeDefaults())
-    #expect(store.dockIconID == "ivory-glyph")
+    #expect(store.dockIconID == "limestone")
     store.dockIconMatchesSystem = true
-    #expect(store.effectiveDockIconLightID == "ivory-glyph")
-    #expect(store.dockIconDarkID == "ivory-glyph")
+    #expect(store.effectiveDockIconLightID == "limestone")
+    #expect(store.dockIconDarkID == "limestone")
     for dark in [false, true] {
       #expect(
         DockIconCatalog.iconID(
           matchesSystem: true, selected: store.dockIconID, light: store.effectiveDockIconLightID,
-          dark: store.dockIconDarkID, systemIsDark: dark) == "ivory-glyph")
+          dark: store.dockIconDarkID, systemIsDark: dark) == "limestone")
     }
   }
 
-  @Test("Removed ids stored in any of the three keys read as Ivory Glyph and are not written back")
-  func removedStoredIDsReadAsIvoryGlyphAndStay() throws {
+  @Test("Removed ids stored in any of the three keys read as Linenas and are not written back")
+  func removedStoredIDsReadAsLinenasAndStay() throws {
     let keys = [
       "pinax.appearance.dockIcon", "pinax.appearance.dockIcon.light",
       "pinax.appearance.dockIcon.dark",
@@ -114,18 +117,18 @@ import Testing
       for key in keys { defaults.set(id, forKey: key) }
       defaults.set(true, forKey: "pinax.appearance.dockIcon.matchesSystem")
       let store = PreferencesStore(defaults: defaults)
-      #expect(store.dockIconID == "ivory-glyph", "\(id)")
-      #expect(store.effectiveDockIconLightID == "ivory-glyph", "\(id)")
-      #expect(store.dockIconDarkID == "ivory-glyph", "\(id)")
+      #expect(store.dockIconID == "limestone", "\(id)")
+      #expect(store.effectiveDockIconLightID == "limestone", "\(id)")
+      #expect(store.dockIconDarkID == "limestone", "\(id)")
       for dark in [false, true] {
         #expect(
           DockIconCatalog.iconID(
             matchesSystem: true, selected: id, light: id, dark: id, systemIsDark: dark)
-            == "ivory-glyph", "\(id)")
+            == "limestone", "\(id)")
         #expect(
           DockIconCatalog.iconID(
             matchesSystem: false, selected: id, light: id, dark: id, systemIsDark: dark)
-            == "ivory-glyph", "\(id)")
+            == "limestone", "\(id)")
       }
       // Reading changed nothing on disk, even after a second launch.
       _ = PreferencesStore(defaults: defaults)
@@ -151,7 +154,7 @@ import Testing
               case (true, false): chosen = light
               case (true, true): chosen = dark
               }
-              let expected = offered.contains(chosen) ? chosen : "ivory-glyph"
+              let expected = offered.contains(chosen) ? chosen : "limestone"
               let got = DockIconCatalog.iconID(
                 matchesSystem: matches, selected: selected, light: light, dark: dark,
                 systemIsDark: systemIsDark)
@@ -167,14 +170,14 @@ import Testing
     #expect(checked == 2 * 2 * n * n * n)
     // Spot checks written out.
     #expect(DockIconCatalog.iconID(
-      matchesSystem: false, selected: "sage-linen", light: "limestone",
-      dark: "ivory-linen", systemIsDark: true) == "sage-linen")
+      matchesSystem: false, selected: "ivory-glyph", light: "limestone-spotlight",
+      dark: "museum-spotlight", systemIsDark: true) == "ivory-glyph")
     #expect(DockIconCatalog.iconID(
-      matchesSystem: true, selected: "sage-linen", light: "limestone",
-      dark: "ivory-linen", systemIsDark: true) == "ivory-linen")
+      matchesSystem: true, selected: "ivory-glyph", light: "limestone-spotlight",
+      dark: "museum-spotlight", systemIsDark: true) == "museum-spotlight")
     #expect(DockIconCatalog.iconID(
-      matchesSystem: true, selected: "sage-linen", light: "limestone",
-      dark: "ivory-linen", systemIsDark: false) == "limestone")
+      matchesSystem: true, selected: "ivory-glyph", light: "limestone-spotlight",
+      dark: "museum-spotlight", systemIsDark: false) == "limestone-spotlight")
   }
 
   // MARK: - Manifest, code and asset catalog agree
@@ -324,7 +327,7 @@ import Testing
       uniqueKeysWithValues: DockIconCatalog.icons.map { ($0.id, NSImage(size: NSSize(width: 1, height: 1))) })
     let applier = DockIconApplier(
       preferences: store,
-      image: { id in id == "limestone" ? nil : images[id] },
+      image: { id in id == "limestone-spotlight" ? nil : images[id] },
       systemIsDark: { isDark },
       setIcon: { image in
         applied.append(image.map { image in images.first { $0.value === image }?.key ?? "<other image>" })
@@ -332,17 +335,17 @@ import Testing
     applier.start()
     #expect(applied == [nil])  // the bundle icon: restore, not a copy of it
 
-    store.dockIconID = "sage-linen"
-    #expect(applied.last == "sage-linen")
+    store.dockIconID = "ivory-glyph"
+    #expect(applied.last == "ivory-glyph")
 
     // An image the app cannot find restores the app's own icon.
-    store.dockIconID = "limestone"
+    store.dockIconID = "limestone-spotlight"
     #expect(applied.last == .some(nil))
 
     // Match System Appearance: the system's appearance decides.
-    store.dockIconID = "sage-linen"
+    store.dockIconID = "ivory-glyph"
     store.dockIconMatchesSystem = true
-    #expect(applied.last == "sage-linen")
+    #expect(applied.last == "ivory-glyph")
     isDark = true
     applier.appearanceDidChange()
     #expect(applied.last == .some(nil))  // Dark slot defaults to the bundle icon: restore
@@ -357,9 +360,9 @@ import Testing
   @Test("Following the system with Light ≠ the selected icon — light shows Light, dark shows Dark")
   func lightSlotIsShown() throws {
     let store = PreferencesStore(defaults: try makeDefaults())
-    store.dockIconID = "sage-linen"
+    store.dockIconID = "ivory-glyph"
     store.dockIconMatchesSystem = true
-    store.dockIconLightID = "limestone"
+    store.dockIconLightID = "limestone-spotlight"
     store.dockIconDarkID = "museum-spotlight"
     var isDark = false
     var applied: [String?] = []
@@ -373,13 +376,13 @@ import Testing
         applied.append(image.map { image in images.first { $0.value === image }?.key ?? "<other image>" })
       })
     applier.start()
-    #expect(applied == ["limestone"])
+    #expect(applied == ["limestone-spotlight"])
     isDark = true
     applier.appearanceDidChange()
     #expect(applied.last == "museum-spotlight")
     isDark = false
     applier.appearanceDidChange()
-    #expect(applied.last == "limestone")
+    #expect(applied.last == "limestone-spotlight")
   }
 
   // MARK: - Installed at launch
@@ -388,9 +391,9 @@ import Testing
   func appInstallsTheApplierAtLaunch() throws {
     let defaults = try makeDefaults()
     let seeded = PreferencesStore(defaults: defaults)
-    seeded.dockIconID = "sage-linen"
+    seeded.dockIconID = "ivory-glyph"
     seeded.dockIconMatchesSystem = true
-    seeded.dockIconLightID = "limestone"
+    seeded.dockIconLightID = "limestone-spotlight"
     var setCount = 0
     let app = PinaxAppModel(
       dockIcon: { preferences in
@@ -400,12 +403,12 @@ import Testing
       },
       defaults: defaults)
     #expect(setCount == 1)
-    #expect(app.dockIconApplier?.appliedID == "limestone")
+    #expect(app.dockIconApplier?.appliedID == "limestone-spotlight")
 
     // The installed applier follows the app's own preferences.
     app.preferences.dockIconMatchesSystem = false
     #expect(setCount == 2)
-    #expect(app.dockIconApplier?.appliedID == "sage-linen")
+    #expect(app.dockIconApplier?.appliedID == "ivory-glyph")
   }
 
   // MARK: - Helpers
