@@ -182,7 +182,7 @@ const patBody = patKey ? GLYPH[patKey]() : '';
 const carved = () => { if (!patBody) return ''; const w = v('carve', 7), floor = mix(clayLo, ink, 0.7), wl = mix(clayHi, '#FBE3CC', 0.35), wd = mix(ink, '#000000', 0.3);
  const g = (c, k) => '<g transform="translate(' + f(lx * w * k) + ' ' + f(ly * w * k) + ')"><g transform="' + gtf + '" fill="' + c + '">' + patBody + '</g></g>';
  return '<defs><clipPath id="gcp" transform="' + gtf + '">' + patBody + '</clipPath></defs><g clip-path="url(#gcp)">' + g(wl, 0) + g(wd, 1) + g(floor, 0.35) + '</g>'; };
-const inner = pattern === '经典' ? (wear ? '<g filter="url(#wear)">' + art + '</g>' : '<g>' + art + '</g>') + hole : carved() + hole;
+const inner = pattern === '经典' ? (wear ? '<g filter="url(#wear)">' + art + '</g>' : '<g>' + art + '</g>') + hole : (patBody ? (wear ? '<g filter="url(#wear)">' + carved() + '</g>' : carved()) : '') + hole;
 const bw = v('bevel', 10), bt = v('bevelTilt', 50) * Math.PI / 180, ft = v('facetTilt', 26) * Math.PI / 180, dep = v('depth', 16);
 const ext = [-lx * dep * 0.75, -ly * dep], shx = -lx, shy = -ly;
 const tabT = 'translate(' + v('tabX', 0) + ' ' + v('tabY', 0) + ') translate(512 512) scale(' + v('tabScale', 1) + ') translate(-512 -512)';
