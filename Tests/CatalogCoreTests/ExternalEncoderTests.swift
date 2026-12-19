@@ -12,9 +12,14 @@ import Testing
   private typealias F = CompressionFixtures
 
   static let toolsFound = ExternalTool.cjpeg.location != nil && ExternalTool.oxipng.location != nil
+  static let cwebpFound = ExternalTool.cwebp.location != nil
 
   private static let external = ImageCompressor.Encoders(
-    cjpeg: ExternalTool.cjpeg.location, oxipng: ExternalTool.oxipng.location,
+    cjpeg: ExternalTool.cjpeg.location,
+    jpegoptim: ExternalTool.jpegoptim.location,
+    oxipng: ExternalTool.oxipng.location,
+    pngquant: ExternalTool.pngquant.location,
+    cwebp: ExternalTool.cwebp.location,
     usesLibjpegScale: true)
 
   private let gps: [CFString: Any] = [
@@ -102,22 +107,39 @@ import Testing
       executableURL: URL(fileURLWithPath: "/opt/pinax/bin/pinax"),
       isExecutable: { $0.hasPrefix("/opt/pinax/libexec") || $0.hasPrefix("/opt/homebrew") })
     #expect(found?.path == "/opt/pinax/libexec/pinax/cjpeg")
+
+    for (tool, envKey) in [
+      (ExternalTool.jpegoptim, "PINAX_JPEGOPTIM"),
+      (ExternalTool.pngquant, "PINAX_PNGQUANT"),
+      (ExternalTool.cwebp, "PINAX_CWEBP"),
+    ] {
+      #expect(
+        tool.locate(environment: [envKey: "/custom/\(tool.rawValue)"], isExecutable: { _ in true })?
+          .path == "/custom/\(tool.rawValue)")
+      let paths = tool.candidatePaths(
+        bundleURL: URL(fileURLWithPath: "/Applications/Pinax.app"),
+        executableURL: URL(fileURLWithPath: "/Applications/Pinax.app/Contents/MacOS/Pinax"))
+      #expect(paths.contains("/opt/homebrew/bin/\(tool.rawValue)"))
+      #expect(paths.contains("/usr/local/bin/\(tool.rawValue)"))
+      #expect(paths.contains("/Applications/Pinax.app/Contents/Helpers/\(tool.rawValue)"))
+      #expect(paths.contains("/Applications/Pinax.app/Contents/libexec/pinax/\(tool.rawValue)"))
+    }
   }
 
   // MARK: - Quality scale
 
   @Test func imageIOQualityIsThirtyLower() {
-    #expect(CompressionQuality(85).imageIOQuality == 0.55)
-    #expect(CompressionQuality(75).imageIOQuality == 0.45)
-    #expect(CompressionQuality(100).imageIOQuality == 0.70)
-    #expect(CompressionQuality(40).imageIOQuality == 0.10)
+    #expect(CompressionQuality(30).imageIOQuality == 0.55)
+    #expect(CompressionQuality(43).imageIOQuality == 0.45)
+    #expect(CompressionQuality(5).imageIOQuality == 0.65)
+    #expect(CompressionQuality(100).imageIOQuality == 0.10)
   }
 
   // MARK: - Falling back
 
   @Test func missingOrFailingEncoderFallsBackToImageIO() throws {
     let source = try photoJPEG()
-    let options = CompressionOptions(longestEdge: nil, quality: 85)
+    let options = CompressionOptions(longestEdge: nil, quality: 30)
     let builtIn = try compressed(source, options, encoders: .builtIn)
     let missing = ImageCompressor.Encoders(cjpeg: nil, oxipng: nil, usesLibjpegScale: true)
     let failing = ImageCompressor.Encoders(
@@ -295,11 +317,13 @@ import Testing
     let p3 = try F.redrawn(screenshot, bitsPerComponent: 8, space: F.displayP3)
     let source = try F.encode(
       [p3], type: "public.png", properties: [kCGImagePropertyGPSDictionary: gps])
+    let oxipngOnly = ImageCompressor.Encoders(
+      cjpeg: nil, oxipng: ExternalTool.oxipng.location, usesLibjpegScale: true)
     for removesMetadata in [true, false] {
       let options = CompressionOptions(longestEdge: nil, removesMetadata: removesMetadata)
       let quantized = try compressed(
         source, options, encoders: .init(cjpeg: nil, oxipng: nil, usesLibjpegScale: true))
-      let optimized = try compressed(source, options, encoders: Self.external)
+      let optimized = try compressed(source, options, encoders: oxipngOnly)
       #expect(optimized.mime == "image/png" && quantized.mime == "image/png")
       #expect(optimized.byteSize <= quantized.byteSize)
 
@@ -312,6 +336,230 @@ import Testing
       let samePixels = rgba(a) == rgba(b)
       #expect(samePixels)
     }
+  }
+
+  @Test(.enabled(if: ExternalTool.pngquant.location != nil))
+  func pngquantPreservesDisplayP3AndRespectsMetadata() throws {
+    let screenshot = try F.appScreenshot(width: 900, height: 600)
+    let p3 = try F.redrawn(screenshot, bitsPerComponent: 8, space: F.displayP3)
+    let source = try F.encode(
+      [p3], type: "public.png", properties: [kCGImagePropertyGPSDictionary: gps])
+    let pngquantAndOxipng = ImageCompressor.Encoders(
+      cjpeg: nil, oxipng: ExternalTool.oxipng.location,
+      pngquant: ExternalTool.pngquant.location, usesLibjpegScale: true)
+    for removesMetadata in [true, false] {
+      let options = CompressionOptions(longestEdge: nil, removesMetadata: removesMetadata)
+      let copy = try compressed(source, options, encoders: pngquantAndOxipng)
+      #expect(copy.mime == "image/png")
+      #expect(copy.byteSize < source.count)
+      let read = F.properties(of: copy.data)
+      #expect(read[kCGImagePropertyProfileName] as? String == "Display P3")
+      #expect((read[kCGImagePropertyGPSDictionary] != nil) == !removesMetadata)
+    }
+  }
+
+  // MARK: - cwebp
+
+  @Test(.enabled(if: cwebpFound)) func webpEncodesOpaqueTransparentAndDisplayP3() throws {
+    let cwebpOnly = ImageCompressor.Encoders(
+      cjpeg: nil, oxipng: nil, cwebp: ExternalTool.cwebp.location, usesLibjpegScale: true)
+
+    // Opaque JPEG -> WebP via CompressionOptions.outputFormat = .webp
+    let jpeg = try photoJPEG(width: 800, height: 600)
+    let webpFromJPEG = try compressed(
+      jpeg, CompressionOptions(longestEdge: nil, outputFormat: .webp), encoders: cwebpOnly)
+    #expect(webpFromJPEG.mime == "image/webp")
+    #expect(webpFromJPEG.fileExtension == "webp")
+    #expect(webpFromJPEG.width == 800 && webpFromJPEG.height == 600)
+    #expect(webpFromJPEG.byteSize < jpeg.count)
+
+    // Transparent PNG -> WebP preserving transparency
+    let transparentPhoto = try F.photo(
+      width: 600, height: 400, noise: 10, alphaInfo: .premultipliedLast
+    ) { x, y in x < 100 && y < 100 ? 0 : 255 }
+    let iconPNG = try F.png(transparentPhoto)
+    let webpFromPNG = try compressed(
+      iconPNG, CompressionOptions(longestEdge: nil, outputFormat: .webp), encoders: cwebpOnly)
+    #expect(webpFromPNG.mime == "image/webp")
+    let decodedIcon = try #require(F.decoded(webpFromPNG.data))
+    #expect(ImageCompressor.hasTransparentPixels(decodedIcon))
+
+    // Display P3 image -> WebP preserving Display P3 ICC profile
+    let p3JPEG = try photoJPEG(width: 600, height: 400, space: F.displayP3)
+    let webpP3 = try compressed(
+      p3JPEG, CompressionOptions(longestEdge: nil, outputFormat: .webp), encoders: cwebpOnly)
+    #expect(F.properties(of: webpP3.data)[kCGImagePropertyProfileName] as? String == "Display P3")
+    let decodedP3 = try #require(F.decoded(webpP3.data))
+    #expect(decodedP3.colorSpace?.name == CGColorSpace.displayP3)
+
+    // FormatRules.prefersWebP converts even with outputFormat == .automatic
+    var prefersWebP = ImageCompressor.FormatRules.default
+    prefersWebP.prefersWebP = true
+    let viaRules = ImageCompressor.compress(
+      jpeg, options: CompressionOptions(longestEdge: nil),
+      rules: prefersWebP, encoders: cwebpOnly, notSmallerSize: nil)
+    #expect(viaRules.compressedImage?.mime == "image/webp")
+
+    // WebP staying WebP applies savings rule (requiresMinimumSavings true vs false)
+    let highQWebP = try compressed(
+      jpeg, CompressionOptions(longestEdge: nil, quality: 5, outputFormat: .webp),
+      encoders: cwebpOnly).data
+    var keepSmallSavings = ImageCompressor.FormatRules.keepFormat
+    keepSmallSavings.requiresMinimumSavings = false
+    let recompressed = ImageCompressor.compress(
+      highQWebP, options: CompressionOptions(longestEdge: nil, quality: 64),
+      rules: keepSmallSavings, encoders: cwebpOnly, notSmallerSize: nil)
+    let shrunkWebP = try #require(recompressed.compressedImage)
+    #expect(shrunkWebP.mime == "image/webp")
+    #expect(shrunkWebP.byteSize < highQWebP.count)
+  }
+
+  @Test func missingCwebpSkipsWebPOutputCleanly() throws {
+    let noWebP = ImageCompressor.Encoders(
+      cjpeg: nil, oxipng: nil, cwebp: nil, usesLibjpegScale: true)
+    let jpeg = try photoJPEG(width: 400, height: 300)
+    #expect(
+      ImageCompressor.compress(
+        jpeg, options: CompressionOptions(longestEdge: nil, outputFormat: .webp),
+        encoders: noWebP, notSmallerSize: nil) == .skipped(.unsupportedFormat))
+  }
+
+  // MARK: - jpegoptim, pngquant, oxipng metadata flags (mock scripts)
+
+  @Test func jpegoptimFlagsAndFastPathFallback() throws {
+    let source = try photoJPEG(width: 400, height: 300)
+    let smaller = try F.jpeg(F.photo(width: 400, height: 300, noise: 10), quality: 0.3)
+    #expect(smaller.count < source.count)
+
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("pinax-jpegoptim-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let argsFile = tempDir.appendingPathComponent("args.txt")
+    let payloadFile = tempDir.appendingPathComponent("out.jpg")
+    try smaller.write(to: payloadFile)
+
+    let script = tempDir.appendingPathComponent("jpegoptim")
+    try """
+    #!/bin/sh
+    printf '%s\n' "$@" > "\(argsFile.path)"
+    cat > /dev/null
+    cat "\(payloadFile.path)"
+    """.write(to: script, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+
+    let encoders = ImageCompressor.Encoders(
+      cjpeg: nil, jpegoptim: script, oxipng: nil, usesLibjpegScale: true)
+
+    var rules = ImageCompressor.FormatRules.default
+    rules.requiresMinimumSavings = false
+
+    let stripped = try #require(
+      ImageCompressor.compress(
+        source, options: CompressionOptions(longestEdge: nil, quality: 30, removesMetadata: true),
+        rules: rules, encoders: encoders, notSmallerSize: nil
+      ).compressedImage)
+    #expect(stripped.data == smaller)
+    let stripArgs = try String(contentsOf: argsFile, encoding: .utf8)
+      .split(separator: "\n").map(String.init)
+    #expect(stripArgs == [
+      "--stdin", "--stdout", "--force", "--max", "85", "--auto-mode",
+      "--strip-com", "--strip-exif", "--strip-iptc", "--strip-xmp",
+    ])
+
+    _ = ImageCompressor.compress(
+      source, options: CompressionOptions(longestEdge: nil, quality: 64, removesMetadata: false),
+      rules: rules, encoders: encoders, notSmallerSize: nil)
+    let keepArgs = try String(contentsOf: argsFile, encoding: .utf8)
+      .split(separator: "\n").map(String.init)
+    #expect(keepArgs == [
+      "--stdin", "--stdout", "--force", "--max", "58", "--auto-mode", "--keep-all",
+    ])
+
+    // Failing jpegoptim falls back to ImageIO.
+    let failing = ImageCompressor.Encoders(
+      cjpeg: nil, jpegoptim: URL(fileURLWithPath: "/usr/bin/false"), oxipng: nil,
+      usesLibjpegScale: true)
+    let fallback = try compressed(
+      source, CompressionOptions(longestEdge: nil, quality: 30), encoders: failing)
+    #expect(fallback.mime == "image/jpeg")
+    #expect(fallback.width == 400 && fallback.height == 300)
+  }
+
+  @Test func pngquantFlagsAndOxipngStripSafe() throws {
+    let source = try F.png(F.appScreenshot(width: 600, height: 400))
+    guard
+      case .encoded(let quantizedData) = ImageCompressor.encodeQuantizedPNG(
+        try #require(F.decoded(source)), quality: 30, sourceProperties: nil)
+    else {
+      Issue.record("Expected quantized PNG")
+      return
+    }
+
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("pinax-pngquant-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let pqArgsFile = tempDir.appendingPathComponent("pq-args.txt")
+    let oxiArgsFile = tempDir.appendingPathComponent("oxi-args.txt")
+    let payloadFile = tempDir.appendingPathComponent("out.png")
+    try quantizedData.write(to: payloadFile)
+
+    let pqScript = tempDir.appendingPathComponent("pngquant")
+    try """
+    #!/bin/sh
+    printf '%s\n' "$@" > "\(pqArgsFile.path)"
+    cat > /dev/null
+    cat "\(payloadFile.path)"
+    """.write(to: pqScript, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: pqScript.path)
+
+    let oxiScript = tempDir.appendingPathComponent("oxipng")
+    try """
+    #!/bin/sh
+    printf '%s\n' "$@" > "\(oxiArgsFile.path)"
+    cat
+    """.write(to: oxiScript, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: oxiScript.path)
+
+    let encoders = ImageCompressor.Encoders(
+      cjpeg: nil, oxipng: oxiScript, pngquant: pqScript, usesLibjpegScale: true)
+    var rules = ImageCompressor.FormatRules.keepFormat
+    rules.requiresMinimumSavings = false
+
+    let res = try #require(
+      ImageCompressor.compress(
+        source, options: CompressionOptions(longestEdge: nil, quality: 85, removesMetadata: true),
+        rules: rules, encoders: encoders, notSmallerSize: nil
+      ).compressedImage)
+    #expect(res.mime == "image/png")
+
+    let pqArgs = try String(contentsOf: pqArgsFile, encoding: .utf8)
+      .split(separator: "\n").map(String.init)
+    #expect(pqArgs == ["--force", "--speed", "1", "--quality", "0-41", "184", "-"])
+
+    let oxiArgs = try String(contentsOf: oxiArgsFile, encoding: .utf8)
+      .split(separator: "\n").map(String.init)
+    #expect(oxiArgs == ["-o", "2", "--strip", "safe", "--stdout", "-"])
+
+    // With removesMetadata == false, oxipng omits --strip safe.
+    _ = ImageCompressor.compress(
+      source, options: CompressionOptions(longestEdge: nil, quality: 30, removesMetadata: false),
+      rules: rules, encoders: encoders, notSmallerSize: nil)
+    let oxiKeepArgs = try String(contentsOf: oxiArgsFile, encoding: .utf8)
+      .split(separator: "\n").map(String.init)
+    #expect(oxiKeepArgs == ["-o", "2", "--stdout", "-"])
+
+    // Failing pngquant falls back to built-in quantizer.
+    let failingPQ = ImageCompressor.Encoders(
+      cjpeg: nil, oxipng: nil, pngquant: URL(fileURLWithPath: "/usr/bin/false"),
+      usesLibjpegScale: true)
+    let fallback = try #require(
+      ImageCompressor.compress(
+        source, options: CompressionOptions(longestEdge: nil, quality: 30),
+        rules: rules, encoders: failingPQ, notSmallerSize: nil
+      ).compressedImage)
+    #expect(fallback.mime == "image/png")
   }
 
   private func rgba(_ image: CGImage) -> [UInt8] {

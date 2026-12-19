@@ -47,9 +47,10 @@ public enum ImageCompressor {
   /// part of the options' fingerprint: two calls that differ here can make
   /// different copies of the same source.
   struct FormatRules: Equatable {
-    /// The copy must be in the source's format: a PNG stays PNG and a HEIC
-    /// (or WebP, TIFF…) is skipped as `.unsupportedFormat` rather than becoming JPEG. For
-    /// rewriting an object in place, where the key and Content-Type stay.
+    /// The copy must be in the source's format: a PNG stays PNG, a WebP stays
+    /// WebP, and a HEIC (or TIFF…) is skipped as `.unsupportedFormat` rather
+    /// than becoming JPEG. For rewriting an object in place, where the key and
+    /// Content-Type stay.
     var keepsFormat = false
     /// Whether an opaque PNG may also be tried as JPEG.
     var pngMayBecomeJPEG = true
@@ -58,11 +59,16 @@ public enum ImageCompressor {
     var prefersJPEG = false
     /// Only a quantized PNG copy is made, whatever the source format.
     var prefersPNG = false
+    /// Only a WebP copy is made, whatever the source format (when `cwebp` is available).
+    var prefersWebP = false
     /// A source gets its copy even when it saves too little or is larger.
     var keepsAnySize = false
     /// A HEIC (or WebP, TIFF…) is converted only when the copy saves enough,
     /// like a JPEG or PNG. Off for uploads, which convert whatever the size.
     var convertsOnlyWhenSmaller = false
+    /// When true, copies must save at least 10% and 20 kB (`savesEnough`); when
+    /// false, any `outputByteSize < sourceByteSize` is accepted.
+    var requiresMinimumSavings = true
 
     static let `default` = FormatRules()
     static let keepFormat = FormatRules(keepsFormat: true)
@@ -75,26 +81,49 @@ public enum ImageCompressor {
   /// The encoders one call uses, resolved from `CompressionOptions.encoders`.
   struct Encoders: Equatable {
     var cjpeg: URL?
+    var jpegoptim: URL?
     var oxipng: URL?
-    /// Whether the quality is on libjpeg's scale, so the ImageIO fallback
-    /// receives `imageIOQuality`; when false ImageIO receives the
-    /// percentage itself, as in earlier versions.
+    var pngquant: URL?
+    var cwebp: URL?
+    /// Whether the quality is on the 5–100 compression strength scale, so the
+    /// ImageIO fallback receives `imageIOQuality`; when false ImageIO receives
+    /// `jpegQuality` directly.
     var usesLibjpegScale: Bool
 
-    static let builtIn = Encoders(cjpeg: nil, oxipng: nil, usesLibjpegScale: false)
+    static let builtIn = Encoders(
+      cjpeg: nil, jpegoptim: nil, oxipng: nil, pngquant: nil, cwebp: nil,
+      usesLibjpegScale: false)
 
     /// The tools found on this machine.
     static var automatic: Encoders {
       let cjpeg = ExternalTool.cjpeg.location
+      let jpegoptim = ExternalTool.jpegoptim.location
       let oxipng = ExternalTool.oxipng.location
+      let pngquant = ExternalTool.pngquant.location
+      let cwebp = ExternalTool.cwebp.location
       if cjpeg == nil { EncoderLog.fallback(.cjpeg, "not found") }
+      if jpegoptim == nil { EncoderLog.fallback(.jpegoptim, "not found") }
       if oxipng == nil { EncoderLog.fallback(.oxipng, "not found") }
-      return Encoders(cjpeg: cjpeg, oxipng: oxipng, usesLibjpegScale: true)
+      if pngquant == nil { EncoderLog.fallback(.pngquant, "not found") }
+      if cwebp == nil { EncoderLog.fallback(.cwebp, "not found") }
+      return Encoders(
+        cjpeg: cjpeg, jpegoptim: jpegoptim, oxipng: oxipng, pngquant: pngquant,
+        cwebp: cwebp, usesLibjpegScale: true)
     }
 
-    init(cjpeg: URL?, oxipng: URL?, usesLibjpegScale: Bool) {
+    init(
+      cjpeg: URL?,
+      jpegoptim: URL? = nil,
+      oxipng: URL?,
+      pngquant: URL? = nil,
+      cwebp: URL? = nil,
+      usesLibjpegScale: Bool
+    ) {
       self.cjpeg = cjpeg
+      self.jpegoptim = jpegoptim
       self.oxipng = oxipng
+      self.pngquant = pngquant
+      self.cwebp = cwebp
       self.usesLibjpegScale = usesLibjpegScale
     }
 
@@ -160,13 +189,31 @@ public enum ImageCompressor {
       return (.skipped(.animated), traits)
     }
 
-    // JPEG and PNG are always read. The rest are read only to convert them,
-    // which a rewrite in place never does.
-    guard let format = SourceFormat(typeIdentifier: typeIdentifier),
-      format.canStayInFormat
-        || !rules.keepsFormat
-          && convertibleFormat.map(options.convertsToJPEG.contains) == true
-    else {
+    // JPEG, PNG and WebP can stay in their own format (WebP requires `cwebp`).
+    // Other formats are read only when converted, which a rewrite in place never does.
+    let format = SourceFormat(typeIdentifier: typeIdentifier)
+    let wantsWebP: Bool
+    if let format {
+      let keepsWebP =
+        format == .webp && (rules.keepsFormat || !options.convertsToJPEG.contains(.webp))
+      wantsWebP =
+        rules.keepsFormat
+        ? (format == .webp)
+        : (!rules.prefersJPEG && !rules.prefersPNG
+          && (rules.prefersWebP || options.outputFormat == .webp || keepsWebP))
+    } else {
+      wantsWebP = false
+    }
+    let canProcessFormat: Bool =
+      if let format {
+        (format.canStayInFormat
+          || (!rules.keepsFormat
+            && convertibleFormat.map(options.convertsToJPEG.contains) == true))
+          && (!wantsWebP || encoders.cwebp != nil)
+      } else {
+        false
+      }
+    guard let format, canProcessFormat else {
       let traits: SourceTraits?
       if extractTraits {
         if let convertibleFormat {
@@ -201,6 +248,47 @@ public enum ImageCompressor {
 
     let sourceLongest = max(storedWidth, storedHeight)
     let targetLongest = max(1, min(options.longestEdge ?? sourceLongest, sourceLongest))
+
+    // Fast path for unresized, upright JPEGs via `jpegoptim` (no full bitmap decode).
+    if format == .jpeg,
+      !wantsWebP,
+      !rules.prefersPNG,
+      targetLongest == sourceLongest,
+      orientation == 1,
+      let jpegoptim = encoders.jpegoptim
+    {
+      switch ExternalEncoding.optimizeJPEG(
+        data, maxQuality: options.quality.jpegMaxQuality,
+        removesMetadata: options.removesMetadata, jpegoptim: jpegoptim)
+      {
+      case .success(let optimized):
+        let traits =
+          extractTraits
+          ? SourceTraits(format: convertibleFormat, isTransparent: false)
+          : nil
+        if !rules.keepsAnySize
+          && !hasEnoughSavings(
+            sourceByteSize: data.count, outputByteSize: optimized.count,
+            requiresMinimumSavings: rules.requiresMinimumSavings)
+        {
+          notSmallerSize?(optimized.count)
+          return (.skipped(.notSmaller), traits)
+        }
+        let result = CompressedImage(
+          data: optimized,
+          mime: outputMime,
+          fileExtension: outputExtension,
+          width: sourceWidth,
+          height: sourceHeight,
+          sourceByteSize: data.count,
+          sourceWidth: sourceWidth,
+          sourceHeight: sourceHeight,
+          sourceMime: format.mime)
+        return (.compressed(result), traits)
+      case .failure(let failure):
+        EncoderLog.fallback(.jpegoptim, "failed", detail: failure.description)
+      }
+    }
 
     var decodedPNG: CGImage?
     var isTransparent = false
@@ -273,48 +361,96 @@ public enum ImageCompressor {
 
     var candidates: [CompressedImage] = []
     var tooManyColors = false
-    // A PNG, or a source whose transparency JPEG would lose.
-    if format == .png && !(rules.prefersJPEG && !isTransparent) || isTransparent
-      || rules.prefersPNG
-    {
-      switch encodeQuantizedPNG(decoded, quality: options.quality, sourceProperties: metadata) {
-      case .encoded(let png):
-        let png = optimizedPNG(png, encoders: encoders)
-        candidates.append(compressed(png, mime: "image/png", fileExtension: "png", image: decoded))
-      case .tooManyColors:
-        tooManyColors = true
-      case .failed:
-        break
-      }
-    }
 
-    let triesJPEG: Bool
-    switch format {
-    case _ where rules.prefersPNG: triesJPEG = false
-    case .png:
-      triesJPEG =
-        !isTransparent && !rules.keepsFormat && rules.pngMayBecomeJPEG
-        && options.convertsToJPEG.contains(.png)
-    case .jpeg: triesJPEG = true
-    case .heic, .heif, .webp, .avif, .jxl, .bmp, .tiff: triesJPEG = !isTransparent
-    }
-    if triesJPEG {
-      guard
-        let image = eightBitImage(from: decoded, knownOpaque: format == .png),
-        let encoded = encodeJPEG(
-          image, quality: options.quality, sourceProperties: metadata, encoders: encoders)
-      else {
+    if wantsWebP {
+      guard let cwebp = encoders.cwebp else {
+        return (.skipped(.unsupportedFormat), traits)
+      }
+      switch ExternalEncoding.encodeWebP(
+        decoded, quality: options.quality, removesMetadata: options.removesMetadata,
+        isOpaque: !isTransparent, cwebp: cwebp)
+      {
+      case .success(let webp):
+        candidates.append(
+          compressed(webp, mime: "image/webp", fileExtension: "webp", image: decoded))
+      case .failure(let failure):
+        EncoderLog.fallback(.cwebp, "failed", detail: failure.description)
         return (.skipped(.unreadable), traits)
       }
-      candidates.append(
-        compressed(encoded, mime: outputMime, fileExtension: outputExtension, image: image))
+    } else {
+      // A PNG, or a source whose transparency JPEG would lose.
+      if format == .png && !(rules.prefersJPEG && !isTransparent) || isTransparent
+        || rules.prefersPNG
+      {
+        var externalQuantized: Data?
+        if let pngquant = encoders.pngquant {
+          let pngInput: Data? =
+            (format == .png && targetLongest == sourceLongest && orientation == 1)
+            ? data
+            : encodeLosslessPNG(decoded, sourceProperties: metadata)
+          if let pngInput {
+            switch ExternalEncoding.quantizePNG(
+              pngInput, quality: options.quality, removesMetadata: options.removesMetadata,
+              pngquant: pngquant)
+            {
+            case .success(let quantized):
+              externalQuantized = quantized
+            case .failure(let failure):
+              EncoderLog.fallback(.pngquant, "failed", detail: failure.description)
+            }
+          }
+        }
+        if let quantized = externalQuantized {
+          let png = optimizedPNG(
+            quantized, removesMetadata: options.removesMetadata, encoders: encoders)
+          candidates.append(compressed(png, mime: "image/png", fileExtension: "png", image: decoded))
+        } else {
+          switch encodeQuantizedPNG(decoded, quality: options.quality, sourceProperties: metadata) {
+          case .encoded(let png):
+            let png = optimizedPNG(
+              png, removesMetadata: options.removesMetadata, encoders: encoders)
+            candidates.append(
+              compressed(png, mime: "image/png", fileExtension: "png", image: decoded))
+          case .tooManyColors:
+            tooManyColors = true
+          case .failed:
+            break
+          }
+        }
+      }
+
+      let triesJPEG: Bool
+      switch format {
+      case _ where rules.prefersPNG: triesJPEG = false
+      case .png:
+        triesJPEG =
+          !isTransparent && !rules.keepsFormat && rules.pngMayBecomeJPEG
+          && options.convertsToJPEG.contains(.png)
+      case .jpeg: triesJPEG = true
+      case .heic, .heif, .webp, .avif, .jxl, .bmp, .tiff: triesJPEG = !isTransparent
+      }
+      if triesJPEG {
+        guard
+          let image = eightBitImage(from: decoded, knownOpaque: format == .png),
+          let encoded = encodeJPEG(
+            image, quality: options.quality, sourceProperties: metadata, encoders: encoders)
+        else {
+          return (.skipped(.unreadable), traits)
+        }
+        candidates.append(
+          compressed(encoded, mime: outputMime, fileExtension: outputExtension, image: image))
+      }
     }
 
     guard let smallest = candidates.min(by: { $0.byteSize < $1.byteSize }) else {
       return (.skipped(tooManyColors ? .tooManyColors : .unreadable), traits)
     }
-    if (format.compressesOnlyWhenSmaller || rules.convertsOnlyWhenSmaller) && !rules.keepsAnySize
-      && !savesEnough(sourceByteSize: data.count, outputByteSize: smallest.byteSize)
+    let stayingWebP = format == .webp && wantsWebP
+    if (format.compressesOnlyWhenSmaller || stayingWebP || rules.convertsOnlyWhenSmaller)
+      && !rules.keepsAnySize
+      && !hasEnoughSavings(
+        sourceByteSize: data.count, outputByteSize: smallest.byteSize,
+        requiresMinimumSavings: rules.requiresMinimumSavings)
     {
       notSmallerSize?(smallest.byteSize)
       return (.skipped(.notSmaller), traits)
@@ -396,6 +532,14 @@ public enum ImageCompressor {
     return saved >= minimumSavedBytes && saved * 100 >= sourceByteSize * minimumSavedPercent
   }
 
+  private static func hasEnoughSavings(
+    sourceByteSize: Int, outputByteSize: Int, requiresMinimumSavings: Bool
+  ) -> Bool {
+    requiresMinimumSavings
+      ? savesEnough(sourceByteSize: sourceByteSize, outputByteSize: outputByteSize)
+      : outputByteSize < sourceByteSize
+  }
+
   // MARK: - Formats
 
   enum SourceFormat: Equatable {
@@ -439,10 +583,10 @@ public enum ImageCompressor {
     }
 
     /// Whether the compressor can write a copy in this same format.
-    var canStayInFormat: Bool { self == .jpeg || self == .png }
+    var canStayInFormat: Bool { self == .jpeg || self == .png || self == .webp }
 
     /// JPEG and PNG are copied only when it pays; a converted format only
-    /// with `FormatRules.convertsOnlyWhenSmaller`.
+    /// with `FormatRules.convertsOnlyWhenSmaller` (or when WebP stays WebP).
     var compressesOnlyWhenSmaller: Bool { self == .jpeg || self == .png }
   }
 
@@ -722,14 +866,14 @@ public enum ImageCompressor {
   }
 
   /// The least PSNR, in dB, a quantized PNG may have against its source:
-  /// 36 dB at quality 40 up to 50 dB at 100, 46.5 dB at the default 85.
-  /// App screenshots measure about 60–70 dB and icons with gradients about
-  /// 50; photos saved as PNG measure 38–45 and show banding without
-  /// dithering, so they are refused at the default.
+  /// 50 dB at compression strength 5 down to 36 dB at 100, ~46.3 dB at the
+  /// default 30. App screenshots measure about 60–70 dB and icons with
+  /// gradients about 50; photos saved as PNG measure 38–45 and show banding
+  /// without dithering, so they are refused at the default.
   static func minimumPSNR(for quality: CompressionQuality) -> Double {
     let range = CompressionQuality.range
     let position =
-      Double(quality.percent - range.lowerBound)
+      Double(range.upperBound - quality.percent)
       / Double(range.upperBound - range.lowerBound)
     return 36 + 14 * position
   }
@@ -847,15 +991,39 @@ public enum ImageCompressor {
   /// `png` after `oxipng -o 2` when `encoders` has it and that makes it
   /// smaller; `png` itself otherwise. Only ever given a quantized PNG: on a
   /// large true-color PNG oxipng takes seconds and hundreds of megabytes.
-  static func optimizedPNG(_ png: Data, encoders: Encoders) -> Data {
+  static func optimizedPNG(
+    _ png: Data, removesMetadata: Bool = false, encoders: Encoders
+  ) -> Data {
     guard let oxipng = encoders.oxipng else { return png }
-    switch ExternalEncoding.optimizePNG(png, oxipng: oxipng) {
+    switch ExternalEncoding.optimizePNG(png, removesMetadata: removesMetadata, oxipng: oxipng) {
     case .success(let optimized):
       return optimized ?? png
     case .failure(let failure):
       EncoderLog.fallback(.oxipng, "failed", detail: failure.description)
       return png
     }
+  }
+
+  /// Lossless ImageIO PNG encoding used to feed `pngquant` when the image was
+  /// resized, rotated, or converted from another format.
+  private static func encodeLosslessPNG(
+    _ image: CGImage,
+    sourceProperties: [CFString: Any]?
+  ) -> Data? {
+    let output = NSMutableData()
+    guard
+      let destination = CGImageDestinationCreateWithData(
+        output, "public.png" as CFString, 1, nil)
+    else {
+      return nil
+    }
+    let properties = metadataProperties(
+      width: image.width, height: image.height, sourceProperties: sourceProperties)
+    CGImageDestinationAddImage(destination, image, properties as CFDictionary)
+    guard CGImageDestinationFinalize(destination) else {
+      return nil
+    }
+    return output as Data
   }
 
   /// The `eXIf` and XMP `iTXt` chunks ImageIO writes for the same fields as

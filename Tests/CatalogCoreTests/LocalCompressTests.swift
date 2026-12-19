@@ -410,6 +410,65 @@ struct LocalCompressTests {
     #expect(png.results.first?.outputFormat == "image/png")
   }
 
+  @Test(
+    "WebP output converts to .webp, sets marker, records manifest, and restores cleanly",
+    .enabled(if: ExternalTool.cwebp.location != nil))
+  func webpOutputAndRestore() async throws {
+    let box = try Sandbox()
+    defer { box.remove() }
+    let original = try Images.photoPNG()
+    let file = try box.write(original, "trail-map.png")
+    try setDates(file, created: oldCreated, modified: oldModified)
+    var settings = LocalCompressSettings.default
+    settings.output = .webp
+    settings.placement = .replacingOriginals
+
+    let run = await box.compressor.compress([file], settings: settings)
+    let result = try #require(run.results.first)
+    #expect(result.outcome == .compressed)
+    #expect(result.outputFormat == "image/webp")
+    #expect(result.output?.lastPathComponent == "trail-map.webp")
+    #expect(result.changedFormat)
+    #expect(result.replacedOriginal)
+    let outputURL = try #require(result.output)
+    #expect(LocalFileWriter.hasMarker(outputURL))
+    #expect(try dates(outputURL) == (oldCreated, oldModified))
+    let manifest = try box.store.manifest(of: run.runID)
+    #expect(manifest.parameters?.output == "webp")
+    #expect(box.names() == ["trail-map.webp"])
+
+    // Already compressed check skips on same settings.
+    let again = await box.compressor.compress([outputURL], settings: settings)
+    #expect(again.results.first?.skip == .alreadyCompressed)
+
+    // Restoring puts the original PNG back and trashes the .webp copy.
+    let restored = box.compressor.restore(try #require(result.backup))
+    #expect(restored.outcome == .restored)
+    #expect(box.names() == ["trail-map.png"])
+    #expect(try Data(contentsOf: file) == original)
+    #expect(try dates(file) == (oldCreated, oldModified))
+    #expect(box.names(in: box.trash).count == 1)
+  }
+
+  @Test("Local compression accepts any saving >= 1 byte without the 10% / 20 KB threshold")
+  func acceptsSmallSavingsLocally() async throws {
+    let box = try Sandbox()
+    defer { box.remove() }
+    // A small 90x60 JPEG (< 20 KB total) saved at quality 0.95 shrinks by >= 1 byte,
+    // which is under the 20 KB upload/optimize threshold but accepted locally.
+    let tiny = try CompressionFixtures.jpeg(
+      CompressionFixtures.photo(width: 90, height: 60, seed: 9), quality: 0.95)
+    #expect(tiny.count < ImageCompressor.minimumSavedBytes)
+    #expect(
+      ImageCompressor.compress(tiny, options: LocalCompressSettings.defaultOptions)
+        == .skipped(.notSmaller))
+    let file = try box.write(tiny, "small.jpg")
+    let run = await box.compressor.compress([file])
+    let result = try #require(run.results.first)
+    #expect(result.outcome == .compressed)
+    #expect(try Data(contentsOf: file).count < tiny.count)
+  }
+
   @Test("GIF and SVG are skipped; a GIF found in a folder is not collected")
   func skipsUnsupported() async throws {
     let box = try Sandbox()

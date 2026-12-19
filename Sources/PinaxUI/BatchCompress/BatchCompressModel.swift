@@ -567,7 +567,7 @@ public final class BatchCompressModel: ObservableObject {
 
   public var canApplyToAll: Bool { !isBusy && !targets(selectionOnly: false).isEmpty }
 
-  /// `Quality 85 → 75 · 3 selected`, or `No changes to apply`.
+  /// `Compression 30 → 64 · 3 selected`, or `No changes to apply`.
   public var changeSummary: String {
     guard canApplyToAll || canApplyToSelection else { return "No changes to apply" }
     let baseline =

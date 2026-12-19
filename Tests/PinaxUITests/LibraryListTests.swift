@@ -242,11 +242,12 @@ struct LibraryFixture {
     "pinax.optimize.originalsBookmark": Data([1, 2]),
     "pinax.optimize.prefix.r2": "media/",
     "pinax.optimize.prefix.b2": "status/",
+    "pinax.optimize.compression": 64,
     "pinax.optimize.quality": 75,
     "pinax.grid.columns": 6,
   ]
   private static let perLibrary = plain.keys.filter {
-    $0 != "pinax.optimize.quality" && $0 != "pinax.grid.columns"
+    $0 != "pinax.optimize.compression" && $0 != "pinax.optimize.quality" && $0 != "pinax.grid.columns"
   }
 
   @Test("The earlier values are copied to the default library once and stay")

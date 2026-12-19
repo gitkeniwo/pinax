@@ -369,36 +369,42 @@ import Testing
 
   @Test @MainActor func qualityClearsMeasurementPersistsAndFormatsConditionLine() async throws {
     let ops = StubOptimizeOperator()
-    ops.measureResult = try Self.makeDryRunResult(options: CompressionOptions(quality: 85))
+    ops.measureResult = try Self.makeDryRunResult(options: CompressionOptions(quality: 30))
     let defaults = Self.makeIsolatedDefaults()
 
     let model = OptimizeModel(operator: ops, defaults: defaults)
     #expect(model.quality == .default)
     await model.loadBackends()
     await model.measure()
-    #expect(ops.lastMeasureOptions?.quality == 85)
+    #expect(ops.lastMeasureOptions?.quality == 30)
     #expect(model.measurement != nil)
 
     // Changing quality clears the current measurement and persists to defaults
-    model.quality = 75
+    model.quality = 64
     #expect(model.measurement == nil)
-    #expect(defaults.integer(forKey: "pinax.optimize.quality") == 75)
+    #expect(defaults.integer(forKey: "pinax.optimize.compression") == 64)
 
     // Subsequent measure forwards the selected quality
-    ops.measureResult = try Self.makeDryRunResult(options: CompressionOptions(quality: 75))
+    ops.measureResult = try Self.makeDryRunResult(options: CompressionOptions(quality: 64))
     await model.measure()
-    #expect(ops.lastMeasureOptions?.quality == 75)
+    #expect(ops.lastMeasureOptions?.quality == 64)
 
     // Restores persisted quality in a new model instance
     let restored = OptimizeModel(operator: ops, defaults: defaults)
-    #expect(restored.quality == 75)
+    #expect(restored.quality == 64)
 
-    // Out-of-range stored value falls back to default (85%)
+    // Out-of-range stored value falls back to default (30%)
     let badDefaults = Self.makeIsolatedDefaults()
-    badDefaults.set(15, forKey: "pinax.optimize.quality")
+    badDefaults.set(2, forKey: "pinax.optimize.compression")
     let fallback = OptimizeModel(operator: ops, defaults: badDefaults)
     #expect(fallback.quality == .default)
 
+    // Legacy stored quality migrates once via CompressionQuality.fromLegacyQuality
+    let legacyDefaults = Self.makeIsolatedDefaults()
+    legacyDefaults.set(85, forKey: "pinax.optimize.quality")
+    let migrated = OptimizeModel(operator: ops, defaults: legacyDefaults)
+    #expect(migrated.quality == 30)
+    #expect(legacyDefaults.integer(forKey: "pinax.optimize.compression") == 30)
   }
 
   @Test @MainActor func measureExcludesNotSmallerFromRemainingCountAndButtonTitle() async throws {

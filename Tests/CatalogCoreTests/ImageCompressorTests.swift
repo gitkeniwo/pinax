@@ -190,13 +190,13 @@ import Testing
     // Already tiny: the indexed copy cannot save 20 kB.
     let source = try F.png(F.screenshot(width: 480, height: 300))
     #expect(CompressionFixtures.compressBuiltIn(source, options: .default) == .skipped(.notSmaller))
-    let unresized = CompressionOptions(longestEdge: nil, quality: 60)
+    let unresized = CompressionOptions(longestEdge: nil, quality: 62)
     #expect(CompressionFixtures.compressBuiltIn(source, options: unresized) == .skipped(.notSmaller))
   }
 
   @Test func leavesAJPEGThatWouldNotShrink() throws {
     let source = try F.jpeg(F.photo(width: 800, height: 600, noise: 10), quality: 0.5)
-    let options = CompressionOptions(longestEdge: nil, quality: 85)
+    let options = CompressionOptions(longestEdge: nil, quality: 30)
     #expect(CompressionFixtures.compressBuiltIn(source, options: options) == .skipped(.notSmaller))
   }
 
@@ -241,12 +241,14 @@ import Testing
 
   @Test func qualityStepsGetSmallerInOrder() throws {
     let source = try photoJPEG()
-    let sizes = try ([85, 75, 60] as [CompressionQuality]).map {
+    let sizes = try ([30, 43, 64] as [CompressionQuality]).map {
       try compressed(source, CompressionOptions(longestEdge: nil, quality: $0)).byteSize
     }
     #expect(sizes[0] > sizes[1])
     #expect(sizes[1] > sizes[2])
-    #expect(([85, 75, 60, 40, 100] as [CompressionQuality]).map(\.jpegQuality) == [0.85, 0.75, 0.6, 0.4, 1])
+    #expect(
+      ([5, 30, 43, 62, 64, 70, 100] as [CompressionQuality]).map(\.jpegQuality)
+        == [0.95, 0.85, 0.75, 0.60, 0.58, 0.54, 0.18])
   }
 
   @Test func aCopyMustSaveTenPercent() {
@@ -260,68 +262,158 @@ import Testing
     #expect(!ImageCompressor.savesEnough(sourceByteSize: 50_000, outputByteSize: 60_000))
   }
 
+  @Test func requiresMinimumSavingsFalseAcceptsAnySmallerCopy() throws {
+    // A small photo JPEG where savings are under 20 KB / 10%.
+    let source = try F.jpeg(F.photo(width: 200, height: 150, noise: 10), quality: 0.85)
+    #expect(source.count < ImageCompressor.minimumSavedBytes)
+
+    let options = CompressionOptions(longestEdge: nil, quality: 30)
+    #expect(
+      CompressionFixtures.compressBuiltIn(source, options: options) == .skipped(.notSmaller))
+
+    var rules = ImageCompressor.FormatRules.default
+    rules.requiresMinimumSavings = false
+    let small = try #require(
+      CompressionFixtures.compressBuiltIn(
+        source, options: options, rules: rules, notSmallerSize: nil
+      ).compressedImage)
+    #expect(small.byteSize < source.count)
+  }
+
   // MARK: - Options
 
   @Test func fingerprintIsStable() {
-    #expect(CompressionOptions.default == CompressionOptions(longestEdge: 2048, quality: 85, removesMetadata: true))
-    #expect(CompressionOptions.default.fingerprint == "e2048-q85-m1-cheic.jxl.bmp.tiff.png")
     #expect(
-      CompressionOptions(longestEdge: nil, quality: 60, removesMetadata: false).fingerprint
-        == "enone-q60-m0-cheic.jxl.bmp.tiff.png")
-    #expect(CompressionOptions(longestEdge: 3840, quality: 75).fingerprint == "e3840-q75-m1-cheic.jxl.bmp.tiff.png")
+      CompressionOptions.default
+        == CompressionOptions(longestEdge: 2048, quality: 30, removesMetadata: true))
+    #expect(
+      CompressionOptions.default.fingerprint == "v2-e2048-s30-m1-cheic.jxl.bmp.tiff.png")
+    #expect(
+      CompressionOptions(longestEdge: nil, quality: 64, removesMetadata: false).fingerprint
+        == "v2-enone-s64-m0-cheic.jxl.bmp.tiff.png")
+    #expect(
+      CompressionOptions(longestEdge: 3840, quality: 43).fingerprint
+        == "v2-e3840-s43-m1-cheic.jxl.bmp.tiff.png")
+    #expect(
+      CompressionOptions(outputFormat: .webp).fingerprint
+        == "v2-e2048-s30-m1-cheic.jxl.bmp.tiff.png-owebp")
 
     var all = Set<String>()
     for edge in [1600, 2048, 2560, 3840, nil] as [Int?] {
-      for quality in [85, 75, 60] as [CompressionQuality] {
+      for quality in [30, 43, 64] as [CompressionQuality] {
         for removes in [true, false] {
-          all.insert(
-            CompressionOptions(longestEdge: edge, quality: quality, removesMetadata: removes)
-              .fingerprint)
+          for outputFormat in CompressionOutputFormat.allCases {
+            all.insert(
+              CompressionOptions(
+                longestEdge: edge, quality: quality, removesMetadata: removes,
+                outputFormat: outputFormat
+              ).fingerprint)
+          }
         }
       }
     }
-    #expect(all.count == 30)
+    #expect(all.count == 60)
   }
 
-  @Test("A quality is a whole percentage from 40 to 100; the old names read as 85, 75 and 60")
-  func qualityPercentages() throws {
-    #expect(CompressionQuality.default.percent == 85)
-    #expect(CompressionOptions.default.quality == 85)
-    #expect(CompressionQuality.ticks == [60, 75, 85])
-    #expect(CompressionQuality(parsing: "high")?.percent == 85)
-    #expect(CompressionQuality(parsing: "Medium")?.percent == 75)
-    #expect(CompressionQuality(parsing: "small")?.percent == 60)
-    #expect(CompressionQuality(parsing: "40")?.percent == 40)
-    #expect(CompressionQuality(parsing: "100")?.percent == 100)
-    #expect(CompressionQuality(parsing: "39") == nil)
-    #expect(CompressionQuality(parsing: "101") == nil)
-    #expect(CompressionQuality(parsing: "85.5") == nil)
-    #expect(CompressionQuality(parsing: "huge") == nil)
-    #expect(CompressionQuality(json: NSNumber(value: 70))?.percent == 70)
-    #expect(CompressionQuality(json: NSNumber(value: 0.7)) == nil)
-    #expect(CompressionQuality(json: "small")?.percent == 60)
-    #expect(CompressionQuality(json: NSNumber(value: 20)) == nil)
-    #expect(CompressionQuality(5).percent == 40 && CompressionQuality(500).percent == 100)
-    #expect(CompressionQuality(85).description == "85%")
+  @Test func outputFormatCodableCompatibility() throws {
+    let webpOptions = CompressionOptions(quality: 64, outputFormat: .webp)
+    let encoded = try JSONEncoder().encode(webpOptions)
+    let decoded = try JSONDecoder().decode(CompressionOptions.self, from: encoded)
+    #expect(decoded == webpOptions)
 
-    // Codable writes a number and reads a number or an old name.
-    #expect(String(decoding: try JSONEncoder().encode([CompressionQuality(70)]), as: UTF8.self) == "[70]")
-    let decoded = try JSONDecoder().decode([CompressionQuality].self, from: Data(#"[70, "high", "small"]"#.utf8))
-    #expect(decoded.map(\.percent) == [70, 85, 60])
+    // Missing outputFormat in legacy JSON defaults to .automatic.
+    let legacyJSON = Data(
+      #"{"longestEdge":2048,"quality":30,"removesMetadata":true}"#.utf8)
+    let decodedLegacy = try JSONDecoder().decode(CompressionOptions.self, from: legacyJSON)
+    #expect(decodedLegacy.outputFormat == .automatic)
+  }
+
+  @Test("Compression strength is 5 to 100; presets and legacy names map cleanly")
+  func qualityPercentages() throws {
+    #expect(CompressionQuality.default.percent == 30)
+    #expect(CompressionOptions.default.quality == 30)
+    #expect(CompressionQuality.ticks == [30, 64])
+    #expect(CompressionQuality(parsing: "normal")?.percent == 30)
+    #expect(CompressionQuality(parsing: "Aggressive")?.percent == 64)
+    #expect(CompressionQuality(parsing: "high")?.percent == 30)
+    #expect(CompressionQuality(parsing: "Medium")?.percent == 43)
+    #expect(CompressionQuality(parsing: "small")?.percent == 62)
+    #expect(CompressionQuality(parsing: "5")?.percent == 5)
+    #expect(CompressionQuality(parsing: "100")?.percent == 100)
+    #expect(CompressionQuality(parsing: "4") == nil)
+    #expect(CompressionQuality(parsing: "101") == nil)
+    #expect(CompressionQuality(parsing: "30.5") == nil)
+    #expect(CompressionQuality(parsing: "huge") == nil)
+    #expect(CompressionQuality(json: NSNumber(value: 50))?.percent == 50)
+    #expect(CompressionQuality(json: NSNumber(value: 0.7)) == nil)
+    #expect(CompressionQuality(json: "small")?.percent == 62)
+    #expect(CompressionQuality(json: NSNumber(value: 4)) == nil)
+    #expect(CompressionQuality(1).percent == 5 && CompressionQuality(500).percent == 100)
+    #expect(CompressionQuality(30).description == "30%")
+
+    // Legacy 40..100 quality migration.
+    #expect(CompressionQuality.fromLegacyQuality(100).percent == 5)
+    #expect(CompressionQuality.fromLegacyQuality(95).percent == 5)
+    #expect(CompressionQuality.fromLegacyQuality(85).percent == 30)
+    #expect(CompressionQuality.fromLegacyQuality(75).percent == 43)
+    #expect(CompressionQuality.fromLegacyQuality(60).percent == 62)
+    #expect(CompressionQuality.fromLegacyQuality(40).percent == 78)
+
+    // Compression curves.
+    #expect(CompressionQuality(30).jpegMaxQuality == 85)
+    #expect(CompressionQuality(64).jpegMaxQuality == 58)
+    #expect(CompressionQuality(70).jpegMaxQuality == 54)
+    #expect(CompressionQuality(100).jpegMaxQuality == 18)
+    #expect(CompressionQuality(5).jpegMaxQuality == 95)
+
+    #expect(CompressionQuality(30).pngQuantMaxQuality == 100)
+    #expect(CompressionQuality(30).pngQuantQuality == "0-100")
+    #expect(CompressionQuality(100).pngQuantQuality == "0-25")
+    #expect(CompressionQuality(30).pngQuantSpeed == 4)
+    #expect(CompressionQuality(45).pngQuantSpeed == 3)
+    #expect(CompressionQuality(70).pngQuantSpeed == 2)
+    #expect(CompressionQuality(90).pngQuantSpeed == 1)
+    #expect(CompressionQuality(79).pngQuantColors == nil)
+    #expect(CompressionQuality(80).pngQuantColors == 224)
+    #expect(CompressionQuality(100).pngQuantColors == 64)
+
+    #expect(CompressionQuality(30).webpQuality == 60)
+    #expect(CompressionQuality(70).webpQuality == 40)
+    #expect(CompressionQuality(100).webpQuality == 15)
+    #expect(CompressionQuality(69).webpMethod == 4)
+    #expect(CompressionQuality(70).webpMethod == 6)
+
+    // Codable writes a number and reads a number or a named preset.
+    #expect(
+      String(decoding: try JSONEncoder().encode([CompressionQuality(50)]), as: UTF8.self) == "[50]")
+    let decoded = try JSONDecoder().decode(
+      [CompressionQuality].self, from: Data(#"[50, "high", "aggressive", "small"]"#.utf8))
+    #expect(decoded.map(\.percent) == [50, 30, 64, 62])
     #expect(throws: DecodingError.self) {
-      try JSONDecoder().decode([CompressionQuality].self, from: Data("[30]".utf8))
+      try JSONDecoder().decode([CompressionQuality].self, from: Data("[4]".utf8))
     }
   }
 
-  @Test("Fingerprints that name the old steps read as their percentage")
+  @Test("Legacy fingerprints remain distinct from v2 fingerprints")
   func legacyFingerprints() {
-    #expect(CompressionOptions.normalizedFingerprint("e2048-qhigh-m1") == "e2048-q85-m1-cheic.jxl.bmp.tiff.png")
-    #expect(CompressionOptions.normalizedFingerprint("enone-qmedium-m0") == "enone-q75-m0-cheic.jxl.bmp.tiff.png")
-    #expect(CompressionOptions.normalizedFingerprint("e3840-qsmall-m1") == "e3840-q60-m1-cheic.jxl.bmp.tiff.png")
-    #expect(CompressionOptions.normalizedFingerprint("e2048-q72-m1") == "e2048-q72-m1-cheic.jxl.bmp.tiff.png")
-    #expect(CompressionOptions.normalizedFingerprint("e2048-qhuge-m1") == "e2048-qhuge-m1-cheic.jxl.bmp.tiff.png")
     #expect(
-      CompressionOptions.normalizedFingerprint("e2048-qhigh-m1") == CompressionOptions.default.fingerprint)
+      CompressionOptions.normalizedFingerprint("e2048-qhigh-m1")
+        == "e2048-q30-m1-cheic.jxl.bmp.tiff.png")
+    #expect(
+      CompressionOptions.normalizedFingerprint("enone-qmedium-m0")
+        == "enone-q43-m0-cheic.jxl.bmp.tiff.png")
+    #expect(
+      CompressionOptions.normalizedFingerprint("e3840-qsmall-m1")
+        == "e3840-q62-m1-cheic.jxl.bmp.tiff.png")
+    #expect(
+      CompressionOptions.normalizedFingerprint("e2048-q72-m1")
+        == "e2048-q72-m1-cheic.jxl.bmp.tiff.png")
+    #expect(
+      CompressionOptions.normalizedFingerprint("e2048-qhuge-m1")
+        == "e2048-qhuge-m1-cheic.jxl.bmp.tiff.png")
+    #expect(
+      CompressionOptions.normalizedFingerprint("e2048-qhigh-m1")
+        != CompressionOptions.default.fingerprint)
   }
 
   @Test("A few pixels just short of opaque do not keep a PNG from becoming a JPEG")
@@ -334,7 +426,7 @@ import Testing
       rules.prefersJPEG = true
       rules.keepsAnySize = true
       return ImageCompressor.compress(
-        try F.png(image), options: CompressionOptions(longestEdge: nil, quality: 40),
+        try F.png(image), options: CompressionOptions(longestEdge: nil, quality: 75),
         rules: rules, encoders: .builtIn, notSmallerSize: nil)
     }
     guard case .compressed(let nearly) = try convert(alpha: 253) else {

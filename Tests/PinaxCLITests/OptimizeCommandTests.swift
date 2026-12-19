@@ -45,7 +45,7 @@ import Testing
     return (database, directory, try CatalogConfiguration.backend(slug: "r2", in: database), store)
   }
 
-  @Test("Defaults: fifty samples, 2048 pixels, high quality, no metadata")
+  @Test("Defaults: fifty samples, 2048 pixels, normal compression (30), no metadata")
   func defaults() throws {
     let command = try parse(["--backend", "r2", "--dry-run"])
     #expect(
@@ -53,6 +53,7 @@ import Testing
         && command.match == [] && command.asset == [])
     #expect(command.sample.count == 50 && command.seed == nil && command.format == .table)
     #expect(command.options == .default)
+    #expect(command.options.quality == 30)
     #expect(command.only == nil && command.formats == [.jpeg, .png])
   }
 
@@ -60,17 +61,27 @@ import Testing
   func options() throws {
     let command = try parse([
       "--backend", "r2", "--prefix", "p/", "--name", "full.jpg", "--name", "sq.jpg", "--dry-run",
-      "--sample", "all", "--longest-edge", "none", "--quality", "small", "--keep-metadata",
+      "--sample", "all", "--longest-edge", "none", "--compression", "aggressive", "--keep-metadata",
       "--seed", "42", "--format", "json",
     ])
     #expect(command.prefix == "p/" && command.name == ["full.jpg", "sq.jpg"])
     #expect(command.sample.count == nil && command.seed == 42 && command.format == .json)
     #expect(
       command.options
-        == CompressionOptions(longestEdge: nil, quality: 60, removesMetadata: false))
-    let percent = try parse(["--backend", "r2", "--dry-run", "--quality", "72"])
-    #expect(percent.options.quality == 72)
+        == CompressionOptions(longestEdge: nil, quality: 64, removesMetadata: false))
+    let numeric = try parse(["--backend", "r2", "--dry-run", "--compression", "18"])
+    #expect(numeric.options.quality == 18)
+    #expect(throws: (any Error).self) {
+      try parse(["--backend", "r2", "--dry-run", "--compression", "4"])
+    }
+    let legacy = try parse(["--backend", "r2", "--dry-run", "--quality", "small"])
+    #expect(legacy.options.quality == 62)
+    let legacyPercent = try parse(["--backend", "r2", "--dry-run", "--quality", "72"])
+    #expect(legacyPercent.options.quality == CompressionQuality.fromLegacyQuality(72))
     #expect(throws: (any Error).self) { try parse(["--backend", "r2", "--dry-run", "--quality", "30"]) }
+    #expect(throws: (any Error).self) {
+      try parse(["--backend", "r2", "--dry-run", "--compression", "30", "--quality", "85"])
+    }
     let sized = try parse(["--backend", "r2", "--dry-run", "--sample", "7", "--longest-edge", "900"])
     #expect(sized.sample.count == 7 && sized.options.longestEdge == 900)
   }
@@ -226,8 +237,8 @@ import Testing
     #expect(document["mode"] as? String == "dry_run")
     let options = try #require(document["options"] as? [String: Any])
     #expect(options["longest_edge"] is NSNull)
-    #expect(options["fingerprint"] as? String == "enone-q85-m1")
-    #expect(options["quality"] as? Int == 85)
+    #expect(options["fingerprint"] as? String == "v2-enone-s30-m1")
+    #expect(options["quality"] as? Int == 30)
     let sample = try #require(document["sample"] as? [String: Any])
     #expect(
       Set(sample.keys) == [
@@ -398,6 +409,7 @@ import Testing
       ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--match", "p/**"],
       ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--asset", "1"],
       ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--longest-edge", "1024"],
+      ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--compression", "64"],
       ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--quality", "medium"],
       ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--keep-metadata"],
       ["--apply", "--from-run", "1", "--originals-dir", "/tmp/orig", "--sample", "10"],

@@ -2,8 +2,9 @@ import CoreGraphics
 import Foundation
 import ImageIO
 
-/// Encoding with `cjpeg` and `oxipng`. ImageIO still decodes, scales,
-/// orients and color-manages; only the final encode runs outside.
+/// Encoding with `cjpeg`, `jpegoptim`, `pngquant`, `oxipng`, and `cwebp`.
+/// ImageIO still decodes, scales, orients and color-manages; only the final
+/// encode or optimization runs outside.
 enum ExternalEncoding {
   // MARK: - JPEG
 
@@ -23,7 +24,7 @@ enum ExternalEncoding {
       return .failure(.init(description: "could not write the header segments"))
     }
     let result = ExternalProcess.run(
-      cjpeg, arguments: ["-quality", String(quality.percent)]
+      cjpeg, arguments: ["-quality", String(quality.jpegMaxQuality)]
     ) { write in
       pixels.writeNetpbm(to: write)
     }
@@ -40,6 +41,41 @@ enum ExternalEncoding {
       return .failure(.init(description: "unexpected output"))
     }
     return .success(spliced)
+  }
+
+  /// Optimizes an existing JPEG in place via `jpegoptim`, capping quality at
+  /// `maxQuality` and either stripping EXIF/COM/IPTC/XMP (while preserving the
+  /// ICC color profile) or keeping all markers.
+  static func optimizeJPEG(
+    _ data: Data, maxQuality: Int, removesMetadata: Bool, jpegoptim: URL
+  ) -> Result<Data, ExternalProcess.Failure> {
+    var arguments = [
+      "--stdin",
+      "--stdout",
+      "--force",
+      "--max", String(maxQuality),
+      "--auto-mode",
+    ]
+    if removesMetadata {
+      arguments.append(contentsOf: ["--strip-com", "--strip-exif", "--strip-iptc", "--strip-xmp"])
+    } else {
+      arguments.append("--keep-all")
+    }
+    let result = ExternalProcess.run(jpegoptim, arguments: arguments) { write in
+      _ = data.withUnsafeBytes { write($0) }
+    }
+    switch result {
+    case .failure(let failure):
+      return .failure(failure)
+    case .success(let optimized):
+      guard optimized.starts(with: [0xFF, 0xD8]),
+        let original = pixelSize(of: data),
+        pixelSize(of: optimized) == original
+      else {
+        return .failure(.init(description: "unexpected output"))
+      }
+      return .success(optimized)
+    }
   }
 
   /// A 1×1 ImageIO JPEG in `colorSpace` with `properties`: its APPn
@@ -182,25 +218,234 @@ enum ExternalEncoding {
 
   // MARK: - PNG
 
+  private static let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+
+  /// Quantizes `pngData` to an indexed PNG using `pngquant`, preserving the
+  /// source's `iCCP` color profile (and metadata chunks when `removesMetadata`
+  /// is false) because `pngquant` strips optional chunks by default on macOS.
+  static func quantizePNG(
+    _ pngData: Data, quality: CompressionQuality, removesMetadata: Bool = false, pngquant: URL
+  ) -> Result<Data, ExternalProcess.Failure> {
+    var arguments = [
+      "--force",
+      "--speed", String(quality.pngQuantSpeed),
+      "--quality", quality.pngQuantQuality,
+    ]
+    if let colors = quality.pngQuantColors {
+      arguments.append(String(colors))
+    }
+    arguments.append("-")
+    let result = ExternalProcess.run(pngquant, arguments: arguments) { write in
+      _ = pngData.withUnsafeBytes { write($0) }
+    }
+    switch result {
+    case .failure(let failure):
+      return .failure(failure)
+    case .success(let quantized):
+      guard quantized.starts(with: pngSignature),
+        let original = pixelSize(of: pngData),
+        pixelSize(of: quantized) == original
+      else {
+        return .failure(.init(description: "unexpected output"))
+      }
+      let restored = splicePNGChunks(
+        into: quantized, from: pngData, preservesMetadata: !removesMetadata)
+      return .success(restored ?? quantized)
+    }
+  }
+
+  /// Copies `iCCP` (and optionally `eXIf`/`iTXt`/`tEXt`/`zTXt`) chunks from
+  /// `source` into `target` if missing, inserting `iCCP` right after `IHDR`
+  /// (dropping conflicting `sRGB`/`gAMA`/`cHRM`) and metadata chunks before
+  /// `IEND`.
+  static func splicePNGChunks(into target: Data, from source: Data, preservesMetadata: Bool) -> Data?
+  {
+    struct RawChunk {
+      let type: String
+      let raw: Data
+    }
+    func parseChunks(_ data: Data) -> [RawChunk]? {
+      guard data.starts(with: pngSignature) else { return nil }
+      var chunks: [RawChunk] = []
+      var offset = 8
+      while offset + 12 <= data.count {
+        let length =
+          Int(data[offset]) << 24 | Int(data[offset + 1]) << 16
+          | Int(data[offset + 2]) << 8 | Int(data[offset + 3])
+        let total = 12 + length
+        guard length >= 0, offset + total <= data.count else { return nil }
+        let type = String(decoding: data[(offset + 4)..<(offset + 8)], as: UTF8.self)
+        chunks.append(RawChunk(type: type, raw: data.subdata(in: offset..<(offset + total))))
+        offset += total
+      }
+      return offset == data.count ? chunks : nil
+    }
+
+    guard let sourceChunks = parseChunks(source), let targetChunks = parseChunks(target),
+      let first = targetChunks.first, first.type == "IHDR",
+      let last = targetChunks.last, last.type == "IEND"
+    else { return nil }
+
+    let targetTypes = Set(targetChunks.map(\.type))
+    let iccpChunk = targetTypes.contains("iCCP") ? nil : sourceChunks.first { $0.type == "iCCP" }
+    let metadataTypes: Set<String> = ["eXIf", "iTXt", "tEXt", "zTXt"]
+    let metadataChunks: [RawChunk] =
+      preservesMetadata
+      ? sourceChunks.filter { metadataTypes.contains($0.type) && !targetTypes.contains($0.type) }
+      : []
+
+    guard iccpChunk != nil || !metadataChunks.isEmpty else { return target }
+
+    let replacedByICC: Set<String> = iccpChunk != nil ? ["sRGB", "gAMA", "cHRM"] : []
+    var output = Data(pngSignature)
+    output.append(first.raw)
+    if let iccpChunk {
+      output.append(iccpChunk.raw)
+    }
+    for chunk in targetChunks.dropFirst().dropLast() where !replacedByICC.contains(chunk.type) {
+      output.append(chunk.raw)
+    }
+    for chunk in metadataChunks {
+      output.append(chunk.raw)
+    }
+    output.append(last.raw)
+    return output
+  }
+
   /// `png` after `oxipng -o 2`, or nil when oxipng failed or did not make it
-  /// smaller. Lossless: the pixels and the chunks that remain valid,
-  /// metadata included, are kept.
-  static func optimizePNG(_ png: Data, oxipng: URL) -> Result<Data?, ExternalProcess.Failure> {
-    let result = ExternalProcess.run(oxipng, arguments: ["-o", "2", "--stdout", "-"]) { write in
+  /// smaller. When `removesMetadata` is true, passes `--strip safe` to strip
+  /// EXIF/text chunks while preserving ICC/sRGB/tRNS/gAMA/cHRM.
+  static func optimizePNG(
+    _ png: Data, removesMetadata: Bool = false, oxipng: URL
+  ) -> Result<Data?, ExternalProcess.Failure> {
+    var arguments = ["-o", "2"]
+    if removesMetadata {
+      arguments.append(contentsOf: ["--strip", "safe"])
+    }
+    arguments.append(contentsOf: ["--stdout", "-"])
+    let result = ExternalProcess.run(oxipng, arguments: arguments) { write in
       _ = png.withUnsafeBytes { write($0) }
     }
     switch result {
     case .failure(let failure):
       return .failure(failure)
     case .success(let optimized):
-      let signature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
-      guard optimized.starts(with: signature),
+      guard optimized.starts(with: pngSignature),
         let original = pixelSize(of: png), pixelSize(of: optimized) == original
       else {
         return .failure(.init(description: "unexpected output"))
       }
       return .success(optimized.count < png.count ? optimized : nil)
     }
+  }
+
+  // MARK: - WebP
+
+  /// Encodes `image` as WebP via `cwebp`, streaming PAM (P7) RGB or straight
+  /// RGBA pixels on stdin so no libpng dependency is required. Non-sRGB RGB
+  /// color profiles (such as Display P3) are preserved in an `ICCP` chunk.
+  static func encodeWebP(
+    _ image: CGImage,
+    quality: CompressionQuality,
+    removesMetadata: Bool,
+    isOpaque: Bool = false,
+    cwebp: URL
+  ) -> Result<Data, ExternalProcess.Failure> {
+    _ = removesMetadata
+    guard let pixels = WebPPixelRows(image, isOpaque: isOpaque) else {
+      return .failure(.init(description: "unsupported pixel layout"))
+    }
+    let result = ExternalProcess.run(
+      cwebp,
+      arguments: [
+        "-quiet",
+        "-q", String(quality.webpQuality),
+        "-m", String(quality.webpMethod),
+        "-o", "-", "--", "-",
+      ]
+    ) { write in
+      pixels.writePAM(to: write)
+    }
+    let encoded: Data
+    switch result {
+    case .failure(let failure):
+      return .failure(failure)
+    case .success(let data):
+      encoded = data
+    }
+    guard isWebP(encoded),
+      pixelSize(of: encoded) == PixelSize(width: image.width, height: image.height)
+    else {
+      return .failure(.init(description: "unexpected output"))
+    }
+    if let iccProfile = pixels.iccProfile,
+      let withProfile = spliceWebPICC(
+        into: encoded, icc: iccProfile, width: image.width, height: image.height),
+      pixelSize(of: withProfile) == PixelSize(width: image.width, height: image.height)
+    {
+      return .success(withProfile)
+    }
+    return .success(encoded)
+  }
+
+  private static func isWebP(_ data: Data) -> Bool {
+    guard data.count >= 12 else { return false }
+    let riff = [UInt8]("RIFF".utf8)
+    let webp = [UInt8]("WEBP".utf8)
+    return [UInt8](data[0..<4]) == riff && [UInt8](data[8..<12]) == webp
+  }
+
+  /// Inserts an `ICCP` chunk into a WebP RIFF container, adding or updating
+  /// `VP8X` so decoders apply the ICC profile.
+  static func spliceWebPICC(into webp: Data, icc: Data, width: Int, height: Int) -> Data? {
+    guard isWebP(webp), webp.count >= 20, width > 0, height > 0 else { return nil }
+    func u32le(_ value: Int) -> [UInt8] {
+      [
+        UInt8(value & 0xFF),
+        UInt8((value >> 8) & 0xFF),
+        UInt8((value >> 16) & 0xFF),
+        UInt8((value >> 24) & 0xFF),
+      ]
+    }
+    func u24le(_ value: Int) -> [UInt8] {
+      [
+        UInt8(value & 0xFF),
+        UInt8((value >> 8) & 0xFF),
+        UInt8((value >> 16) & 0xFF),
+      ]
+    }
+
+    var body = Data()
+    let firstFourCC = String(decoding: webp[12..<16], as: UTF8.self)
+    let remainderStart: Int
+    if firstFourCC == "VP8X", webp.count >= 30 {
+      var vp8x = [UInt8](webp[12..<30])
+      // Set the ICCP flag bit (0x20) in VP8X flags byte 0 (chunk byte 8).
+      vp8x[8] |= 0x20
+      body.append(contentsOf: vp8x)
+      remainderStart = 30
+    } else {
+      body.append(contentsOf: "VP8X".utf8)
+      body.append(contentsOf: u32le(10))
+      body.append(contentsOf: [0x20, 0x00, 0x00, 0x00])
+      body.append(contentsOf: u24le(width - 1))
+      body.append(contentsOf: u24le(height - 1))
+      remainderStart = 12
+    }
+
+    body.append(contentsOf: "ICCP".utf8)
+    body.append(contentsOf: u32le(icc.count))
+    body.append(icc)
+    if icc.count % 2 == 1 {
+      body.append(0)
+    }
+    body.append(webp.subdata(in: remainderStart..<webp.count))
+
+    var output = Data("RIFF".utf8)
+    output.append(contentsOf: u32le(4 + body.count))
+    output.append(contentsOf: "WEBP".utf8)
+    output.append(body)
+    return output
   }
 
   // MARK: - Pixels
@@ -313,6 +558,121 @@ enum ExternalEncoding {
               out[x * 3] = pixel[red]
               out[x * 3 + 1] = pixel[green]
               out[x * 3 + 2] = pixel[blue]
+            }
+          }
+        }
+        guard row.withUnsafeBytes(write) else { return }
+      }
+    }
+  }
+
+  /// An 8-bit RGB or unpremultiplied RGBA image's rows for PAM (P7) output.
+  struct WebPPixelRows {
+    let width: Int
+    let height: Int
+    let hasAlpha: Bool
+    let pixels: CFData
+    let bytesPerRow: Int
+    let iccProfile: Data?
+
+    init?(_ source: CGImage, isOpaque: Bool) {
+      let width = source.width
+      let height = source.height
+      guard width > 0, height > 0 else { return nil }
+      let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+      var space = sRGB
+      var icc: Data?
+      if let sourceSpace = source.colorSpace,
+        sourceSpace.model == .rgb,
+        !CGColorSpaceUsesExtendedRange(sourceSpace),
+        sourceSpace.name != CGColorSpace.sRGB,
+        let profile = sourceSpace.copyICCData() as Data?
+      {
+        space = sourceSpace
+        icc = profile
+      }
+
+      let alphaPresent: Bool
+      switch source.alphaInfo {
+      case .none, .noneSkipFirst, .noneSkipLast:
+        alphaPresent = false
+      default:
+        alphaPresent = !isOpaque
+      }
+
+      let bitmapInfo =
+        alphaPresent
+        ? CGImageAlphaInfo.premultipliedLast.rawValue
+        : CGImageAlphaInfo.noneSkipLast.rawValue
+      func makeContext(_ targetSpace: CGColorSpace) -> CGContext? {
+        CGContext(
+          data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+          space: targetSpace, bitmapInfo: bitmapInfo)
+      }
+      let context: CGContext
+      if let chosen = makeContext(space) {
+        context = chosen
+      } else if let fallback = makeContext(sRGB) {
+        context = fallback
+        icc = nil
+      } else {
+        return nil
+      }
+      context.setBlendMode(.copy)
+      context.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
+      guard let redrawn = context.makeImage(), let data = redrawn.dataProvider?.data else {
+        return nil
+      }
+      self.width = width
+      self.height = height
+      self.hasAlpha = alphaPresent
+      self.pixels = data
+      self.bytesPerRow = redrawn.bytesPerRow
+      self.iccProfile = icc
+    }
+
+    func writePAM(to write: (UnsafeRawBufferPointer) -> Bool) {
+      let depth = hasAlpha ? 4 : 3
+      let tupleType = hasAlpha ? "RGB_ALPHA" : "RGB"
+      let header =
+        "P7\nWIDTH \(width)\nHEIGHT \(height)\nDEPTH \(depth)\nMAXVAL 255\nTUPLTYPE \(tupleType)\nENDHDR\n"
+      guard Array(header.utf8).withUnsafeBytes(write) else { return }
+      guard let base = CFDataGetBytePtr(pixels) else { return }
+      guard CFDataGetLength(pixels) >= (height - 1) * bytesPerRow + width * 4 else { return }
+      var row = [UInt8](repeating: 0, count: width * depth)
+      for y in 0..<height {
+        let line = base + y * bytesPerRow
+        row.withUnsafeMutableBufferPointer { out in
+          if hasAlpha {
+            for x in 0..<width {
+              let pixel = line + x * 4
+              let a = pixel[3]
+              let outIndex = x * 4
+              if a == 0 {
+                out[outIndex] = 0
+                out[outIndex + 1] = 0
+                out[outIndex + 2] = 0
+                out[outIndex + 3] = 0
+              } else if a == 255 {
+                out[outIndex] = pixel[0]
+                out[outIndex + 1] = pixel[1]
+                out[outIndex + 2] = pixel[2]
+                out[outIndex + 3] = 255
+              } else {
+                let alpha = Int(a)
+                out[outIndex] = UInt8(min(255, (Int(pixel[0]) * 255 + alpha / 2) / alpha))
+                out[outIndex + 1] = UInt8(min(255, (Int(pixel[1]) * 255 + alpha / 2) / alpha))
+                out[outIndex + 2] = UInt8(min(255, (Int(pixel[2]) * 255 + alpha / 2) / alpha))
+                out[outIndex + 3] = a
+              }
+            }
+          } else {
+            for x in 0..<width {
+              let pixel = line + x * 4
+              let outIndex = x * 3
+              out[outIndex] = pixel[0]
+              out[outIndex + 1] = pixel[1]
+              out[outIndex + 2] = pixel[2]
             }
           }
         }

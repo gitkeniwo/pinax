@@ -55,10 +55,26 @@ struct UploadCommand: AsyncParsableCommand {
       """)
   var compress: Bool?
 
+  @Option(name: .long, help: ArgumentHelp(CompressionQuality.cliHelp))
+  var compression: CompressionQuality?
+
+  @Option(name: .long, help: .hidden)
+  var quality: LegacyCompressionQuality?
+
+  @Option(name: .long, help: ArgumentHelp(CompressionOutputFormat.cliHelp))
+  var outputFormat: CompressionOutputFormat?
+
   @OptionGroup var template: CopyTemplateOption
 
   func validate() throws {
     try template.validate(hasFormat: format != nil)
+    if compression != nil && quality != nil {
+      throw ValidationError("Pass only one of --compression and --quality.")
+    }
+    if compress == false && (compression != nil || quality != nil || outputFormat != nil) {
+      throw ValidationError(
+        "Cannot combine --no-compress with --compression, --quality, or --output-format.")
+    }
   }
 
   mutating func run() async throws {
@@ -203,7 +219,17 @@ struct UploadCommand: AsyncParsableCommand {
 
   /// The options each upload is compressed with, or nil for originals.
   func compressionOptions(for project: Project?) -> CompressionOptions? {
-    CompressionChoice(flag: compress).options(for: project)
+    let resolvedQuality = compression ?? quality?.quality
+    let hasOverride = resolvedQuality != nil || outputFormat != nil
+    let choice = CompressionChoice(flag: compress ?? (hasOverride ? true : nil))
+    guard var options = choice.options(for: project) else { return nil }
+    if let resolvedQuality {
+      options.quality = resolvedQuality
+    }
+    if let outputFormat {
+      options.outputFormat = outputFormat
+    }
+    return options
   }
 
   private func uploadAll(
