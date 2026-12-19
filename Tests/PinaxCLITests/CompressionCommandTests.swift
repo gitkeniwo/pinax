@@ -41,6 +41,32 @@ import Testing
 
     let off = try parse(["upload", "--no-compress", "a.png"], as: UploadCommand.self)
     #expect(off.compressionOptions(for: blog) == nil)
+
+    let strength = try parse(
+      ["upload", "--project", "blog", "--compression", "aggressive", "--output-format", "webp", "a.png"],
+      as: UploadCommand.self)
+    #expect(
+      strength.compressionOptions(for: blog)
+        == CompressionOptions(longestEdge: 1600, quality: 64, outputFormat: .webp))
+
+    let implicitCompress = try parse(
+      ["upload", "--compression", "50", "--output-format", "webp", "a.png"], as: UploadCommand.self)
+    #expect(
+      implicitCompress.compressionOptions(for: nil)
+        == CompressionOptions(quality: 50, outputFormat: .webp))
+
+    let legacyUpload = try parse(["upload", "--quality", "medium", "a.png"], as: UploadCommand.self)
+    #expect(legacyUpload.compressionOptions(for: nil) == CompressionOptions(quality: 43))
+
+    for bad in [
+      ["upload", "--compression", "30", "--quality", "85", "a.png"],
+      ["upload", "--no-compress", "--compression", "50", "a.png"],
+      ["upload", "--no-compress", "--quality", "85", "a.png"],
+      ["upload", "--no-compress", "--output-format", "webp", "a.png"],
+      ["upload", "--output-format", "jpeg", "a.png"],
+    ] {
+      #expect(throws: (any Error).self) { try Pinax.parseAsRoot(bad) }
+    }
   }
 
   @Test("project set stores compression on its own or with other changes")
@@ -50,18 +76,19 @@ import Testing
 
     let only = try parse(
       ["project", "set", "--slug", "blog", "--compress", "--longest-edge", "none",
-       "--quality", "small", "--keep-metadata"],
+       "--compression", "64", "--output-format", "webp", "--keep-metadata"],
       as: ProjectSet.self)
     #expect(try only.perform(in: database).output == "blog")
     var settings = try CatalogConfiguration.projectSettings(slug: "blog", in: database)
     #expect(settings.compression.isEnabled)
     #expect(
       settings.compression.options
-        == CompressionOptions(longestEdge: nil, quality: 60, removesMetadata: false))
+        == CompressionOptions(
+          longestEdge: nil, quality: 64, removesMetadata: false, outputFormat: .webp))
 
     let more = try parse(
       ["project", "set", "--slug", "blog", "--name", "Weblog", "--longest-edge", "2560",
-       "--remove-metadata"],
+       "--output-format", "automatic", "--remove-metadata"],
       as: ProjectSet.self)
     _ = try more.perform(in: database)
     settings = try CatalogConfiguration.projectSettings(slug: "blog", in: database)
@@ -69,7 +96,8 @@ import Testing
     #expect(settings.compression.isEnabled)
     #expect(
       settings.compression.options
-        == CompressionOptions(longestEdge: 2560, quality: 60, removesMetadata: true))
+        == CompressionOptions(
+          longestEdge: 2560, quality: 64, removesMetadata: true, outputFormat: .automatic))
 
     let off = try parse(["project", "set", "--slug", "blog", "--no-compress"], as: ProjectSet.self)
     _ = try off.perform(in: database)
@@ -82,18 +110,30 @@ import Testing
     #expect(throws: CatalogConfigurationError.self) { try nothing.perform(in: database) }
   }
 
-  @Test("project set takes a quality from 40 to 100 or an old name, and stores the number")
+  @Test("project set takes --compression 5 to 100 or preset, and legacy --quality, storing the strength")
   func projectSetQuality() throws {
     let (database, directory) = try makeUITestDatabase()
     defer { try? FileManager.default.removeItem(at: directory) }
-    for (argument, percent) in [("40", 40), ("100", 100), ("72", 72), ("high", 85), ("medium", 75), ("small", 60)] {
+    for (argument, percent) in [("5", 5), ("30", 30), ("64", 64), ("100", 100), ("normal", 30), ("aggressive", 64)] {
+      let command = try parse(
+        ["project", "set", "--slug", "blog", "--compression", argument], as: ProjectSet.self)
+      _ = try command.perform(in: database)
+      let settings = try CatalogConfiguration.projectSettings(slug: "blog", in: database)
+      #expect(settings.compression.options.quality.percent == percent, "\(argument)")
+    }
+    for (argument, percent) in [
+      ("40", 78), ("100", 5), ("72", CompressionQuality.fromLegacyQuality(72).percent),
+      ("high", 30), ("medium", 43), ("small", 62),
+    ] {
       let command = try parse(["project", "set", "--slug", "blog", "--quality", argument], as: ProjectSet.self)
       _ = try command.perform(in: database)
       let settings = try CatalogConfiguration.projectSettings(slug: "blog", in: database)
       #expect(settings.compression.options.quality.percent == percent, "\(argument)")
     }
     let help = ProjectSet.helpMessage()
-    #expect(help.contains("40 to 100") && help.contains("(default 85)"), "\(help)")
+    #expect(
+      help.contains("5 to 100") && help.contains("normal=30") && help.contains("aggressive=64")
+        && help.contains("default 30"), "\(help)")
   }
 
   @Test("project set takes the formats to convert, none or default, and show prints them")
@@ -121,11 +161,14 @@ import Testing
     }
   }
 
-  @Test("project set rejects a bad longest edge or quality")
+  @Test("project set rejects a bad longest edge, compression, quality, or output format")
   func projectSetRejects() {
     for arguments in [
-      ["--longest-edge", "0"], ["--longest-edge", "big"], ["--quality", "best"],
-      ["--quality", "39"], ["--quality", "101"], ["--quality", "85.5"], ["--quality", "-1"],
+      ["--longest-edge", "0"], ["--longest-edge", "big"],
+      ["--compression", "4"], ["--compression", "101"], ["--compression", "30.5"], ["--compression", "best"],
+      ["--quality", "best"], ["--quality", "39"], ["--quality", "101"], ["--quality", "85.5"], ["--quality", "-1"],
+      ["--compression", "30", "--quality", "85"],
+      ["--output-format", "jpeg"], ["--output-format", "png"],
     ] {
       #expect(throws: (any Error).self) {
         try Pinax.parseAsRoot(["project", "set", "--slug", "blog"] + arguments)

@@ -26,11 +26,12 @@ struct CompressCommand: AsyncParsableCommand {
   )
 }
 
-/// Output format conversion choice for `--convert`.
+/// Output format conversion choice for `--convert` / `--output`.
 enum CompressConvertOption: String, ExpressibleByArgument, CaseIterable {
   case keep
   case jpeg
   case png
+  case webp
   case auto
 
   init?(argument: String) {
@@ -38,6 +39,7 @@ enum CompressConvertOption: String, ExpressibleByArgument, CaseIterable {
     case "keep": self = .keep
     case "jpeg", "jpg": self = .jpeg
     case "png": self = .png
+    case "webp": self = .webp
     case "auto", "automatic": self = .auto
     default: return nil
     }
@@ -54,14 +56,23 @@ enum CompressOutputFormat: String, ExpressibleByArgument, CaseIterable {
 /// The settings shared by compressing and redoing.
 struct CompressSettingsOptions: ParsableArguments {
   @Option(help: ArgumentHelp(CompressionQuality.cliHelp))
-  var quality: CompressionQuality?
+  var compression: CompressionQuality?
+
+  @Option(help: .hidden)
+  var quality: LegacyCompressionQuality?
 
   @Option(
     help: ArgumentHelp(
-      "keep, jpeg, png, or auto. keep converts camera and print formats (and PNG with --adaptive) "
-        + "to JPEG when smaller; auto is an alias for keep with --adaptive.",
+      "keep, jpeg, png, webp, or auto. keep converts camera and print formats (and PNG with "
+        + "--adaptive) to JPEG when smaller; auto is an alias for keep with --adaptive; "
+        + "webp converts to WebP.",
       valueName: "format"))
   var convert: CompressConvertOption?
+
+  @Option(
+    name: [.customLong("output"), .customLong("output-format")],
+    help: ArgumentHelp("Output image format (alias for --convert).", valueName: "format"))
+  var output: CompressConvertOption?
 
   @Flag(
     inversion: .prefixedNo,
@@ -91,12 +102,19 @@ struct CompressSettingsOptions: ParsableArguments {
   var builtinDefaults = false
 
   func validate() throws {
+    if compression != nil && quality != nil {
+      throw ValidationError("Pass only one of --compression and --quality.")
+    }
+    if convert != nil && output != nil {
+      throw ValidationError("Pass only one of --convert and --output.")
+    }
     if metadata != nil && removeMetadata {
       throw ValidationError(
         "Pass only one of --strip-metadata, --keep-metadata and --remove-metadata.")
     }
-    if convert == .auto && adaptive == false {
-      throw ValidationError("--convert auto cannot be combined with --no-adaptive.")
+    if (convert ?? output) == .auto && adaptive == false {
+      let flag = convert != nil ? "--convert" : "--output"
+      throw ValidationError("\(flag) auto cannot be combined with --no-adaptive.")
     }
   }
 
@@ -110,7 +128,7 @@ struct CompressSettingsOptions: ParsableArguments {
     let base = baseline ?? baselineSnapshot()
     let convertTo: LocalCompressConvertTo
     let resolvedAdaptive: Bool
-    switch convert {
+    switch convert ?? output {
     case .keep:
       convertTo = .keepFormat
       resolvedAdaptive = adaptive ?? base.adaptive
@@ -120,6 +138,9 @@ struct CompressSettingsOptions: ParsableArguments {
     case .png:
       convertTo = .png
       resolvedAdaptive = adaptive ?? base.adaptive
+    case .webp:
+      convertTo = .webp
+      resolvedAdaptive = adaptive ?? base.adaptive
     case .auto:
       convertTo = .keepFormat
       resolvedAdaptive = true
@@ -128,7 +149,7 @@ struct CompressSettingsOptions: ParsableArguments {
       resolvedAdaptive = adaptive ?? base.adaptive
     }
 
-    let resolvedQuality = quality ?? base.quality
+    let resolvedQuality = compression ?? quality?.quality ?? base.quality
     let resolvedLongestEdge: Int? = longestEdge != nil ? longestEdge!.pixels : base.longestEdge
     let resolvedDownscale: Double = scale != nil ? (scale!.factor ?? 1) : base.downscale
     let resolvedKeepsMetadata: Bool =

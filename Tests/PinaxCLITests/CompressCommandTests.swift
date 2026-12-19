@@ -143,6 +143,25 @@ struct CompressCommandTests {
     return (exif[kCGImagePropertyExifUserComment] as? String) == "pinax-test-exif"
   }
 
+  /// A noisy gradient saved at maximum compression strength so normal
+  /// recompression cannot make it smaller.
+  private static func unshrinkableJPEG() throws -> Data {
+    let raw = try image(width: 800, height: 600, type: "public.jpeg", quality: 1.0)
+    let result = ImageCompressor.compress(
+      raw,
+      options: CompressionOptions(longestEdge: nil, quality: 100, removesMetadata: true))
+    return try #require(result.compressedImage).data
+  }
+
+  private static let hasCwebp: Bool = {
+    if let env = ProcessInfo.processInfo.environment["PINAX_CWEBP"], !env.isEmpty {
+      return FileManager.default.isExecutableFile(atPath: env)
+    }
+    return ["/opt/homebrew/bin/cwebp", "/usr/local/bin/cwebp"].contains {
+      FileManager.default.isExecutableFile(atPath: $0)
+    }
+  }()
+
   private static func lines(_ stdout: String) throws -> [[String: Any]] {
     try stdout.split(separator: "\n").map {
       try #require(JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])
@@ -207,7 +226,8 @@ struct CompressCommandTests {
 
     // Redo only fileA via --index, checking --format json document and that fileB stays untouched.
     let redo = try folder.pinax(
-      "compress", "redo", run, "--index", String(indexA), "--quality", "50", "--format", "json")
+      "compress", "redo", run, "--index", String(indexA), "--compression", "aggressive", "--format",
+      "json")
     #expect(redo.status == 0, "\(redo.stderr)")
     let redoDoc = try Self.jsonObject(redo.stdout)
     #expect(redoDoc["schema"] as? String == "pinax.compress.v1")
@@ -222,7 +242,7 @@ struct CompressCommandTests {
     #expect(try Data(contentsOf: fileA).count < compressedA.count)
     #expect(try Data(contentsOf: fileB) == compressedB)
 
-    // Redo fileB via hidden --file alias with --format jsonl.
+    // Redo fileB via hidden --file alias and legacy --quality with --format jsonl.
     let redoFile = try folder.pinax(
       "compress", "redo", run, "--file", String(indexB), "--quality", "50", "--format", "jsonl")
     #expect(redoFile.status == 0, "\(redoFile.stderr)")
@@ -320,7 +340,7 @@ struct CompressCommandTests {
     try Self.image(width: 800, height: 600, type: "public.jpeg", withEXIF: true).write(to: photoJPG)
     try Self.flatPNG(width: 800, height: 600).write(to: diagramPNG)
     try Self.image(width: 800, height: 600, type: "public.png").write(to: noisyPNG)
-    try Self.image(width: 16, height: 16, type: "public.jpeg", quality: 0.4).write(to: tinyJPG)
+    try Self.unshrinkableJPEG().write(to: tinyJPG)
 
     // With no CLI flags, Settings placement, downscale/edge, adaptive=false, strip metadata,
     // and keepsLarger=true are all applied.
@@ -392,6 +412,9 @@ struct CompressCommandTests {
     #expect(try folder.pinax("compress", jpg.path, "--in-place", "--same-format", "beside").status == 64)
     #expect(try folder.pinax("compress", jpg.path, "--replace-converted").status == 64)
     #expect(try folder.pinax("compress", jpg.path, "--convert", "auto", "--no-adaptive").status == 64)
+    #expect(try folder.pinax("compress", jpg.path, "--output", "auto", "--no-adaptive").status == 64)
+    #expect(try folder.pinax("compress", jpg.path, "--convert", "jpeg", "--output", "png").status == 64)
+    #expect(try folder.pinax("compress", jpg.path, "--compression", "30", "--quality", "85").status == 64)
     #expect(try folder.pinax("compress", jpg.path, "--strip-metadata", "--remove-metadata").status == 64)
     #expect(
       try folder.pinax(
@@ -449,7 +472,7 @@ struct CompressCommandTests {
     let fileA = folder.images.appendingPathComponent("a.jpg")
     let fileB = folder.images.appendingPathComponent("b.jpg")
     try Self.image(type: "public.jpeg").write(to: fileA)
-    try Self.image(width: 16, height: 16, type: "public.jpeg", quality: 0.4).write(to: fileB)
+    try Self.unshrinkableJPEG().write(to: fileB)
 
     let compress = try folder.pinax(
       "compress", folder.images.path, "--builtin-defaults", "--in-place", "--format", "json")
@@ -703,5 +726,72 @@ struct CompressCommandTests {
     #expect(appliedDoc["dry_run"] as? Bool == false)
     #expect(appliedDoc["pruned"] as? [String] == [runID])
     #expect(try folder.pinax("compress", "history", "ls").stdout.contains("No compress runs"))
+  }
+
+  @Test("Default removesMetadata strips EXIF unless --keep-metadata is given, and --compression normal/aggressive")
+  func defaultMetadataAndCompressionStrength() throws {
+    let folder = try Folder()
+    defer { folder.remove() }
+
+    let source = folder.images.appendingPathComponent("exif.jpg")
+    try Self.image(type: "public.jpeg", withEXIF: true).write(to: source)
+
+    let defaultOut = folder.root.appendingPathComponent("default-out", isDirectory: true)
+    let keptOut = folder.root.appendingPathComponent("kept-out", isDirectory: true)
+    let aggressiveOut = folder.root.appendingPathComponent("aggressive-out", isDirectory: true)
+    for dir in [defaultOut, keptOut, aggressiveOut] {
+      try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    let stripped = try folder.pinax(
+      "compress", source.path, "--builtin-defaults", "--out", defaultOut.path,
+      "--compression", "normal")
+    #expect(stripped.status == 0, "\(stripped.stderr)")
+    #expect(!Self.hasEXIFUserComment(at: defaultOut.appendingPathComponent("exif.jpg")))
+
+    let kept = try folder.pinax(
+      "compress", source.path, "--builtin-defaults", "--out", keptOut.path, "--keep-metadata")
+    #expect(kept.status == 0, "\(kept.stderr)")
+    #expect(Self.hasEXIFUserComment(at: keptOut.appendingPathComponent("exif.jpg")))
+
+    let aggressive = try folder.pinax(
+      "compress", source.path, "--builtin-defaults", "--out", aggressiveOut.path,
+      "--compression", "aggressive")
+    #expect(aggressive.status == 0, "\(aggressive.stderr)")
+    let normalSize = try Data(contentsOf: defaultOut.appendingPathComponent("exif.jpg")).count
+    let aggressiveSize = try Data(contentsOf: aggressiveOut.appendingPathComponent("exif.jpg")).count
+    #expect(aggressiveSize < normalSize)
+  }
+
+  @Test("WebP output via --convert webp and --output webp", .enabled(if: hasCwebp))
+  func webpOutput() throws {
+    let folder = try Folder()
+    defer { folder.remove() }
+
+    let photo = folder.images.appendingPathComponent("photo.jpg")
+    try Self.image(type: "public.jpeg").write(to: photo)
+
+    let convertOut = folder.root.appendingPathComponent("convert-webp", isDirectory: true)
+    let outputOut = folder.root.appendingPathComponent("output-webp", isDirectory: true)
+    try FileManager.default.createDirectory(at: convertOut, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: outputOut, withIntermediateDirectories: true)
+
+    let viaConvert = try folder.pinax(
+      "compress", photo.path, "--builtin-defaults", "--out", convertOut.path,
+      "--convert", "webp", "--format", "json")
+    #expect(viaConvert.status == 0, "\(viaConvert.stderr)")
+    let convertFiles = try #require(try Self.jsonObject(viaConvert.stdout)["files"] as? [[String: Any]])
+    #expect(convertFiles.first?["outcome"] as? String == "compressed")
+    #expect(convertFiles.first?["output_format"] as? String == "image/webp")
+    #expect(try FileManager.default.contentsOfDirectory(atPath: convertOut.path) == ["photo.webp"])
+
+    let viaOutput = try folder.pinax(
+      "compress", photo.path, "--builtin-defaults", "--out", outputOut.path,
+      "--output", "webp", "--format", "json")
+    #expect(viaOutput.status == 0, "\(viaOutput.stderr)")
+    let outputFiles = try #require(try Self.jsonObject(viaOutput.stdout)["files"] as? [[String: Any]])
+    #expect(outputFiles.first?["outcome"] as? String == "compressed")
+    #expect(outputFiles.first?["output_format"] as? String == "image/webp")
+    #expect(try FileManager.default.contentsOfDirectory(atPath: outputOut.path) == ["photo.webp"])
   }
 }

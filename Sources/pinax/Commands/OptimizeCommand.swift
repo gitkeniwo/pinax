@@ -69,9 +69,14 @@ struct OptimizeCommand: AsyncParsableCommand {
   var longestEdgeOption: LongestEdge?
 
   @Option(
-    name: .customLong("quality"),
+    name: .customLong("compression"),
     help: ArgumentHelp(CompressionQuality.cliHelp))
-  var qualityOption: CompressionQuality?
+  var compressionOption: CompressionQuality?
+
+  @Option(
+    name: .customLong("quality"),
+    help: .hidden)
+  var qualityOption: LegacyCompressionQuality?
 
   @Flag(help: "Keep EXIF, location and other metadata in a copy.")
   var keepMetadata = false
@@ -87,11 +92,16 @@ struct OptimizeCommand: AsyncParsableCommand {
   var longestEdge: LongestEdge {
     longestEdgeOption ?? LongestEdge(pixels: CompressionOptions.default.longestEdge)
   }
-  var quality: CompressionQuality { qualityOption ?? CompressionOptions.default.quality }
+  var quality: CompressionQuality {
+    compressionOption ?? qualityOption?.quality ?? CompressionOptions.default.quality
+  }
   var effectiveLimit: Int { limit ?? CatalogOptimize.maxPerConfirmation }
   var formats: Set<OptimizeFormat> { only.map { [$0] } ?? Set(OptimizeFormat.allCases) }
 
   func validate() throws {
+    if compressionOption != nil && qualityOption != nil {
+      throw ValidationError("Pass only one of --compression and --quality.")
+    }
     if dryRun && apply {
       throw ValidationError("Pass either --dry-run or --apply, not both.")
     }
@@ -132,8 +142,8 @@ struct OptimizeCommand: AsyncParsableCommand {
           "--limit must be between 1 and \(CatalogOptimize.maxPerConfirmation).")
       }
       if backend != nil || prefixOption != nil || !name.isEmpty || !match.isEmpty || !asset.isEmpty
-        || longestEdgeOption != nil || qualityOption != nil || keepMetadata
-        || sampleOption != nil || seed != nil || only != nil
+        || longestEdgeOption != nil || compressionOption != nil || qualityOption != nil
+        || keepMetadata || sampleOption != nil || seed != nil || only != nil
       {
         throw ValidationError(
           "--apply inherits backend, selection filters and compression options from --from-run.")

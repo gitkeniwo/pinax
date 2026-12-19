@@ -21,16 +21,57 @@ struct LongestEdge: ExpressibleByArgument, Equatable {
   var defaultValueDescription: String { pixels.map(String.init) ?? "none" }
 }
 
-/// `--quality 40…100`, or one of the old names `high`, `medium`, `small`.
+/// `--compression 5…100`, or `normal` (=30), `aggressive` (=64) (and legacy names).
 extension CompressionQuality: ExpressibleByArgument {
-  static let cliHelp = "40 to 100 (or high=85, medium=75, small=60)."
-  static let projectSetHelp = "Quality of a compressed copy (default 85): \(cliHelp)"
+  static let cliHelp = "5 to 100 (normal=30, aggressive=64; default 30)."
+  static let projectSetHelp = "Compression strength of a compressed copy: \(cliHelp)"
 
   public init?(argument: String) {
     self.init(parsing: argument)
   }
 
   public var defaultValueDescription: String { String(percent) }
+}
+
+/// Backward-compatible `--quality 40…100`, or one of the legacy names
+/// `high`, `medium`, `small`.
+struct LegacyCompressionQuality: ExpressibleByArgument, Equatable {
+  let quality: CompressionQuality
+
+  init(quality: CompressionQuality) {
+    self.quality = quality
+  }
+
+  init?(argument: String) {
+    let trimmed = argument.trimmingCharacters(in: .whitespaces).lowercased()
+    switch trimmed {
+    case "high", "medium", "small":
+      guard let parsed = CompressionQuality(parsing: trimmed) else { return nil }
+      quality = parsed
+    default:
+      guard let number = Int(trimmed), (40...100).contains(number) else { return nil }
+      quality = CompressionQuality.fromLegacyQuality(number)
+    }
+  }
+
+  var defaultValueDescription: String { String(quality.percent) }
+}
+
+/// `--output-format automatic|webp`.
+extension CompressionOutputFormat: ExpressibleByArgument {
+  static let cliHelp = "Output format for compressed uploads: automatic or webp (default automatic)."
+
+  public init?(argument: String) {
+    switch argument.trimmingCharacters(in: .whitespaces).lowercased() {
+    case "automatic", "auto": self = .automatic
+    case "webp": self = .webp
+    default: return nil
+    }
+  }
+
+  public static var allValueStrings: [String] {
+    allCases.map(\.rawValue)
+  }
 }
 
 /// `--scale`: percentage (`75%`), decimal (`0.75`), or `none` (no scaling).

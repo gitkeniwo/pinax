@@ -82,6 +82,52 @@ struct CompressionArgumentsTests {
     }
   }
 
+  // MARK: - CompressionQuality, LegacyCompressionQuality & CompressionOutputFormat
+
+  @Test("CompressionQuality parses 5...100, normal, aggressive, and legacy names")
+  func compressionStrengthParsing() {
+    #expect(CompressionQuality(argument: "5")?.percent == 5)
+    #expect(CompressionQuality(argument: "30")?.percent == 30)
+    #expect(CompressionQuality(argument: "64")?.percent == 64)
+    #expect(CompressionQuality(argument: "100")?.percent == 100)
+    #expect(CompressionQuality(argument: "normal")?.percent == 30)
+    #expect(CompressionQuality(argument: "Normal")?.percent == 30)
+    #expect(CompressionQuality(argument: "aggressive")?.percent == 64)
+    #expect(CompressionQuality(argument: "AGGRESSIVE")?.percent == 64)
+
+    for invalid in ["", "4", "0", "-1", "101", "30.5", "best"] {
+      #expect(CompressionQuality(argument: invalid) == nil, "should reject '\(invalid)'")
+    }
+  }
+
+  @Test("LegacyCompressionQuality converts 40...100 and high/medium/small")
+  func legacyQualityParsing() {
+    #expect(LegacyCompressionQuality(argument: "85")?.quality.percent == 30)
+    #expect(LegacyCompressionQuality(argument: "75")?.quality.percent == 43)
+    #expect(LegacyCompressionQuality(argument: "60")?.quality.percent == 62)
+    #expect(LegacyCompressionQuality(argument: "40")?.quality.percent == 78)
+    #expect(LegacyCompressionQuality(argument: "100")?.quality.percent == 5)
+    #expect(LegacyCompressionQuality(argument: "high")?.quality.percent == 30)
+    #expect(LegacyCompressionQuality(argument: "medium")?.quality.percent == 43)
+    #expect(LegacyCompressionQuality(argument: "small")?.quality.percent == 62)
+
+    for invalid in ["", "39", "30", "0", "-1", "101", "85.5", "normal", "aggressive", "best"] {
+      #expect(LegacyCompressionQuality(argument: invalid) == nil, "should reject '\(invalid)'")
+    }
+  }
+
+  @Test("CompressionOutputFormat parses automatic, auto, and webp")
+  func compressionOutputFormatParsing() {
+    #expect(CompressionOutputFormat(argument: "automatic") == .automatic)
+    #expect(CompressionOutputFormat(argument: "auto") == .automatic)
+    #expect(CompressionOutputFormat(argument: "webp") == .webp)
+    #expect(CompressionOutputFormat(argument: "WEBP") == .webp)
+
+    for invalid in ["", "jpeg", "png", "keep"] {
+      #expect(CompressionOutputFormat(argument: invalid) == nil, "should reject '\(invalid)'")
+    }
+  }
+
   // MARK: - MetadataPreference & shared help
 
   @Test("MetadataPreference parses --strip-metadata and --keep-metadata with uncluttered help")
@@ -91,7 +137,7 @@ struct CompressionArgumentsTests {
       var metadata: MetadataPreference?
 
       @Option(help: ArgumentHelp(CompressionQuality.cliHelp))
-      var quality: CompressionQuality?
+      var compression: CompressionQuality?
     }
 
     let stripped = try Probe.parse(["--strip-metadata"])
@@ -107,10 +153,11 @@ struct CompressionArgumentsTests {
     }
     let help = flatHelp(Probe.helpMessage())
     #expect(help.contains("--strip-metadata/--keep-metadata"))
-    #expect(help.contains("40 to 100 (or high=85, medium=75, small=60)."))
+    #expect(help.contains("5 to 100 (normal=30, aggressive=64; default 30)."))
     #expect(flatHelp(CompressFilesCommand.helpMessage()).contains(CompressionQuality.cliHelp))
     #expect(flatHelp(OptimizeCommand.helpMessage()).contains(CompressionQuality.cliHelp))
     #expect(flatHelp(ProjectSet.helpMessage()).contains(CompressionQuality.cliHelp))
+    #expect(flatHelp(UploadCommand.helpMessage()).contains(CompressionQuality.cliHelp))
   }
 
   // MARK: - DoctorCommand encoder check
