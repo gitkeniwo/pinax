@@ -77,10 +77,27 @@ public struct ProjectCompression: Equatable, Sendable {
       options.longestEdge = number.intValue
     default: break
     }
-    if let value = CompressionQuality(json: object["quality"]) { options.quality = value }
+    if let compression = object["compression"] {
+      if let value = CompressionQuality(json: compression) { options.quality = value }
+    } else if let legacy = object["quality"] {
+      if let text = legacy as? String {
+        if let value = CompressionQuality(parsing: text) { options.quality = value }
+      } else if let number = legacy as? NSNumber,
+        CFGetTypeID(number) != CFBooleanGetTypeID(),
+        !CFNumberIsFloatType(number),
+        (40...100).contains(number.intValue)
+      {
+        options.quality = CompressionQuality.fromLegacyQuality(number.intValue)
+      }
+    }
     if let value = object["removeMetadata"] as? Bool { options.removesMetadata = value }
     if let names = object["convertToJPEG"] as? [String] {
       options.convertsToJPEG = Set(names.compactMap(ConvertibleFormat.init(rawValue:)))
+    }
+    if let raw = object["outputFormat"] as? String,
+      let format = CompressionOutputFormat(rawValue: raw)
+    {
+      options.outputFormat = format
     }
   }
 
@@ -88,9 +105,10 @@ public struct ProjectCompression: Equatable, Sendable {
     [
       "enabled": isEnabled,
       "longestEdge": options.longestEdge.map { $0 as Any } ?? NSNull(),
-      "quality": options.quality.percent,
+      "compression": options.quality.percent,
       "removeMetadata": options.removesMetadata,
       "convertToJPEG": ConvertibleFormat.ordered(options.convertsToJPEG).map(\.rawValue),
+      "outputFormat": options.outputFormat.rawValue,
     ]
   }
 }

@@ -217,7 +217,7 @@ import Testing
     for options in [all, none, some] {
       let params = OptimizeRunParams(
         backend: "r2", prefix: "", names: [], options: options, sample: nil, seed: nil)
-      #expect(params.fingerprint == "enone-q60-m0")
+      #expect(params.fingerprint == "v2-enone-s60-m0")
       #expect(params.formats == [.jpeg, .png])
     }
     // A run recorded before: the convert set in the fingerprint, no formats.
@@ -464,7 +464,8 @@ import Testing
     }
     try catalog.add("anim.gif", bytes: 70, mime: "image/gif")
 
-    let result = try await catalog.run(bucket, sample: nil)
+    let result = try await catalog.run(
+      bucket, options: CompressionOptions(encoders: .builtIn), sample: nil)
     let report = result.report
     let measured = try catalog.measured(result.runID)
     #expect(measured["shot.png"]?.outcome == .smaller)
@@ -559,7 +560,7 @@ import Testing
     #expect(record.backendID == 1 && record.fromRunID == nil)
     let params = try JSONDecoder().decode(OptimizeRunParams.self, from: Data(record.params.utf8))
     #expect(params.backend == "r2" && params.prefix == "p/" && params.names == ["full.jpg"])
-    #expect(params.fingerprint == "enone-q60-m0" && params.keepMetadata)
+    #expect(params.fingerprint == "v2-enone-s60-m0" && params.keepMetadata)
     #expect(params.sample == 3 && params.seed == nil)
     // With no seed given, the run's number is the seed.
     #expect(result.report.seed == UInt64(result.runID))

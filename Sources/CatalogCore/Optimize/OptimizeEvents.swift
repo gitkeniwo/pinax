@@ -52,7 +52,7 @@ public struct OptimizeRunParams: Codable, Equatable, Sendable {
     case keepMetadata = "keep_metadata"
   }
 
-  /// `options.fingerprint` without its convert set: "e2048-q85-m1".
+  /// `options.fingerprint` without its convert set: "v2-e2048-s30-m1".
   public static func fingerprint(of options: CompressionOptions) -> String {
     options.fingerprint.split(separator: "-", omittingEmptySubsequences: false)
       .filter { !$0.hasPrefix("c") }

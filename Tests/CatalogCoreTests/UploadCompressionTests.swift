@@ -62,7 +62,7 @@ import Testing
     let meta = try #require(
       try JSONSerialization.jsonObject(with: Data(asset.meta.utf8)) as? [String: Any])
     let record = try #require(meta["compression"] as? [String: Any])
-    #expect(record["fingerprint"] as? String == "e2048-q85-m1-cheic.jxl.bmp.tiff.png")
+    #expect(record["fingerprint"] as? String == "v2-e2048-s30-m1-cheic.jxl.bmp.tiff.png")
     #expect(record["source_bytes"] as? Int == Self.photoPNG.count)
     #expect(record["source_mime"] as? String == "image/png")
   }
@@ -134,7 +134,7 @@ import Testing
     #expect(try fixture.projectLinks() == 2)
   }
 
-  @Test("A copy recorded with an old quality name is reused for the same percentage")
+  @Test("A legacy quality record still decodes to the migrated strength, while v1 and v2 fingerprints stay distinct")
   func reusesCopyWithLegacyQuality() async throws {
     let fixture = try CompressionFixture()
     defer { fixture.remove() }
@@ -142,29 +142,85 @@ import Testing
     let pipeline = fixture.pipeline()
     let first = try await pipeline.upload(fileURL: url, date: fixture.date, compression: .default)
 
-    // Rewrite the record the way earlier versions wrote it.
+    // Rewrite the record the way earlier versions wrote it (named quality + integer quality).
     let stored = try #require(try fixture.assets().first)
-    let legacy = stored.meta
-      .replacingOccurrences(of: "e2048-q85-m1-cheic.jxl.bmp.tiff.png", with: "e2048-qhigh-m1")
-      .replacingOccurrences(of: #""quality":85"#, with: #""quality":"high""#)
-    #expect(legacy.contains("qhigh") && legacy.contains(#""quality":"high""#), "\(legacy)")
+    let legacyNamed = stored.meta
+      .replacingOccurrences(of: "v2-e2048-s30-m1-cheic.jxl.bmp.tiff.png", with: "e2048-qhigh-m1")
+      .replacingOccurrences(of: #""quality":30"#, with: #""quality":"high""#)
+    #expect(legacyNamed.contains("qhigh") && legacyNamed.contains(#""quality":"high""#), "\(legacyNamed)")
     try await fixture.database.write { db in
-      try db.execute(sql: "UPDATE asset SET meta = ? WHERE id = ?", arguments: [legacy, stored.id])
+      try db.execute(
+        sql: "UPDATE asset SET meta = ? WHERE id = ?", arguments: [legacyNamed, stored.id])
     }
-    let reread = try #require(try fixture.assets().first)
-    #expect(UploadCompressionFacts(asset: reread)?.options == .default)
+    let rereadNamed = try #require(try fixture.assets().first)
+    #expect(UploadCompressionFacts(asset: rereadNamed)?.options == .default)
 
+    let legacyNumeric = stored.meta
+      .replacingOccurrences(
+        of: "v2-e2048-s30-m1-cheic.jxl.bmp.tiff.png",
+        with: "e2048-q85-m1-cheic.jxl.bmp.tiff.png")
+      .replacingOccurrences(of: #""quality":30"#, with: #""quality":85"#)
+    try await fixture.database.write { db in
+      try db.execute(
+        sql: "UPDATE asset SET meta = ? WHERE id = ?", arguments: [legacyNumeric, stored.id])
+    }
+    let rereadNumeric = try #require(try fixture.assets().first)
+    #expect(UploadCompressionFacts(asset: rereadNumeric)?.options == .default)
+
+    // Legacy v1 fingerprints stay distinct from v2 uploads.
+    let v1NoMatch = try await pipeline.prepare(fileURL: url, compression: .default)
+    #expect(v1NoMatch.match == nil)
+
+    // Restore the v2 record and verify exact strength matching.
+    try await fixture.database.write { db in
+      try db.execute(
+        sql: "UPDATE asset SET meta = ? WHERE id = ?", arguments: [stored.meta, stored.id])
+    }
     let prepared = try await pipeline.prepare(
-      fileURL: url, compression: CompressionOptions(quality: 85))
+      fileURL: url, compression: CompressionOptions(quality: 30))
     guard case .compressedCopy(let match) = prepared.match else {
-      Issue.record("Expected the old copy to match, got \(String(describing: prepared.match))")
+      Issue.record("Expected the v2 copy to match, got \(String(describing: prepared.match))")
       return
     }
     #expect(match.sha256 == first.sha256)
 
     // Any other percentage is a new copy.
-    let other = try await pipeline.prepare(fileURL: url, compression: CompressionOptions(quality: 84))
+    let other = try await pipeline.prepare(fileURL: url, compression: CompressionOptions(quality: 31))
     #expect(other.match == nil)
+  }
+
+  @Test("UploadCompressionFacts round-trips v2 WebP fingerprints (-owebp)")
+  func uploadCompressionFactsWebP() {
+    let options = CompressionOptions(
+      longestEdge: 1600,
+      quality: 43,
+      removesMetadata: false,
+      convertsToJPEG: [.heic, .png],
+      outputFormat: .webp)
+    let facts = UploadCompressionFacts(
+      options: options,
+      sourceSHA256: String(repeating: "a", count: 64),
+      sourceByteSize: 100_000,
+      sourceWidth: 2000,
+      sourceHeight: 1500,
+      sourceMime: "image/png",
+      formatChanged: true)
+    #expect(options.fingerprint == "v2-e1600-s43-m0-cheic.png-owebp")
+
+    let meta = facts.merged(intoMeta: "{}")
+    let asset = Asset(
+      sha256: String(repeating: "b", count: 64),
+      backendID: 1,
+      key: "blog/photo.webp",
+      byteSize: 20_000,
+      mime: "image/webp",
+      meta: meta,
+      uploadedAt: "2026-08-20T00:00:00Z",
+      createdAt: "2026-08-20T00:00:00Z",
+      updatedAt: "2026-08-20T00:00:00Z",
+      sourceSHA256: facts.sourceSHA256)
+    let parsed = UploadCompressionFacts(asset: asset)
+    #expect(parsed == facts)
   }
 
   @Test("Other options make a new copy")
@@ -393,7 +449,7 @@ import Testing
     let full = ProjectSettings(
       meta: #"{"compression": {"enabled": true, "longestEdge": null, "quality": "small", "removeMetadata": false}}"#)
     #expect(full.compression.isEnabled)
-    #expect(full.compression.options == CompressionOptions(longestEdge: nil, quality: 60, removesMetadata: false))
+    #expect(full.compression.options == CompressionOptions(longestEdge: nil, quality: 62, removesMetadata: false))
     #expect(full.compression.effectiveOptions == full.compression.options)
 
     let wrong = ProjectSettings(
@@ -404,21 +460,33 @@ import Testing
     #expect(partial.compression.options == CompressionOptions(longestEdge: 1600))
   }
 
-  @Test("A quality is stored as a whole number; old names and numbers both read back")
+  @Test("Compression strength stores under compression; legacy quality names and numbers migrate")
   func qualityStoredAsNumber() throws {
-    let number = ProjectSettings(meta: #"{"compression": {"enabled": true, "quality": 72}}"#)
+    let number = ProjectSettings(meta: #"{"compression": {"enabled": true, "compression": 72}}"#)
     #expect(number.compression.options.quality == 72)
-    let legacy = ProjectSettings(meta: #"{"compression": {"enabled": true, "quality": "medium"}}"#)
-    #expect(legacy.compression.options.quality == 75)
-    for outside in ["30", "101", "72.5"] {
-      let settings = ProjectSettings(meta: #"{"compression": {"enabled": true, "quality": "# + outside + "}}")
+    let legacyNumber = ProjectSettings(meta: #"{"compression": {"enabled": true, "quality": 72}}"#)
+    #expect(legacyNumber.compression.options.quality == CompressionQuality.fromLegacyQuality(72))
+    let legacyName = ProjectSettings(meta: #"{"compression": {"enabled": true, "quality": "medium"}}"#)
+    #expect(legacyName.compression.options.quality == 43)
+    let preferred = ProjectSettings(
+      meta: #"{"compression": {"enabled": true, "compression": 64, "quality": 85}}"#)
+    #expect(preferred.compression.options.quality == 64)
+    for outside in ["4", "101", "72.5"] {
+      let settings = ProjectSettings(
+        meta: #"{"compression": {"enabled": true, "compression": "# + outside + "}}")
       #expect(settings.compression.options.quality == .default, "\(outside)")
+    }
+    for outsideLegacy in ["30", "101", "72.5"] {
+      let settings = ProjectSettings(
+        meta: #"{"compression": {"enabled": true, "quality": "# + outsideLegacy + "}}")
+      #expect(settings.compression.options.quality == .default, "\(outsideLegacy)")
     }
 
     let fixture = try CompressionFixture()
     defer { fixture.remove() }
     try CatalogConfiguration.setCompression(slug: "blog", in: fixture.database) {
       $0.options.quality = 72
+      $0.options.outputFormat = .webp
     }
     let meta = try fixture.database.read { db in
       try String.fetchOne(db, sql: "SELECT meta FROM project WHERE slug = 'blog'")
@@ -427,8 +495,15 @@ import Testing
     let object = try #require(
       try JSONSerialization.jsonObject(with: Data(metaText.utf8)) as? [String: Any])
     let compression = try #require(object["compression"] as? [String: Any])
-    let stored = try #require(compression["quality"] as? NSNumber)
+    let stored = try #require(compression["compression"] as? NSNumber)
     #expect(stored.intValue == 72 && !CFNumberIsFloatType(stored))
+    #expect(compression["quality"] == nil)
+    #expect(compression["outputFormat"] as? String == "webp")
+
+    let reread = try CatalogConfiguration.projectSettings(slug: "blog", in: fixture.database)
+    #expect(reread.compression.options.quality == 72)
+    #expect(reread.compression.options.outputFormat == .webp)
+    #expect(ProjectSettings(meta: #"{"compression": {"outputFormat": "unknown"}}"#).compression.options.outputFormat == .automatic)
   }
 
   @Test("setCompression writes one key and keeps the others")
