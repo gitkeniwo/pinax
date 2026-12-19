@@ -105,7 +105,7 @@ import Testing
       try F.png(F.photo(width: 800, height: 600, noise: 10, alphaInfo: .premultipliedLast)),
     ]
     for source in sources {
-      for quality in [40, 85, 100] {
+      for quality in [5, 30, 100] {
         let result = compress(
           source, CompressionOptions(longestEdge: nil, quality: CompressionQuality(quality)),
           rules: .keepFormat)
@@ -121,9 +121,9 @@ import Testing
   }
 
   @Test func aStricterQualityRefusesMore() {
-    #expect(ImageCompressor.minimumPSNR(for: 40) == 36)
-    #expect(ImageCompressor.minimumPSNR(for: 100) == 50)
-    #expect(ImageCompressor.minimumPSNR(for: 60) < ImageCompressor.minimumPSNR(for: 85))
+    #expect(ImageCompressor.minimumPSNR(for: 5) == 50)
+    #expect(ImageCompressor.minimumPSNR(for: 100) == 36)
+    #expect(ImageCompressor.minimumPSNR(for: 64) < ImageCompressor.minimumPSNR(for: 30))
   }
 
   @Test func scalesDownAndKeepsTheProfileAndMetadata() throws {

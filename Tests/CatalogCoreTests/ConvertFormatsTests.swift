@@ -181,9 +181,9 @@ private enum Encoded {
 
   @Test("The fingerprint lists the set in a fixed order and reads back")
   func fingerprintRoundTrip() {
-    #expect(CompressionOptions.default.fingerprint == "e2048-q85-m1-cheic.jxl.bmp.tiff.png")
-    #expect(Self.options([]).fingerprint == "e2048-q85-m1-cnone")
-    #expect(Self.options([.png, .webp]).fingerprint == "e2048-q85-m1-cwebp.png")
+    #expect(CompressionOptions.default.fingerprint == "v2-e2048-s30-m1-cheic.jxl.bmp.tiff.png")
+    #expect(Self.options([]).fingerprint == "v2-e2048-s30-m1-cnone")
+    #expect(Self.options([.png, .webp]).fingerprint == "v2-e2048-s30-m1-cwebp.png")
     for formats in [[], [.avif], ConvertibleFormat.defaults, Set(ConvertibleFormat.allCases)]
       as [Set<ConvertibleFormat>]
     {
@@ -195,10 +195,12 @@ private enum Encoded {
 
   @Test("A fingerprint from before the set means the defaults")
   func oldFingerprints() {
-    for old in ["e2048-q85-m1", "e2048-qhigh-m1"] {
-      #expect(
-        CompressionOptions.normalizedFingerprint(old) == CompressionOptions.default.fingerprint)
-    }
+    #expect(
+      CompressionOptions.normalizedFingerprint("e2048-q85-m1")
+        == "e2048-q85-m1-cheic.jxl.bmp.tiff.png")
+    #expect(
+      CompressionOptions.normalizedFingerprint("e2048-qhigh-m1")
+        == "e2048-q30-m1-cheic.jxl.bmp.tiff.png")
     #expect(
       CompressionOptions.convertedFormats(inFingerprint: "enone-q60-m0")
         == ConvertibleFormat.defaults)
@@ -256,7 +258,7 @@ private enum Encoded {
 
     #expect(outcome.mime == "image/jpeg")
     let asset = try #require(try fixture.assets().first)
-    #expect(asset.meta.contains(#""fingerprint":"e2048-q85-m1-cheic.webp.jxl.bmp.tiff.png""#))
+    #expect(asset.meta.contains(#""fingerprint":"v2-e2048-s30-m1-cheic.webp.jxl.bmp.tiff.png""#))
     #expect(UploadCompressionFacts(asset: asset)?.options.convertsToJPEG == options.convertsToJPEG)
   }
 }
