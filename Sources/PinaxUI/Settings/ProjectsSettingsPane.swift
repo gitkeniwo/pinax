@@ -368,9 +368,9 @@ struct ProjectUsageDocumentRows: View {
 }
 
 /// How a project's uploads are compressed: a switch, then the longest
-/// edge, the quality, whether metadata goes and which formats are converted.
+/// edge, compression, output format, whether metadata goes and which formats are converted.
 /// Only the uploaded copy is compressed. Every choice is written at once;
-/// while the switch is off the four rows below it keep their values but are disabled and dimmed, as
+/// while the switch is off the five rows below it keep their values but are disabled and dimmed, as
 /// the Drop Zone page's sections are under its switch.
 struct ProjectCompressionSection: View {
   let row: ProjectSettingsRow
@@ -381,11 +381,14 @@ struct ProjectCompressionSection: View {
   static let note = "Applies to uploads."
   static let enabledTitle = "Compress on upload"
   static let longestEdgeTitle = "Longest edge"
-  static let qualityTitle = "Quality"
+  static let qualityTitle = "Compression"
+  static let outputFormatTitle = "Output format"
   static let metadataTitle = "Remove metadata"
   static let metadataNote = "Includes location."
   static let convertTitle = "Convert to JPEG"
   static let convertNote = "Transparent images become PNG."
+  static let convertWebPTitle = "Convert to WebP"
+  static let convertWebPNote = "JPEG and PNG always become WebP."
   static let dontResize = "Don't resize"
   /// The menu's sizes, in pixels; Don't resize follows a divider.
   static let longestEdges = [1600, 2048, 2560, 3840]
@@ -395,9 +398,17 @@ struct ProjectCompressionSection: View {
     edge.map { "\($0) px" } ?? dontResize
   }
 
-  /// "85%".
+  /// "30%".
   static func qualityLabel(_ quality: CompressionQuality) -> String {
     quality.description
+  }
+
+  /// "Automatic" or "WebP".
+  static func outputFormatLabel(_ format: CompressionOutputFormat) -> String {
+    switch format {
+    case .automatic: "Automatic"
+    case .webp: "WebP"
+    }
   }
 
   /// The menu's sizes, plus a stored one that is not among them (set from
@@ -419,6 +430,10 @@ struct ProjectCompressionSection: View {
 
   var quality: Binding<CompressionQuality> {
     binding(\.options.quality)
+  }
+
+  var outputFormat: Binding<CompressionOutputFormat> {
+    binding(\.options.outputFormat)
   }
 
   var removesMetadata: Binding<Bool> {
@@ -460,12 +475,24 @@ struct ProjectCompressionSection: View {
             SettingsQualitySlider(Self.qualityTitle, quality: quality)
           }
           SettingsRowDivider()
+          SettingsRow(Self.outputFormatTitle) {
+            SettingsMenuPicker(Self.outputFormatTitle, selection: outputFormat) {
+              ForEach(CompressionOutputFormat.allCases, id: \.self) { format in
+                Text(Self.outputFormatLabel(format)).tag(format)
+              }
+            } label: {
+              Text(Self.outputFormatLabel(compression.options.outputFormat))
+            }
+          }
+          SettingsRowDivider()
           SettingsRow(Self.metadataTitle, subtitle: Self.metadataNote) {
             SettingsRowSwitch(Self.metadataTitle, isOn: removesMetadata)
           }
           SettingsRowDivider()
           SettingsFormatsRow(
-            Self.convertTitle, subtitle: Self.convertNote, formats: convertsToJPEG)
+            compression.options.outputFormat == .webp ? Self.convertWebPTitle : Self.convertTitle,
+            subtitle: compression.options.outputFormat == .webp ? Self.convertWebPNote : Self.convertNote,
+            formats: convertsToJPEG)
         }
         .disabled(!compression.isEnabled)
         .opacity(compression.isEnabled ? 1 : Metrics.disabledOpacity)

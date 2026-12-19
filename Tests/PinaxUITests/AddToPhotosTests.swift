@@ -103,7 +103,7 @@ import UniformTypeIdentifiers
     let box = try PhotosBox()
     defer { box.remove() }
     let model = box.zone()
-    let image = try box.photo("small.jpg", quality: 0.1)
+    let image = try box.photo("small.jpg", quality: 0.1, unshrinkable: true)
     let file = try await image.file()
     model.drop(images: [image])
     await waitUntil { !model.cards.isEmpty && !model.isProcessing }
@@ -178,7 +178,8 @@ import UniformTypeIdentifiers
     box.library.failsFor = ["b.jpg"]
     let batch = box.batch()
     await batch.add(receiving: [
-      try box.photo("a.jpg"), try box.photo("b.jpg"), try box.photo("c.jpg", quality: 0.1),
+      try box.photo("a.jpg"), try box.photo("b.jpg"),
+      try box.photo("c.jpg", quality: 0.1, unshrinkable: true),
       try box.photo("d.jpg", origin: .otherApp),
     ])
     #expect(batch.rows.map(\.addsToPhotos) == [true, true, true, false])
@@ -417,13 +418,15 @@ private final class PhotosBox {
 
   /// A noisy JPEG with a date taken, its fraction and offset, and a place, as
   /// Photos hands it over.
-  func photo(_ name: String, quality: Double = 1, origin: ImageOrigin = .photos) throws
+  func photo(
+    _ name: String, quality: Double = 1, origin: ImageOrigin = .photos, unshrinkable: Bool = false
+  ) throws
     -> PendingImage
   {
     let folder = try ImageIntakeFolder.make(in: FileManager.default.temporaryDirectory)
     folders.append(folder)
     let file = folder.appendingPathComponent(name)
-    let (width, height) = (600, 450)
+    let (width, height) = unshrinkable ? (1200, 900) : (600, 450)
     var state = UInt64(folders.count) &* 6_364_136_223_846_793_005 &+ 1
     var pixels = [UInt8](repeating: 255, count: width * height * 4)
     for index in 0..<width * height {
@@ -440,21 +443,30 @@ private final class PhotosBox {
         bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
     let destination = try #require(
       CGImageDestinationCreateWithURL(file as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
-    let properties: [CFString: Any] = [
-      kCGImageDestinationLossyCompressionQuality: quality,
-      kCGImagePropertyExifDictionary: [
+    var properties: [CFString: Any] = [
+      kCGImageDestinationLossyCompressionQuality: unshrinkable ? 0.8 : quality,
+    ]
+    if !unshrinkable {
+      properties[kCGImagePropertyExifDictionary] = [
         kCGImagePropertyExifDateTimeOriginal: "2026:08:22 14:05:09",
         kCGImagePropertyExifSubsecTimeOriginal: "250",
         kCGImagePropertyExifOffsetTimeOriginal: "+08:00",
-      ] as [CFString: Any],
-      kCGImagePropertyGPSDictionary: [
+      ] as [CFString: Any]
+      properties[kCGImagePropertyGPSDictionary] = [
         kCGImagePropertyGPSLatitude: 52.0, kCGImagePropertyGPSLatitudeRef: "N",
         kCGImagePropertyGPSLongitude: 4.0, kCGImagePropertyGPSLongitudeRef: "E",
-      ] as [CFString: Any],
-    ]
+      ] as [CFString: Any]
+    }
     CGImageDestinationAddImage(
       destination, try #require(context.makeImage()), properties as CFDictionary)
     #expect(CGImageDestinationFinalize(destination))
+    if unshrinkable {
+      let raw = try Data(contentsOf: file)
+      let result = ImageCompressor.compress(
+        raw, options: CompressionOptions(longestEdge: nil, quality: 100, removesMetadata: true))
+      let precompressed = try #require(result.compressedImage)
+      try precompressed.data.write(to: file)
+    }
     let image = PendingImage(name: name, origin: origin)
     image.settle(.success(file))
     return image

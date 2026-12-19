@@ -139,7 +139,7 @@ import Testing
       file, projectSlug: "blog", convertsToJPEG: [.tiff])
     let outcome = try await catalog.upload(png, useOriginal: false)
     #expect(outcome.mime == "image/jpeg")
-    #expect(outcome.compression?.options.fingerprint == "e2048-q85-m1-ctiff")
+    #expect(outcome.compression?.options.fingerprint == "v2-e2048-s30-m1-ctiff")
   }
 
   // MARK: Fixtures

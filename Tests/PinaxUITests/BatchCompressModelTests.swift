@@ -45,7 +45,7 @@ struct BatchSandbox {
   func remove() { try? FileManager.default.removeItem(at: root) }
 }
 
-/// A noisy photo saved at full quality: it always shrinks at 85.
+/// A noisy photo saved at full quality: it always shrinks at 30.
 func noisyJPEG(width: Int = 640, height: Int = 480, seed: UInt32 = 1) throws -> Data {
   let context = try #require(
     CGContext(
@@ -142,6 +142,7 @@ struct BatchCompressModelTests {
     let defaults = BatchCompressParameters()
     #expect(defaults.convertTo == .keepFormat)
     #expect(defaults.adaptive)
+    #expect(!defaults.keepsMetadata)
     #expect(defaults.settings == LocalCompressSettings.default)
     var changed = defaults
     changed.convertTo = .jpeg
@@ -151,6 +152,11 @@ struct BatchCompressModelTests {
     #expect(changed.settings.downscale == 0.5)
     #expect(changed.settings.placement.sameFormat == .suffix("-min"))
     #expect(BatchCompressParameters(changed.settings) == changed)
+    var webp = defaults
+    webp.convertTo = .webp
+    #expect(webp.settings.output == .webp)
+    #expect(BatchCompressParameters(webp.settings) == webp)
+    #expect(BatchCompressParameters.ConvertTo.webp.title == "WebP")
     var noAdaptive = defaults
     noAdaptive.adaptive = false
     #expect(!noAdaptive.settings.options.convertsToJPEG.contains(.png))
@@ -262,9 +268,9 @@ struct BatchCompressModelTests {
     #expect(!model.canApplyToAll)
 
     let before = model.rows.map(\.outputBytes)
-    model.parameters.quality = CompressionQuality(60)
+    model.parameters.quality = CompressionQuality(64)
     model.select(model.rows[0].id)
-    #expect(model.changeSummary == "Quality 85 → 60 · 1 selected")
+    #expect(model.changeSummary == "Compression 30 → 64 · 1 selected")
     #expect(model.canApplyToSelection)
     model.apply(toSelection: true)
     #expect(model.isRedoing)
@@ -272,7 +278,7 @@ struct BatchCompressModelTests {
     #expect(model.rows[0].status == .compressed)
     #expect((model.rows[0].outputBytes ?? .max) < (before[0] ?? 0))
     #expect(model.rows[1].outputBytes == before[1])
-    #expect(model.rows[0].parameters?.quality == CompressionQuality(60))
+    #expect(model.rows[0].parameters?.quality == CompressionQuality(64))
 
     // The rest still differ, so Apply to All has work; afterwards nothing does.
     #expect(model.canApplyToAll)

@@ -73,7 +73,7 @@ struct BatchCompressForm: View {
   /// The inspector is as wide as the slider, so the row is the bar alone, at
   /// a normal row's height.
   private var qualityRow: some View {
-    SettingsQualitySlider("Quality", quality: $model.parameters.quality)
+    SettingsQualitySlider("Compression", quality: $model.parameters.quality)
       .padding(.vertical, DesignMetrics.settings.rowVerticalPadding)
       .frame(maxWidth: .infinity, minHeight: DesignMetrics.settings.rowMinHeight)
   }

@@ -633,6 +633,7 @@ struct CompressFormatChooser: View {
     switch output {
     case .jpeg: "JPEG"
     case .png: "PNG"
+    case .webp: "WebP"
     case .keepFormat, .automatic: sourceKind
     }
   }

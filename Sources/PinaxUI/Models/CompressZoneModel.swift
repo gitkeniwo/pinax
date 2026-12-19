@@ -978,6 +978,7 @@ public final class CompressZoneModel: ObservableObject {
     switch mime {
     case "image/jpeg": .jpeg
     case "image/png": .png
+    case "image/webp": .webp
     default: nil
     }
   }

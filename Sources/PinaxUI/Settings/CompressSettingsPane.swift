@@ -138,8 +138,8 @@ struct CompressSettingsPane: View {
   private var images: some View {
     SettingsSection("Images") {
       SettingsGroup {
-        SettingsRow("Quality") {
-          SettingsQualitySlider("Quality", quality: $preferences.quality)
+        SettingsRow("Compression") {
+          SettingsQualitySlider("Compression", quality: $preferences.quality)
         }
         SettingsRowDivider()
         SettingsRow(Self.convertTitle) { convertMenu }

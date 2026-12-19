@@ -44,7 +44,10 @@ struct CompressCardStatus: Equatable {
   static let movedToTrash = "Moved to Trash"
   static let addedToPhotos = "Added to Photos"
 
-  init(_ card: CompressZoneModel.Card, retentionDays: Int, convertsToJPEG: Set<ConvertibleFormat>) {
+  init(
+    _ card: CompressZoneModel.Card, retentionDays: Int,
+    convertTo: LocalCompressConvertTo = .keepFormat, convertsToJPEG: Set<ConvertibleFormat>
+  ) {
     let originalSize = PinaxFormat.fileSize(Int64(card.originalBytes))
     self.originalSize = originalSize
     hasNoFile = card.hasNoFile
@@ -61,7 +64,7 @@ struct CompressCardStatus: Equatable {
     case .waiting, .compressing:
       kind = card.phase == .waiting ? .waiting : .compressing
       line = card.phase == .waiting ? Self.waiting : Self.compressing
-      meta = "\(originalSize) · \(Self.expectedFormat(of: card.original, sourceMime: card.sourceMime, convertsToJPEG: convertsToJPEG))"
+      meta = "\(originalSize) · \(Self.expectedFormat(of: card.original, sourceMime: card.sourceMime, convertTo: convertTo, convertsToJPEG: convertsToJPEG))"
       shelf = line ?? ""
     case .done(let result):
       switch result.outcome {
@@ -221,17 +224,28 @@ struct CompressCardStatus: Equatable {
     return message
   }
 
-  /// `PNG → JPEG` when the zone's settings convert the format, else `JPEG`.
+  /// `PNG → JPEG` or `PNG → WEBP` when the zone's settings convert the format, else `JPEG`.
   static func expectedFormat(
-    of url: URL, sourceMime: String? = nil, convertsToJPEG: Set<ConvertibleFormat>
+    of url: URL, sourceMime: String? = nil,
+    convertTo: LocalCompressConvertTo = .keepFormat,
+    convertsToJPEG: Set<ConvertibleFormat>
   ) -> String {
     // Use pre-detected MIME from background work when available; never read disk in View.body.
     let mime = sourceMime ?? MimeDetector.mimeType(forExtension: url.pathExtension) ?? ""
     let kind = PinaxFormat.shortKind(mime: mime)
-    guard let format = ConvertibleFormat(mime: mime), convertsToJPEG.contains(format) else {
-      return kind
+    switch convertTo {
+    case .keepFormat:
+      guard let format = ConvertibleFormat(mime: mime), convertsToJPEG.contains(format) else {
+        return kind
+      }
+      return "\(kind) → JPEG"
+    case .jpeg:
+      return kind == "JPEG" ? kind : "\(kind) → JPEG"
+    case .png:
+      return kind == "PNG" ? kind : "\(kind) → PNG"
+    case .webp:
+      return kind == "WEBP" ? kind : "\(kind) → WEBP"
     }
-    return "\(kind) → JPEG"
   }
 }
 
@@ -278,8 +292,10 @@ struct CompressFormatChoice: Equatable {
   static let changeFormat = "Change Format"
   var shortHelp: String { "\(label) · \(Self.changeFormat)" }
 
-  /// A PNG: Convert to JPEG, Keep PNG. A JPEG: Keep JPEG, Convert to PNG.
-  /// Another format cannot be kept: Convert to JPEG, Convert to PNG.
+  /// A PNG: Convert to JPEG, Keep PNG, Convert to WebP.
+  /// A JPEG: Keep JPEG, Convert to PNG, Convert to WebP.
+  /// A WebP: Keep WebP, Convert to JPEG, Convert to PNG.
+  /// Another format cannot be kept: Convert to JPEG, Convert to PNG, Convert to WebP.
   func items(placement: LocalPlacement) -> [Item] {
     let same = Self.note(placement.sameFormat)
     let changed = Self.note(placement.changedFormat, sourceKind: sourceKind)
@@ -288,11 +304,29 @@ struct CompressFormatChoice: Equatable {
     }
     switch sourceKind {
     case "PNG":
-      return [item(.jpeg, "Convert to JPEG", changed), item(.keepFormat, "Keep PNG", same)]
+      return [
+        item(.jpeg, "Convert to JPEG", changed),
+        item(.keepFormat, "Keep PNG", same),
+        item(.webp, "Convert to WebP", changed),
+      ]
     case "JPEG":
-      return [item(.keepFormat, "Keep JPEG", same), item(.png, "Convert to PNG", changed)]
+      return [
+        item(.keepFormat, "Keep JPEG", same),
+        item(.png, "Convert to PNG", changed),
+        item(.webp, "Convert to WebP", changed),
+      ]
+    case "WEBP":
+      return [
+        item(.keepFormat, "Keep WebP", same),
+        item(.jpeg, "Convert to JPEG", changed),
+        item(.png, "Convert to PNG", changed),
+      ]
     default:
-      return [item(.jpeg, "Convert to JPEG", changed), item(.png, "Convert to PNG", changed)]
+      return [
+        item(.jpeg, "Convert to JPEG", changed),
+        item(.png, "Convert to PNG", changed),
+        item(.webp, "Convert to WebP", changed),
+      ]
     }
   }
 
@@ -478,6 +512,7 @@ struct CompressCardView: View {
   private var status: CompressCardStatus {
     CompressCardStatus(
       card, retentionDays: model.preferences.retentionDays,
+      convertTo: model.preferences.convertTo,
       convertsToJPEG: model.preferences.convertsToJPEG)
   }
 
@@ -782,6 +817,7 @@ struct CompressShelfCell: View {
   var body: some View {
     let status = CompressCardStatus(
       card, retentionDays: model.preferences.retentionDays,
+      convertTo: model.preferences.convertTo,
       convertsToJPEG: model.preferences.convertsToJPEG)
     VStack(alignment: .leading, spacing: M.textSpacing) {
       CompressStatusThumbnail(

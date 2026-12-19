@@ -3,9 +3,9 @@ import SwiftUI
 
 private typealias Metrics = DesignMetrics.settings
 
-/// The quality capsule over 40%–100%, shared between Projects ▸
-/// Compression and Maintenance ▸ Optimize Images: every whole percent, no
-/// magnetic snapping, preset ticks at 60, 75 and 85.
+/// The compression capsule over 5%–100%, shared between Projects ▸
+/// Compression, Settings ▸ Compress, Batch Compress, and Optimize: every
+/// whole percent, no magnetic snapping, preset ticks at 30 and 64.
 struct SettingsQualitySlider: View {
   let title: String
   @Binding var quality: CompressionQuality
@@ -19,13 +19,13 @@ struct SettingsQualitySlider: View {
     range: CompressionQuality.range, step: 1, ticks: CompressionQuality.ticks)
   static let bounds = Double(CompressionQuality.range.lowerBound)...Double(CompressionQuality.range.upperBound)
 
-  /// Horizontal fill width (pt) for `percent` (clamped to 40...100).
-  /// Formula: `x = (p - 40) * 220 / 60`.
+  /// Horizontal fill width (pt) for `percent` (clamped to 5...100).
+  /// Formula: `x = (p - 5) * 220 / 95`.
   static func x(forPercent percent: Int) -> CGFloat {
     SettingsCapsuleSlider.x(for: percent, in: scale)
   }
 
-  /// Whole percentage (clamped to 40...100, rounded without snapping) for a horizontal point `x`.
+  /// Whole percentage (clamped to 5...100, rounded without snapping) for a horizontal point `x`.
   static func percent(forX x: CGFloat) -> Int {
     SettingsCapsuleSlider.value(forX: x, in: scale)
   }
@@ -33,14 +33,13 @@ struct SettingsQualitySlider: View {
   /// Display preset label shown at the trailing edge for exact reference values only.
   static func presetLabel(for percent: Int) -> String? {
     switch percent {
-    case 60: return "Low"
-    case 75: return "Medium"
-    case 85: return "High"
+    case 30: return "Normal"
+    case 64: return "Aggressive"
     default: return nil
     }
   }
 
-  /// Spoken accessibility value, e.g. `"85%, High"` or `"74%"`.
+  /// Spoken accessibility value, e.g. `"30%, Normal"` or `"50%"`.
   static func accessibilityValue(for quality: CompressionQuality) -> String {
     SettingsCapsuleSlider.accessibilityValue(for: quality.percent, preset: presetLabel)
   }
@@ -60,6 +59,7 @@ struct SettingsQualitySlider: View {
       title,
       value: Binding(get: { quality.percent }, set: { quality = CompressionQuality($0) }),
       scale: Self.scale, preset: Self.presetLabel)
+    .accessibilityHint("5% is least compression, 100% is most compression")
   }
 }
 
@@ -136,7 +136,7 @@ struct SettingsCapsuleSlider: View {
     return scale.clamped(Int(raw.rounded()))
   }
 
-  /// Spoken accessibility value, e.g. `"85%, High"` or `"74%"`.
+  /// Spoken accessibility value, e.g. `"30%, Normal"` or `"50%"`.
   static func accessibilityValue(for value: Int, preset: (Int) -> String?) -> String {
     if let preset = preset(value) {
       return "\(value)%, \(preset)"
