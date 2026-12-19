@@ -29,7 +29,7 @@ struct LocalCompressDefaultsTests {
       #expect(snapshot.adaptive == true)
       #expect(snapshot.keepsLarger == false)
       #expect(snapshot.downscale == 1)
-      #expect(snapshot.keepsMetadata == true)
+      #expect(snapshot.keepsMetadata == false)
       #expect(snapshot.retentionDays == 7)
       #expect(snapshot.retention == 7 * 86_400)
       #expect(snapshot.historyRetention == .ninetyDays)
@@ -53,7 +53,7 @@ struct LocalCompressDefaultsTests {
         LocalCompressChangedFormatChoice.folder.rawValue,
         forKey: LocalCompressDefaults.Keys.changedFormat)
       defaults.set(changedFolder.path, forKey: LocalCompressDefaults.Keys.changedFormatFolder)
-      defaults.set(60, forKey: LocalCompressDefaults.Keys.quality)
+      defaults.set(60, forKey: LocalCompressDefaults.Keys.compression)
       defaults.set(1600, forKey: LocalCompressDefaults.Keys.longestEdge)
       defaults.set(LocalCompressConvertTo.jpeg.rawValue, forKey: LocalCompressDefaults.Keys.convertTo)
       defaults.set(false, forKey: LocalCompressDefaults.Keys.adaptive)
@@ -98,16 +98,68 @@ struct LocalCompressDefaultsTests {
       defaults.set(20_000, forKey: LocalCompressDefaults.Keys.longestEdge)
       defaults.set(0.33, forKey: LocalCompressDefaults.Keys.downscale)
       defaults.set(99, forKey: LocalCompressDefaults.Keys.retentionDays)
-      defaults.set(10, forKey: LocalCompressDefaults.Keys.quality)
+      defaults.set(2, forKey: LocalCompressDefaults.Keys.compression)
       let clamped = LocalCompressDefaults.load(from: defaults)
       #expect(clamped.longestEdge == 16_384)
       #expect(clamped.downscale == 1)
       #expect(clamped.settings.downscale == nil)
       #expect(clamped.retentionDays == LocalCompressDefaults.defaultRetentionDays)
-      #expect(clamped.quality == CompressionQuality(40))
+      #expect(clamped.quality == CompressionQuality(5))
+
+      defaults.set(150, forKey: LocalCompressDefaults.Keys.compression)
+      #expect(LocalCompressDefaults.load(from: defaults).quality == CompressionQuality(100))
 
       defaults.set(0, forKey: LocalCompressDefaults.Keys.longestEdge)
       #expect(LocalCompressDefaults.load(from: defaults).longestEdge == nil)
+    }
+  }
+
+  @Test("Legacy quality migrates to compression strength and Keys.compression takes precedence")
+  func legacyQualityMigration() throws {
+    try withIsolatedSuite { defaults, _ in
+      for (legacy, expected) in [(100, 5), (95, 5), (85, 30), (75, 43), (60, 62), (40, 78)] {
+        defaults.removeObject(forKey: LocalCompressDefaults.Keys.compression)
+        defaults.set(legacy, forKey: LocalCompressDefaults.Keys.quality)
+        #expect(
+          LocalCompressDefaults.load(from: defaults).quality == CompressionQuality(expected),
+          "legacy \(legacy) -> \(expected)")
+      }
+
+      // Saving writes Keys.compression, which overrides untouched legacy Keys.quality.
+      defaults.set(85, forKey: LocalCompressDefaults.Keys.quality)
+      LocalCompressDefaults.save(CompressionQuality(64), to: defaults)
+      #expect(defaults.object(forKey: LocalCompressDefaults.Keys.compression) as? Int == 64)
+      #expect(LocalCompressDefaults.load(from: defaults).quality == CompressionQuality(64))
+    }
+  }
+
+  @Test("WebP convertTo and default metadata/savings settings map as expected")
+  func webpAndDefaultRules() throws {
+    #expect(LocalCompressConvertTo.allCases.contains(.webp))
+    #expect(LocalOutputFormat.allCases.contains(.webp))
+    #expect(LocalOutputFormat.webp.displayName == "WebP")
+
+    let defaultSettings = LocalCompressSettings.default
+    #expect(LocalCompressSettings.defaultOptions.removesMetadata == true)
+    #expect(defaultSettings.options.removesMetadata == true)
+    for format in LocalOutputFormat.allCases {
+      let settings = LocalCompressSettings(output: format)
+      #expect(settings.formatRules.requiresMinimumSavings == false)
+    }
+    let webpSettings = LocalCompressSettings(output: .webp, keepsLarger: true)
+    #expect(webpSettings.formatRules.prefersWebP == true)
+    #expect(webpSettings.formatRules.keepsAnySize == true)
+    #expect(webpSettings.formatRules.requiresMinimumSavings == false)
+
+    try withIsolatedSuite { defaults, _ in
+      defaults.set(LocalCompressConvertTo.webp.rawValue, forKey: LocalCompressDefaults.Keys.convertTo)
+      let snapshot = LocalCompressDefaults.load(from: defaults)
+      #expect(snapshot.convertTo == .webp)
+      #expect(snapshot.settings.output == .webp)
+      #expect(snapshot.settings.options.removesMetadata == true)
+
+      defaults.set(true, forKey: LocalCompressDefaults.Keys.keepsMetadata)
+      #expect(LocalCompressDefaults.load(from: defaults).settings.options.removesMetadata == false)
     }
   }
 

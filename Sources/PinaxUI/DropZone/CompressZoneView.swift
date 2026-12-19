@@ -233,7 +233,7 @@ struct CompressZoneView: View {
   /// The header pill: Compress, and behind it the quick settings.
   private var quickMenu: some View {
     Menu {
-      Picker("Quality", selection: $preferences.quality) {
+      Picker("Compression", selection: $preferences.quality) {
         ForEach(Self.qualityChoices(current: preferences.quality), id: \.self) { quality in
           Text("\(quality.percent)%").tag(quality)
         }
@@ -269,9 +269,9 @@ struct CompressZoneView: View {
     .accessibilityLabel(Self.headerTitle)
   }
 
-  /// The quality presets, and the current value where it is not one.
+  /// The compression presets, and the current value where it is not one.
   static func qualityChoices(current: CompressionQuality) -> [CompressionQuality] {
-    var choices = (CompressionQuality.ticks + [95]).map { CompressionQuality($0) }
+    var choices = [5, 30, 64, 85].map { CompressionQuality($0) }
     if !choices.contains(current) { choices.append(current) }
     return choices.sorted()
   }

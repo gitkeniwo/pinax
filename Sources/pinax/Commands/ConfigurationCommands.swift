@@ -525,7 +525,9 @@ struct ProjectSet: ParsableCommand {
   @Option(help: "Longest edge of a compressed copy in pixels, or none to keep the size.")
   var longestEdge: LongestEdge?
   @Option(help: ArgumentHelp(CompressionQuality.projectSetHelp))
-  var quality: CompressionQuality?
+  var compression: CompressionQuality?
+  @Option(help: .hidden)
+  var quality: LegacyCompressionQuality?
   @Flag(help: "Whether a compressed copy drops the original's metadata, location included.")
   var metadata: MetadataArgument?
   @Option(
@@ -534,6 +536,10 @@ struct ProjectSet: ParsableCommand {
       "Formats a compressed upload converts, such as heic,tiff,png, or none, or default (heic,jxl,bmp,tiff,png). Transparent images become PNG."
   )
   var convertToJPEG: ConvertToJPEGArgument?
+  @Option(
+    name: .customLong("output-format"),
+    help: ArgumentHelp(CompressionOutputFormat.cliHelp))
+  var outputFormat: CompressionOutputFormat?
   @Option(help: "Rescan when the project's source folders change: on or off.")
   var watch: WatchArgument?
   @Option(help: "Rescan on a schedule while the app is open: off, hourly or daily.")
@@ -548,11 +554,14 @@ struct ProjectSet: ParsableCommand {
     if backend != nil, noBackend {
       throw ValidationError("Give --backend or --no-backend, not both.")
     }
+    if compression != nil, quality != nil {
+      throw ValidationError("Give --compression or --quality, not both.")
+    }
   }
 
   private var changesCompression: Bool {
-    compress != nil || longestEdge != nil || quality != nil || metadata != nil
-      || convertToJPEG != nil
+    compress != nil || longestEdge != nil || compression != nil || quality != nil
+      || metadata != nil || convertToJPEG != nil || outputFormat != nil
   }
 
   private var changesAutoScan: Bool {
@@ -598,9 +607,12 @@ struct ProjectSet: ParsableCommand {
       try CatalogConfiguration.setCompression(slug: slug, in: database) { compression in
         if let compress { compression.isEnabled = compress }
         if let longestEdge { compression.options.longestEdge = longestEdge.pixels }
-        if let quality { compression.options.quality = quality }
+        if let strength = self.compression ?? quality?.quality {
+          compression.options.quality = strength
+        }
         if let metadata { compression.options.removesMetadata = metadata == .removeMetadata }
         if let convertToJPEG { compression.options.convertsToJPEG = convertToJPEG.formats }
+        if let outputFormat { compression.options.outputFormat = outputFormat }
       }
     }
     if changesAutoScan {

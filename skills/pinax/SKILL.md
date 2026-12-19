@@ -70,20 +70,20 @@ Paging: JSON `{"schema":1,"assets":[...],"next":CURSOR|null}`. Rerun with `--aft
 
 ## `upload`
 
-`upload FILE... [--project P] [--backend B] [--dry-run] [--format url|markdown|html|json | --template T] [--copy] [--clipboard] [--force] [--compress|--no-compress]`. Dedupes by content unless `--force`; JSON adds `deduplicated dry_run`. `--clipboard` reads pasteboard; `--copy` writes output to it; local files are never modified.
-Project upload compression: `project set --slug P --compress/--no-compress --quality 40..100|high|medium|small --longest-edge PX|none --convert-to-jpeg FORMATS|none|default --remove-metadata/--keep-metadata`.
+`upload FILE... [--project P] [--backend B] [--dry-run] [--format url|markdown|html|json | --template T] [--copy] [--clipboard] [--force] [--compress|--no-compress] [--compression 5..100|normal|aggressive] [--output-format automatic|webp]`. Dedupes by content unless `--force`; JSON adds `deduplicated dry_run`. `--clipboard` reads pasteboard; `--copy` writes output to it; local files are never modified.
+Project upload compression: `project set --slug P --compress/--no-compress --compression 5..100|normal|aggressive --output-format automatic|webp --longest-edge PX|none --convert-to-jpeg FORMATS|none|default --remove-metadata/--keep-metadata` (legacy `--quality 40..100|high|medium|small` still accepted).
 
 ## `optimize`
 
-Recompresses active catalog JPEGs/PNGs already in the bucket in place (PNG stays PNG at same key; import first, else 66). Defaults (`--longest-edge 2048 --quality 85`, strips metadata) ignore project settings.
-`optimize --backend B --dry-run --format json [--only jpeg|png] [--prefix P] [--name N]... [--match GLOB]... [--asset N]... [--sample N|all] [--quality 40..100|high|medium|small] [--longest-edge PX|none] [--keep-metadata] [--seed N]` (`--asset` = numeric `asset.id` from `show`, not SHA-256/key). Apply saves originals to `--originals-dir` first, uses conditional `If-Match`, largest first (≤100/call).
+Recompresses active catalog JPEGs/PNGs already in the bucket in place (PNG stays PNG at same key; import first, else 66). Defaults (`--longest-edge 2048 --compression 30`, strips metadata) ignore project settings.
+`optimize --backend B --dry-run --format json [--only jpeg|png] [--prefix P] [--name N]... [--match GLOB]... [--asset N]... [--sample N|all] [--compression 5..100|normal|aggressive] [--longest-edge PX|none] [--keep-metadata] [--seed N]` (`--asset` = numeric `asset.id` from `show`, not SHA-256/key). Apply saves originals to `--originals-dir` first, uses conditional `If-Match`, largest first (≤100/call).
 
 ## Local compression (`compress`)
 
 Compresses local image files/folders on disk (needs no catalog; backs up overwritten/removed originals to `Originals/` or `PINAX_ORIGINALS_DIR`).
 - `compress [files] PATH...`: follows Settings ▸ Compress; pass `--builtin-defaults` for reproducible scripts (requires placement flag unless `--dry-run`; unspecified `--same-format`/`--new-format` side defaults to `beside`).
 - Placement: `--in-place` (`--replace-converted` removes converted originals), `--beside`, `--out DIR`, or `--same-format`/`--new-format replace|beside|DIR`. Collision-safe: `--beside`/`--out` append `" 2"`, `" 3"` instead of overwriting.
-- Settings & output: `--quality 40..100|high|medium|small`, `--convert keep|jpeg|png|auto`, `--adaptive/--no-adaptive`, `--scale 75%|0.75|none`, `--longest-edge PX|none`, `--strip-metadata/--keep-metadata`, `--keep-larger/--no-keep-larger`, `--dry-run`, `--format table|json|jsonl` (exit 1 if any file failed). `--format json` = single `pinax.compress.v1` doc; `--format jsonl` = streaming `pinax.compress.file.v1` lines + `pinax.compress.summary.v1`.
+- Settings & output: `--compression 5..100|normal|aggressive` (default `30`; legacy `--quality` still accepted), `--convert`/`--output keep|jpeg|png|webp|auto`, `--adaptive/--no-adaptive`, `--scale 75%|0.75|none`, `--longest-edge PX|none`, `--strip-metadata/--keep-metadata` (strips EXIF by default, keeping ICC/orientation), `--keep-larger/--no-keep-larger`, `--dry-run`, `--format table|json|jsonl` (exit 1 if any file failed). `--format json` = single `pinax.compress.v1` doc; `--format jsonl` = streaming `pinax.compress.file.v1` lines + `pinax.compress.summary.v1`.
 - Idempotency & history: files already compressed by Pinax are skipped automatically; use `compress redo RUN [--index N...]` to recompress with new settings. `compress restore RUN [--index N...]` puts originals back (copies go to Trash; refuses 77 if modified or imported). `compress history ls|show RUN|rm (RUN...|--all|--older-than 7d|12h|30m) [--index N...] [--record-only|--trash|--keep-record]` · `compress history prune [--older-than AGE] [--keep-history with-originals|7d|90d|365d|forever]` (`backups` aliases `history ls|rm`).
 
 ## `delete`

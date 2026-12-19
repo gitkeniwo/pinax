@@ -102,7 +102,7 @@ import UniformTypeIdentifiers
 
   // MARK: Settings
 
-  @Test("Off and bottom right by default, 30 images, in place, beside when the format changes, 85, kept 7 days")
+  @Test("Off and bottom right by default, 30 images, in place, beside when the format changes, 30%, metadata removed, kept 7 days")
   func preferenceDefaults() throws {
     let (preferences, defaults) = try makePreferences()
     #expect(!preferences.isEnabled)
@@ -111,7 +111,8 @@ import UniformTypeIdentifiers
     #expect(preferences.placement == .default)
     #expect(preferences.settings.options.quality == .default)
     #expect(preferences.settings.options.longestEdge == nil)
-    #expect(!preferences.settings.options.removesMetadata)
+    #expect(!preferences.keepsMetadata)
+    #expect(preferences.settings.options.removesMetadata)
     #expect(preferences.convertsToJPEG == ConvertibleFormat.defaults)
     #expect(preferences.retentionDays == 7)
     preferences.batchThreshold = 1000
@@ -119,10 +120,22 @@ import UniformTypeIdentifiers
     preferences.sameFormat = .beside
     preferences.retentionDays = 14
     preferences.isEnabled = true
+    preferences.quality = 64
+    preferences.convertTo = .webp
+    #expect(defaults.integer(forKey: LocalCompressDefaults.Keys.compression) == 64)
     let reread = LocalCompressPreferences(defaults: defaults)
     #expect(reread.batchThreshold == 500 && reread.retentionDays == 14 && reread.isEnabled)
     #expect(reread.placement == .besideOriginals)
     #expect(reread.retention == 14 * 86_400)
+    #expect(reread.quality == 64)
+    #expect(reread.convertTo == .webp)
+    #expect(reread.settings.output == .webp)
+
+    // Legacy quality key migrates via CompressionQuality.fromLegacyQuality when compression key is absent.
+    let (_, legacyDefaults) = try makePreferences()
+    legacyDefaults.set(85, forKey: LocalCompressDefaults.Keys.quality)
+    let migrated = LocalCompressPreferences(defaults: legacyDefaults)
+    #expect(migrated.quality == 30)
   }
 
   @Test("A folder choice with no folder falls back; with one, both cases go there")
@@ -241,9 +254,34 @@ import UniformTypeIdentifiers
     #expect(choice.shortLabel == "→ JPEG")
     #expect(choice.shortHelp == "PNG → JPEG · Change Format")
     let items = choice.items(placement: .default)
-    #expect(items.map(\.title) == ["Convert to JPEG", "Keep PNG"])
-    #expect(items.map(\.note) == ["Saved next to the PNG", "Replaces the original"])
-    #expect(items.map(\.isChecked) == [true, false])
+    #expect(items.map(\.title) == ["Convert to JPEG", "Keep PNG", "Convert to WebP"])
+    #expect(items.map(\.note) == ["Saved next to the PNG", "Replaces the original", "Saved next to the PNG"])
+    #expect(items.map(\.isChecked) == [true, false, false])
+
+    let webpResult = LocalCompressResult(
+      source: source, outcome: .compressed,
+      output: URL(fileURLWithPath: "/tmp/pics/hero-sunset.webp"), sourceBytes: 1_400_000,
+      outputBytes: 180_000, sourceSize: LocalPixelSize(width: 1920, height: 960),
+      outputSize: LocalPixelSize(width: 1920, height: 960), sourceFormat: "image/png",
+      outputFormat: "image/webp", backup: LocalBackupRef(runID: "20261211-093828-a1b2", index: 0))
+    let webpCard = CompressZoneModel.Card(original: source, phase: .done(webpResult), result: webpResult)
+    let webpChoice = try! #require(CompressFormatChoice(webpCard))
+    #expect(webpChoice.current == .webp)
+    #expect(webpChoice.label == "PNG → WEBP")
+    #expect(webpChoice.shortLabel == "→ WEBP")
+    #expect(webpChoice.items(placement: .default).map(\.isChecked) == [false, false, true])
+
+    let webpSource = URL(fileURLWithPath: "/tmp/pics/hero.webp")
+    let keptWebP = LocalCompressResult(
+      source: webpSource, outcome: .compressed,
+      output: webpSource, sourceBytes: 500_000,
+      outputBytes: 250_000, sourceSize: LocalPixelSize(width: 1920, height: 960),
+      outputSize: LocalPixelSize(width: 1920, height: 960), sourceFormat: "image/webp",
+      outputFormat: "image/webp", backup: LocalBackupRef(runID: "20261211-093828-a1b2", index: 1))
+    let keptWebPCard = CompressZoneModel.Card(original: webpSource, phase: .done(keptWebP), result: keptWebP)
+    let keptWebPChoice = try! #require(CompressFormatChoice(keptWebPCard))
+    #expect(keptWebPChoice.current == .keepFormat)
+    #expect(keptWebPChoice.items(placement: .default).map(\.title) == ["Keep WebP", "Convert to JPEG", "Convert to PNG"])
   }
 
   @Test("Resized, replaced in place, saved to a folder, skipped, failed, waiting")
@@ -294,6 +332,14 @@ import UniformTypeIdentifiers
     #expect(
       CompressCardStatus.expectedFormat(
         of: URL(fileURLWithPath: "/a.png"), convertsToJPEG: ConvertibleFormat.defaults) == "PNG → JPEG")
+    #expect(
+      CompressCardStatus.expectedFormat(
+        of: URL(fileURLWithPath: "/a.png"), convertTo: .webp,
+        convertsToJPEG: ConvertibleFormat.defaults) == "PNG → WEBP")
+    #expect(
+      CompressCardStatus.expectedFormat(
+        of: URL(fileURLWithPath: "/a.webp"), convertTo: .webp,
+        convertsToJPEG: ConvertibleFormat.defaults) == "WEBP")
   }
 
   @Test("Card status uses sourceMime when present and falls back to extension without disk access")
@@ -909,7 +955,15 @@ import UniformTypeIdentifiers
   func formatChoiceLabels() {
     #expect(CompressFormatChooser.label(.jpeg, sourceKind: "PNG") == "JPEG")
     #expect(CompressFormatChooser.label(.png, sourceKind: "JPEG") == "PNG")
+    #expect(CompressFormatChooser.label(.webp, sourceKind: "PNG") == "WebP")
     #expect(CompressFormatChooser.label(.keepFormat, sourceKind: "PNG") == "PNG")
+    #expect(CompressZoneModel.format(ofMime: "image/webp") == .webp)
+    #expect(
+      CompressZoneView.qualityChoices(current: CompressionQuality(30)).map(\.percent)
+        == [5, 30, 64, 85])
+    #expect(
+      CompressZoneView.qualityChoices(current: CompressionQuality(50)).map(\.percent)
+        == [5, 30, 50, 64, 85])
   }
 
   private func hostCompressZone(width: CGFloat, layout: DropZoneLayout) async throws

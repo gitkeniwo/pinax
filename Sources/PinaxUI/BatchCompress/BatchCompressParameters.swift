@@ -4,7 +4,7 @@ import Foundation
 /// The batch window's settings form: Save to, Size and Images. Turned into
 /// the engine's `LocalCompressSettings` for a run.
 public struct BatchCompressParameters: Hashable, Sendable {
-  /// Convert to: no WebP or JPEG XL here.
+  /// Convert to: Keep format, JPEG, PNG, or WebP.
   public typealias ConvertTo = LocalCompressConvertTo
 
   /// When the format stays.
@@ -54,6 +54,7 @@ public struct BatchCompressParameters: Hashable, Sendable {
     case .automatic, .keepFormat: convertTo = .keepFormat
     case .jpeg: convertTo = .jpeg
     case .png: convertTo = .png
+    case .webp: convertTo = .webp
     }
     var formats = settings.options.convertsToJPEG
     adaptive = settings.output != .keepFormat && formats.contains(.png)
@@ -132,10 +133,10 @@ public struct BatchCompressParameters: Hashable, Sendable {
     }
   }
 
-  /// `Quality 85 → 75`, one for each setting that differs from `old`.
+  /// `Compression 30 → 64`, one for each setting that differs from `old`.
   public func changes(from old: BatchCompressParameters) -> [String] {
     var parts: [String] = []
-    if quality != old.quality { parts.append("Quality \(old.quality.percent) → \(quality.percent)") }
+    if quality != old.quality { parts.append("Compression \(old.quality.percent) → \(quality.percent)") }
     if convertTo != old.convertTo {
       parts.append("Convert to \(old.convertTo.title) → \(convertTo.title)")
     }
@@ -163,6 +164,7 @@ extension BatchCompressParameters.ConvertTo {
     case .keepFormat: return "Keep format"
     case .jpeg: return "JPEG"
     case .png: return "PNG"
+    case .webp: return "WebP"
     }
   }
 }

@@ -100,35 +100,38 @@ import Testing
 
   // MARK: - Settings ▸ Projects
 
-  @Test("A project with nothing stored shows compression off, 2048 px, 85%, metadata removed")
+  @Test("A project with nothing stored shows compression off, 2048 px, 30%, automatic output, metadata removed")
   func defaults() throws {
     let (_, make) = try section(MemoryStore())
     let section = try make()
     #expect(!section.isEnabled.wrappedValue)
     #expect(section.longestEdge.wrappedValue == 2048)
-    #expect(section.quality.wrappedValue == 85)
+    #expect(section.quality.wrappedValue == 30)
+    #expect(section.outputFormat.wrappedValue == .automatic)
     #expect(section.removesMetadata.wrappedValue)
     #expect(ProjectCompressionSection.longestEdgeLabel(2048) == "2048 px")
     #expect(ProjectCompressionSection.longestEdgeLabel(nil) == "Don't resize")
     #expect(ProjectCompressionSection.longestEdges == [1600, 2048, 2560, 3840])
-    #expect(([85, 75, 60, 100] as [CompressionQuality]).map(ProjectCompressionSection.qualityLabel) == ["85%", "75%", "60%", "100%"])
+    #expect(([5, 30, 64, 100] as [CompressionQuality]).map(ProjectCompressionSection.qualityLabel) == ["5%", "30%", "64%", "100%"])
+    #expect(ProjectCompressionSection.outputFormatLabel(.automatic) == "Automatic")
+    #expect(ProjectCompressionSection.outputFormatLabel(.webp) == "WebP")
     #expect(ProjectCompressionSection.metadataNote == "Includes location.")
   }
 
-  @Test("With the switch off the four rows below it are disabled; on, all five are enabled")
+  @Test("With the switch off the five rows below it are disabled; on, all six are enabled")
   func disabling() throws {
     let store = MemoryStore()
     let (_, make) = try section(store)
     let off = controlStates(in: try make().body)
     #expect(
       off == [
-        "switch Compress on upload": true, "menu Longest edge": false, "slider Quality": false,
-        "switch Remove metadata": false, "formats Convert to JPEG": false,
+        "switch Compress on upload": true, "menu Longest edge": false, "slider Compression": false,
+        "menu Output format": false, "switch Remove metadata": false, "formats Convert to JPEG": false,
       ], "\(off)")
 
     try make().isEnabled.wrappedValue = true
     let on = controlStates(in: try make().body)
-    #expect(on.count == 5 && on.values.allSatisfy { $0 }, "\(on)")
+    #expect(on.count == 6 && on.values.allSatisfy { $0 }, "\(on)")
   }
 
   @Test("Each control writes at once, keeping the other stored values")
@@ -137,11 +140,13 @@ import Testing
     let (model, make) = try section(store)
     try make().isEnabled.wrappedValue = true
     try make().longestEdge.wrappedValue = nil
-    try make().quality.wrappedValue = 60
+    try make().quality.wrappedValue = 64
+    try make().outputFormat.wrappedValue = .webp
     try make().removesMetadata.wrappedValue = false
     let expected = ProjectCompression(
-      isEnabled: true, options: CompressionOptions(longestEdge: nil, quality: 60, removesMetadata: false))
-    #expect(store.writes.count == 4)
+      isEnabled: true,
+      options: CompressionOptions(longestEdge: nil, quality: 64, removesMetadata: false, outputFormat: .webp))
+    #expect(store.writes.count == 5)
     #expect(store.writes.last == expected)
     #expect(store.writes.first == ProjectCompression(isEnabled: true))
     #expect(model.snapshot?.rows.first?.compression == expected)
@@ -167,95 +172,95 @@ import Testing
     #expect(store.writes.last?.isEnabled == true)
   }
 
-  @Test("The pop-up says All Formats or None, and its tooltip names the formats")
-  func convertLabels() {
+  @Test("The pop-up says All Formats or None, and its tooltip names the formats; WebP clarifies the checklist")
+  func convertLabels() throws {
     #expect(ProjectCompressionSection.convertTitle == "Convert to JPEG")
     #expect(ProjectCompressionSection.convertNote == "Transparent images become PNG.")
+    #expect(ProjectCompressionSection.convertWebPTitle == "Convert to WebP")
+    #expect(ProjectCompressionSection.convertWebPNote == "JPEG and PNG always become WebP.")
     #expect(SettingsFormatsRow.summary(Set(ConvertibleFormat.allCases)) == "All Formats")
     #expect(SettingsFormatsRow.summary([]) == "None")
     #expect(SettingsFormatsRow.summary(ConvertibleFormat.defaults) == nil)
     #expect(SettingsFormatsRow.help(ConvertibleFormat.defaults) == "HEIC, JPEG XL, BMP, TIFF, PNG")
+
+    let store = MemoryStore(
+      compression: ProjectCompression(
+        isEnabled: true,
+        options: CompressionOptions(outputFormat: .webp)))
+    let (_, make) = try section(store)
+    let webpStates = controlStates(in: try make().body)
+    #expect(webpStates["formats Convert to WebP"] == true)
+    #expect(webpStates["formats Convert to JPEG"] == nil)
   }
 
-  @Test("The quality capsule maps percentages and x coordinates without snapping")
+  @Test("The compression capsule maps percentages and x coordinates without snapping")
   func qualitySliderGeometryAndPresets() throws {
-    #expect(SettingsQualitySlider.bounds == 40...100)
+    #expect(SettingsQualitySlider.bounds == 5...100)
 
-    // Endpoints and reference positions: x = (p - 40) * 220 / 60
-    #expect(SettingsQualitySlider.x(forPercent: 40) == 0)
-    #expect(abs(SettingsQualitySlider.x(forPercent: 60) - (20 * 220.0 / 60.0)) < 0.001)
-    #expect(abs(SettingsQualitySlider.x(forPercent: 75) - (35 * 220.0 / 60.0)) < 0.001)
-    #expect(SettingsQualitySlider.x(forPercent: 85) == 165)
+    // Endpoints and reference positions: x = (p - 5) * 220 / 95
+    #expect(SettingsQualitySlider.x(forPercent: 5) == 0)
+    #expect(abs(SettingsQualitySlider.x(forPercent: 30) - (25 * 220.0 / 95.0)) < 0.001)
+    #expect(abs(SettingsQualitySlider.x(forPercent: 64) - (59 * 220.0 / 95.0)) < 0.001)
     #expect(SettingsQualitySlider.x(forPercent: 100) == 220)
 
     // Out-of-bounds clamping on both directions
-    #expect(SettingsQualitySlider.x(forPercent: 12) == 0)
+    #expect(SettingsQualitySlider.x(forPercent: 1) == 0)
     #expect(SettingsQualitySlider.x(forPercent: 130) == 220)
-    #expect(SettingsQualitySlider.percent(forX: -20) == 40)
-    #expect(SettingsQualitySlider.percent(forX: 0) == 40)
-    #expect(SettingsQualitySlider.percent(forX: 165) == 85)
+    #expect(SettingsQualitySlider.percent(forX: -20) == 5)
+    #expect(SettingsQualitySlider.percent(forX: 0) == 5)
     #expect(SettingsQualitySlider.percent(forX: 220) == 100)
     #expect(SettingsQualitySlider.percent(forX: 300) == 100)
 
-    // Rounding and no magnetic snapping across the full 40...100 range
+    // Rounding and no magnetic snapping across the full 5...100 range
     for p in CompressionQuality.range {
       #expect(SettingsQualitySlider.percent(forX: SettingsQualitySlider.x(forPercent: p)) == p)
     }
-    let neighbors = [59, 60, 61, 74, 75, 76, 84, 85, 86]
+    let neighbors = [29, 30, 31, 63, 64, 65]
     #expect(neighbors.map { SettingsQualitySlider.percent(forX: SettingsQualitySlider.x(forPercent: $0)) } == neighbors)
 
     // Fractional x rounds to the nearest whole percent
-    let x72 = SettingsQualitySlider.x(forPercent: 72)
-    let x73 = SettingsQualitySlider.x(forPercent: 73)
-    #expect(SettingsQualitySlider.percent(forX: x72 + (x73 - x72) * 0.4) == 72)
-    #expect(SettingsQualitySlider.percent(forX: x72 + (x73 - x72) * 0.6) == 73)
+    let x50 = SettingsQualitySlider.x(forPercent: 50)
+    let x51 = SettingsQualitySlider.x(forPercent: 51)
+    #expect(SettingsQualitySlider.percent(forX: x50 + (x51 - x50) * 0.4) == 50)
+    #expect(SettingsQualitySlider.percent(forX: x50 + (x51 - x50) * 0.6) == 51)
 
-    // Inner edge line hides when fill width is narrower than 16 pt (40%...44%)
-    for p in 40...44 {
+    // Inner edge line hides when fill width is narrower than 16 pt (5%...11%)
+    for p in 5...11 {
       #expect(!SettingsQualitySlider.showsEdgeLine(forPercent: p))
     }
-    for p in [45, 60, 75, 85, 100] {
+    for p in [12, 30, 64, 100] {
       #expect(SettingsQualitySlider.showsEdgeLine(forPercent: p))
     }
 
-    // Preset labels only for 60 / 75 / 85, with 60 named Low
-    #expect(SettingsQualitySlider.presetLabel(for: 60) == "Low")
-    #expect(SettingsQualitySlider.presetLabel(for: 75) == "Medium")
-    #expect(SettingsQualitySlider.presetLabel(for: 85) == "High")
-    for nonPreset in [40, 59, 61, 74, 76, 84, 86, 100] {
+    // Preset labels only for 30 (Normal) and 64 (Aggressive)
+    #expect(SettingsQualitySlider.presetLabel(for: 30) == "Normal")
+    #expect(SettingsQualitySlider.presetLabel(for: 64) == "Aggressive")
+    for nonPreset in [5, 29, 31, 63, 65, 85, 100] {
       #expect(SettingsQualitySlider.presetLabel(for: nonPreset) == nil)
     }
 
     // Accessibility value formatting
-    #expect(SettingsQualitySlider.accessibilityValue(for: 85) == "85%, High")
-    #expect(SettingsQualitySlider.accessibilityValue(for: 75) == "75%, Medium")
-    #expect(SettingsQualitySlider.accessibilityValue(for: 60) == "60%, Low")
-    #expect(SettingsQualitySlider.accessibilityValue(for: 74) == "74%")
+    #expect(SettingsQualitySlider.accessibilityValue(for: 30) == "30%, Normal")
+    #expect(SettingsQualitySlider.accessibilityValue(for: 64) == "64%, Aggressive")
+    #expect(SettingsQualitySlider.accessibilityValue(for: 50) == "50%")
 
-    // All three tick notches are drawn, classified as inside or outside the fill
-    #expect(!SettingsQualitySlider.isTickInFill(tickPercent: 60, currentPercent: 40))
-    #expect(!SettingsQualitySlider.isTickInFill(tickPercent: 75, currentPercent: 40))
-    #expect(!SettingsQualitySlider.isTickInFill(tickPercent: 85, currentPercent: 40))
-    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 60, currentPercent: 60))
-    #expect(!SettingsQualitySlider.isTickInFill(tickPercent: 75, currentPercent: 60))
-    #expect(!SettingsQualitySlider.isTickInFill(tickPercent: 85, currentPercent: 60))
-    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 60, currentPercent: 75))
-    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 75, currentPercent: 75))
-    #expect(!SettingsQualitySlider.isTickInFill(tickPercent: 85, currentPercent: 75))
-    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 60, currentPercent: 80))
-    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 75, currentPercent: 80))
-    #expect(!SettingsQualitySlider.isTickInFill(tickPercent: 85, currentPercent: 80))
-    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 60, currentPercent: 85))
-    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 75, currentPercent: 85))
-    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 85, currentPercent: 85))
-    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 85, currentPercent: 100))
+    // Both tick notches are drawn, classified as inside or outside the fill
+    #expect(!SettingsQualitySlider.isTickInFill(tickPercent: 30, currentPercent: 5))
+    #expect(!SettingsQualitySlider.isTickInFill(tickPercent: 64, currentPercent: 5))
+    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 30, currentPercent: 30))
+    #expect(!SettingsQualitySlider.isTickInFill(tickPercent: 64, currentPercent: 30))
+    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 30, currentPercent: 50))
+    #expect(!SettingsQualitySlider.isTickInFill(tickPercent: 64, currentPercent: 50))
+    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 30, currentPercent: 64))
+    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 64, currentPercent: 64))
+    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 64, currentPercent: 100))
 
     // The row's slider writes through the section's binding.
     let store = MemoryStore(compression: ProjectCompression(isEnabled: true))
     let (_, make) = try section(store)
-    try make().quality.wrappedValue = 72
-    #expect(store.writes.last?.options.quality == 72)
-    #expect(try make().quality.wrappedValue == 72)
+    try make().quality.wrappedValue = 50
+    #expect(store.writes.last?.options.quality == 50)
+    #expect(try make().quality.wrappedValue == 50)
   }
 
   @Test("A longest edge set elsewhere is offered and marked in the menu")

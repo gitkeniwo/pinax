@@ -204,14 +204,14 @@ import Testing
     #expect(unchanged.shelfText == "Just now")
   }
 
-  @Test("The tooltip names the longest edge, the quality and what happened to metadata")
+  @Test("The tooltip names the longest edge, the compression and what happened to metadata")
   func settingsTooltip() {
     #expect(
-      Self.compression().settingsSummary == "Longest edge 2048 · Quality 85% · metadata removed")
+      Self.compression().settingsSummary == "Longest edge 2048 · Compression 30% · metadata removed")
     #expect(
       Self.compression(
-        options: CompressionOptions(longestEdge: nil, quality: 60, removesMetadata: false)
-      ).settingsSummary == "Not resized · Quality 60% · metadata kept")
+        options: CompressionOptions(longestEdge: nil, quality: 64, removesMetadata: false)
+      ).settingsSummary == "Not resized · Compression 64% · metadata kept")
   }
 
   @Test("The synthetic init takes the sizes; without them there are none")

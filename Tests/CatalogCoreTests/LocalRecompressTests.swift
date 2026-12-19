@@ -55,10 +55,10 @@ struct LocalRecompressTests {
     let box = try Box()
     defer { box.remove() }
     let file = try box.photo("a.jpg")
-    let first = await box.compressor.compress([file], settings: settings(quality: 90))
+    let first = await box.compressor.compress([file], settings: settings(quality: 15))
     #expect(first.results.first?.outcome == .compressed)
     let before = try Data(contentsOf: file)
-    let again = await box.compressor.compress([file], settings: settings(quality: 90))
+    let again = await box.compressor.compress([file], settings: settings(quality: 15))
     #expect(again.results.first?.skip == .alreadyCompressed)
     #expect(try Data(contentsOf: file) == before)
   }
@@ -69,10 +69,10 @@ struct LocalRecompressTests {
     defer { box.remove() }
     let file = try box.photo("a.jpg")
     let originalSHA = try Hashing.sha256(ofFileAt: file)
-    let first = await box.compressor.compress([file], settings: settings(quality: 90))
+    let first = await box.compressor.compress([file], settings: settings(quality: 15))
     let afterFirst = try Data(contentsOf: file)
 
-    let again = await box.compressor.compress([file], settings: settings(quality: 50))
+    let again = await box.compressor.compress([file], settings: settings(quality: 60))
     let result = try #require(again.results.first)
     #expect(result.outcome == .compressed)
     #expect(result.output == file)
@@ -83,9 +83,9 @@ struct LocalRecompressTests {
     let manifest = try box.store.manifest(of: first.runID)
     #expect(manifest.entries.count == 1)
     #expect(manifest.entries[0].originalSHA256 == originalSHA)
-    #expect(manifest.entries[0].parameters?.quality == 50)
-    // Now at 50, a drop at 50 skips.
-    let third = await box.compressor.compress([file], settings: settings(quality: 50))
+    #expect(manifest.entries[0].parameters?.quality == 60)
+    // Now at 60, a drop at 60 skips.
+    let third = await box.compressor.compress([file], settings: settings(quality: 60))
     #expect(third.results.first?.skip == .alreadyCompressed)
   }
 
@@ -97,12 +97,12 @@ struct LocalRecompressTests {
     let originalData = try Data(contentsOf: file)
     let beside = LocalPlacement.besideOriginals
     let first = await box.compressor.compress(
-      [file], settings: settings(quality: 90, placement: beside))
+      [file], settings: settings(quality: 15, placement: beside))
     let copy = try #require(first.results.first?.output)
     let firstSize = try Data(contentsOf: copy).count
 
     let again = await box.compressor.compress(
-      [copy], settings: settings(quality: 50, placement: beside))
+      [copy], settings: settings(quality: 60, placement: beside))
     let result = try #require(again.results.first)
     #expect(result.outcome == .compressed)
     #expect(result.output == copy)
@@ -115,11 +115,11 @@ struct LocalRecompressTests {
     let box = try Box()
     defer { box.remove() }
     let file = try box.photo("a.jpg")
-    let first = await box.compressor.compress([file], settings: settings(quality: 90))
+    let first = await box.compressor.compress([file], settings: settings(quality: 15))
     let afterFirst = try Data(contentsOf: file)
     try FileManager.default.removeItem(at: box.store.folder(of: first.runID))
 
-    let again = await box.compressor.compress([file], settings: settings(quality: 50))
+    let again = await box.compressor.compress([file], settings: settings(quality: 60))
     let result = try #require(again.results.first)
     #expect(result.outcome == .compressed)
     #expect(try Data(contentsOf: file).count < afterFirst.count)
@@ -131,7 +131,7 @@ struct LocalRecompressTests {
     let box = try Box()
     defer { box.remove() }
     let file = try box.photo("a.jpg")
-    _ = await box.compressor.compress([file], settings: settings(quality: 90))
+    _ = await box.compressor.compress([file], settings: settings(quality: 15))
     let output = try Data(contentsOf: file)
     let outputAttributes = LocalFileAttributes.read(file)
     let duplicate = box.images.appendingPathComponent("a copy.jpg")
@@ -139,7 +139,7 @@ struct LocalRecompressTests {
     outputAttributes.apply(to: duplicate)
     #expect(LocalFileWriter.hasMarker(duplicate))
 
-    let again = await box.compressor.compress([duplicate], settings: settings(quality: 50))
+    let again = await box.compressor.compress([duplicate], settings: settings(quality: 60))
     let result = try #require(again.results.first)
     #expect(result.outcome == .compressed)
     #expect(result.output == duplicate)
@@ -153,7 +153,7 @@ struct LocalRecompressTests {
     let box = try Box()
     defer { box.remove() }
     let file = try box.photo("a.jpg")
-    let first = await box.compressor.compress([file], settings: settings(quality: 90))
+    let first = await box.compressor.compress([file], settings: settings(quality: 15))
     var manifest = try box.store.manifest(of: first.runID)
     manifest.parameters = nil
     manifest.entries[0].parameters = nil
@@ -166,7 +166,7 @@ struct LocalRecompressTests {
     let decoded = try JSONDecoder().decode(LocalCompressManifest.self, from: Data(json.utf8))
     #expect(decoded.parameters == nil)
 
-    let again = await box.compressor.compress([file], settings: settings(quality: 90))
+    let again = await box.compressor.compress([file], settings: settings(quality: 15))
     #expect(again.results.first?.outcome == .compressed)
     #expect(again.results.first?.backup?.runID == first.runID)
   }
@@ -176,9 +176,9 @@ struct LocalRecompressTests {
     let box = try Box()
     defer { box.remove() }
     let file = try box.photo("a.jpg")
-    let first = await box.compressor.compress([file], settings: settings(quality: 90))
+    let first = await box.compressor.compress([file], settings: settings(quality: 15))
     let again = await box.compressor.compress(
-      [file], settings: settings(quality: 90), recompressesSame: true)
+      [file], settings: settings(quality: 15), recompressesSame: true)
     let result = try #require(again.results.first)
     #expect(result.outcome == .compressed)
     #expect(result.backup?.runID == first.runID)

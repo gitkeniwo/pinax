@@ -54,10 +54,31 @@ public struct UploadCompressionFacts: Equatable, Sendable {
     else { return nil }
     var options = CompressionOptions(longestEdge: nil)
     if let edge = record["longest_edge"] as? NSNumber { options.longestEdge = edge.intValue }
-    if let quality = CompressionQuality(json: record["quality"]) { options.quality = quality }
+    let fingerprint = record["fingerprint"] as? String
+    let isV2 = fingerprint?.hasPrefix("v2-") ?? true
+    if let storedQuality = record["compression"] ?? record["quality"] {
+      if !isV2,
+        let number = storedQuality as? NSNumber,
+        CFGetTypeID(number) != CFBooleanGetTypeID(),
+        !CFNumberIsFloatType(number),
+        (40...100).contains(number.intValue)
+      {
+        options.quality = CompressionQuality.fromLegacyQuality(number.intValue)
+      } else if let quality = CompressionQuality(json: storedQuality) {
+        options.quality = quality
+      }
+    } else if let fingerprint,
+      let sPart = fingerprint.split(separator: "-").first(where: { $0.hasPrefix("s") }),
+      let parsed = CompressionQuality(parsing: String(sPart.dropFirst()))
+    {
+      options.quality = parsed
+    }
     if let removes = record["remove_metadata"] as? Bool { options.removesMetadata = removes }
-    if let fingerprint = record["fingerprint"] as? String {
+    if let fingerprint {
       options.convertsToJPEG = CompressionOptions.convertedFormats(inFingerprint: fingerprint)
+      if fingerprint.split(separator: "-").contains("owebp") {
+        options.outputFormat = .webp
+      }
     }
     self.init(
       options: options,

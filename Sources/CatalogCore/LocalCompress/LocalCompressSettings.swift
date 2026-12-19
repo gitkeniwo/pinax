@@ -12,6 +12,8 @@ public enum LocalOutputFormat: String, CaseIterable, Codable, Hashable, Sendable
   case jpeg
   /// A quantized PNG.
   case png
+  /// WebP via `cwebp`.
+  case webp
 
   public var displayName: String {
     switch self {
@@ -19,6 +21,7 @@ public enum LocalOutputFormat: String, CaseIterable, Codable, Hashable, Sendable
     case .keepFormat: return "Keep Format"
     case .jpeg: return "JPEG"
     case .png: return "PNG"
+    case .webp: return "WebP"
     }
   }
 }
@@ -81,7 +84,7 @@ public struct LocalPlacement: Hashable, Codable, Sendable {
 /// settings.
 public struct LocalCompressSettings: Hashable, Codable, Sendable {
   /// The compressor's options. By default the size is kept and metadata
-  /// stays: these are the person's own files.
+  /// is stripped (keeping ICC color profile and orientation).
   public var options: CompressionOptions
   public var output: LocalOutputFormat
   /// Keep a copy that saves too little, or is even larger.
@@ -112,11 +115,11 @@ public struct LocalCompressSettings: Hashable, Codable, Sendable {
     return settings
   }
 
-  /// Quality 85, no size limit, the default conversions, metadata kept.
+  /// Default strength (30%), no size limit, the default conversions, metadata stripped.
   public static let defaultOptions = CompressionOptions(
     longestEdge: nil,
     quality: .default,
-    removesMetadata: false,
+    removesMetadata: true,
     convertsToJPEG: ConvertibleFormat.defaults)
 
   public static let `default` = LocalCompressSettings()
@@ -136,6 +139,9 @@ public struct LocalCompressSettings: Hashable, Codable, Sendable {
     switch output {
     case .automatic, .keepFormat: break
     case .jpeg, .png: options.convertsToJPEG = Set(ConvertibleFormat.allCases)
+    case .webp:
+      options.convertsToJPEG = Set(ConvertibleFormat.allCases)
+      options.outputFormat = .webp
     }
     return options
   }
@@ -155,8 +161,12 @@ public struct LocalCompressSettings: Hashable, Codable, Sendable {
     case .png:
       rules = .default
       rules.prefersPNG = true
+    case .webp:
+      rules = .default
+      rules.prefersWebP = true
     }
     rules.keepsAnySize = keepsLarger
+    rules.requiresMinimumSavings = false
     return rules
   }
 }

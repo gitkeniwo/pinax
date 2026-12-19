@@ -474,7 +474,8 @@ public final class OptimizeModel: ObservableObject {
   public nonisolated static let defaultSampleSize = 50
   public nonisolated static let allImagesRowLimit = 200
   private static let originalsBookmarkKey = LibraryDefaults.optimizeOriginalsBookmarkKey
-  private static let qualityKey = "pinax.optimize.quality"
+  private static let compressionKey = "pinax.optimize.compression"
+  private static let legacyQualityKey = "pinax.optimize.quality"
 
   @Published public private(set) var backends: [OptimizeBackendOption] = []
   @Published public var selectedBackendSlug: String? {
@@ -519,7 +520,7 @@ public final class OptimizeModel: ObservableObject {
   @Published public var quality: CompressionQuality {
     didSet {
       guard oldValue != quality else { return }
-      defaults.set(quality.percent, forKey: Self.qualityKey)
+      defaults.set(quality.percent, forKey: Self.compressionKey)
       clearMeasurement()
       forgetImageMeasurements(otherThan: quality)
     }
@@ -615,10 +616,14 @@ public final class OptimizeModel: ObservableObject {
     self.onCommittedSHA = onCommittedSHA
     self.onActivityRefresh = onActivityRefresh
     self.originalsFolderURL = Self.restoreOriginalsFolder(defaults: library, store: bookmarkStore)
-    if let stored = defaults.object(forKey: Self.qualityKey) as? Int,
+    if let stored = Self.integer(forKey: Self.compressionKey, in: defaults),
       let restored = CompressionQuality(exactly: stored)
     {
       self.quality = restored
+    } else if let legacy = Self.integer(forKey: Self.legacyQualityKey, in: defaults) {
+      let migrated = CompressionQuality.fromLegacyQuality(legacy)
+      self.quality = migrated
+      defaults.set(migrated.percent, forKey: Self.compressionKey)
     } else {
       self.quality = .default
     }
@@ -648,6 +653,14 @@ public final class OptimizeModel: ObservableObject {
 
   public var effectiveSampleSize: Int? {
     assetIDs.isEmpty ? Self.defaultSampleSize : nil
+  }
+
+  private static func integer(forKey key: String, in defaults: UserDefaults) -> Int? {
+    guard let number = defaults.object(forKey: key) as? NSNumber,
+      CFGetTypeID(number) != CFBooleanGetTypeID(),
+      !CFNumberIsFloatType(number)
+    else { return nil }
+    return number.intValue
   }
 
   public var measuringText: String {

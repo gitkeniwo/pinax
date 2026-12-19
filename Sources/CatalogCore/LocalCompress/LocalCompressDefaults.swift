@@ -5,6 +5,7 @@ public enum LocalCompressConvertTo: String, CaseIterable, Hashable, Sendable {
   case keepFormat
   case jpeg
   case png
+  case webp
 }
 
 /// Where a copy in the source's own format goes, as Settings stores it.
@@ -49,7 +50,7 @@ public struct LocalCompressSnapshot: Hashable, Sendable {
     adaptive: Bool = true,
     keepsLarger: Bool = false,
     downscale: Double = 1,
-    keepsMetadata: Bool = true,
+    keepsMetadata: Bool = false,
     retentionDays: Int = LocalCompressDefaults.defaultRetentionDays,
     historyRetention: LocalHistoryRetention = .default,
     includeCompressHistory: Bool = true
@@ -125,6 +126,7 @@ public enum LocalCompressDefaults: Sendable {
     public static let sameFormatFolder = prefix + "sameFormatFolder"
     public static let changedFormat = prefix + "changedFormat"
     public static let changedFormatFolder = prefix + "changedFormatFolder"
+    public static let compression = prefix + "compression"
     public static let quality = prefix + "quality"
     public static let longestEdge = prefix + "longestEdge"
     /// Older builds' format list; only its PNG decides Adaptive's start.
@@ -167,8 +169,14 @@ public enum LocalCompressDefaults: Sendable {
       LocalCompressChangedFormatChoice(rawValue: defaults.string(forKey: Keys.changedFormat) ?? "")
       ?? .beside
     let changedFormatFolder = folderURL(defaults.string(forKey: Keys.changedFormatFolder))
-    let quality =
-      (defaults.object(forKey: Keys.quality) as? Int).map { CompressionQuality($0) } ?? .default
+    let quality: CompressionQuality
+    if let stored = integer(forKey: Keys.compression, in: defaults) {
+      quality = CompressionQuality(stored)
+    } else if let legacyQuality = integer(forKey: Keys.quality, in: defaults) {
+      quality = CompressionQuality.fromLegacyQuality(legacyQuality)
+    } else {
+      quality = .default
+    }
     let longestEdge = clampedEdge(defaults.object(forKey: Keys.longestEdge) as? Int)
     let convertTo =
       LocalCompressConvertTo(rawValue: defaults.string(forKey: Keys.convertTo) ?? "")
@@ -182,7 +190,7 @@ public enum LocalCompressDefaults: Sendable {
     let keepsLarger = defaults.object(forKey: Keys.keepsLarger) as? Bool ?? false
     let scale = defaults.object(forKey: Keys.downscale) as? Double ?? 1
     let downscale = downscaleChoices.contains(scale) ? scale : 1
-    let keepsMetadata = defaults.object(forKey: Keys.keepsMetadata) as? Bool ?? true
+    let keepsMetadata = defaults.object(forKey: Keys.keepsMetadata) as? Bool ?? false
     let days = defaults.object(forKey: Keys.retentionDays) as? Int ?? defaultRetentionDays
     let retentionDays = retentionChoices.contains(days) ? days : defaultRetentionDays
     let historyRetention =
@@ -266,6 +274,7 @@ public enum LocalCompressDefaults: Sendable {
       case .keepFormat: formats.isEmpty ? .keepFormat : .automatic
       case .jpeg: .jpeg
       case .png: .png
+      case .webp: .webp
       }
     return LocalCompressSettings(
       options: options,
@@ -273,6 +282,20 @@ public enum LocalCompressDefaults: Sendable {
       keepsLarger: keepsLarger,
       placement: placement,
       downscale: downscale < 1 ? downscale : nil)
+  }
+
+  /// Saves `quality` under `Keys.compression` so subsequent loads use it
+  /// rather than any legacy `Keys.quality`.
+  public static func save(_ quality: CompressionQuality, to defaults: UserDefaults) {
+    defaults.set(quality.percent, forKey: Keys.compression)
+  }
+
+  private static func integer(forKey key: String, in defaults: UserDefaults) -> Int? {
+    guard let number = defaults.object(forKey: key) as? NSNumber,
+      CFGetTypeID(number) != CFBooleanGetTypeID(),
+      !CFNumberIsFloatType(number)
+    else { return nil }
+    return number.intValue
   }
 
   private static func folderURL(_ path: String?) -> URL? {

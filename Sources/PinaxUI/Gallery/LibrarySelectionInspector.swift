@@ -356,8 +356,8 @@ struct OptimizeSelectionPopover: View {
 
   private func qualityRow(locked: Bool) -> some View {
     HStack(spacing: Metrics.popoverSpacing) {
-      Text("Quality")
-      SettingsQualitySlider("Quality", quality: $optimize.quality)
+      Text("Compression")
+      SettingsQualitySlider("Compression", quality: $optimize.quality)
         .disabled(locked)
     }
   }

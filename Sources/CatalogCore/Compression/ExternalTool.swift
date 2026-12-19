@@ -2,27 +2,35 @@ import Darwin
 import Foundation
 import os
 
-/// A command-line encoder the compressor runs when it can find it: mozjpeg's
-/// `cjpeg` for JPEG and `oxipng` for the quantized PNGs.
+/// A command-line encoder the compressor runs when it can find it: `cjpeg` and
+/// `jpegoptim` for JPEG, `pngquant` and `oxipng` for PNG, and `cwebp` for WebP.
 ///
 /// Each is looked for, in order:
 ///
-/// 1. The environment variable (`PINAX_CJPEG`, `PINAX_OXIPNG`). When it is
-///    set and not empty, nothing else is tried: a path that is not an
-///    executable file means the tool is not used.
+/// 1. The environment variable (`PINAX_CJPEG`, `PINAX_JPEGOPTIM`,
+///    `PINAX_PNGQUANT`, `PINAX_OXIPNG`, `PINAX_CWEBP`). When it is set and not
+///    empty, nothing else is tried: a path that is not an executable file
+///    means the tool is not used.
 /// 2. `Contents/Helpers/` inside the app bundle.
 /// 3. Next to the command-line executable, then `../libexec/pinax/`.
 /// 4. Homebrew, under `/opt/homebrew` and then `/usr/local`.
 ///
-/// When none is found, the compressor encodes with ImageIO instead.
+/// When none is found, the compressor falls back to built-in encoding where
+/// supported.
 enum ExternalTool: String, CaseIterable, Sendable {
   case cjpeg
+  case jpegoptim
   case oxipng
+  case pngquant
+  case cwebp
 
   var environmentKey: String {
     switch self {
     case .cjpeg: return "PINAX_CJPEG"
+    case .jpegoptim: return "PINAX_JPEGOPTIM"
     case .oxipng: return "PINAX_OXIPNG"
+    case .pngquant: return "PINAX_PNGQUANT"
+    case .cwebp: return "PINAX_CWEBP"
     }
   }
 
@@ -31,8 +39,8 @@ enum ExternalTool: String, CaseIterable, Sendable {
     case .cjpeg:
       // mozjpeg is keg-only: it would shadow the system's libjpeg tools.
       return ["/opt/homebrew/opt/mozjpeg/bin/cjpeg", "/usr/local/opt/mozjpeg/bin/cjpeg"]
-    case .oxipng:
-      return ["/opt/homebrew/bin/oxipng", "/usr/local/bin/oxipng"]
+    case .jpegoptim, .oxipng, .pngquant, .cwebp:
+      return ["/opt/homebrew/bin/\(rawValue)", "/usr/local/bin/\(rawValue)"]
     }
   }
 
@@ -40,12 +48,18 @@ enum ExternalTool: String, CaseIterable, Sendable {
   var location: URL? {
     switch self {
     case .cjpeg: return Self.cjpegLocation
+    case .jpegoptim: return Self.jpegoptimLocation
     case .oxipng: return Self.oxipngLocation
+    case .pngquant: return Self.pngquantLocation
+    case .cwebp: return Self.cwebpLocation
     }
   }
 
   private static let cjpegLocation = ExternalTool.cjpeg.locate()
+  private static let jpegoptimLocation = ExternalTool.jpegoptim.locate()
   private static let oxipngLocation = ExternalTool.oxipng.locate()
+  private static let pngquantLocation = ExternalTool.pngquant.locate()
+  private static let cwebpLocation = ExternalTool.cwebp.locate()
 
   /// The first executable in the search order, or nil.
   func locate(

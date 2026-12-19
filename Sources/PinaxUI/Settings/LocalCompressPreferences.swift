@@ -174,7 +174,7 @@ public final class LocalCompressPreferences: ObservableObject {
   }
 
   @Published public var quality: CompressionQuality {
-    didSet { if oldValue != quality { defaults.set(quality.percent, forKey: Keys.quality) } }
+    didSet { if oldValue != quality { LocalCompressDefaults.save(quality, to: defaults) } }
   }
 
   /// nil = no limit.
@@ -214,7 +214,7 @@ public final class LocalCompressPreferences: ObservableObject {
     adaptive ? Self.keepFormatConversions.union([.png]) : Self.keepFormatConversions
   }
 
-  /// On by default: these are the person's own files.
+  /// Off by default (matching `LocalCompressDefaults`).
   @Published public var keepsMetadata: Bool {
     didSet { if oldValue != keepsMetadata { defaults.set(keepsMetadata, forKey: Keys.keepsMetadata) } }
   }

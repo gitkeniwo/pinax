@@ -10,7 +10,7 @@ public struct LocalCompressParameters: Codable, Hashable, Sendable {
   public var longestEdge: Int?
   /// The scale factor applied before the limit.
   public var downscale: Double?
-  /// The output format rule: `automatic`, `keep`, `jpeg` or `png`.
+  /// The output format rule: `automatic`, `keep`, `jpeg`, `png` or `webp`.
   public var output: String
   /// The source formats converted, sorted.
   public var converts: [String]

@@ -168,7 +168,7 @@ private struct OptimizePageContent: View {
         }
       }
       SettingsRowDivider()
-      SettingsRow("Quality", subtitle: model.compressionSummaryText) {
+      SettingsRow("Compression", subtitle: model.compressionSummaryText) {
         qualitySlider
       }
       SettingsRowDivider()
@@ -254,7 +254,7 @@ private struct OptimizePageContent: View {
   }
 
   private var qualitySlider: some View {
-    SettingsQualitySlider("Quality", quality: $model.quality)
+    SettingsQualitySlider("Compression", quality: $model.quality)
       .disabled(model.isMeasuring || model.isApplying)
   }
 
