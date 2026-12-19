@@ -117,11 +117,17 @@ jobs:
           restore-keys: spm-${{ runner.os }}-
       # The compressor runs these when it finds them; their tests are
       # skipped without them.
-      - name: Install mozjpeg and oxipng
+      - name: Install compression helpers
         env:
           HOMEBREW_NO_INSTALL_CLEANUP: 1
           HOMEBREW_NO_ENV_HINTS: 1
-        run: brew install mozjpeg oxipng && /opt/homebrew/opt/mozjpeg/bin/cjpeg -version && oxipng --version
+        run: |
+          brew install mozjpeg oxipng jpegoptim pngquant webp
+          /opt/homebrew/opt/mozjpeg/bin/cjpeg -version
+          jpegoptim --version
+          oxipng --version
+          pngquant --version
+          cwebp -version
       # Everything but the UI tests, which need a different macOS version and
       # run in `ui-tests` below. One build, then a step per test target, so a
       # red check shows which part failed. FocusSerial tests need a focused

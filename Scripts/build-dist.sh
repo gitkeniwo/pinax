@@ -40,6 +40,8 @@ mkdir -p "$OUT/stage"
 
 step "Pinax $VERSION ($LABEL, build $BUILD_NUMBER, commit $COMMIT)"
 
+HELPERS_LIST=(cjpeg jpegoptim oxipng pngquant cwebp)
+
 step "Building the encoders"
 HELPERS="$ROOT/.build/helpers"
 Scripts/build-helpers.sh "$HELPERS"
@@ -57,7 +59,9 @@ APP="$OUT/stage/Pinax.app"
 # name is not part of the signature.
 ditto "$OUT/xcode/Build/Products/Release/PinaxApp.app" "$APP"
 mkdir -p "$APP/Contents/Helpers" "$APP/Contents/Resources"
-cp "$HELPERS/cjpeg" "$HELPERS/oxipng" "$APP/Contents/Helpers/"
+for tool in "${HELPERS_LIST[@]}"; do
+  cp "$HELPERS/$tool" "$APP/Contents/Helpers/$tool"
+done
 ditto "$HELPERS/licenses" "$APP/Contents/Resources/Licenses"
 
 step "Building the pinax command-line tool"
@@ -66,14 +70,16 @@ swift build --quiet -c release --product pinax --only-use-versions-from-resolved
 CLI_ROOT="$OUT/stage/cli"
 CLI="$CLI_ROOT/bin/pinax"
 mkdir -p "$CLI_ROOT/bin" "$CLI_ROOT/libexec/pinax" "$CLI_ROOT/share/pinax"
-cp "$HELPERS/cjpeg" "$HELPERS/oxipng" "$CLI_ROOT/libexec/pinax/"
+for tool in "${HELPERS_LIST[@]}"; do
+  cp "$HELPERS/$tool" "$CLI_ROOT/libexec/pinax/$tool"
+done
 ditto "$HELPERS/licenses" "$CLI_ROOT/share/pinax/licenses"
 cp "$(swift build -c release --arch arm64 --arch x86_64 --scratch-path "$OUT/swiftpm" --show-bin-path)/pinax" "$CLI"
 
 step "Signing (identity '$SIGN_IDENTITY')"
 sign() { codesign --force --timestamp=none ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$SIGN_IDENTITY" "$@"; }
 # Nested code first: signing the app seals what is already inside it.
-for tool in cjpeg oxipng; do
+for tool in "${HELPERS_LIST[@]}"; do
   sign --identifier "gitkeniwo.pinax.$tool" "$APP/Contents/Helpers/$tool"
   sign --identifier "gitkeniwo.pinax.$tool" "$CLI_ROOT/libexec/pinax/$tool"
 done
@@ -81,7 +87,7 @@ sign "$APP"
 sign --identifier gitkeniwo.pinax "$CLI"
 codesign --verify --deep --strict --verbose=2 "$APP"
 codesign --verify --strict --verbose=2 "$CLI"
-for tool in cjpeg oxipng; do
+for tool in "${HELPERS_LIST[@]}"; do
   codesign --verify --strict --verbose=2 "$APP/Contents/Helpers/$tool"
   codesign --verify --strict --verbose=2 "$CLI_ROOT/libexec/pinax/$tool"
 done
@@ -94,7 +100,10 @@ echo "CFBundleVersion:            $(/usr/libexec/PlistBuddy -c 'Print :CFBundleV
 echo "app architectures:          $(lipo -archs "$APP/Contents/MacOS/PinaxApp")"
 echo "cli architectures:          $(lipo -archs "$CLI")"
 "$APP/Contents/Helpers/cjpeg" -version
+"$APP/Contents/Helpers/jpegoptim" --version
 "$APP/Contents/Helpers/oxipng" --version
+"$APP/Contents/Helpers/pngquant" --version
+"$APP/Contents/Helpers/cwebp" -version
 
 step "Zipping"
 (cd "$OUT/stage" && ditto -c -k --keepParent Pinax.app "$OUT/Pinax-$LABEL.zip")
