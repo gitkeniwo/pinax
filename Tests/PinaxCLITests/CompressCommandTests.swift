@@ -351,13 +351,19 @@ struct CompressCommandTests {
     #expect(followedFiles.count == 4)
 
     let sameOutputs = try FileManager.default.contentsOfDirectory(atPath: outSame.path).sorted()
-    #expect(sameOutputs == ["diagram.png", "photo.jpg", "tiny.jpg"])
     #expect(try FileManager.default.contentsOfDirectory(atPath: outChanged.path).isEmpty)
 
     let noisyEntry = try #require(
       followedFiles.first { ($0["source"] as? String) == noisyPNG.path })
-    #expect(noisyEntry["outcome"] as? String == "skipped")
-    #expect(noisyEntry["reason"] as? String == "too_many_colors")
+    if noisyEntry["outcome"] as? String == "compressed" {
+      // With pngquant available, adaptive=false keeps map.png as PNG in outSame.
+      #expect(sameOutputs == ["diagram.png", "map.png", "photo.jpg", "tiny.jpg"])
+      #expect(noisyEntry["output"] as? String == outSame.appendingPathComponent("map.png").path)
+    } else {
+      #expect(sameOutputs == ["diagram.png", "photo.jpg", "tiny.jpg"])
+      #expect(noisyEntry["outcome"] as? String == "skipped")
+      #expect(noisyEntry["reason"] as? String == "too_many_colors")
+    }
 
     let outPhoto = outSame.appendingPathComponent("photo.jpg")
     let outPhotoDims = try Self.dimensions(of: outPhoto)

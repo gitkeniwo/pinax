@@ -484,11 +484,19 @@ import Testing
     let photoID = try fixture.add(
       "p/photo.png", data: photo, contentType: "image/png", mime: "image/png")
 
-    // A measured PNG that a palette can't hold is not planned again.
+    let hasPngquant = ExternalTool.pngquant.location != nil
+
+    // A measured PNG that a palette can't hold is not planned again when pngquant is absent;
+    // with pngquant available, both PNGs are planned as smaller.
     let measuredRunID = try await fixture.dryRun()
     let measuredPlan = try CatalogOptimize.plan(fromRunID: measuredRunID, in: fixture.database)
-    #expect(measuredPlan.candidates.map(\.key) == ["p/shot.png"])
-    #expect(measuredPlan.totalRemaining == 1)
+    if hasPngquant {
+      #expect(Set(measuredPlan.candidates.map(\.key)) == ["p/photo.png", "p/shot.png"])
+      #expect(measuredPlan.totalRemaining == 2)
+    } else {
+      #expect(measuredPlan.candidates.map(\.key) == ["p/shot.png"])
+      #expect(measuredPlan.totalRemaining == 1)
+    }
 
     // A sample that missed both: the apply checks each one itself.
     let dryRunID = try RunLog.start(
@@ -518,33 +526,47 @@ import Testing
       uploader: uploader, header: reader, database: fixture.database,
       gate: ExternalMigration.MigrationGate(), afterUpload: nil)
 
-    #expect(result.report.optimized == 1)
-    #expect(result.report.skipped[OptimizeApplySkipReason.tooManyColors.rawValue] == 1)
-    let request = try #require(uploader.requests.first)
-    #expect(uploader.requests.count == 1)
-    #expect(request.key == "p/shot.png" && request.mime == "image/png")
-    #expect(request.ifMatch == "\"etag-1\"" && !request.createOnly)
-    #expect(ImageCompressor.sourceMime(of: request.data) == "image/png")
-    #expect(request.data.count < screenshot.count)
+    let shotRequest = try #require(uploader.requests.first { $0.key == "p/shot.png" })
+    #expect(shotRequest.mime == "image/png")
+    #expect(shotRequest.ifMatch == "\"etag-1\"" && !shotRequest.createOnly)
+    #expect(ImageCompressor.sourceMime(of: shotRequest.data) == "image/png")
+    #expect(shotRequest.data.count < screenshot.count)
     let saved = try Data(
       contentsOf: fixture.originalsDir.appendingPathComponent("r2/p/shot.png"))
     #expect(saved == screenshot)
-    #expect(
-      !FileManager.default.fileExists(
-        atPath: fixture.originalsDir.appendingPathComponent("r2/p/photo.png").path))
 
     let shot = try #require(
       try await fixture.database.read { db in try Asset.fetchOne(db, key: shotID) })
     #expect(shot.mime == "image/png" && shot.key == "p/shot.png")
-    #expect(shot.sha256 == Hashing.sha256(of: request.data))
+    #expect(shot.sha256 == Hashing.sha256(of: shotRequest.data))
     #expect(shot.sourceSHA256 == Hashing.sha256(of: screenshot))
-    #expect(try fixture.sha(of: photoID) == Hashing.sha256(of: photo))
-    let skipped = try RunLog.events(of: result.runID, in: fixture.database).compactMap {
-      record -> ObjectSkippedEvent? in
-      if case let .objectSkipped(event) = record.event { return event }
-      return nil
+
+    if hasPngquant {
+      #expect(result.report.optimized == 2)
+      #expect(uploader.requests.count == 2)
+      let photoRequest = try #require(uploader.requests.first { $0.key == "p/photo.png" })
+      #expect(photoRequest.mime == "image/png")
+      #expect(ImageCompressor.sourceMime(of: photoRequest.data) == "image/png")
+      #expect(photoRequest.data.count < photo.count)
+      let savedPhoto = try Data(
+        contentsOf: fixture.originalsDir.appendingPathComponent("r2/p/photo.png"))
+      #expect(savedPhoto == photo)
+      #expect(try fixture.sha(of: photoID) == Hashing.sha256(of: photoRequest.data))
+    } else {
+      #expect(result.report.optimized == 1)
+      #expect(result.report.skipped[OptimizeApplySkipReason.tooManyColors.rawValue] == 1)
+      #expect(uploader.requests.count == 1)
+      #expect(
+        !FileManager.default.fileExists(
+          atPath: fixture.originalsDir.appendingPathComponent("r2/p/photo.png").path))
+      #expect(try fixture.sha(of: photoID) == Hashing.sha256(of: photo))
+      let skipped = try RunLog.events(of: result.runID, in: fixture.database).compactMap {
+        record -> ObjectSkippedEvent? in
+        if case let .objectSkipped(event) = record.event { return event }
+        return nil
+      }
+      #expect(skipped.map(\.key) == ["p/photo.png"] && skipped.first?.reason == .tooManyColors)
     }
-    #expect(skipped.map(\.key) == ["p/photo.png"] && skipped.first?.reason == .tooManyColors)
   }
 
   @Test("Blocks when another live optimize or migration run is active")
