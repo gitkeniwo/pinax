@@ -9,9 +9,14 @@ Entries marked **Upgrade note** need action before or after upgrading.
 ## 0.4.7 — 2026-12-20
 
 ### Added
+- WebP output and recompression across local compression (Settings › Compress, Batch Compress, Drop Zone cards, and `pinax compress --convert webp`) and project uploads (Settings › Projects › Compression, `pinax project set --output-format webp`, and `pinax upload --output-format webp`), preserving transparency and Display P3 color profiles.
+- Bundled `jpegoptim` (linked with MozJPEG), `pngquant`, and `cwebp` encoders alongside `cjpeg` and `oxipng` in both the app and the CLI, with Display P3 `iCCP` and optional metadata preservation for quantized PNGs.
 - Compress Zone cards can set compression and downscale for one image. Hover a card's compression button for preset pills, click it for an inline slider, or right-click for the Compression and Downscale menus; changing either recompresses from the original backup. Downscale adds 90%, 85%, 80%, 70%, 60% and 40%.
+- Homebrew cask and formula now warn when the installed `pinax` CLI and Pinax app versions differ or when only one is installed.
 
 ### Changed
+- Compression strength now uses a unified 5%–100% scale (default 30% Normal, 64% Aggressive; higher compresses harder) across Settings, Drop Zone, Batch Compress, Optimize, and the CLI (`--compression`, with legacy `--quality` still accepted). Previously saved quality settings migrate automatically.
+- Local compression now accepts any smaller copy instead of requiring 10% and 20 kB savings, and strips EXIF, IPTC and XMP metadata by default while keeping color profiles and orientation (toggle Keep metadata in Settings › Compress or pass `--keep-metadata`).
 - Drop Zone and Compress Zone cards redraw less and scroll more smoothly, especially during drags and in large batches.
 - Closed format choosers no longer block nearby buttons, and the Shelf action bar is centered.
 
