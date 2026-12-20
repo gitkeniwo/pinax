@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Foundation
 
 /// The drag pasteboard seam. Every member can be a synchronous XPC round trip
@@ -15,23 +16,197 @@ extension DragPasteboardReading {
   public func draggedImages() -> DraggedImages { DraggedImages(fileURLs: fileURLs()) }
 }
 
-/// `NSPasteboard(name: .drag)` behind `DragPasteboardReading`. The pasteboard
-/// object is looked up per call so the conforming type stays a plain value.
+/// The system drag pasteboard (`Apple CFPasteboard drag`) behind
+/// `DragPasteboardReading`, read through a dedicated `HIServices` `Pasteboard`
+/// handle serialized by a lock rather than `NSPasteboard(name: .drag)`.
+/// `NSPasteboard(name: .drag)` is a process-wide singleton whose `_typeCache`
+/// is not thread-safe; reading it from `DragMonitor`'s detached worker while
+/// AppKit accesses it on the main thread throws `NSRangeException` inside
+/// `-[NSPasteboard _updateTypeCacheIfNeeded]`.
 public struct SystemDragPasteboard: DragPasteboardReading {
-  public init() {}
+  private static let sharedDrag = DragPasteboardRef(name: NSPasteboard.Name.drag.rawValue)
+  private let reader: DragPasteboardRef
+
+  public init() {
+    self.reader = Self.sharedDrag
+  }
+
+  init(name: NSPasteboard.Name) {
+    self.reader = DragPasteboardRef(name: name.rawValue)
+  }
 
   public var changeCount: Int {
-    NSPasteboard(name: .drag).changeCount
+    reader.changeCount()
   }
 
   public func fileURLs() -> [URL] {
-    let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
-    return NSPasteboard(name: .drag)
-      .readObjects(forClasses: [NSURL.self], options: options) as? [URL] ?? []
+    reader.fileURLs()
   }
 
   public func draggedImages() -> DraggedImages {
-    ImageDropReader.draggedImages(on: NSPasteboard(name: .drag))
+    reader.draggedImages()
+  }
+}
+
+/// Lock-serialized `HIServices` `Pasteboard` reader with its own local cache,
+/// independent of AppKit's shared `NSPasteboard` singleton. All calls remain
+/// safe to run off the main thread.
+private final class DragPasteboardRef: @unchecked Sendable {
+  private enum ResyncNeeded: Error {
+    case pasteboardChanged
+  }
+
+  private static let fileURLType = NSPasteboard.PasteboardType.fileURL.rawValue
+  private static let maxAttempts = 3
+
+  private let name: String
+  private let lock = NSLock()
+  private var pasteboard: Pasteboard?
+  private var generation = 0
+
+  init(name: String) {
+    self.name = name
+  }
+
+  func changeCount() -> Int {
+    lock.withLock {
+      guard let pasteboard = ensurePasteboardLocked() else { return generation }
+      syncLocked(pasteboard)
+      return generation
+    }
+  }
+
+  func fileURLs() -> [URL] {
+    withSyncedSnapshot(fallback: []) { pasteboard in
+      let itemIDs = try itemIdentifiers(on: pasteboard)
+      return try itemIDs.compactMap { itemID in
+        let flavors = try itemFlavors(on: pasteboard, itemID: itemID)
+        guard flavors.contains(Self.fileURLType) else { return nil }
+        return try flavorData(on: pasteboard, itemID: itemID, flavor: Self.fileURLType)
+          .flatMap(ImageDropReader.decodeFileURL(from:))
+      }
+    }
+  }
+
+  func draggedImages() -> DraggedImages {
+    withSyncedSnapshot(fallback: DraggedImages()) { pasteboard in
+      let itemIDs = try itemIdentifiers(on: pasteboard)
+      var promised = 0
+      var isFromPhotos = false
+      var fileURLItems: [PasteboardItemID] = []
+
+      for itemID in itemIDs {
+        let flavors = try itemFlavors(on: pasteboard, itemID: itemID)
+        if !isFromPhotos && ImageDropReader.isFromPhotos(types: flavors) {
+          isFromPhotos = true
+        }
+        let isPromisedImage = try ImageDropReader.promisesImage(
+          types: flavors,
+          string: { flavor in
+            try flavorData(on: pasteboard, itemID: itemID, flavor: flavor)
+              .flatMap { String(data: $0, encoding: .utf8) }
+          },
+          propertyList: { flavor in
+            try flavorData(on: pasteboard, itemID: itemID, flavor: flavor).flatMap {
+              try? PropertyListSerialization.propertyList(from: $0, options: [], format: nil)
+            }
+          })
+        if isPromisedImage { promised += 1 }
+        if flavors.contains(Self.fileURLType) { fileURLItems.append(itemID) }
+      }
+
+      if promised == 0, isFromPhotos { return DraggedImages() }
+      let urls = try fileURLItems.compactMap { itemID in
+        try flavorData(on: pasteboard, itemID: itemID, flavor: Self.fileURLType)
+          .flatMap(ImageDropReader.decodeFileURL(from:))
+      }
+      return DraggedImages(fileURLs: urls, promisedImages: promised, isFromPhotos: isFromPhotos)
+    }
+  }
+
+  private func withSyncedSnapshot<T>(fallback: T, _ body: (Pasteboard) throws -> T) -> T {
+    lock.withLock {
+      guard let pasteboard = ensurePasteboardLocked() else { return fallback }
+      for _ in 0..<Self.maxAttempts {
+        syncLocked(pasteboard)
+        do {
+          return try body(pasteboard)
+        } catch ResyncNeeded.pasteboardChanged {
+          continue
+        } catch {
+          return fallback
+        }
+      }
+      return fallback
+    }
+  }
+
+  private func ensurePasteboardLocked() -> Pasteboard? {
+    if let pasteboard { return pasteboard }
+    var created: Pasteboard?
+    guard PasteboardCreate(name as CFString, &created) == noErr, let created else {
+      return nil
+    }
+    pasteboard = created
+    return created
+  }
+
+  private func syncLocked(_ pasteboard: Pasteboard) {
+    if PasteboardSynchronize(pasteboard).contains(.modified) {
+      generation &+= 1
+    }
+  }
+
+  private func itemIdentifiers(on pasteboard: Pasteboard) throws -> [PasteboardItemID] {
+    var count = 0
+    let countStatus = PasteboardGetItemCount(pasteboard, &count)
+    if countStatus == badPasteboardSyncErr { throw ResyncNeeded.pasteboardChanged }
+    guard countStatus == noErr, count > 0 else { return [] }
+
+    var ids: [PasteboardItemID] = []
+    ids.reserveCapacity(count)
+    for index in 1...count {
+      var itemID: PasteboardItemID?
+      let status = PasteboardGetItemIdentifier(pasteboard, index, &itemID)
+      if status == badPasteboardSyncErr || status == badPasteboardIndexErr {
+        throw ResyncNeeded.pasteboardChanged
+      }
+      if status == noErr, let itemID {
+        ids.append(itemID)
+      }
+    }
+    return ids
+  }
+
+  private func itemFlavors(on pasteboard: Pasteboard, itemID: PasteboardItemID) throws -> [String] {
+    var flavorsCF: CFArray?
+    let status = PasteboardCopyItemFlavors(pasteboard, itemID, &flavorsCF)
+    if status == badPasteboardSyncErr || status == badPasteboardItemErr {
+      throw ResyncNeeded.pasteboardChanged
+    }
+    guard status == noErr else { return [] }
+    return flavorsCF as? [String] ?? []
+  }
+
+  private func flavorData(
+    on pasteboard: Pasteboard, itemID: PasteboardItemID, flavor: String
+  ) throws -> Data? {
+    let cfFlavor = flavor as CFString
+    var flags = PasteboardFlavorFlags()
+    let flagStatus = PasteboardGetItemFlavorFlags(pasteboard, itemID, cfFlavor, &flags)
+    if flagStatus == badPasteboardSyncErr || flagStatus == badPasteboardItemErr {
+      throw ResyncNeeded.pasteboardChanged
+    }
+    // Never trigger promise fulfillment during a passive drag probe.
+    guard flagStatus == noErr, !flags.contains(.promised) else { return nil }
+
+    var dataCF: CFData?
+    let dataStatus = PasteboardCopyItemFlavorData(pasteboard, itemID, cfFlavor, &dataCF)
+    if dataStatus == badPasteboardSyncErr || dataStatus == badPasteboardItemErr {
+      throw ResyncNeeded.pasteboardChanged
+    }
+    guard dataStatus == noErr else { return nil }
+    return dataCF as Data?
   }
 }
 
