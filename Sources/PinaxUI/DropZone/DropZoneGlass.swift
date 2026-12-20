@@ -33,26 +33,24 @@ extension DropZonePalette {
   func glass(_ glass: DropZoneGlass) -> DropZonePalette {
     guard glass != .standard else { return self }
     var palette = self
-    let rest = Self.opacity(of: cardFill)
-    let lift = Self.opacity(of: cardHoverFill) - rest
+    let env = EnvironmentValues()
+    let rest = Double(cardFill.resolve(in: env).opacity)
+    let lift = Double(cardHoverFill.resolve(in: env).opacity) - rest
     let scaledRest = min(rest * glass.card, DropZoneGlass.cardCap)
-    palette.panelTint = Self.color(panelTint, opacity: min(Self.opacity(of: panelTint) * glass.panel, 1))
-    palette.cardFill = Self.color(cardFill, opacity: scaledRest)
-    palette.cardHoverFill = Self.color(cardHoverFill, opacity: min(scaledRest + lift, 1))
+    let panelOpacity = Double(panelTint.resolve(in: env).opacity)
+    palette.panelTint = Self.color(panelTint, opacity: min(panelOpacity * glass.panel, 1), in: env)
+    palette.cardFill = Self.color(cardFill, opacity: scaledRest, in: env)
+    palette.cardHoverFill = Self.color(cardHoverFill, opacity: min(scaledRest + lift, 1), in: env)
     return palette
   }
 
   /// The panel's tint at `opacity`, keeping its hue: the edge bands' wash.
   func panelTint(opacity: Double) -> Color {
-    Self.color(panelTint, opacity: opacity)
+    Self.color(panelTint, opacity: opacity, in: EnvironmentValues())
   }
 
-  private static func opacity(of color: Color) -> Double {
-    Double(color.resolve(in: EnvironmentValues()).opacity)
-  }
-
-  private static func color(_ color: Color, opacity: Double) -> Color {
-    var resolved = color.resolve(in: EnvironmentValues())
+  private static func color(_ color: Color, opacity: Double, in env: EnvironmentValues) -> Color {
+    var resolved = color.resolve(in: env)
     resolved.opacity = Float(opacity)
     return Color(resolved)
   }

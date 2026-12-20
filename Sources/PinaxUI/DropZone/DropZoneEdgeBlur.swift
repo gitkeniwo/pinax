@@ -48,6 +48,12 @@ enum DropZoneEdgeBlur {
     return t * t * (3 - 2 * t)
   }
 
+  /// The blur's sampling stride and reach multiplier. Sampling at 1.5 pt with a
+  /// 2.0σ cutoff cuts fragment taps by ~44% (23 vs 41 per pass at σ = 8) and
+  /// shrinks offscreen padding by 20% while remaining smooth across every σ.
+  fileprivate static let shaderStep: CGFloat = 1.5
+  fileprivate static let shaderReach: CGFloat = 2.0
+
   /// The bands a list has, set by `dropZoneUnderBars` for its cards.
   struct Edges: Equatable, Sendable {
     /// How far in from each edge the blur is full, and where it is gone;
@@ -75,9 +81,10 @@ extension View {
   /// top, and under the bottom pills or to the panel's bottom edge, its
   /// content kept clear of both at the ends, clipped to the panel's shape,
   /// with the bands' wash over it. Its cards blur through
-  /// `dropZoneEdgeBlur()`.
-  func dropZoneUnderBars(bottom: DropZoneEdgeBlur.Bottom) -> some View {
-    modifier(DropZoneUnderBars(bottom: bottom))
+  /// `dropZoneEdgeBlur()`. Set `isSuspended` while a full-panel blur (such as
+  /// the drag overlay) covers the list so per-card shaders do not run under it.
+  func dropZoneUnderBars(bottom: DropZoneEdgeBlur.Bottom, isSuspended: Bool = false) -> some View {
+    modifier(DropZoneUnderBars(bottom: bottom, isSuspended: isSuspended))
   }
 
   /// One card or cell of a list under the bars: blurred where it is in a
@@ -90,6 +97,7 @@ extension View {
 
 private struct DropZoneUnderBars: ViewModifier {
   let bottom: DropZoneEdgeBlur.Bottom
+  let isSuspended: Bool
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -105,7 +113,7 @@ private struct DropZoneUnderBars: ViewModifier {
     return DropZoneEdgeBlur.Edges(
       topFull: M.edgeTopFull, topClear: M.edgeTopClear,
       bottomFull: full, bottomClear: clear,
-      blurs: !reduceTransparency && DropZoneEdgeBlur.library != nil)
+      blurs: !reduceTransparency && !isSuspended && DropZoneEdgeBlur.library != nil)
   }
 
   private var bottomMargin: CGFloat {
@@ -176,13 +184,14 @@ private struct DropZoneEdgeBlurItem: ViewModifier {
         let frame = proxy.frame(in: DropZoneEdgeBlur.space)
         let height = proxy.bounds(of: DropZoneEdgeBlur.space)?.height ?? 0
         let inBand = isOn && edges.reaches(minY: frame.minY, maxY: frame.maxY, height: height)
-        let reach = M.edgeBlurReach * M.edgeBlurRadius
+        let sigma = inBand ? M.edgeBlurRadius : 0
+        let reach = inBand ? DropZoneEdgeBlur.shaderReach * M.edgeBlurRadius : 0
         func pass(_ axis: CGPoint, saturation: Double) -> Shader {
           library.dropZoneEdgeBlur(
             .float4(edges.topFull, edges.topClear, edges.bottomFull, edges.bottomClear),
             .float2(height, frame.minY),
-            .float2(axis), .float(M.edgeBlurRadius), .float(M.edgeBlurStep),
-            .float(M.edgeBlurReach), .float(saturation))
+            .float2(axis), .float(sigma), .float(DropZoneEdgeBlur.shaderStep),
+            .float(DropZoneEdgeBlur.shaderReach), .float(saturation))
         }
         return
           effect
