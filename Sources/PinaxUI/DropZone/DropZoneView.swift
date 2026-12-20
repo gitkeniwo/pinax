@@ -172,9 +172,12 @@ public struct DropZoneView: View {
         content
           // Whenever a drag hovers the panel,
           // over the empty state and over existing cards alike, what is
-          // there blurs and fades under the drag-over state.
+          // there blurs and fades under the drag-over state. Blur and
+          // saturation snap instead of interpolating per frame over the live
+          // ScrollView; opacity, wash, viewfinder and overlay fade smoothly.
           .blur(radius: state.isDropTargeted ? DesignMetrics.dropZone.dragBlur : 0)
           .saturation(state.isDropTargeted ? DesignMetrics.dropZone.dragSaturation : 1)
+          .animation(nil, value: state.isDropTargeted)
           .opacity(state.isDropTargeted ? DesignMetrics.dropZone.dragContentOpacity : 1)
       }
     case .scrim:
@@ -218,7 +221,8 @@ public struct DropZoneView: View {
           case .shelf: shelf
           }
         }
-        .dropZoneUnderBars(bottom: model.isReviewing ? .review : .edge)
+        .dropZoneUnderBars(
+          bottom: model.isReviewing ? .review : .edge, isSuspended: state.isDropTargeted)
         if model.isReviewing {
           DropZoneReviewBar(model: model, handlesKeys: !isPreview)
             .dropZoneLayout(.reviewBar)

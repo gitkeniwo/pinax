@@ -257,6 +257,7 @@ public enum DesignMetrics {
     public static let headerGlyphGap: CGFloat = 1
     public static let headerGlyphGround: CGFloat = 22
     public static let cardGlyphWidth: CGFloat = 28
+    public static let cardFiveButtonGlyphWidth: CGFloat = 24
     public static let cardGlyphHeight: CGFloat = 22
     public static let cardGlyphGround: CGFloat = 20
     public static let glyphRestOpacity: Double = 0.5
@@ -483,6 +484,7 @@ public enum DesignMetrics {
     /// 19 pt ground.
     public static let compactGlyphScale: CGFloat = 12.5 / 13.5
     public static let compactGlyphWidth: CGFloat = 26
+    public static let compactFiveButtonGlyphWidth: CGFloat = 22
     public static let compactGlyphHeight: CGFloat = 21
     public static let compactGlyphGround: CGFloat = 19
     /// The × 5 pt from the top and 7 pt from the trailing edge.

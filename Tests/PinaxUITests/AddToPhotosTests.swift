@@ -129,7 +129,9 @@ import UniformTypeIdentifiers
     let status = CompressCardStatus(card, retentionDays: 7, convertsToJPEG: [])
     #expect(status.kind == .compressed)
     #expect(status.meta == "Not added to Photos · saved to Received")
-    #expect(CompressCardActions.specs(for: status).map(\.id) == ["restore", "reveal", "copy", "open"])
+    #expect(
+      CompressCardActions.specs(for: status).map(\.id)
+        == ["restore", "compression", "reveal", "copy", "open"])
     #expect(box.saved == ["IMG.jpg"] && box.library.added.isEmpty)
     model.restore(card.id)
     await waitUntil { model.cards[0].phase == .restored }

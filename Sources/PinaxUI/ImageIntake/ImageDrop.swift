@@ -36,11 +36,12 @@ public enum ImageDrop: Sendable {
 /// nothing, and a promise that fails is a failure, not the preview.
 enum ImageDropReader {
   static let photosAsset = NSPasteboard.PasteboardType("com.apple.photos.object-reference.asset")
-  private static let promisedType = NSPasteboard.PasteboardType(
+  static let promisedType = NSPasteboard.PasteboardType(
     "com.apple.pasteboard.promised-file-content-type")
   private static let suggestedName = NSPasteboard.PasteboardType(
     "com.apple.pasteboard.promised-suggested-file-name")
-  private static let promiseTypes = NSFilePromiseReceiver.readableDraggedTypes.map {
+  static let promiseTypeIdentifiers: [String] = NSFilePromiseReceiver.readableDraggedTypes
+  private static let promiseTypes = promiseTypeIdentifiers.map {
     NSPasteboard.PasteboardType($0)
   }
   private static let imageTypes: [NSPasteboard.PasteboardType] = [
@@ -127,20 +128,48 @@ enum ImageDropReader {
     isFromPhotos(pasteboard.pasteboardItems ?? [])
   }
 
-  private static func isFromPhotos(_ items: [NSPasteboardItem]) -> Bool {
-    items.contains { $0.types.contains(photosAsset) }
+  static func isFromPhotos(types: [String]) -> Bool {
+    types.contains(photosAsset.rawValue)
   }
 
   /// The type a promise names is itself a short string on the pasteboard;
   /// the promised file is not touched.
-  private static func promisesImage(_ item: NSPasteboardItem) -> Bool {
-    guard item.types.contains(where: promiseTypes.contains) else { return false }
-    if let type = item.string(forType: promisedType) { return ImageIntakeTypes.isImage(type) }
-    return promiseTypes.contains { type in
-      item.types.contains(type)
-        && (item.propertyList(forType: type) as? [String])?
-          .contains(where: ImageIntakeTypes.isImage) == true
+  static func promisesImage(
+    types: [String],
+    string: (String) throws -> String?,
+    propertyList: (String) throws -> Any?
+  ) rethrows -> Bool {
+    guard types.contains(where: promiseTypeIdentifiers.contains) else { return false }
+    if types.contains(promisedType.rawValue), let type = try string(promisedType.rawValue) {
+      return ImageIntakeTypes.isImage(type)
     }
+    for type in promiseTypeIdentifiers where types.contains(type) {
+      if (try propertyList(type) as? [String])?.contains(where: ImageIntakeTypes.isImage) == true {
+        return true
+      }
+    }
+    return false
+  }
+
+  static func decodeFileURL(from data: Data) -> URL? {
+    let trimmed = data.last == 0 ? data.prefix(while: { $0 != 0 }) : data[...]
+    guard !trimmed.isEmpty,
+      let url = URL(dataRepresentation: Data(trimmed), relativeTo: nil),
+      url.isFileURL
+    else { return nil }
+    return (url as NSURL).isFileReferenceURL() ? ((url as NSURL).filePathURL ?? url) : url
+  }
+
+  private static func isFromPhotos(_ items: [NSPasteboardItem]) -> Bool {
+    items.contains { isFromPhotos(types: $0.types.map(\.rawValue)) }
+  }
+
+  private static func promisesImage(_ item: NSPasteboardItem) -> Bool {
+    let types = item.types.map(\.rawValue)
+    return promisesImage(
+      types: types,
+      string: { item.string(forType: .init($0)) },
+      propertyList: { item.propertyList(forType: .init($0)) })
   }
 
   /// JPEG or PNG, whichever the app lists first, before TIFF.

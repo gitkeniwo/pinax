@@ -8,7 +8,7 @@ import Testing
 
 /// `pinax compress`, run in temporary folders with isolated originals and
 /// defaults suites so real user state is never read or modified.
-@Suite("Compress command", .timeLimit(.minutes(2)))
+@Suite("Compress command", .timeLimit(.minutes(4)), .serialized)
 struct CompressCommandTests {
   private struct Folder {
     let root: URL

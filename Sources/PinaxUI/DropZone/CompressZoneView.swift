@@ -13,6 +13,8 @@ struct CompressZoneView: View {
   let isPreview: Bool
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  @StateObject private var cardPopover = CompressCardPopoverState()
+  @State private var panelSize: CGSize = DropZonePanel.defaultSize
 
   init(model: CompressZoneModel, state: DropZoneViewState, isPreview: Bool = false) {
     self.model = model
@@ -40,8 +42,12 @@ struct CompressZoneView: View {
   var body: some View {
     ZStack(alignment: .top) {
       belowHeader { content }
+        // Snap blur/saturation so RenderBox does not re-execute a full-panel
+        // offscreen blur pass on every frame of the drag transition; opacity,
+        // wash, viewfinder and overlay still cross-fade smoothly.
         .blur(radius: state.isDropTargeted ? M.dragBlur : 0)
         .saturation(state.isDropTargeted ? M.dragSaturation : 1)
+        .animation(nil, value: state.isDropTargeted)
         .opacity(state.isDropTargeted ? M.dragContentOpacity : 1)
         .zIndex(0)
       if state.isDropTargeted {
@@ -81,7 +87,26 @@ struct CompressZoneView: View {
     // Help that would reach the bottom pills goes above its button.
     .dropZoneHelpLayer(
       bottomReserve: isEmpty ? M.panelBottomInset : M.panelBottomInset + M.barHeight)
+    .overlay(alignment: .topLeading) {
+      CompressCardPopoverOverlay(
+        popover: cardPopover, model: model, panelSize: panelSize, reducesMotion: reducesMotion)
+    }
+    .onGeometryChange(for: CGSize.self) { $0.size } action: { panelSize = $0 }
     .coordinateSpace(name: DropZoneView.space)
+    .onChange(of: state.isDropTargeted) { _, targeted in
+      if targeted { cardPopover.dismiss() }
+    }
+    .onChange(of: state.layout) { _, _ in cardPopover.dismiss() }
+    .onChange(of: isEmpty) { _, empty in
+      if empty { cardPopover.dismiss() }
+    }
+    .onChange(of: cardPopover.activeCardID) { oldID, newID in
+      if let oldID { state.hover.controlHover(false, cardID: oldID) }
+      if let newID {
+        state.hover.controlHover(true, cardID: newID)
+        state.hover.thumbnailHover(.ended, cardID: newID, imageSize: nil)
+      }
+    }
     .modifier(DropTarget(model: model, state: state, isOn: !isPreview))
   }
 
@@ -127,7 +152,7 @@ struct CompressZoneView: View {
           case .shelf: shelf
           }
         }
-        .dropZoneUnderBars(bottom: .bar)
+        .dropZoneUnderBars(bottom: .bar, isSuspended: state.isDropTargeted)
         CompressZoneFooter(model: model)
       }
     }
@@ -170,51 +195,110 @@ struct CompressZoneView: View {
   private var list: some View {
     ScrollView {
       let compact = state.layout == .compact
+      let cards = model.cards
+      let cardWidth = max(panelSize.width - 2 * M.panelInset, 0)
+      let retentionDays = preferences.retentionDays
+      let convertTo = preferences.convertTo
+      let convertsToJPEG = preferences.convertsToJPEG
+      let defaultQuality = preferences.quality
+      let activePopoverID = cardPopover.activeCardID
+      let filePlacement = model.settings(for: .file).placement
+      let otherAppPlacement = model.settings(for: .otherApp).placement
+      let photosPlacement = model.settings(for: .photos).placement
       LazyVStack(spacing: compact ? M.compactGap : M.listGap) {
         if let batch = model.batch {
-          CompressBatchCardView(batch: batch, model: model, state: state, compact: compact)
-            .dropZoneEdgeBlur()
+          CompressBatchCardView(
+            batch: batch, model: model, hover: state.hover, reducesMotion: reducesMotion,
+            compact: compact
+          )
+          .equatable()
+          .dropZoneEdgeBlur()
         }
-        ForEach(Array(model.cards.enumerated()), id: \.element.id) { index, card in
-          CompressCardView(card: card, model: model, state: state, compact: compact)
-            .dropZoneEdgeBlur()
-            .dropZoneStatusRings()
-            .transition(motion.cardTransition(index: index, reducesMotion: reducesMotion))
+        ForEach(Array(cards.enumerated()), id: \.element.id) { index, card in
+          let placement: LocalPlacement =
+            switch card.origin {
+            case .file: filePlacement
+            case .otherApp: otherAppPlacement
+            case .photos: photosPlacement
+            }
+          CompressCardView(
+            card: card, model: model, hover: state.hover, popover: cardPopover,
+            compact: compact, cardWidth: cardWidth,
+            retentionDays: retentionDays, convertTo: convertTo,
+            convertsToJPEG: convertsToJPEG, defaultQuality: defaultQuality,
+            placement: placement, reducesMotion: reducesMotion,
+            isPopoverActive: activePopoverID == card.id
+          )
+          .equatable()
+          .dropZoneEdgeBlur()
+          .dropZoneStatusRings()
+          .transition(motion.cardTransition(index: index, reducesMotion: reducesMotion))
         }
       }
-      .animation(motion.cardShift(reducesMotion: reducesMotion), value: model.cards.map(\.id))
+      .animation(motion.cardShift(reducesMotion: reducesMotion), value: cards.map(\.id))
       // Room for a hovered card's shadow; the cards keep their width.
       .padding(.horizontal, M.cardHoverShadowRadius)
     }
     .scrollIndicators(.hidden)
+    .modifier(DismissPopoverOnScroll {
+      if cardPopover.mode != nil { cardPopover.dismiss() }
+    })
     .padding(.horizontal, -M.cardHoverShadowRadius)
     .frame(maxHeight: .infinity)
   }
 
   private var shelf: some View {
     ScrollView {
+      let cards = model.cards
+      let retentionDays = preferences.retentionDays
+      let convertTo = preferences.convertTo
+      let convertsToJPEG = preferences.convertsToJPEG
+      let defaultQuality = preferences.quality
+      let activePopoverID = cardPopover.activeCardID
+      let filePlacement = model.settings(for: .file).placement
+      let otherAppPlacement = model.settings(for: .otherApp).placement
+      let photosPlacement = model.settings(for: .photos).placement
       VStack(spacing: M.shelfRowGap) {
         if let batch = model.batch {
-          CompressBatchCardView(batch: batch, model: model, state: state)
-            .dropZoneEdgeBlur()
+          CompressBatchCardView(
+            batch: batch, model: model, hover: state.hover, reducesMotion: reducesMotion
+          )
+          .equatable()
+          .dropZoneEdgeBlur()
         }
         LazyVGrid(
           columns: Array(
             repeating: GridItem(.flexible(), spacing: M.shelfColumnGap), count: 2),
           spacing: M.shelfRowGap
         ) {
-          ForEach(Array(model.cards.enumerated()), id: \.element.id) { index, card in
-            CompressShelfCell(card: card, model: model, state: state)
-              .dropZoneEdgeBlur()
-              .dropZoneStatusRings()
-              .transition(motion.cardTransition(index: index, reducesMotion: reducesMotion))
+          ForEach(Array(cards.enumerated()), id: \.element.id) { index, card in
+            let placement: LocalPlacement =
+              switch card.origin {
+              case .file: filePlacement
+              case .otherApp: otherAppPlacement
+              case .photos: photosPlacement
+              }
+            CompressShelfCell(
+              card: card, model: model, hover: state.hover, popover: cardPopover,
+              retentionDays: retentionDays, convertTo: convertTo,
+              convertsToJPEG: convertsToJPEG, defaultQuality: defaultQuality,
+              placement: placement, reducesMotion: reducesMotion,
+              isPopoverActive: activePopoverID == card.id
+            )
+            .equatable()
+            .dropZoneEdgeBlur()
+            .dropZoneStatusRings()
+            .transition(motion.cardTransition(index: index, reducesMotion: reducesMotion))
           }
         }
       }
-      .animation(motion.cardShift(reducesMotion: reducesMotion), value: model.cards.map(\.id))
+      .animation(motion.cardShift(reducesMotion: reducesMotion), value: cards.map(\.id))
       .padding(M.statusOutset)
     }
     .scrollIndicators(.hidden)
+    .modifier(DismissPopoverOnScroll {
+      if cardPopover.mode != nil { cardPopover.dismiss() }
+    })
     .padding(-M.statusOutset)
     .frame(maxHeight: .infinity)
   }
@@ -284,6 +368,21 @@ struct CompressZoneView: View {
   }
 }
 
+private struct DismissPopoverOnScroll: ViewModifier {
+  let action: () -> Void
+
+  func body(content: Content) -> some View {
+    if #available(macOS 15.0, *) {
+      content.onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: {
+        old, new in
+        if abs(old - new) > 0.5 { action() }
+      }
+    } else {
+      content
+    }
+  }
+}
+
 /// The zone's bottom line: while images compress, `Done 3/9 · Failed 1` and
 /// Stop All; after, `4 images · 9,6 MB → 1,6 MB · −83%` and Clear All.
 struct CompressZoneFooter: View {
@@ -322,6 +421,30 @@ struct CompressZoneFooter: View {
   var body: some View {
     let processing = model.isProcessing
     let words = Self.words(processing: processing, progress: model.progress, totals: model.totals)
+    let showsClear = !processing && (!model.cards.isEmpty || model.batch != nil)
+    CompressZoneFooterBody(
+      words: words, processing: processing, showsClear: showsClear,
+      onStopAll: { model.stopAll() }, onClearAll: { model.clearAll() }
+    )
+    .equatable()
+  }
+}
+
+private struct CompressZoneFooterBody: View, Equatable {
+  let words: CompressZoneFooter.Words
+  let processing: Bool
+  let showsClear: Bool
+  let onStopAll: () -> Void
+  let onClearAll: () -> Void
+  @Environment(\.colorScheme) private var colorScheme
+
+  private typealias M = DesignMetrics.dropZone
+
+  static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.words == rhs.words && lhs.processing == rhs.processing && lhs.showsClear == rhs.showsClear
+  }
+
+  var body: some View {
     HStack(spacing: M.barGap) {
       // Where the whole total does not fit, the size before goes first;
       // the saving always stays.
@@ -333,17 +456,17 @@ struct CompressZoneFooter: View {
       .padding(.horizontal, M.barSummaryPadding)
       .modifier(DropZoneBarPill())
       if processing {
-        Button(CompressZoneView.stopAll) { model.stopAll() }
+        Button(CompressZoneView.stopAll, action: onStopAll)
           .buttonStyle(DropZoneBarButtonStyle())
-      } else if !model.cards.isEmpty || model.batch != nil {
-        Button(CompressZoneView.clearAll) { model.clearAll() }
+      } else if showsClear {
+        Button(CompressZoneView.clearAll, action: onClearAll)
           .buttonStyle(DropZoneBarButtonStyle())
       }
     }
     .frame(maxWidth: .infinity)
   }
 
-  private func summary(_ words: Words, before: Bool) -> some View {
+  private func summary(_ words: CompressZoneFooter.Words, before: Bool) -> some View {
     let palette = DropZonePalette.of(colorScheme)
     let rest = before ? words.rest : (words.rest.components(separatedBy: " → ").last ?? "")
     return HStack(spacing: M.barSummaryGap) {

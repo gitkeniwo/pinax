@@ -1,7 +1,8 @@
 import AppKit
 import Foundation
-import PinaxUI
 import Testing
+
+@testable import PinaxUI
 
 @MainActor
 @Suite struct DragMonitorTests {
@@ -186,6 +187,156 @@ import Testing
     #expect(tally.fileURLsBackground >= 1)
   }
 
+  @Test("SystemDragPasteboard matches ImageDropReader without fulfilling promises")
+  func systemDragPasteboardParity() throws {
+    let name = NSPasteboard.Name("pinax-drag-parity-\(UUID().uuidString)")
+    let nspb = NSPasteboard(name: name)
+    defer { nspb.releaseGlobally() }
+    let reader = SystemDragPasteboard(name: name)
+
+    let initialCount = reader.changeCount
+    #expect(reader.changeCount == initialCount)
+    #expect(reader.fileURLs().isEmpty)
+    #expect(reader.draggedImages().isEmpty)
+
+    let fileA = URL(fileURLWithPath: "/tmp/pinax-a space.png")
+    let fileB = URL(fileURLWithPath: "/tmp/pinax-b.jpg")
+    nspb.clearContents()
+    nspb.writeObjects([fileA as NSURL, fileB as NSURL])
+    let filesCount = reader.changeCount
+    #expect(filesCount > initialCount)
+    #expect(reader.changeCount == filesCount)
+    #expect(reader.fileURLs() == [fileA, fileB])
+    #expect(reader.draggedImages() == ImageDropReader.draggedImages(on: nspb))
+
+    // Photos image: promise wins alongside preview file URL.
+    nspb.clearContents()
+    let photo = NSPasteboardItem()
+    photo.setData(Data(), forType: ImageDropReader.photosAsset)
+    photo.setString("public.jpeg", forType: ImageDropReader.promisedType)
+    photo.setString(fileA.absoluteString, forType: .fileURL)
+    nspb.writeObjects([photo])
+    let photoCount = reader.changeCount
+    #expect(photoCount > filesCount)
+    #expect(
+      reader.draggedImages()
+        == DraggedImages(fileURLs: [fileA], promisedImages: 1, isFromPhotos: true))
+    #expect(reader.draggedImages() == ImageDropReader.draggedImages(on: nspb))
+
+    // Photos video: asset marker without image promise yields empty.
+    nspb.clearContents()
+    let video = NSPasteboardItem()
+    video.setData(Data(), forType: ImageDropReader.photosAsset)
+    video.setString("com.apple.quicktime-movie", forType: ImageDropReader.promisedType)
+    video.setString(fileA.absoluteString, forType: .fileURL)
+    nspb.writeObjects([video])
+    #expect(reader.draggedImages().isEmpty)
+    #expect(reader.draggedImages() == ImageDropReader.draggedImages(on: nspb))
+
+    // Real NSFilePromiseProvider: reads type without asking for promised bytes.
+    let delegate = UnfulfilledPromiseDelegate()
+    nspb.clearContents()
+    nspb.writeObjects([NSFilePromiseProvider(fileType: "public.png", delegate: delegate)])
+    #expect(reader.draggedImages() == ImageDropReader.draggedImages(on: nspb))
+    #expect(reader.draggedImages().promisedImages == 1)
+    #expect(delegate.writeCount == 0)
+
+    // Property-list promise metadata fallback.
+    nspb.clearContents()
+    let plistPromise = NSPasteboardItem()
+    plistPromise.setPropertyList(
+      ["public.jpeg"], forType: .init("com.apple.NSFilePromiseItemMetaData"))
+    nspb.writeObjects([plistPromise])
+    #expect(reader.draggedImages() == ImageDropReader.draggedImages(on: nspb))
+    #expect(reader.draggedImages().promisedImages == 1)
+
+    // Non-file URLs yield empty.
+    nspb.clearContents()
+    nspb.writeObjects([NSURL(string: "https://example.com/a.jpg")!])
+    #expect(reader.fileURLs().isEmpty)
+    #expect(reader.draggedImages().isEmpty)
+    #expect(reader.draggedImages() == ImageDropReader.draggedImages(on: nspb))
+
+    // Clearing advances changeCount and empties results.
+    let beforeClear = reader.changeCount
+    nspb.clearContents()
+    #expect(reader.changeCount > beforeClear)
+    #expect(reader.fileURLs().isEmpty)
+    #expect(reader.draggedImages().isEmpty)
+  }
+
+  @Test("SystemDragPasteboard survives concurrent background reads and main-thread mutations")
+  func systemDragPasteboardConcurrentAccessIsThreadSafe() {
+    let name = NSPasteboard.Name("pinax-drag-stress-\(UUID().uuidString)")
+    let nspb = NSPasteboard(name: name)
+    defer { nspb.releaseGlobally() }
+    let reader = SystemDragPasteboard(name: name)
+    let delegate = UnfulfilledPromiseDelegate()
+    let state = StressState()
+
+    let group = DispatchGroup()
+    let queue = DispatchQueue(label: "pinax.drag-pasteboard.stress", attributes: .concurrent)
+
+    for _ in 0..<4 {
+      group.enter()
+      queue.async {
+        var lastCount = reader.changeCount
+        var reads = 0
+        var mainViolations = 0
+        var monoViolations = 0
+        while !state.shouldStop {
+          autoreleasepool {
+            if Thread.isMainThread { mainViolations += 1 }
+            let current = reader.changeCount
+            if current < lastCount { monoViolations += 1 }
+            lastCount = current
+            _ = reader.draggedImages()
+            _ = reader.fileURLs()
+            reads += 1
+          }
+        }
+        state.record(
+          reads: reads, mainThreadViolations: mainViolations,
+          monotonicityViolations: monoViolations)
+        group.leave()
+      }
+    }
+
+    for i in 0..<1000 {
+      autoreleasepool {
+        switch i % 4 {
+        case 0:
+          nspb.clearContents()
+          let items = (0..<(1 + i % 4)).map { j -> NSPasteboardItem in
+            let item = NSPasteboardItem()
+            item.setString("file:///tmp/f\(i)-\(j).png", forType: .fileURL)
+            item.setString("public.jpeg", forType: ImageDropReader.promisedType)
+            return item
+          }
+          nspb.writeObjects(items)
+        case 1:
+          nspb.clearContents()
+          nspb.writeObjects([NSFilePromiseProvider(fileType: "public.png", delegate: delegate)])
+        case 2:
+          _ = nspb.changeCount
+          _ = nspb.pasteboardItems?.map(\.types)
+          _ = nspb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+        default:
+          nspb.clearContents()
+        }
+      }
+    }
+
+    state.stop()
+    group.wait()
+
+    let summary = state.summary()
+    #expect(summary.totalBackgroundReads > 0)
+    #expect(summary.mainThreadViolations == 0)
+    #expect(summary.monotonicityViolations == 0)
+    #expect(delegate.writeCount == 0)
+  }
+
   private func waitUntil(_ condition: @escaping () -> Bool) async {
     for _ in 0..<200 {
       if condition() { return }
@@ -303,5 +454,67 @@ private final class CounterBox: @unchecked Sendable {
 
   func increment() {
     lock.withLock { backing += 1 }
+  }
+}
+
+private final class StressState: @unchecked Sendable {
+  struct Summary {
+    let totalBackgroundReads: Int
+    let mainThreadViolations: Int
+    let monotonicityViolations: Int
+  }
+
+  private let lock = NSLock()
+  private var stopped = false
+  private var totalBackgroundReads = 0
+  private var mainThreadViolations = 0
+  private var monotonicityViolations = 0
+
+  var shouldStop: Bool {
+    lock.withLock { stopped }
+  }
+
+  func stop() {
+    lock.withLock { stopped = true }
+  }
+
+  func record(reads: Int, mainThreadViolations: Int, monotonicityViolations: Int) {
+    lock.withLock {
+      totalBackgroundReads += reads
+      self.mainThreadViolations += mainThreadViolations
+      self.monotonicityViolations += monotonicityViolations
+    }
+  }
+
+  func summary() -> Summary {
+    lock.withLock {
+      Summary(
+        totalBackgroundReads: totalBackgroundReads,
+        mainThreadViolations: mainThreadViolations,
+        monotonicityViolations: monotonicityViolations)
+    }
+  }
+}
+
+private final class UnfulfilledPromiseDelegate: NSObject, NSFilePromiseProviderDelegate,
+  @unchecked Sendable
+{
+  private let lock = NSLock()
+  private var count = 0
+
+  var writeCount: Int {
+    lock.withLock { count }
+  }
+
+  func filePromiseProvider(_ provider: NSFilePromiseProvider, fileNameForType type: String)
+    -> String
+  { "a.png" }
+
+  func filePromiseProvider(
+    _ provider: NSFilePromiseProvider, writePromiseTo url: URL,
+    completionHandler: @escaping ((any Error)?) -> Void
+  ) {
+    lock.withLock { count += 1 }
+    completionHandler(nil)
   }
 }

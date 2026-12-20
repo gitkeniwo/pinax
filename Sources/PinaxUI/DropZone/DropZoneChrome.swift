@@ -33,6 +33,7 @@ enum DropZoneGlyph {
     case "macwindow": Spec(size: 11.5, offset: 0)
     case "doc.viewfinder": Spec(size: 11.5, offset: 0)
     case "photo.on.rectangle": Spec(size: 11, offset: 0)
+    case "slider.horizontal.3": Spec(size: 11.5, offset: 0)
     default: Spec(size: 12, offset: 0)
     }
   }
@@ -59,6 +60,9 @@ extension EnvironmentValues {
   @Entry var dropZoneCardHovered = false
   /// The card is a Compact row: its icons sit on the smaller grid.
   @Entry var dropZoneCompact = false
+  /// Five action buttons share the row: narrow each button slightly so a
+  /// 280 pt panel never overflows.
+  @Entry var dropZoneFiveButtons = false
 }
 
 /// The header's and a List card's icon buttons: a semibold monochrome
@@ -70,21 +74,25 @@ struct DropZoneGlyphButtonStyle: ButtonStyle {
 
   let symbol: String
   var place: Place = .card
+  var tint: Color? = nil
 
   func makeBody(configuration: Configuration) -> some View {
-    Face(configuration: configuration, spec: DropZoneGlyph.spec(symbol), place: place)
+    Face(
+      configuration: configuration, spec: DropZoneGlyph.spec(symbol), place: place, tint: tint)
   }
 
   private struct Face: View {
     let configuration: Configuration
     let spec: DropZoneGlyph.Spec
     let place: Place
+    let tint: Color?
     @State private var hovered = false
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
     @Environment(\.dropZoneCardHovered) private var cardHovered
     @Environment(\.dropZoneCompact) private var compact
+    @Environment(\.dropZoneFiveButtons) private var fiveButtons
 
     private typealias M = DesignMetrics.dropZone
 
@@ -99,28 +107,40 @@ struct DropZoneGlyphButtonStyle: ButtonStyle {
       let scale = reducesMotion ? 1 : pressed ? M.glyphPressScale : active ? grow : 1
       let ground =
         isHeader ? M.headerGlyphGround : isCompact ? M.compactGlyphGround : M.cardGlyphGround
+      let width =
+        isHeader
+        ? M.headerGlyphButton
+        : isCompact
+          ? (fiveButtons ? M.compactFiveButtonGlyphWidth : M.compactGlyphWidth)
+          : (fiveButtons ? M.cardFiveButtonGlyphWidth : M.cardGlyphWidth)
+      let height =
+        isHeader ? M.headerGlyphButton : isCompact ? M.compactGlyphHeight : M.cardGlyphHeight
       let size = spec.size * (isCompact ? M.compactGlyphScale : 1)
+      let tinted = tint != nil && isEnabled
+      let foreground =
+        tinted ? (tint ?? palette.primary) : (isHeader && !active ? palette.secondary : palette.primary)
+      let groundFill =
+        active
+        ? (tint?.opacity(0.18) ?? palette.iconHover)
+        : (tinted ? (tint?.opacity(0.12) ?? palette.iconHover) : palette.iconHover)
       configuration.label
         .symbolRenderingMode(.monochrome)
         .animation(DropZoneChromeMotion.spring(reducesMotion: reducesMotion)) {
           $0.modifier(AnimatedFontSize(size: size * scale, weight: .semibold))
         }
         .offset(y: spec.offset)
-        .foregroundStyle(isHeader && !active ? palette.secondary : palette.primary)
+        .foregroundStyle(foreground)
         .opacity(opacity)
-        .frame(
-          width: isHeader ? M.headerGlyphButton : isCompact ? M.compactGlyphWidth : M.cardGlyphWidth,
-          height: isHeader
-            ? M.headerGlyphButton : isCompact ? M.compactGlyphHeight : M.cardGlyphHeight)
+        .frame(width: width, height: height)
         .background {
           Circle()
-            .fill(palette.iconHover)
+            .fill(groundFill)
             .frame(width: ground, height: ground)
             .animation(.easeOut(duration: DropZoneChromeMotion.groundFade)) {
-              $0.opacity(active ? 1 : 0)
+              $0.opacity(active || tinted ? 1 : 0)
             }
             .animation(DropZoneChromeMotion.spring(reducesMotion: reducesMotion)) {
-              $0.scaleEffect(active || reducesMotion ? 1 : M.glyphGroundStartScale)
+              $0.scaleEffect(active || tinted || reducesMotion ? 1 : M.glyphGroundStartScale)
             }
         }
         .animation(.easeOut(duration: DropZoneChromeMotion.capsuleFade), value: cardHovered)
@@ -133,6 +153,7 @@ struct DropZoneGlyphButtonStyle: ButtonStyle {
       if isHeader { return isEnabled ? 1 : M.reviewDimmedOpacity }
       if !isEnabled { return M.glyphDisabledOpacity }
       if hovered { return 1 }
+      if tint != nil { return cardHovered ? 1 : M.glyphCardHoverOpacity }
       return cardHovered ? M.glyphCardHoverOpacity : M.glyphRestOpacity
     }
   }
@@ -248,6 +269,7 @@ struct DropZoneHelpKey: PreferenceKey {
 struct DropZoneHelp: ViewModifier {
   let text: String
   var alignment: HorizontalAlignment = .center
+  var suppressed = false
   @State private var shown = false
   @State private var pending: Task<Void, Never>?
 
@@ -262,10 +284,10 @@ struct DropZoneHelp: ViewModifier {
     content
       .onHover { inside in
         pending?.cancel()
-        if inside {
+        if inside && !suppressed {
           pending = Task { @MainActor in
             try? await Task.sleep(for: Self.delay)
-            if !Task.isCancelled {
+            if !Task.isCancelled && !suppressed {
               withAnimation(.easeOut(duration: DropZoneChromeMotion.helpFade)) { shown = true }
             }
           }
@@ -273,10 +295,16 @@ struct DropZoneHelp: ViewModifier {
           shown = false
         }
       }
+      .onChange(of: suppressed) { _, now in
+        if now {
+          pending?.cancel()
+          shown = false
+        }
+      }
       .simultaneousGesture(TapGesture().onEnded { pending?.cancel(); shown = false })
       .onDisappear { pending?.cancel(); shown = false }
       .anchorPreference(key: DropZoneHelpKey.self, value: .bounds) { anchor in
-        shown ? [DropZoneHelpEntry(text: text, kind: .button(alignment), anchor: anchor)] : []
+        shown && !suppressed ? [DropZoneHelpEntry(text: text, kind: .button(alignment), anchor: anchor)] : []
       }
   }
 }
@@ -335,8 +363,10 @@ struct DropZoneFullTextWords: View {
 
 extension View {
   /// `.help` for a button in a drop zone panel; see `DropZoneHelp`.
-  func dropZoneHelp(_ text: String, alignment: HorizontalAlignment = .center) -> some View {
-    modifier(DropZoneHelp(text: text, alignment: alignment))
+  func dropZoneHelp(
+    _ text: String, alignment: HorizontalAlignment = .center, suppressed: Bool = false
+  ) -> some View {
+    modifier(DropZoneHelp(text: text, alignment: alignment, suppressed: suppressed))
   }
 
   /// A secondary line that opens in full when cut short; see
@@ -604,11 +634,11 @@ struct CompressFormatChooser: View {
     }
     .padding(.trailing, M.formatChoiceGap)
     .contentShape(Rectangle())
-    .allowsHitTesting(open)
     .onHover { inside in
       onChoices = inside
       update()
     }
+    .allowsHitTesting(open)
   }
 
   /// The pointer may cross the gap between pill and choices: closing
