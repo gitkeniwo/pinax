@@ -6,6 +6,18 @@ Entries marked **Upgrade note** need action before or after upgrading.
 
 ## Unreleased
 
+## 0.4.7 — 2026-12-20
+
+### Added
+- Compress Zone cards can set compression and downscale for one image. Hover a card's compression button for preset pills, click it for an inline slider, or right-click for the Compression and Downscale menus; changing either recompresses from the original backup. Downscale adds 90%, 85%, 80%, 70%, 60% and 40%.
+
+### Changed
+- Drop Zone and Compress Zone cards redraw less and scroll more smoothly, especially during drags and in large batches.
+- Closed format choosers no longer block nearby buttons, and the Shelf action bar is centered.
+
+### Fixed
+- Dragging images into the app no longer races with clipboard reads, which could crash the app or miss a drag.
+
 ## 0.4.6 — 2026-12-18
 
 ### Added
