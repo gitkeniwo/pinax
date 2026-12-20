@@ -16,7 +16,7 @@ Users install the app with `brew install --cask gitkeniwo/pinax/pinax` and the C
 
 ## Bundled encoders
 
-The app (`Contents/Helpers/`) and the CLI zip (`libexec/pinax/`) carry mozjpeg's `cjpeg` and `oxipng`, so users need neither Homebrew package. `Scripts/build-helpers.sh` builds both as universal binaries from source archives pinned by version and SHA-256; change those lines to update. Building them needs cmake, nasm, cargo and rustup. Their licenses ship with them.
+The app (`Contents/Helpers/`) and the CLI zip (`libexec/pinax/`) carry `cjpeg` (mozjpeg), `jpegoptim` (linked with mozjpeg), `oxipng`, `pngquant`, and `cwebp` (libwebp), so users need no Homebrew packages. `Scripts/build-helpers.sh` builds all five as universal binaries from source archives pinned by version and SHA-256; change those lines to update. Building them needs cmake, nasm, cargo and rustup. Their licenses ship with them.
 
 ## Workflows
 
@@ -104,6 +104,7 @@ For debugging the build or signing: this builds, ad-hoc signs, zips and renders 
 `CHANGELOG.md` lists the changes users can notice, newest version first.
 
 - **Format.** The top section is `## Unreleased`. Each release is a `## <version> — <YYYY-MM-DD>` section with `### Added`, `### Changed`, `### Fixed` and `### Removed` subsections, using only the ones that have entries.
+- **Completeness.** Always review the full commit range since the previous release tag (`git log v<previous>..HEAD --oneline`) before finalizing a release section so every merged PR and user-visible change is included, not only the latest PR.
 - **Content.** Entries describe what a user sees or does, in plain words, without commit hashes. Test-only, docs-only and refactor-only changes get no entry.
 - **Upgrade notes.** A release that adds a catalog migration starts its section with an **Upgrade note** that names the migration, asks for a backup first, and says that older versions cannot restore backups made after the upgrade. Find the migrations with `git grep registerMigration`.
 
