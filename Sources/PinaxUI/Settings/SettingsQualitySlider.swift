@@ -106,7 +106,10 @@ struct SettingsCapsuleSlider: View {
   let title: String
   @Binding var value: Int
   let scale: Scale
+  let width: CGFloat
   let preset: (Int) -> String?
+  let onPreview: ((Int) -> Void)?
+  let onCommit: ((Int) -> Void)?
 
   @Environment(\.isEnabled) private var isEnabled
   @FocusState private var isFocused: Bool
@@ -114,24 +117,37 @@ struct SettingsCapsuleSlider: View {
   @State private var dragValue: Int?
   @State private var tickCrossCount = 0
 
-  init(_ title: String, value: Binding<Int>, scale: Scale, preset: @escaping (Int) -> String?) {
+  init(
+    _ title: String, value: Binding<Int>, scale: Scale,
+    width: CGFloat = Metrics.qualityCapsuleWidth,
+    preset: @escaping (Int) -> String?,
+    onPreview: ((Int) -> Void)? = nil,
+    onCommit: ((Int) -> Void)? = nil
+  ) {
     self.title = title
     self._value = value
     self.scale = scale
+    self.width = width
     self.preset = preset
+    self.onPreview = onPreview
+    self.onCommit = onCommit
   }
 
   /// Horizontal fill width (pt) for `value`, clamped to the scale.
-  static func x(for value: Int, in scale: Scale) -> CGFloat {
+  static func x(
+    for value: Int, in scale: Scale, width: CGFloat = Metrics.qualityCapsuleWidth
+  ) -> CGFloat {
     let clamped = min(max(value, scale.range.lowerBound), scale.range.upperBound)
     let span = CGFloat(scale.range.upperBound - scale.range.lowerBound)
-    return CGFloat(clamped - scale.range.lowerBound) * Metrics.qualityCapsuleWidth / span
+    return CGFloat(clamped - scale.range.lowerBound) * width / span
   }
 
   /// The value on the scale's steps nearest a horizontal point `x`.
-  static func value(forX x: CGFloat, in scale: Scale) -> Int {
+  static func value(
+    forX x: CGFloat, in scale: Scale, width: CGFloat = Metrics.qualityCapsuleWidth
+  ) -> Int {
     let span = Double(scale.range.upperBound - scale.range.lowerBound)
-    let fraction = Double(x / Metrics.qualityCapsuleWidth)
+    let fraction = Double(x / max(width, 1))
     let raw = Double(scale.range.lowerBound) + fraction * span
     return scale.clamped(Int(raw.rounded()))
   }
@@ -145,8 +161,10 @@ struct SettingsCapsuleSlider: View {
   }
 
   /// The inner edge handle is drawn only when the fill is at least 16 pt wide.
-  static func showsEdgeLine(for value: Int, in scale: Scale) -> Bool {
-    x(for: value, in: scale) >= Metrics.qualityEdgeLineMinFillWidth
+  static func showsEdgeLine(
+    for value: Int, in scale: Scale, width: CGFloat = Metrics.qualityCapsuleWidth
+  ) -> Bool {
+    x(for: value, in: scale, width: width) >= Metrics.qualityEdgeLineMinFillWidth
   }
 
   private var shown: Int {
@@ -162,6 +180,7 @@ struct SettingsCapsuleSlider: View {
     let next = scale.clamped(shown + steps * scale.step)
     dragValue = nil
     commit(next)
+    onCommit?(next)
     return .handled
   }
 
@@ -169,28 +188,30 @@ struct SettingsCapsuleSlider: View {
     DragGesture(minimumDistance: 0)
       .onChanged { value in
         guard isEnabled else { return }
-        let next = Self.value(forX: value.location.x, in: scale)
+        let next = Self.value(forX: value.location.x, in: scale, width: width)
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {
           dragValue = next
         }
+        onPreview?(next)
       }
       .onEnded { value in
         guard isEnabled else { return }
-        let final = Self.value(forX: value.location.x, in: scale)
+        let final = Self.value(forX: value.location.x, in: scale, width: width)
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {
           dragValue = nil
         }
         commit(final)
+        onCommit?(final)
       }
   }
 
   var body: some View {
     let current = shown
-    let fillWidth = Self.x(for: current, in: scale)
+    let fillWidth = Self.x(for: current, in: scale, width: width)
     let capsuleShape = Capsule()
 
     ZStack(alignment: .leading) {
@@ -198,7 +219,7 @@ struct SettingsCapsuleSlider: View {
         capsuleShape
           .inset(by: -Metrics.qualityFocusRingWidth / 2)
           .stroke(PinaxPalette.Settings.qualityFocusRing, lineWidth: Metrics.qualityFocusRingWidth)
-          .frame(width: Metrics.qualityCapsuleWidth, height: Metrics.qualityCapsuleHeight)
+          .frame(width: width, height: Metrics.qualityCapsuleHeight)
       }
 
       ZStack(alignment: .leading) {
@@ -220,10 +241,10 @@ struct SettingsCapsuleSlider: View {
                 : PinaxPalette.Settings.qualityTick
             )
             .frame(width: Metrics.qualityTickWidth, height: Metrics.qualityTickHeight)
-            .position(x: Self.x(for: tick, in: scale), y: Metrics.qualityCapsuleHeight / 2)
+            .position(x: Self.x(for: tick, in: scale, width: width), y: Metrics.qualityCapsuleHeight / 2)
         }
 
-        if Self.showsEdgeLine(for: current, in: scale) {
+        if Self.showsEdgeLine(for: current, in: scale, width: width) {
           RoundedRectangle(cornerRadius: Metrics.qualityEdgeLineRadius, style: .continuous)
             .fill(PinaxPalette.Settings.qualityEdgeLine)
             .frame(width: Metrics.qualityEdgeLineWidth, height: Metrics.qualityEdgeLineHeight)
@@ -255,10 +276,10 @@ struct SettingsCapsuleSlider: View {
             lineWidth: Metrics.qualityCapsuleStrokeWidth
           )
       }
-      .frame(width: Metrics.qualityCapsuleWidth, height: Metrics.qualityCapsuleHeight)
+      .frame(width: width, height: Metrics.qualityCapsuleHeight)
       .clipShape(capsuleShape)
     }
-    .frame(width: Metrics.qualityCapsuleWidth, height: Metrics.qualityHitHeight)
+    .frame(width: width, height: Metrics.qualityHitHeight)
     .contentShape(Rectangle())
     .gesture(dragGesture)
     .focusable(isEnabled)

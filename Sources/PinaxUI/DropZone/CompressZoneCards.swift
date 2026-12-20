@@ -347,9 +347,11 @@ struct CompressFormatChoice: Equatable {
   }
 }
 
-/// A card's four icon buttons, in order.
+/// A card's icon buttons, in order.
 enum CompressCardActions {
   static let restore = DropZoneCardActionSpec(id: "restore", symbol: "arrow.uturn.backward", help: "Restore Original")
+  static let compression = DropZoneCardActionSpec(
+    id: "compression", symbol: "slider.horizontal.3", help: "Compression")
   static let reveal = DropZoneCardActionSpec(id: "reveal", symbol: "folder", help: "Show in Finder")
   static let copy = DropZoneCardActionSpec(id: "copy", symbol: "doc.on.doc", help: "Copy")
   static let open = DropZoneCardActionSpec(id: "open", symbol: "arrow.up.forward.square", help: "Open")
@@ -374,11 +376,21 @@ enum CompressCardActions {
     if status.hasNoFile { return [openPhotos] }
     return switch status.kind {
     case .failed: [reveal]
-    case .restored: [compressAgain, reveal, copy, open]
+    case .restored: [compressAgain, compression, reveal, copy, open]
     case .notRestored: [showOriginal, reveal, copy, open]
-    case .skipped where status.isAlreadyCompressed: [compressAgain, reveal, copy, open]
-    default: [restore, reveal, copy, open]
+    case .skipped where status.isAlreadyCompressed: [compressAgain, compression, reveal, copy, open]
+    default: [restore, compression, reveal, copy, open]
     }
+  }
+
+  static func canRecompress(card: CompressZoneModel.Card, status: CompressCardStatus) -> Bool {
+    guard !status.hasNoFile, !status.isPending,
+      status.kind != .trashed, status.kind != .failed, status.kind != .notRestored,
+      card.phase != .notReceived, card.phase != .backupExpired
+    else { return false }
+    if card.result?.backup != nil { return true }
+    if case .done(let result) = card.phase, result.skip != nil { return true }
+    return false
   }
 
   static func isEnabled(
@@ -386,6 +398,7 @@ enum CompressCardActions {
   ) -> Bool {
     if status.isPending || status.kind == .trashed || card.phase == .notReceived { return false }
     if spec.id == restore.id { return card.backup != nil }
+    if spec.id == compression.id { return canRecompress(card: card, status: status) }
     return true
   }
 
@@ -397,6 +410,7 @@ enum CompressCardActions {
   static func perform(_ spec: DropZoneCardActionSpec, card: UUID, model: CompressZoneModel) {
     switch spec.id {
     case restore.id: model.restore(card)
+    case compression.id: break
     case compressAgain.id: model.compressAgain(card)
     case showOriginal.id: model.revealOriginal(card)
     case reveal.id: model.reveal(card)
@@ -496,25 +510,47 @@ struct CompressStatusThumbnail: View {
 /// format pill, or Compress Again / Show Original after a restore. As a
 /// Compact row: no thumbnail, the pixel size at the status line's end, a
 /// ring before the status while work is under way.
-struct CompressCardView: View {
+struct CompressCardView: View, Equatable {
   let card: CompressZoneModel.Card
-  @ObservedObject var model: CompressZoneModel
-  @ObservedObject var state: DropZoneViewState
+  let model: CompressZoneModel
+  let hover: DropZoneHoverPreview
+  let popover: CompressCardPopoverState
   var compact = false
+  var cardWidth: CGFloat = 0
+  let retentionDays: Int
+  let convertTo: LocalCompressConvertTo
+  let convertsToJPEG: Set<ConvertibleFormat>
+  let defaultQuality: CompressionQuality
+  let placement: LocalPlacement
+  let reducesMotion: Bool
+  let isPopoverActive: Bool
   @Environment(\.colorScheme) private var colorScheme
   @State private var hovered = false
+  /// Fallback card width when `cardWidth` is not supplied by the host list.
+  @State private var measuredWidth: CGFloat = 0
   /// The format pill's choices are out.
   @State private var formatOpen = false
 
   private var palette: DropZonePalette { .of(colorScheme) }
   private typealias M = DesignMetrics.dropZone
 
+  static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.card == rhs.card && lhs.compact == rhs.compact && lhs.cardWidth == rhs.cardWidth
+      && lhs.retentionDays == rhs.retentionDays && lhs.convertTo == rhs.convertTo
+      && lhs.convertsToJPEG == rhs.convertsToJPEG && lhs.defaultQuality == rhs.defaultQuality
+      && lhs.placement == rhs.placement && lhs.reducesMotion == rhs.reducesMotion
+      && lhs.isPopoverActive == rhs.isPopoverActive
+  }
+
   private var status: CompressCardStatus {
     CompressCardStatus(
-      card, retentionDays: model.preferences.retentionDays,
-      convertTo: model.preferences.convertTo,
-      convertsToJPEG: model.preferences.convertsToJPEG)
+      card, retentionDays: retentionDays,
+      convertTo: convertTo,
+      convertsToJPEG: convertsToJPEG)
   }
+
+  private var cardActive: Bool { hovered || isPopoverActive }
+  private var effectiveCardWidth: CGFloat { cardWidth > 0 ? cardWidth : measuredWidth }
 
   var body: some View {
     let status = self.status
@@ -523,9 +559,12 @@ struct CompressCardView: View {
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .dropZoneLayout(.card, card: card.id)
-    .modifier(DropZoneCardGround(hovered: hovered, compact: compact))
+    .modifier(DropZoneCardGround(hovered: cardActive, compact: compact))
     .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(DropZoneView.space)) } action: {
-      state.hover.cardFrames[card.id] = $0
+      hover.cardFrames[card.id] = $0
+      if cardWidth <= 0, abs($0.width - measuredWidth) > 0.5 {
+        measuredWidth = $0.width
+      }
     }
     .overlay(alignment: .topTrailing) {
       if hovered && CompressCardActions.canRemove(status) {
@@ -537,9 +576,15 @@ struct CompressCardView: View {
     .opacity(status.kind == .trashed ? M.reviewDimmedOpacity : 1)
     .onHover { inside in
       hovered = inside
-      if compact { state.hover.cardHover(inside, cardID: card.id, image: card.thumbnail) }
+      if compact {
+        hover.cardHover(
+          inside && popover.activeCardID == nil, cardID: card.id, image: card.thumbnail)
+      }
     }
-    .onDisappear { state.hover.forget(card.id) }
+    .onDisappear {
+      hover.forget(card.id)
+      popover.forget(card.id)
+    }
     .contextMenu { CompressCardContextMenu(card: card, status: status, model: model) }
     .accessibilityElement(children: .contain)
     .accessibilityAction(named: CompressCardActions.remove.help) {
@@ -552,10 +597,10 @@ struct CompressCardView: View {
     HStack(alignment: .center, spacing: M.cardGap) {
       CompressStatusThumbnail(
         card: card, kind: status.kind, width: M.thumbnail, height: M.thumbnail,
-        radius: M.thumbnailRadius, knob: M.knobList, reducesMotion: state.reducesMotion
+        radius: M.thumbnailRadius, knob: M.knobList, reducesMotion: reducesMotion
       )
       .onHover { inside in
-        state.hover.cardHover(inside, cardID: card.id, image: card.thumbnail)
+        hover.cardHover(inside, cardID: card.id, image: card.thumbnail)
       }
       .dropZoneLayout(.thumbnail, card: card.id)
       VStack(alignment: .leading, spacing: M.cardRowGap) {
@@ -579,7 +624,7 @@ struct CompressCardView: View {
         }
         actionRow(status)
           .padding(.leading, -M.actionRowLead)
-          .environment(\.dropZoneCardHovered, hovered)
+          .environment(\.dropZoneCardHovered, cardActive)
           .dropZoneLayout(.buttons, card: card.id)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
@@ -594,7 +639,7 @@ struct CompressCardView: View {
         if status.isPending {
           DropZoneProgressRing(
             waiting: status.kind == .waiting, tint: palette.compress.zone,
-            reducesMotion: state.reducesMotion)
+            reducesMotion: reducesMotion)
         }
         if status.sizes != nil {
           CompressStatusLine(status: status)
@@ -611,67 +656,109 @@ struct CompressCardView: View {
       }
     } row: {
       actionRow(status)
-        .environment(\.dropZoneCardHovered, hovered)
+        .environment(\.dropZoneCardHovered, cardActive)
         .dropZoneLayout(.buttons, card: card.id)
     }
     .contentShape(Rectangle())
   }
 
   /// The icons with the format pill at the card's bottom right, on one
-  /// line: where the pill does not fit it shortens to `→ JPEG`, and the
-  /// card never grows past the panel. While the pill's choices are out
-  /// the icons step back to 25 %.
+  /// line: where the pill does not fit it shortens to `→ JPEG`, and if
+  /// needed the buttons step down to the compact grid, using a single row
+  /// instance instead of measuring three `ViewThatFits` subtrees.
+  /// While the pill's choices are out the icons step back to 25 %.
   private func actionRow(_ status: CompressCardStatus) -> some View {
-    ViewThatFits(in: .horizontal) {
-      HStack(spacing: M.cardButtonGap) {
-        actionButtons(status)
-        Spacer(minLength: M.iconButtonGap)
-        trailing(status, short: false)
-      }
-      HStack(spacing: M.cardButtonGap) {
-        actionButtons(status)
-        Spacer(minLength: M.iconButtonGap)
-        trailing(status, short: true)
+    let specs = CompressCardActions.specs(for: status)
+    let choice = trailingChoice(status)
+    let fit = Self.actionRowFit(
+      cardWidth: effectiveCardWidth,
+      buttonCount: specs.count,
+      compact: compact,
+      choice: choice)
+    return HStack(spacing: M.cardButtonGap) {
+      actionButtons(status, specs: specs)
+        .environment(\.dropZoneCompact, fit.compactButtons)
+      Spacer(minLength: M.iconButtonGap)
+      if let choice {
+        CompressFormatChooser(
+          card: card, choice: choice, model: model, short: fit.shortPill, isOpen: $formatOpen
+        )
+        .onHover { hover.controlHover($0, cardID: card.id) }
       }
     }
   }
 
-  private func actionButtons(_ status: CompressCardStatus) -> some View {
-    let specs = CompressCardActions.specs(for: status)
+  private static let pillLabelFont = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+  private static var pillWidthCache: [String: CGFloat] = [:]
+
+  private static func estimatedPillWidth(_ text: String) -> CGFloat {
+    if let cached = pillWidthCache[text] { return cached }
+    let textWidth = ceil((text as NSString).size(withAttributes: [.font: pillLabelFont]).width)
+    // Padding on both sides, gap, bold 7.5 pt chevron, and rounding/stroke margin.
+    let width = textWidth + 2 * M.formatPillPadding + M.formatPillGap + 12
+    pillWidthCache[text] = width
+    return width
+  }
+
+  static func actionRowFit(
+    cardWidth: CGFloat, buttonCount: Int, compact: Bool, choice: CompressFormatChoice?
+  ) -> (shortPill: Bool, compactButtons: Bool) {
+    guard let choice, cardWidth > 0 else { return (false, compact) }
+    let fiveButtons = buttonCount >= 5
+    let gapWidth = CGFloat(max(buttonCount - 1, 0)) * M.cardButtonGap + 2 * M.actionCapsulePadding
+    let fullPill = estimatedPillWidth(choice.label)
+    if compact {
+      let rowWidth = max(0, cardWidth - M.compactPadding.leading - M.compactPadding.trailing + M.compactRowLead)
+      let compactButtonsWidth =
+        CGFloat(buttonCount) * (fiveButtons ? M.compactFiveButtonGlyphWidth : M.compactGlyphWidth)
+        + gapWidth
+      return (rowWidth < compactButtonsWidth + M.iconButtonGap + fullPill, true)
+    }
+    let rowWidth = max(
+      0, cardWidth - M.cardPadding.leading - M.cardPadding.trailing - M.thumbnail - M.cardGap
+        + M.actionRowLead)
+    let fullButtonsWidth =
+      CGFloat(buttonCount) * (fiveButtons ? M.cardFiveButtonGlyphWidth : M.cardGlyphWidth) + gapWidth
+    if rowWidth >= fullButtonsWidth + M.iconButtonGap + fullPill {
+      return (false, false)
+    }
+    let shortPill = estimatedPillWidth(choice.shortLabel)
+    if rowWidth >= fullButtonsWidth + M.iconButtonGap + shortPill {
+      return (true, false)
+    }
+    return (true, true)
+  }
+
+  private func actionButtons(_ status: CompressCardStatus, specs: [DropZoneCardActionSpec])
+    -> some View
+  {
     let enabled = specs.contains { CompressCardActions.isEnabled($0, card: card, status: status) }
     return HStack(spacing: M.cardButtonGap) {
       ForEach(Array(specs.enumerated()), id: \.element.id) { index, spec in
-        Button {
-          CompressCardActions.perform(spec, card: card.id, model: model)
-        } label: {
-          Image(systemName: spec.symbol)
-        }
-        .buttonStyle(DropZoneGlyphButtonStyle(symbol: spec.symbol))
-        .dropZoneHelp(spec.help, alignment: DropZoneHelp.alignment(index: index, count: specs.count))
-        .accessibilityLabel(spec.help)
-        .fixedSize()
-        .disabled(!CompressCardActions.isEnabled(spec, card: card, status: status))
+        CompressCardActionButton(
+          spec: spec,
+          card: card,
+          status: status,
+          model: model,
+          hover: hover,
+          popover: popover,
+          defaultQuality: defaultQuality,
+          helpAlignment: DropZoneHelp.alignment(index: index, count: specs.count),
+          tintColor: PinaxPalette.accent)
       }
     }
-    .modifier(DropZoneActionCapsule(shown: hovered, isActive: enabled))
+    .environment(\.dropZoneFiveButtons, specs.count >= 5)
+    .modifier(DropZoneActionCapsule(shown: cardActive, isActive: enabled))
     .animation(.easeOut(duration: DropZoneChromeMotion.stepBack)) {
       $0.opacity(formatOpen ? M.formatOpenIconOpacity : 1)
     }
-    .onHover { state.hover.controlHover($0, cardID: card.id) }
+    .onHover { hover.controlHover($0 || popover.activeCardID == card.id, cardID: card.id) }
   }
 
-  @ViewBuilder
-  private func trailing(_ status: CompressCardStatus, short: Bool) -> some View {
+  private func trailingChoice(_ status: CompressCardStatus) -> CompressFormatChoice? {
     switch status.kind {
-    case .compressed, .skipped:
-      if let choice = CompressFormatChoice(card) {
-        CompressFormatChooser(
-          card: card, choice: choice, model: model, short: short, isOpen: $formatOpen
-        )
-        .onHover { state.hover.controlHover($0, cardID: card.id) }
-      }
-    default:
-      EmptyView()
+    case .compressed, .skipped: CompressFormatChoice(card)
+    default: nil
     }
   }
 }
@@ -723,7 +810,7 @@ struct CompressStatusLine: View {
 struct CompressFormatPill: View {
   let card: CompressZoneModel.Card
   let choice: CompressFormatChoice
-  @ObservedObject var model: CompressZoneModel
+  let model: CompressZoneModel
   let shelf: Bool
   /// The List's pill where the full label does not fit: `→ JPEG`.
   var short = false
@@ -780,17 +867,73 @@ struct CompressFormatPill: View {
   }
 }
 
-/// The card's context menu: the same four actions as its buttons, then
-/// Remove from Zone on a finished card.
+/// The card's context menu: primary action, Compression & Downscale
+/// submenus, file actions, and Remove from Zone on a finished card.
 struct CompressCardContextMenu: View {
   let card: CompressZoneModel.Card
   let status: CompressCardStatus
-  @ObservedObject var model: CompressZoneModel
+  let model: CompressZoneModel
 
   var body: some View {
-    ForEach(CompressCardActions.specs(for: status)) { spec in
-      Button(spec.help) { CompressCardActions.perform(spec, card: card.id, model: model) }
-        .disabled(!CompressCardActions.isEnabled(spec, card: card, status: status))
+    let specs = CompressCardActions.specs(for: status)
+    if status.hasNoFile || status.kind == .failed {
+      ForEach(specs) { spec in
+        Button(spec.help) { CompressCardActions.perform(spec, card: card.id, model: model) }
+          .disabled(!CompressCardActions.isEnabled(spec, card: card, status: status))
+      }
+    } else {
+      let canRecompress = CompressCardActions.canRecompress(card: card, status: status)
+      let effectiveQuality = card.effectiveCompression(default: model.preferences.quality)
+      let compressionItems = CompressCardPopoverState.contextCompressionValues(
+        current: effectiveQuality.percent)
+      let effectiveDownscale = card.effectiveDownscale(default: model.preferences.downscale)
+
+      if let primary = specs.first {
+        Button(primary.help) { CompressCardActions.perform(primary, card: card.id, model: model) }
+          .disabled(!CompressCardActions.isEnabled(primary, card: card, status: status))
+      }
+      Divider()
+      Menu("Compression") {
+        if let custom = compressionItems.custom {
+          Toggle(
+            isOn: Binding(
+              get: { true },
+              set: { _ in model.setCompression(card.id, CompressionQuality(custom)) })
+          ) {
+            Text(CompressCardPopoverState.contextCompressionLabel(custom))
+          }
+          Divider()
+        }
+        ForEach(compressionItems.presets, id: \.self) { value in
+          Toggle(
+            isOn: Binding(
+              get: { effectiveQuality.percent == value },
+              set: { _ in model.setCompression(card.id, CompressionQuality(value)) })
+          ) {
+            Text(CompressCardPopoverState.contextCompressionLabel(value))
+          }
+        }
+      }
+      .disabled(!canRecompress)
+
+      Menu("Downscale") {
+        ForEach(LocalCompressDefaults.downscaleChoices, id: \.self) { scale in
+          Toggle(
+            isOn: Binding(
+              get: { abs(effectiveDownscale - scale) < 0.001 },
+              set: { _ in model.setDownscale(card.id, scale) })
+          ) {
+            Text(CompressCardPopoverState.downscaleLabel(scale))
+          }
+        }
+      }
+      .disabled(!canRecompress)
+
+      Divider()
+      ForEach(specs.dropFirst().filter { $0.id != CompressCardActions.compression.id }) { spec in
+        Button(spec.help) { CompressCardActions.perform(spec, card: card.id, model: model) }
+          .disabled(!CompressCardActions.isEnabled(spec, card: card, status: status))
+      }
     }
     if CompressCardActions.canRemove(status) {
       Divider()
@@ -804,30 +947,95 @@ struct CompressCardContextMenu: View {
 /// One image as a Shelf cell: the large thumbnail with the format pill at
 /// its top left and, under the pointer, the four buttons at its bottom
 /// right; the name; the size after and the saving, or the reason.
-struct CompressShelfCell: View {
+struct CompressShelfCell: View, Equatable {
   let card: CompressZoneModel.Card
-  @ObservedObject var model: CompressZoneModel
-  @ObservedObject var state: DropZoneViewState
+  let model: CompressZoneModel
+  let hover: DropZoneHoverPreview
+  let popover: CompressCardPopoverState
+  let retentionDays: Int
+  let convertTo: LocalCompressConvertTo
+  let convertsToJPEG: Set<ConvertibleFormat>
+  let defaultQuality: CompressionQuality
+  let placement: LocalPlacement
+  let reducesMotion: Bool
+  let isPopoverActive: Bool
   @Environment(\.colorScheme) private var colorScheme
   @State private var hovered = false
+
+  init(
+    card: CompressZoneModel.Card,
+    model: CompressZoneModel,
+    hover: DropZoneHoverPreview,
+    popover: CompressCardPopoverState,
+    retentionDays: Int,
+    convertTo: LocalCompressConvertTo,
+    convertsToJPEG: Set<ConvertibleFormat>,
+    defaultQuality: CompressionQuality,
+    placement: LocalPlacement,
+    reducesMotion: Bool,
+    isPopoverActive: Bool
+  ) {
+    self.card = card
+    self.model = model
+    self.hover = hover
+    self.popover = popover
+    self.retentionDays = retentionDays
+    self.convertTo = convertTo
+    self.convertsToJPEG = convertsToJPEG
+    self.defaultQuality = defaultQuality
+    self.placement = placement
+    self.reducesMotion = reducesMotion
+    self.isPopoverActive = isPopoverActive
+  }
+
+  init(
+    card: CompressZoneModel.Card,
+    model: CompressZoneModel,
+    state: DropZoneViewState,
+    popover: CompressCardPopoverState
+  ) {
+    self.init(
+      card: card,
+      model: model,
+      hover: state.hover,
+      popover: popover,
+      retentionDays: model.preferences.retentionDays,
+      convertTo: model.preferences.convertTo,
+      convertsToJPEG: model.preferences.convertsToJPEG,
+      defaultQuality: model.preferences.quality,
+      placement: model.settings(for: card.origin).placement,
+      reducesMotion: state.reducesMotion,
+      isPopoverActive: popover.activeCardID == card.id)
+  }
+
+  static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.card == rhs.card && lhs.retentionDays == rhs.retentionDays
+      && lhs.convertTo == rhs.convertTo && lhs.convertsToJPEG == rhs.convertsToJPEG
+      && lhs.defaultQuality == rhs.defaultQuality && lhs.placement == rhs.placement
+      && lhs.reducesMotion == rhs.reducesMotion && lhs.isPopoverActive == rhs.isPopoverActive
+  }
 
   private var palette: DropZonePalette { .of(colorScheme) }
   private typealias M = DesignMetrics.dropZone
 
   var body: some View {
     let status = CompressCardStatus(
-      card, retentionDays: model.preferences.retentionDays,
-      convertTo: model.preferences.convertTo,
-      convertsToJPEG: model.preferences.convertsToJPEG)
+      card, retentionDays: retentionDays,
+      convertTo: convertTo,
+      convertsToJPEG: convertsToJPEG)
     VStack(alignment: .leading, spacing: M.textSpacing) {
       CompressStatusThumbnail(
         card: card, kind: status.kind, width: nil, height: M.shelfThumbnail,
-        radius: M.shelfThumbnailRadius, knob: M.knobShelf, reducesMotion: state.reducesMotion
+        radius: M.shelfThumbnailRadius, knob: M.knobShelf, reducesMotion: reducesMotion
       )
       .onContinuousHover(coordinateSpace: .named(DropZoneView.space)) { phase in
-        state.hover.thumbnailHover(
-          phase, cardID: card.id,
-          imageSize: card.thumbnail.map { CGSize(width: $0.width, height: $0.height) })
+        if popover.activeCardID != nil {
+          hover.thumbnailHover(.ended, cardID: card.id, imageSize: nil)
+        } else {
+          hover.thumbnailHover(
+            phase, cardID: card.id,
+            imageSize: card.thumbnail.map { CGSize(width: $0.width, height: $0.height) })
+        }
       }
       .overlay(alignment: .topLeading) {
         if let choice = CompressFormatChoice(card) {
@@ -836,8 +1044,8 @@ struct CompressShelfCell: View {
           }
         }
       }
-      .overlay(alignment: .bottomTrailing) {
-        if hovered && !status.isPending {
+      .overlay(alignment: .bottom) {
+        if (hovered || isPopoverActive) && !status.isPending {
           actionBar(status).dropZoneLayout(.shelfBar, card: card.id)
         }
       }
@@ -863,6 +1071,7 @@ struct CompressShelfCell: View {
     .contentShape(Rectangle())
     .opacity(status.kind == .trashed ? M.reviewDimmedOpacity : 1)
     .onHover { hovered = $0 }
+    .onDisappear { popover.forget(card.id) }
     .contextMenu { CompressCardContextMenu(card: card, status: status, model: model) }
     .accessibilityAction(named: CompressCardActions.remove.help) {
       if CompressCardActions.canRemove(status) { model.remove(card.id) }
@@ -904,24 +1113,106 @@ struct CompressShelfCell: View {
     let specs = CompressCardActions.specs(for: status)
     return HStack(spacing: M.imagePillButtonGap) {
       ForEach(Array(specs.enumerated()), id: \.element.id) { index, spec in
-        Button {
-          CompressCardActions.perform(spec, card: card.id, model: model)
-        } label: {
-          Image(systemName: spec.symbol)
-        }
-        .buttonStyle(DropZoneGlyphButtonStyle(symbol: spec.symbol))
-        // Over the picture; the trailing end of the bar is the cell's.
-        .dropZoneHelp(spec.help, alignment: index == 0 ? .center : .trailing)
-        .accessibilityLabel(spec.help)
-        .disabled(!CompressCardActions.isEnabled(spec, card: card, status: status))
+        CompressCardActionButton(
+          spec: spec,
+          card: card,
+          status: status,
+          model: model,
+          hover: hover,
+          popover: popover,
+          defaultQuality: defaultQuality,
+          helpAlignment: index == 0 ? .center : .trailing,
+          tintColor: Color(red: 131.0 / 255, green: 165.0 / 255, blue: 152.0 / 255))
       }
     }
     .environment(\.dropZoneCompact, compact)
     .environment(\.dropZoneCardHovered, true)
+    .environment(\.dropZoneFiveButtons, specs.count >= 5)
     .padding(M.imagePillPadding)
     .dropZoneImageGlass(RoundedRectangle(cornerRadius: M.imagePillRadius, style: .continuous))
     .fixedSize()
     .padding(M.imagePillInset)
+  }
+}
+
+/// Shared card action button supporting the compression presets/slider popover.
+private struct CompressCardActionButton: View {
+  let spec: DropZoneCardActionSpec
+  let card: CompressZoneModel.Card
+  let status: CompressCardStatus
+  let model: CompressZoneModel
+  let hover: DropZoneHoverPreview
+  let popover: CompressCardPopoverState
+  let defaultQuality: CompressionQuality
+  let helpAlignment: HorizontalAlignment
+  let tintColor: Color
+
+  var body: some View {
+    let enabled = CompressCardActions.isEnabled(spec, card: card, status: status)
+    let isCompression = spec.id == CompressCardActions.compression.id
+    let effective = card.effectiveCompression(default: defaultQuality)
+    let tint: Color? =
+      (isCompression && card.requestedCompression != nil && enabled) ? tintColor : nil
+    let helpText = isCompression ? "Compression · \(effective.percent)%" : spec.help
+
+    Button {
+      if isCompression {
+        popover.toggleSlider(for: card.id)
+      } else {
+        CompressCardActions.perform(spec, card: card.id, model: model)
+      }
+    } label: {
+      Image(systemName: spec.symbol)
+    }
+    .buttonStyle(DropZoneGlyphButtonStyle(symbol: spec.symbol, tint: tint))
+    .modifier(
+      CompressionButtonHooks(
+        isCompression: isCompression, cardID: card.id, enabled: enabled,
+        popover: popover, hover: hover))
+    .dropZoneHelp(
+      helpText, alignment: helpAlignment,
+      suppressed: isCompression)
+    .accessibilityLabel(isCompression ? "Compression, \(effective.percent)%" : spec.help)
+    .modifier(CompressionAccessibilityHint(isCompression: isCompression))
+    .fixedSize()
+    .disabled(!enabled)
+  }
+}
+
+private struct CompressionButtonHooks: ViewModifier {
+  let isCompression: Bool
+  let cardID: UUID
+  let enabled: Bool
+  let popover: CompressCardPopoverState
+  let hover: DropZoneHoverPreview
+
+  func body(content: Content) -> some View {
+    if isCompression {
+      content
+        .onGeometryChange(for: CGRect.self) {
+          $0.frame(in: .named(DropZoneView.space))
+        } action: { frame in
+          popover.anchors[cardID] = frame
+        }
+        .onHover { inside in
+          popover.buttonHover(inside, cardID: cardID, enabled: enabled)
+          hover.controlHover(inside || popover.activeCardID == cardID, cardID: cardID)
+        }
+    } else {
+      content
+    }
+  }
+}
+
+private struct CompressionAccessibilityHint: ViewModifier {
+  let isCompression: Bool
+
+  func body(content: Content) -> some View {
+    if isCompression {
+      content.accessibilityHint("Hover for presets or click for slider")
+    } else {
+      content
+    }
   }
 }
 
@@ -931,16 +1222,21 @@ struct CompressShelfCell: View {
 /// the single-image card: three stacked thumbnails with the progress ring
 /// round them, the count, the batch's state and its details, and the icon
 /// row. Clicking the card's empty space brings the batch window forward.
-struct CompressBatchCardView: View {
+struct CompressBatchCardView: View, Equatable {
   let batch: CompressZoneModel.BatchCard
-  @ObservedObject var model: CompressZoneModel
-  @ObservedObject var state: DropZoneViewState
+  let model: CompressZoneModel
+  let hover: DropZoneHoverPreview
+  let reducesMotion: Bool
   var compact = false
   @Environment(\.colorScheme) private var colorScheme
   @State private var hovered = false
 
   private var palette: DropZonePalette { .of(colorScheme) }
   private typealias M = DesignMetrics.dropZone
+
+  static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.batch == rhs.batch && lhs.reducesMotion == rhs.reducesMotion && lhs.compact == rhs.compact
+  }
 
   static let showWindow = DropZoneCardActionSpec(id: "window", symbol: "macwindow", help: "Show Window")
   static let restore = DropZoneCardActionSpec(
@@ -1053,11 +1349,11 @@ struct CompressBatchCardView: View {
         switch batch.state {
         case .notStarted:
           DropZoneProgressRing(
-            waiting: true, tint: palette.compress.zone, reducesMotion: state.reducesMotion)
+            waiting: true, tint: palette.compress.zone, reducesMotion: reducesMotion)
         case .running(let done, let total):
           DropZoneProgressRing(
             waiting: false, share: total > 0 ? Double(done) / Double(total) : 0,
-            tint: palette.compress.zone, reducesMotion: state.reducesMotion)
+            tint: palette.compress.zone, reducesMotion: reducesMotion)
         case .finished:
           EmptyView()
         }
@@ -1148,7 +1444,7 @@ struct CompressBatchCardView: View {
     }
     .frame(width: side, height: side)
     .overlay { ring }
-    .animation(DropZonePanelMotion.status(reducesMotion: state.reducesMotion), value: batch.state)
+    .animation(DropZonePanelMotion.status(reducesMotion: reducesMotion), value: batch.state)
     .accessibilityHidden(true)
   }
 

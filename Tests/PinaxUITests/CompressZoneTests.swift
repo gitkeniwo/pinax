@@ -316,7 +316,7 @@ import UniformTypeIdentifiers
     // After a restore its icon takes Restore's place, so the row stays one line.
     #expect(
       CompressCardActions.specs(for: status(.restored)).map(\.id)
-        == ["compressAgain", "reveal", "copy", "open"])
+        == ["compressAgain", "compression", "reveal", "copy", "open"])
     #expect(
       CompressCardActions.specs(for: status(.notRestored(.outputChanged))).first?.help
         == "Show Original")
