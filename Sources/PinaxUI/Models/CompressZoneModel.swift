@@ -56,6 +56,10 @@ public final class CompressZoneModel: ObservableObject {
     /// The format last chosen on the pill, for a card whose new copy was
     /// then skipped.
     public var requestedOutput: LocalOutputFormat?
+    /// Per-card compression strength override chosen via the card controls.
+    public var requestedCompression: CompressionQuality?
+    /// Per-card downscale factor override chosen via the card controls.
+    public var requestedDownscale: Double?
 
     public init(
       id: UUID = UUID(), original: URL, phase: Phase = .waiting, thumbnail: CGImage? = nil,
@@ -107,11 +111,22 @@ public final class CompressZoneModel: ObservableObject {
       return false
     }
 
+    public func effectiveCompression(default fallback: CompressionQuality) -> CompressionQuality {
+      requestedCompression ?? fallback
+    }
+
+    public func effectiveDownscale(default fallback: Double) -> Double {
+      requestedDownscale ?? fallback
+    }
+
     public static func == (lhs: Card, rhs: Card) -> Bool {
       lhs.id == rhs.id && lhs.original == rhs.original && lhs.phase == rhs.phase
         && lhs.thumbnail === rhs.thumbnail && lhs.originalBytes == rhs.originalBytes
         && lhs.sourceMime == rhs.sourceMime && lhs.result == rhs.result
         && lhs.addsToPhotos == rhs.addsToPhotos
+        && lhs.requestedOutput == rhs.requestedOutput
+        && lhs.requestedCompression == rhs.requestedCompression
+        && lhs.requestedDownscale == rhs.requestedDownscale
     }
   }
 
@@ -800,6 +815,52 @@ public final class CompressZoneModel: ObservableObject {
 
   // MARK: - Card actions
 
+  /// Builds effective compression settings for a card by starting from its
+  /// origin defaults and layering any per-card overrides.
+  private func cardSettings(for card: Card) -> LocalCompressSettings {
+    var settings = self.settings(for: card.origin)
+    if let output = card.requestedOutput {
+      settings.output = output
+    }
+    if let compression = card.requestedCompression {
+      settings.options.quality = compression
+    }
+    if let downscale = card.requestedDownscale {
+      settings.downscale = downscale < 1 ? downscale : nil
+    }
+    return settings
+  }
+
+  private func isRecompressible(_ card: Card) -> Bool {
+    guard !card.hasNoFile, !card.phase.isPending, !card.isFailed else { return false }
+    switch card.phase {
+    case .done(let result):
+      return card.result?.backup != nil || result.skip != nil
+    case .restored:
+      return card.result?.backup != nil
+    case .receiving, .notReceived, .waiting, .compressing,
+      .notRestored, .backupExpired, .movedToTrash:
+      return false
+    }
+  }
+
+  private func recompressCard(_ id: UUID, apply: (inout Card) -> Void) {
+    guard !isPreview, let index = cards.firstIndex(where: { $0.id == id }),
+      isRecompressible(cards[index])
+    else { return }
+    apply(&cards[index])
+    let settings = cardSettings(for: cards[index])
+    if let ref = cards[index].result?.backup {
+      redo(id, ref: ref, settings: settings)
+    } else if case .done(let result) = cards[index].phase,
+      result.outcome == .skipped(.alreadyCompressed)
+    {
+      recompressMarked(id, file: result.source, settings: settings)
+    } else if case .done(let result) = cards[index].phase, result.skip != nil {
+      recompressSkipped(id, file: result.source, settings: settings)
+    }
+  }
+
   /// The format pill: the same image again in `output`, from its backup or
   /// the original.
   public func setOutput(_ id: UUID, _ output: LocalOutputFormat) {
@@ -808,9 +869,19 @@ public final class CompressZoneModel: ObservableObject {
       CompressFormatChoice(cards[index])?.current != output
     else { return }
     cards[index].requestedOutput = output
-    var settings = self.settings(for: cards[index].origin)
-    settings.output = output
-    redo(id, ref: ref, settings: settings)
+    redo(id, ref: ref, settings: cardSettings(for: cards[index]))
+  }
+
+  /// Recompresses a card with a per-card compression strength override.
+  public func setCompression(_ id: UUID, _ quality: CompressionQuality) {
+    recompressCard(id) { $0.requestedCompression = quality }
+  }
+
+  /// Recompresses a card with a per-card downscale factor override.
+  public func setDownscale(_ id: UUID, _ downscale: Double) {
+    guard downscale > 0 else { return }
+    let normalized = downscale >= 1.0 ? 1.0 : downscale
+    recompressCard(id) { $0.requestedDownscale = normalized }
   }
 
   /// Compress Again, with the settings as they are now: on a restored
@@ -818,16 +889,27 @@ public final class CompressZoneModel: ObservableObject {
   /// original Pinax kept, or the file itself when there is none.
   public func compressAgain(_ id: UUID) {
     guard !isPreview, let card = cards.first(where: { $0.id == id }) else { return }
+    let settings = cardSettings(for: card)
     if card.phase == .restored, let ref = card.result?.backup {
-      redo(id, ref: ref, settings: settings(for: card.origin))
+      redo(id, ref: ref, settings: settings)
     } else if case .done(let result) = card.phase,
       result.outcome == .skipped(.alreadyCompressed)
     {
-      recompressMarked(id, file: result.source, settings: settings(for: card.origin))
+      recompressMarked(id, file: result.source, settings: settings)
     }
   }
 
   private func recompressMarked(_ id: UUID, file: URL, settings: LocalCompressSettings) {
+    recompress(id, file: file, settings: settings, skipsMarked: true)
+  }
+
+  private func recompressSkipped(_ id: UUID, file: URL, settings: LocalCompressSettings) {
+    recompress(id, file: file, settings: settings, skipsMarked: false)
+  }
+
+  private func recompress(
+    _ id: UUID, file: URL, settings: LocalCompressSettings, skipsMarked: Bool
+  ) {
     if !isProcessing { progressIDs = [] }
     setPhase(.compressing, for: id)
     progressIDs.insert(id)
@@ -835,8 +917,8 @@ public final class CompressZoneModel: ObservableObject {
     let activity = self.activity
     Task { [weak self] in
       let run = await compressor.compress(
-        [file], settings: settings, recompressesSame: true, activity: activity,
-        source: .dropZone)
+        [file], settings: settings, skipsMarked: skipsMarked, recompressesSame: true,
+        activity: activity, source: .dropZone)
       await MainActor.run { [weak self] in
         guard let self, let index = self.cards.firstIndex(where: { $0.id == id }),
           let result = run.results.first

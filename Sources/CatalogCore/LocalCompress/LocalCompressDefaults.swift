@@ -118,7 +118,7 @@ public enum LocalCompressDefaults: Sendable {
   /// formats few apps can show.
   public static let keepFormatConversions: Set<ConvertibleFormat> = ConvertibleFormat.defaults
     .subtracting([.png])
-  public static let downscaleChoices: [Double] = [1, 0.75, 0.5, 0.25]
+  public static let downscaleChoices: [Double] = [1, 0.9, 0.85, 0.8, 0.75, 0.7, 0.6, 0.5, 0.4, 0.25]
 
   public enum Keys: Sendable {
     public static let prefix = "pinax.compressZone."
