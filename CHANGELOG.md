@@ -6,6 +6,9 @@ Entries marked **Upgrade note** need action before or after upgrading.
 
 ## Unreleased
 
+### Fixed
+- With several images selected, the inspector shows the Add Tag… and Archive (or Put Back) buttons' labels again; Add to Project… no longer takes the whole row.
+
 ## 0.4.7 — 2026-12-20
 
 ### Added

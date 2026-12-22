@@ -93,7 +93,7 @@ struct LibrarySelectionHero: View {
   private var batchButtons: some View {
     let target = model.selectionTargetIfAny
     let putBack = target.map(model.isArchived) ?? false
-    return HStack(spacing: Metrics.rowSpacing) {
+    return WeightedRow(spacing: Metrics.rowSpacing) {
       Button {
         if let target {
           model.beginContextTagEditing(for: target, anchor: GalleryModel.inspectorEditorAnchor)
@@ -104,7 +104,6 @@ struct LibrarySelectionHero: View {
       .modifier(
         AssetContextEditorPopover(
           model: model, rowID: GalleryModel.inspectorEditorAnchor, arrowEdge: .bottom))
-      .layoutPriority(1)
 
       Menu {
         ForEach(model.projects, id: \.slug) { project in
@@ -117,9 +116,10 @@ struct LibrarySelectionHero: View {
       } label: {
         batchLabel("Add to Project…")
       }
+      .menuStyle(.button)
       .menuIndicator(.hidden)
       .disabled(model.projects.isEmpty)
-      .layoutPriority(Metrics.projectButtonWeight)
+      .rowWeight(Metrics.projectButtonWeight)
 
       Button {
         guard let target else { return }
@@ -129,8 +129,8 @@ struct LibrarySelectionHero: View {
       } label: {
         batchLabel(putBack ? "Put Back" : "Archive")
       }
-      .layoutPriority(1)
     }
+    .buttonStyle(InspectorActionPillButtonStyle(height: Metrics.buttonHeight))
     .disabled(model.editor == nil || target == nil || model.isSavingEdit)
   }
 

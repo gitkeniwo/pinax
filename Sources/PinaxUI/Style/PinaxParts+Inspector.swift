@@ -324,10 +324,11 @@ struct InspectorActionIconButtonStyle: ButtonStyle {
 }
 
 /// Text pill in the Source & Link action bar's look: grp fill, hairline ring,
-/// `subheadline` medium label, 24 pt tall. For labelled actions that sit beside
+/// `subheadline` medium label, 24 pt tall by default. For labelled actions that sit beside
 /// `InspectorActionIconButtonStyle` buttons.
 struct InspectorActionPillButtonStyle: ButtonStyle {
   var foreground: AnyShapeStyle = AnyShapeStyle(.primary)
+  var height: CGFloat = DesignMetrics.inspectorLink.actionHeight
   @State private var isHovered = false
   @Environment(\.isEnabled) private var isEnabled
 
@@ -340,7 +341,7 @@ struct InspectorActionPillButtonStyle: ButtonStyle {
       .foregroundStyle(foreground)
       .lineLimit(1)
       .padding(.horizontal, DesignMetrics.inspectorLink.splitMainHorizontalPadding)
-      .frame(height: DesignMetrics.inspectorLink.actionHeight)
+      .frame(height: height)
       .background(
         isHovered && isEnabled ? PinaxPalette.inspectorButtonHover : PinaxPalette.grp,
         in: shape)
