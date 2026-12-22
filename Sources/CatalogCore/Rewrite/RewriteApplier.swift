@@ -56,7 +56,7 @@ public enum RewriteApplyError: Error, Equatable, CustomStringConvertible {
 public enum RewriteApplier {
   /// `~/Library/Application Support/tech.gitkeniwo.pinax/rewrite-backups/`.
   public static func defaultBackupRoot(
-    homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    homeDirectory: URL = FileManager.default.userHomeDirectory
   ) -> URL {
     homeDirectory.appendingPathComponent(
       "Library/Application Support/tech.gitkeniwo.pinax/rewrite-backups", isDirectory: true)

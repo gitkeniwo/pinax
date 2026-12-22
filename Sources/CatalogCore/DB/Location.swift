@@ -15,7 +15,7 @@ public enum DatabaseLocationError: Error, Equatable, LocalizedError {
 public enum DBLocation {
   public static func locate(
     environment: [String: String] = ProcessInfo.processInfo.environment,
-    homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    homeDirectory: URL = FileManager.default.userHomeDirectory
   ) -> URL {
     if let configuredPath = environment["PINAX_DB"], !configuredPath.isEmpty {
       let expandedPath = (configuredPath as NSString).expandingTildeInPath
@@ -46,7 +46,7 @@ public enum DBLocation {
     inLibrary path: String,
     currentDirectory: URL = URL(
       fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true),
-    homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    homeDirectory: URL = FileManager.default.userHomeDirectory
   ) -> URL {
     let expanded =
       path == "~" || path.hasPrefix("~/")
@@ -84,7 +84,7 @@ public enum DBLocation {
 
   public static func resolve(
     environment: [String: String] = ProcessInfo.processInfo.environment,
-    homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+    homeDirectory: URL = FileManager.default.userHomeDirectory,
     fileManager: FileManager = .default
   ) throws -> URL {
     let databaseURL = locate(environment: environment, homeDirectory: homeDirectory)
