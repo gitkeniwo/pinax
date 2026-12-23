@@ -6,6 +6,9 @@ Entries marked **Upgrade note** need action before or after upgrading.
 
 ## Unreleased
 
+### Added
+- View › Refresh (⌘R) and a Refresh button in the main window's toolbar read the library again.
+
 ## 0.4.8 — 2026-12-23
 
 ### Fixed

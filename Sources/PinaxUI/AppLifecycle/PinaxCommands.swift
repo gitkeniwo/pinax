@@ -63,6 +63,14 @@ public struct PinaxCommands: Commands {
       showProjectSettings: { [app] in app.showCurrentProjectSettings() })
   }
 
+  /// View ▸ Refresh, over the app's gallery, so it works whichever window
+  /// is key.
+  var refreshItem: RefreshMenuItem {
+    RefreshMenuItem(
+      isEnabled: app.openState == .open,
+      refresh: { [app] in await app.gallery?.refresh() })
+  }
+
   /// File ▸ the libraries on this Mac, from the list in memory: opening the
   /// menu looks at no disk.
   var libraryItems: LibraryMenuItems {
@@ -222,6 +230,10 @@ public struct PinaxCommands: Commands {
     }
 
     CommandGroup(after: .toolbar) {
+      refreshItem
+
+      Divider()
+
       Picker("View Mode", selection: viewModeBinding) {
         Text("Grid").tag(GalleryModel.ViewMode.grid)
           .keyboardShortcut("1")
@@ -412,6 +424,20 @@ struct SizeMenuItems: View {
     }
     .keyboardShortcut("-", modifiers: .command)
     .disabled(!canMakeSmaller)
+  }
+}
+
+/// View ▸ Refresh (⌘R).
+struct RefreshMenuItem: View {
+  let isEnabled: Bool
+  let refresh: () async -> Void
+
+  var body: some View {
+    Button("Refresh") {
+      Task { await refresh() }
+    }
+    .keyboardShortcut("r")
+    .disabled(!isEnabled)
   }
 }
 

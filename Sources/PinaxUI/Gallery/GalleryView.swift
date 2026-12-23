@@ -343,7 +343,7 @@ public struct GalleryView: View {
       // navigator — disabled in place on the report surfaces (and the grid
       // pair in table mode), never removed, so the toolbar cannot reflow.
       // The window title leads; view mode is the centred item;
-      // the trailing side reads grid pair → Share → ♥ → Search, ahead of
+      // the trailing side reads grid pair → Refresh → Share → ♥ → Search, ahead of
       // the inspector toggle the mount appends. `.automatic` keeps the pair
       // out of the navigational items AppKit places before the title, and
       // no placement puts it right after the title (measured). AppKit
@@ -377,6 +377,8 @@ public struct GalleryView: View {
               && model.shownSelection != .missingObjects)
       }
       ToolbarItemGroup(placement: .primaryAction) {
+        // Enabled on every surface.
+        RefreshToolbarButton(model: model)
         ShareToolbarButton(model: model)
           .disabled(!showsAssetToolbar && !showsUsageImages)
         FavoriteToolbarButton(model: model)

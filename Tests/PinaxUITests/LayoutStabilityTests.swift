@@ -961,7 +961,7 @@ import Testing
   // MARK: - Toolbar arrangement is stable
 
   /// View mode is the toolbar's centred item; after it
-  /// the grid pair, Share, ♥ and Search, then the inspector toggle; and the
+  /// the grid pair, Refresh, Share, ♥ and Search, then the inspector toggle; and the
   /// item count holds under all four navigators in both view modes. The
   /// grid group is recognised by the zoom slider inside its view, the
   /// others by their labels.
@@ -1013,9 +1013,9 @@ import Testing
     // The inspector-tracking separator comes and goes with docking; it is
     // the mount's concern, so it is left out of the comparison.
     // View mode is AppKit's centred item; the trailing side reads
-    // title → grid pair → Share → ♥ → Search → the inspector toggle.
+    // title → grid pair → Refresh → Share → ♥ → Search → the inspector toggle.
     let expected = [
-      "sidebar", "sidebar-separator", "centred:View mode", "flex", "title", "grid", "Share",
+      "sidebar", "sidebar-separator", "centred:View mode", "flex", "title", "grid", "Refresh", "Share",
       "Favorite", "Search", "flex", "inspector",
     ]
     for (key, value) in arrangements.sorted(by: { $0.key < $1.key }) {

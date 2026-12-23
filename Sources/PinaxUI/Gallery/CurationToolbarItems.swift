@@ -57,6 +57,39 @@ struct ShareToolbarButton: View {
   }
 }
 
+/// The toolbar's Refresh: View ▸ Refresh in another place. While it runs a
+/// small spinner stands where the arrow was; with Reduce Motion the arrow
+/// stays and greys.
+struct RefreshToolbarButton: View {
+  @ObservedObject var model: GalleryModel
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  static let symbol = "arrow.clockwise"
+
+  static func help(lastRefreshed: Date?) -> String {
+    let title = "Refresh (⌘R)"
+    guard let lastRefreshed else { return title }
+    return "\(title)\nLast refreshed \(lastRefreshed.formatted(date: .omitted, time: .shortened))"
+  }
+
+  private var showsSpinner: Bool { model.isRefreshing && !reduceMotion }
+
+  var body: some View {
+    Button {
+      Task { await model.refresh() }
+    } label: {
+      Label("Refresh", systemImage: Self.symbol)
+        // Hidden, not removed: the item keeps its width.
+        .opacity(showsSpinner ? 0 : 1)
+        .overlay {
+          if showsSpinner { ProgressView().controlSize(.small) }
+        }
+    }
+    .help(Self.help(lastRefreshed: model.lastRefreshed))
+    .disabled(model.isRefreshing)
+  }
+}
+
 /// Where the system share menu opens: `NSSharingServicePicker` needs an
 /// `NSView` to hang from, and a SwiftUI toolbar button does not expose one,
 /// so this empty view sits behind the Share button and stands in for it.
