@@ -1304,6 +1304,10 @@ public final class GalleryModel: ObservableObject {
   @Published public private(set) var isRefreshing = false
   /// When the catalog was last read again, by hand or after an outside change.
   @Published public private(set) var lastRefreshed: Date?
+  /// When the last manual refresh could not sync with the iPhone.
+  @Published public private(set) var syncFailedAt: Date?
+  /// Syncs before a manual refresh. False when that failed.
+  var onSync: (() async -> Bool)?
   /// What a manual refresh reads again outside the gallery.
   var onRefresh: (() async -> Void)?
   static let minimumRefreshShown = Duration.milliseconds(400)
@@ -4265,13 +4269,14 @@ public final class GalleryModel: ObservableObject {
   }
 
   /// View ▸ Refresh and the toolbar's button: everything that reads the
-  /// catalog reads it again, changed or not. A second call while one runs
-  /// does nothing.
+  /// catalog reads it again, changed or not, after the iPhone's changes are in.
+  /// A second call while one runs does nothing.
   public func refresh() async {
     guard !isRefreshing else { return }
     isRefreshing = true
     // A read too quick to see still shows that it happened.
     let shown = Task { try? await Task.sleep(for: Self.minimumRefreshShown) }
+    syncFailedAt = await onSync?() == false ? Date() : nil
     await onRefresh?()
     await refreshAfterOutsideChange(includingReports: true)
     await shown.value

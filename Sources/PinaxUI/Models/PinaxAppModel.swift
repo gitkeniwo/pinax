@@ -937,6 +937,7 @@ public final class PinaxAppModel: ObservableObject {
       }
     }
     gallery.onOpenBackendSettings = { [weak self] slug in self?.showBackendSettings(slug: slug) }
+    gallery.onSync = { [weak self] in await self?.devices.syncForRefresh() ?? true }
     gallery.onRefresh = { [weak self] in await self?.refreshForGallery() }
     gallery.onDomainsChanged = { [weak self, weak backends, weak settings] in
       self?.invalidateMenuBarData()

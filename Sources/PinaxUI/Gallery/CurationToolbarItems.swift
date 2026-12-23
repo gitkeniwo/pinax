@@ -66,8 +66,11 @@ struct RefreshToolbarButton: View {
 
   static let symbol = "arrow.clockwise"
 
-  static func help(lastRefreshed: Date?) -> String {
+  static func help(lastRefreshed: Date?, syncFailedAt: Date? = nil) -> String {
     let title = "Refresh (⌘R)"
+    if let syncFailedAt {
+      return "\(title)\nCouldn’t sync \(syncFailedAt.formatted(date: .omitted, time: .shortened))"
+    }
     guard let lastRefreshed else { return title }
     return "\(title)\nLast refreshed \(lastRefreshed.formatted(date: .omitted, time: .shortened))"
   }
@@ -85,7 +88,7 @@ struct RefreshToolbarButton: View {
           if showsSpinner { ProgressView().controlSize(.small) }
         }
     }
-    .help(Self.help(lastRefreshed: model.lastRefreshed))
+    .help(Self.help(lastRefreshed: model.lastRefreshed, syncFailedAt: model.syncFailedAt))
     .disabled(model.isRefreshing)
   }
 }
