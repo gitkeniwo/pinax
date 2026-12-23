@@ -83,6 +83,8 @@ extension PinaxPalette {
     case (.projects, true): pair = (0x8ec07c, 0x689d6a)
     case (.backends, false): pair = (0xb16286, 0x8f3f71)
     case (.backends, true): pair = (0xd3869b, 0xb16286)
+    case (.devices, false): pair = (0x458588, 0x076678)
+    case (.devices, true): pair = (0x83a598, 0x458588)
     case (.maintenance, false): pair = (0x98971a, 0x79740e)
     case (.maintenance, true): pair = (0xb8bb26, 0x98971a)
     }

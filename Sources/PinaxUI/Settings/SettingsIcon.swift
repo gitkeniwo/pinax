@@ -53,6 +53,7 @@ extension SettingsTab {
     case .libraries: "books.vertical.fill"
     case .projects: "folder.fill.badge.gearshape"
     case .backends: "externaldrive.fill"
+    case .devices: "iphone"
     case .maintenance: "checkmark.shield.fill"
     }
   }
