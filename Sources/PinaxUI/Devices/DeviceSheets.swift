@@ -12,46 +12,73 @@ struct DeviceSetupSheet: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: Metrics.spacing) {
-      SetupTitle(
-        title: model.isChange ? "Change Syncing" : "Set Up Syncing",
-        subtitle: "The bucket must be private and separate from your images.")
-      Group {
-        SetupCard {
-          SetupFieldRow {
-            Text("Library")
-          } field: {
-            library
-          }
-          SettingsRowDivider()
-          DeviceFieldRow("Endpoint", text: $model.endpoint, prompt: "https://")
-            .focused($isEndpointFocused)
-          SettingsRowDivider()
-          DeviceFieldRow("Private bucket", text: $model.bucket)
-        }
-        DeviceGroup("Token for this Mac") {
-          SetupCard {
-            DeviceCreateTokenRow()
-            SettingsRowDivider()
-            DeviceValueRow("Permission", ["Object Read & Write"])
-            SettingsRowDivider()
-            DeviceValueRow("Bucket", [model.bucket.isEmpty ? "Your private bucket" : model.bucket])
-          }
-          SetupCard {
-            DeviceKeyRows(
-              accessKeyID: $model.accessKeyID, secretAccessKey: $model.secretAccessKey,
-              accessKeyIDMessage: model.keyProblem.accessKeyID,
-              secretAccessKeyMessage: model.keyProblem.secretAccessKey)
+      SetupTitle(title: title, subtitle: subtitle)
+      DeviceScrollingForm {
+        VStack(alignment: .leading, spacing: Metrics.spacing) {
+          if model.purpose == .token {
+            token
+          } else {
+            DeviceGroup("Private bucket") { bucket }
+            DeviceGroup("Token for this Mac") { token }
           }
         }
+        .disabled(model.isWorking)
       }
-      .disabled(model.isWorking)
       DeviceSheetFooter(
-        action: model.isChange ? "Save" : "Set Up", isWorking: model.isWorking, error: model.error,
-        canSubmit: model.canSubmit, cancel: cancel, submit: model.submit)
+        action: model.purpose == .first ? "Set Up" : "Save", isWorking: model.isWorking,
+        error: model.error, canSubmit: model.canSubmit, cancel: cancel, submit: model.submit)
     }
     .deviceSheet()
     .onChange(of: isEndpointFocused) { _, isFocused in
       if !isFocused { model.splitEndpoint() }
+    }
+  }
+
+  private var title: String {
+    switch model.purpose {
+    case .first: "Set Up Syncing"
+    case .change: "Change Syncing"
+    case .token: "Change This Mac’s Token"
+    }
+  }
+
+  private var subtitle: String {
+    model.purpose == .token
+      ? "Used only by this Mac to sync."
+      : "One private bucket serves the whole library, all projects."
+  }
+
+  private var bucket: some View {
+    SetupCard {
+      DeviceCloudflareRow(
+        "Create a bucket in Cloudflare R2", subtitle: "Private, and not your image bucket.")
+      SettingsRowDivider()
+      SetupFieldRow {
+        Text("Library")
+      } field: {
+        library
+      }
+      SettingsRowDivider()
+      DeviceFieldRow("Bucket name", text: $model.bucket)
+      SettingsRowDivider()
+      DeviceFieldRow("Endpoint", text: $model.endpoint, prompt: "https://")
+        .focused($isEndpointFocused)
+    }
+  }
+
+  @ViewBuilder private var token: some View {
+    SetupCard {
+      DeviceCreateTokenRow()
+      SettingsRowDivider()
+      DeviceValueRow("Permission", ["Object Read & Write"])
+      SettingsRowDivider()
+      DeviceValueRow("Bucket", [model.bucket.isEmpty ? "Your private bucket" : model.bucket])
+    }
+    SetupCard {
+      DeviceKeyRows(
+        accessKeyID: $model.accessKeyID, secretAccessKey: $model.secretAccessKey,
+        accessKeyIDMessage: model.keyProblem.accessKeyID,
+        secretAccessKeyMessage: model.keyProblem.secretAccessKey)
     }
   }
 
@@ -264,10 +291,25 @@ private struct DeviceGroup<Content: View>: View {
 
 /// Where the token is made, in Cloudflare's words.
 private struct DeviceCreateTokenRow: View {
+  var body: some View {
+    DeviceCloudflareRow("Create an API token", subtitle: "R2 ▸ API Tokens ▸ Manage")
+  }
+}
+
+/// Something to do in Cloudflare, with the way there.
+private struct DeviceCloudflareRow: View {
   private static let page = URL(string: "https://dash.cloudflare.com/?to=/:account/r2/overview")!
 
+  let title: String
+  let subtitle: String
+
+  init(_ title: String, subtitle: String) {
+    self.title = title
+    self.subtitle = subtitle
+  }
+
   var body: some View {
-    SettingsRow("Create an API token", subtitle: "R2 ▸ API Tokens ▸ Manage") {
+    SettingsRow(title, subtitle: subtitle) {
       Button("Open Cloudflare…") { NSWorkspace.shared.open(Self.page) }
     }
   }

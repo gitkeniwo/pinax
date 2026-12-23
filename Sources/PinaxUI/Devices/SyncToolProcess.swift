@@ -18,6 +18,10 @@ public struct SyncToolOutput: Equatable, Sendable {
 /// travel nowhere else.
 public protocol SyncToolRunning: Sendable {
   var isInstalled: Bool { get }
+  /// The script that builds and installs the tool is there.
+  var canInstall: Bool { get }
+  /// Runs that script, which takes minutes.
+  func install() async throws -> SyncToolOutput
   /// Throws `SyncToolError.timedOut`, or `CancellationError` when the calling
   /// task was cancelled; the tool has been told to stop in either case.
   func run(_ arguments: [String], input: Data?, timeout: TimeInterval) async throws -> SyncToolOutput
@@ -29,26 +33,46 @@ public struct SyncToolProcess: SyncToolRunning {
   static let updateCommand = "~/ws/pinax-ios/Scripts/install-sync.sh"
 
   let executable: URL
+  let installer: URL
+  /// A first build fetches and compiles everything.
+  private static let installTimeout: TimeInterval = 30 * 60
   /// How long the tool has to end after SIGTERM before SIGKILL.
   static let killDelay: TimeInterval = 2
 
   public init() {
     self.init(
       executable: FileManager.default.homeDirectoryForCurrentUser
-        .appending(path: ".local/bin/pinax-sync"))
+        .appending(path: ".local/bin/pinax-sync"),
+      installer: URL(filePath: (Self.updateCommand as NSString).expandingTildeInPath))
   }
 
-  init(executable: URL) {
+  init(executable: URL, installer: URL = URL(filePath: "/nonexistent")) {
     self.executable = executable
+    self.installer = installer
   }
 
   public var isInstalled: Bool {
     FileManager.default.isExecutableFile(atPath: executable.path)
   }
 
+  public var canInstall: Bool {
+    FileManager.default.fileExists(atPath: installer.path)
+  }
+
+  public func install() async throws -> SyncToolOutput {
+    try await run(
+      URL(filePath: "/bin/bash"), [installer.path], input: nil, timeout: Self.installTimeout)
+  }
+
   public func run(_ arguments: [String], input: Data?, timeout: TimeInterval) async throws
     -> SyncToolOutput
   {
+    try await run(executable, arguments, input: input, timeout: timeout)
+  }
+
+  private func run(
+    _ executable: URL, _ arguments: [String], input: Data?, timeout: TimeInterval
+  ) async throws -> SyncToolOutput {
     let child = SyncToolChild()
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in

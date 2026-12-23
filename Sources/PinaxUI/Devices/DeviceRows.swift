@@ -173,6 +173,24 @@ private struct DeviceDetails: View {
 
 /// A phone in words.
 enum DeviceWords {
+  /// Nil when the tool cannot say.
+  static func macToken(_ status: SyncStatus) -> String? {
+    switch status.tokenState {
+    case "missing": "Missing"
+    case "refused": "Refused"
+    default: status.keyHint.map { ending([$0]) }
+    }
+  }
+
+  static func deleting(_ closed: [String], asked: Bool) -> String {
+    asked
+      ? "Still no access to \(closed.joined(separator: ", ")). Choose Always Allow."
+      : "macOS asks for your password. Choose Always Allow."
+  }
+
+  static let stopping =
+    "iPhones keep what they have and get nothing new. To sync again, set up and pair each one again. The bucket and tokens can be deleted in Cloudflare."
+
   static func moment(_ date: Date, now: Date = .now) -> String {
     let time = PinaxFormat.checkedTime(date, now: now)
     return time.prefix(1).uppercased() + time.dropFirst()

@@ -113,8 +113,183 @@ import Testing
     let model = await ready(["catalogPath": "/tmp/other/catalog.sqlite", "libraryName": "Other"])
     model.beginSetup(open: library)
     let setup = try #require(model.setup)
-    #expect(setup.library.name == "Other" && setup.libraries.last == library && setup.isChange)
+    #expect(setup.library.name == "Other" && setup.libraries.last == library && setup.purpose == .change)
     #expect(setup.bucket == "pinax-sync")
+  }
+
+  // MARK: - Setting up from nothing
+
+  /// A Mac with nothing on it: each command changes what the next is told.
+  private final class BareMac: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isSetUp = false
+    private var isPublished = false
+    private var isAutomatic = false
+    let failsFirstSync: Bool
+
+    init(failsFirstSync: Bool = false) { self.failsFirstSync = failsFirstSync }
+
+    func answer(_ call: FakeSyncTool.Call) -> SyncToolOutput {
+      lock.withLock {
+        switch call.arguments.first {
+        case "setup":
+          isSetUp = true
+          return SyncToolOutput(status: 0, output: #"{"libraryName":"Pinax","catalogPath":"/a"}"#)
+        case "status":
+          guard isSetUp else { return FakeSyncTool.refusal("Not set up yet.") }
+          var fields: [String: Any?] = ["agent": isAutomatic ? "loaded" : "notInstalled"]
+          if !isPublished {
+            fields["snapshot"] = String?.none
+            fields["checkedAt"] = String?.none
+          }
+          return FakeSyncTool.status(fields)
+        case "devices": return FakeSyncTool.devices()
+        case "run":
+          if failsFirstSync { return FakeSyncTool.run(["error": "Offline."]) }
+          isPublished = true
+          return FakeSyncTool.run(["published": true])
+        case "install":
+          isAutomatic = true
+          return SyncToolOutput(status: 0, output: "Installed.")
+        case "reset":
+          isSetUp = false
+          return SyncToolOutput(status: 0, output: #"{"reset":true}"#)
+        default: return SyncToolOutput(status: 0, output: "")
+        }
+      }
+    }
+  }
+
+  private func setUpFromScratch(_ model: DevicesModel) async throws {
+    model.beginSetup(open: library, backends: backends)
+    let setup = try #require(model.setup)
+    setup.endpoint = "https://account.r2.cloudflarestorage.com"
+    setup.bucket = "pinax-sync"
+    setup.accessKeyID = "mac-id"
+    setup.secretAccessKey = "mac-secret"
+    await setup.setUp()
+    await model.followUp?.value
+  }
+
+  private func commands(_ tool: FakeSyncTool) -> [String] {
+    tool.calls.compactMap(\.arguments.first).filter { $0 != "status" && $0 != "devices" }
+  }
+
+  @Test("From no tool to ready: install, set up, then the first sync and the agent by themselves")
+  func firstSetup() async throws {
+    let mac = BareMac()
+    let tool = FakeSyncTool(isInstalled: false, canInstall: true) { mac.answer($0) }
+    let model = DevicesModel(tool: tool)
+    await model.refresh()
+    #expect(model.state == .missingTool && model.canInstall)
+    #expect(DevicesSummary(model).title == "Sync with your iPhone")
+    #expect(DevicesSummary(model).symbol == nil)
+    await model.install()
+    #expect(model.state == .notSetUp)
+    try await setUpFromScratch(model)
+    #expect(commands(tool) == ["install-tool", "setup", "run", "install"])
+    #expect(model.status?.snapshot != nil && model.status?.agent == .loaded)
+    #expect(model.failure == nil && model.work == nil)
+
+    await model.stopSyncing()
+    #expect(commands(tool).last == "reset")
+    #expect(model.state == .notSetUp && model.devices.isEmpty && model.failure == nil)
+    model.stopRefreshing()
+  }
+
+  @Test("A first sync that fails leaves syncing set up, with Sync Now to try again")
+  func firstSyncFails() async throws {
+    let mac = BareMac(failsFirstSync: true)
+    let tool = FakeSyncTool { mac.answer($0) }
+    let model = DevicesModel(tool: tool)
+    await model.refresh()
+    try await setUpFromScratch(model)
+    #expect(commands(tool) == ["setup", "run"])
+    #expect(model.status != nil && model.work == nil && !model.isAutomatic)
+    #expect(model.failure?.work == .syncing)
+    #expect(DevicesSummary(model).title == "Syncing failed")
+    model.stopRefreshing()
+  }
+
+  @Test("An install that fails says so and leaves the command to run by hand")
+  func installFails() async {
+    let tool = FakeSyncTool(isInstalled: false, canInstall: true) { _ in
+      SyncToolOutput(status: 1, output: "", errorOutput: "error: no such module")
+    }
+    let model = DevicesModel(tool: tool)
+    await model.refresh()
+    await model.install()
+    #expect(model.state == .missingTool && model.failure?.work == .installing)
+    #expect(DevicesSummary(model).title == "The sync tool was not installed")
+  }
+
+  // MARK: - The Mac's token and the rest
+
+  @Test("Changing the Mac's token keeps the library, the endpoint and the bucket")
+  func tokenChange() async throws {
+    let tool = FakeSyncTool { call in
+      switch call.arguments.first {
+      case "setup":
+        SyncToolOutput(status: 0, output: #"{"libraryName":"Pinax","catalogPath":"/a"}"#)
+      case "status":
+        FakeSyncTool.status([
+          "endpoint": "https://account.r2.cloudflarestorage.com", "tokenState": "missing",
+        ])
+      default: FakeSyncTool.refusal("No token in the Keychain. Run: pinax-sync setup")
+      }
+    }
+    let model = DevicesModel(tool: tool)
+    await model.refresh()
+    // Without its token the phones cannot be asked for, and the page still opens.
+    let status = try #require(model.status)
+    #expect(DeviceWords.macToken(status) == "Missing")
+    model.beginTokenChange()
+    let setup = try #require(model.setup)
+    setup.accessKeyID = "new-id"
+    setup.secretAccessKey = "new-secret"
+    await setup.setUp()
+    let input = try #require(tool.calls.last { $0.arguments.first == "setup" }?.input)
+    let sent = try #require(
+      JSONSerialization.jsonObject(with: Data(input.utf8)) as? [String: String])
+    #expect(
+      sent == [
+        "library": status.catalogPath, "endpoint": "https://account.r2.cloudflarestorage.com",
+        "bucket": "pinax-sync", "accessKeyID": "new-id", "secretAccessKey": "new-secret",
+      ])
+    #expect(model.followUp == nil)
+    model.stopRefreshing()
+  }
+
+  @Test("A new setup takes the one R2 endpoint the image buckets use, and nothing else")
+  func suggestedEndpoint() {
+    func row(_ slug: String, _ endpoint: String) -> BackendListRow {
+      BackendListRow(slug: slug, kind: "s3", bucket: "b", urlPrefix: "", endpoint: endpoint)
+    }
+    let one = "https://one.r2.cloudflarestorage.com"
+    let two = "https://two.r2.cloudflarestorage.com"
+    let other = "https://s3.example.com"
+    #expect(DeviceSetupModel.suggestedEndpoint([row("a", one), row("b", one), row("c", other)]) == one)
+    #expect(DeviceSetupModel.suggestedEndpoint([row("a", one), row("b", two)]) == "")
+    #expect(DeviceSetupModel.suggestedEndpoint([row("c", other)]) == "")
+  }
+
+  @Test("Allowing deletions runs the tool's own question, then asks what is still closed")
+  func allowDeletes() async throws {
+    let tool = FakeSyncTool { call in
+      switch call.arguments.first {
+      case "status": FakeSyncTool.status(["noDeleteAccess": ["images"]])
+      case "devices": FakeSyncTool.devices()
+      default: SyncToolOutput(status: 0, output: #"{"noDeleteAccess":["images"]}"#)
+      }
+    }
+    let model = DevicesModel(tool: tool)
+    await model.refresh()
+    await model.allowDeletes()
+    #expect(tool.calls.contains { $0.arguments == ["allow-deletes", "--json"] })
+    #expect(model.hasAskedToDelete && model.failure == nil)
+    #expect(
+      DeviceWords.deleting(["images"], asked: true)
+        == "Still no access to images. Choose Always Allow.")
   }
 
   // MARK: - iPhones

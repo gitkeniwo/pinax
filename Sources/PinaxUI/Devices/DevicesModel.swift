@@ -19,6 +19,11 @@ public final class DevicesModel: ObservableObject {
     case syncing
     case switchingAutomatic(on: Bool)
     case changingDevice
+    case installing
+    /// The first sync after setting up, then the automatic switch.
+    case settingUp(isSwitching: Bool)
+    case allowingDeletes
+    case stopping
   }
 
   struct Failure: Equatable {
@@ -34,6 +39,10 @@ public final class DevicesModel: ObservableObject {
   @Published var selectedDeviceID: SyncDevice.ID?
   /// The phone the user is asked about.
   @Published var forgetting: SyncDevice?
+  /// The user is asked whether to stop syncing.
+  @Published var isConfirmingStop = false
+  /// macOS was asked for the image buckets; what is still closed stayed so.
+  @Published private(set) var hasAskedToDelete = false
   /// An answer is on its way; what is shown is the one before.
   @Published private(set) var isChecking = false
   @Published private(set) var work: Work?
@@ -48,6 +57,8 @@ public final class DevicesModel: ObservableObject {
   private var refreshTask: Task<Void, Never>?
   private var isShown = false
   private var run: Task<Void, any Error>?
+  /// What a first setup goes on to do.
+  private(set) var followUp: Task<Void, Never>?
   private var generation = 0
 
   init(tool: (any SyncToolRunning)?) {
@@ -98,7 +109,11 @@ public final class DevicesModel: ObservableObject {
     var list: SyncDeviceList?
     do {
       let status = try await client.status()
-      list = try await client.devices()
+      do {
+        list = try await client.devices()
+      } catch SyncToolError.failed where status.tokenState != nil {
+        // Without its token the tool cannot ask; the page must still offer a new one.
+      }
       answer = .ready(status)
     } catch is CancellationError {
       return
@@ -113,6 +128,11 @@ public final class DevicesModel: ObservableObject {
     }
     guard current == generation else { return }
     if let list, devices != list.devices { devices = list.devices }
+    if answer == .notSetUp {
+      devices = []
+      selectedDeviceID = nil
+      hasAskedToDelete = false
+    }
     if let failure, failure.work == .syncing, case .ready(let status) = answer,
       let last = status.lastRun, last.error == nil, last.startedAt > failure.at
     {
@@ -205,7 +225,52 @@ public final class DevicesModel: ObservableObject {
   /// The switch shows where it was put while the tool works on it.
   var isAutomatic: Bool {
     if case .switchingAutomatic(let isOn) = work { return isOn }
+    if work == .settingUp(isSwitching: true) { return true }
     return status?.agent == .loaded || status?.agent == .outdated
+  }
+
+  // MARK: - The tool
+
+  var canInstall: Bool { client.canInstall }
+
+  /// Installs or updates it, then asks again what there is.
+  func install() async {
+    await perform(.installing) { try await $0.install() }
+    if state == .outdatedTool, failure == nil {
+      failure = Failure(
+        work: .installing, message: "The tool built is still too old. Update pinax-ios first.")
+    }
+  }
+
+  func allowDeletes() async {
+    await perform(.allowingDeletes) { try await $0.allowDeletes() }
+    hasAskedToDelete = true
+  }
+
+  func stopSyncing() async {
+    await perform(.stopping) { try await $0.reset() }
+  }
+
+  /// A new setup publishes at once and keeps doing so, so that pairing is next.
+  /// A failure leaves the setup, with Sync Now and the switch to try again.
+  private func finishSetup() async {
+    guard work == nil else { return startRefreshing() }
+    work = .settingUp(isSwitching: false)
+    failure = nil
+    refreshTask?.cancel()
+    await refresh()
+    var step = Work.syncing
+    do {
+      try await sharedRun().value
+      step = .switchingAutomatic(on: true)
+      work = .settingUp(isSwitching: true)
+      try await client.installAgent()
+    } catch {
+      failure = Failure(work: step, message: UserFacingErrorMessage.resolve(error))
+    }
+    await refresh()
+    work = nil
+    if isShown { keepRefreshing(after: Self.refreshInterval) }
   }
 
   private func perform(
@@ -229,18 +294,40 @@ public final class DevicesModel: ObservableObject {
 
   /// `open` is the library open in the app. Once another one is synced, the
   /// sheet offers both and keeps the synced one until told otherwise.
-  func beginSetup(open: SyncLibrary) {
+  /// `backends` are the open library's, which tell the account for a new setup.
+  func beginSetup(open: SyncLibrary, backends: [BackendListRow] = []) {
     var libraries = [open]
     if let status, !open.isSynced(by: status) {
       libraries.insert(SyncLibrary(name: status.libraryName, path: status.catalogPath), at: 0)
     }
-    let model = DeviceSetupModel(
-      client: client, libraries: libraries, bucket: status?.bucket, isChange: status != nil)
-    model.onDone = { [weak self] in
+    present(
+      DeviceSetupModel(
+        client: client, libraries: libraries, purpose: status == nil ? .first : .change,
+        endpoint: status == nil
+          ? DeviceSetupModel.suggestedEndpoint(backends) : status?.endpoint ?? "",
+        bucket: status?.bucket ?? ""))
+  }
+
+  /// Only the Mac's token; library and bucket stay, so phones stay paired.
+  func beginTokenChange() {
+    guard let status, let endpoint = status.endpoint else { return }
+    present(
+      DeviceSetupModel(
+        client: client,
+        libraries: [SyncLibrary(name: status.libraryName, path: status.catalogPath)],
+        purpose: .token, endpoint: endpoint, bucket: status.bucket))
+  }
+
+  private func present(_ model: DeviceSetupModel) {
+    model.onDone = { [weak self, purpose = model.purpose] in
       guard let self else { return }
       cancelSetup()
       failure = nil
-      startRefreshing()
+      if purpose == .first {
+        followUp = Task { await self.finishSetup() }
+      } else {
+        startRefreshing()
+      }
     }
     setup = model
   }
@@ -276,11 +363,17 @@ struct SyncLibrary: Hashable, Sendable {
 /// The Set Up sheet's form.
 @MainActor
 final class DeviceSetupModel: ObservableObject, Identifiable {
+  enum Purpose: Equatable {
+    case first
+    case change
+    /// The Mac's token alone.
+    case token
+  }
+
   let libraries: [SyncLibrary]
-  /// Syncing was set up before.
-  let isChange: Bool
+  let purpose: Purpose
   @Published var library: SyncLibrary
-  @Published var endpoint = "" { didSet { edited(oldValue != endpoint) } }
+  @Published var endpoint: String { didSet { edited(oldValue != endpoint) } }
   @Published var bucket: String { didSet { edited(oldValue != bucket) } }
   @Published var accessKeyID = "" { didSet { edited(oldValue != accessKeyID) } }
   @Published var secretAccessKey = "" { didSet { edited(oldValue != secretAccessKey) } }
@@ -292,13 +385,25 @@ final class DeviceSetupModel: ObservableObject, Identifiable {
   private var task: Task<Void, Never>?
 
   init(
-    client: SyncToolClient, libraries: [SyncLibrary], bucket: String? = nil, isChange: Bool = false
+    client: SyncToolClient, libraries: [SyncLibrary], purpose: Purpose = .first,
+    endpoint: String = "", bucket: String = ""
   ) {
     self.client = client
     self.libraries = libraries
-    self.isChange = isChange
+    self.purpose = purpose
     library = libraries[0]
-    self.bucket = bucket ?? ""
+    self.endpoint = endpoint
+    self.bucket = bucket
+  }
+
+  /// The R2 endpoint the image buckets share, which is normally the account the
+  /// sync bucket is in too. Nothing when there are none, or more than one.
+  static func suggestedEndpoint(_ backends: [BackendListRow]) -> String {
+    let endpoints = Set(
+      backends.map(\.endpoint).filter {
+        URL(string: $0)?.host()?.hasSuffix(".r2.cloudflarestorage.com") == true
+      })
+    return endpoints.count == 1 ? endpoints.first ?? "" : ""
   }
 
   private func edited(_ changed: Bool) {

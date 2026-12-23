@@ -23,6 +23,8 @@ struct DevicesSettingsContent: View {
   let openLibrary: SyncLibrary
   var isLibraryOpen = true
   let backends: [BackendListRow]
+  /// Also while another library is the synced one.
+  private var openBackends: [BackendListRow] { isLibraryOpen ? backends : [] }
 
   var body: some View {
     Group {
@@ -39,8 +41,10 @@ struct DevicesSettingsContent: View {
               model.beginPairing(backends: openLibrary.isSynced(by: status) ? backends : [])
             }
             syncing(status)
-          } else if model.state == .outdatedTool {
-            update
+          } else if model.state == .missingTool || model.state == .outdatedTool,
+            !model.canInstall || model.failure?.work == .installing
+          {
+            terminal
           }
         }
       }
@@ -62,6 +66,12 @@ struct DevicesSettingsContent: View {
     ) { pairing in
       DevicePairingSheet(model: pairing) { model.endPairing() }
     }
+    .alert("Stop syncing?", isPresented: $model.isConfirmingStop) {
+      Button("Stop Syncing", role: .destructive) { Task { await model.stopSyncing() } }
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text(DeviceWords.stopping)
+    }
   }
 
   // MARK: - Card
@@ -76,25 +86,32 @@ struct DevicesSettingsContent: View {
     } trailing: {
       switch model.state {
       case .notSetUp:
-        Button("Set Up…") { model.beginSetup(open: openLibrary) }
+        Button("Set Up…") { model.beginSetup(open: openLibrary, backends: openBackends) }
           .disabled(!isLibraryOpen)
       case .ready:
-        // The label keeps the button's width under the spinner.
-        Button {
+        SpinningButton("Sync Now", busy: "Syncing", isBusy: isSyncing) {
           Task { await model.syncNow() }
-        } label: {
-          Text("Sync Now")
-            .opacity(model.work == .syncing ? 0 : 1)
-            .overlay {
-              if model.work == .syncing { ProgressView().controlSize(.mini) }
-            }
         }
         .disabled(model.work != nil)
-        .accessibilityLabel(model.work == .syncing ? "Syncing" : "Sync Now")
+      case .missingTool where model.canInstall, .outdatedTool where model.canInstall:
+        SpinningButton(
+          model.state == .missingTool ? "Install" : "Update", busy: "Installing",
+          isBusy: model.work == .installing
+        ) {
+          Task { await model.install() }
+        }
+        .disabled(model.work != nil)
       default:
         Button("Check Again") { model.startRefreshing() }
           .disabled(model.isChecking)
       }
+    }
+  }
+
+  private var isSyncing: Bool {
+    switch model.work {
+    case .syncing, .settingUp: true
+    default: false
     }
   }
 
@@ -124,8 +141,12 @@ struct DevicesSettingsContent: View {
             .disabled(model.work != nil)
         }
         SettingsRowDivider()
-        if let hint = status.keyHint {
-          SettingsRow("This Mac’s token") { value(DeviceWords.ending([hint])) }
+        if status.endpoint != nil {
+          SettingsRow("This Mac’s token", subtitle: "Used only by this Mac to sync.") {
+            if let token = DeviceWords.macToken(status) { value(token) }
+            Button("Change…") { model.beginTokenChange() }
+              .disabled(model.work != nil)
+          }
           SettingsRowDivider()
         }
         SettingsRow("Sync automatically", subtitle: "Every minute, also while Pinax is closed.") {
@@ -141,12 +162,63 @@ struct DevicesSettingsContent: View {
           )
           .disabled(model.work != nil)
         }
+        deletes(status)
+        files(status)
+      }
+      // Tools that can tell the endpoint can also stop.
+      if status.endpoint != nil {
+        HStack {
+          Spacer()
+          SpinningButton("Stop Syncing…", busy: "Stopping", isBusy: model.work == .stopping) {
+            model.isConfirmingStop = true
+          }
+          .disabled(model.work != nil)
+        }
       }
     }
   }
 
-  private var update: some View {
-    SettingsSection("Update") {
+  @ViewBuilder private func deletes(_ status: SyncStatus) -> some View {
+    if let closed = status.noDeleteAccess, closed.isEmpty || status.endpoint != nil {
+      SettingsRowDivider()
+      SettingsRow(
+        "Delete images from iPhone",
+        subtitle: closed.isEmpty ? nil : DeviceWords.deleting(closed, asked: model.hasAskedToDelete)
+      ) {
+        if closed.isEmpty {
+          value("Allowed")
+        } else {
+          SpinningButton(
+            "Allow…", busy: "Waiting for macOS", isBusy: model.work == .allowingDeletes
+          ) {
+            Task { await model.allowDeletes() }
+          }
+          .disabled(model.work != nil)
+        }
+      }
+    }
+  }
+
+  @ViewBuilder private func files(_ status: SyncStatus) -> some View {
+    if let log = status.logPath, let backups = status.backupsPath {
+      SettingsRowDivider()
+      SettingsRow("Files") {
+        reveal("Show Log", log)
+        reveal("Show Backups", backups)
+      }
+    }
+  }
+
+  private func reveal(_ title: String, _ path: String) -> some View {
+    Button(title) {
+      NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: path)])
+    }
+    .disabled(!FileManager.default.fileExists(atPath: path))
+  }
+
+  /// For when the app cannot install the tool itself.
+  private var terminal: some View {
+    SettingsSection(model.state == .missingTool ? "Install" : "Update") {
       SettingsGroup {
         SettingsRow("Run in Terminal") {
           SettingsCodeChip(SyncToolProcess.updateCommand)
@@ -170,6 +242,32 @@ struct DevicesSettingsContent: View {
   }
 }
 
+/// The label keeps the button's width under the spinner.
+private struct SpinningButton: View {
+  let title: String
+  let busy: String
+  let isBusy: Bool
+  let action: () -> Void
+
+  init(_ title: String, busy: String, isBusy: Bool, action: @escaping () -> Void) {
+    self.title = title
+    self.busy = busy
+    self.isBusy = isBusy
+    self.action = action
+  }
+
+  var body: some View {
+    Button(action: action) {
+      Text(title)
+        .opacity(isBusy ? 0 : 1)
+        .overlay {
+          if isBusy { ProgressView().controlSize(.mini) }
+        }
+    }
+    .accessibilityLabel(isBusy ? busy : title)
+  }
+}
+
 /// The page's card and values, in words.
 struct DevicesSummary: Equatable {
   /// The Mac looks every minute; an hour without it is a fault, unless
@@ -186,14 +284,23 @@ struct DevicesSummary: Equatable {
     switch model.state {
     case .checking:
       self.init(title: "Checking…", subtitle: "")
-    case .missingTool:
-      self.init(
-        symbol: .warning, title: "Sync tool not found",
-        subtitle: "Syncing needs pinax-sync, which is not installed.")
-    case .outdatedTool:
-      self.init(
-        symbol: .warning, title: "Update the sync tool",
-        subtitle: "The installed pinax-sync is older than this page.")
+    case .missingTool, .outdatedTool:
+      let isMissing = model.state == .missingTool
+      if model.work == .installing {
+        self.init(
+          symbol: .info, title: isMissing ? "Installing…" : "Updating…",
+          subtitle: "Building the sync tool takes a few minutes.")
+      } else if let failure = model.failure, failure.work == .installing {
+        self.init(
+          symbol: .failure, title: Self.title(failure.work), subtitle: failure.message)
+      } else if isMissing {
+        self.init(
+          title: "Sync with your iPhone", subtitle: "First, install the sync tool on this Mac.")
+      } else {
+        self.init(
+          symbol: .warning, title: "Update the sync tool",
+          subtitle: "The installed tool is older than this page.")
+      }
     case .notSetUp:
       self.init(
         title: "Sync with your iPhone",
@@ -222,7 +329,9 @@ struct DevicesSummary: Equatable {
         symbol: .failure,
         title: Self.title(failure.work),
         subtitle: failure.message)
-    } else if work == .syncing {
+    } else if work == .syncing || work == .settingUp(isSwitching: false)
+      || work == .settingUp(isSwitching: true)
+    {
       self.init(symbol: .info, title: "Syncing…", subtitle: lastSync ?? "The first time takes longest.")
     } else if let problem = status.problem {
       self.init(
@@ -252,6 +361,10 @@ struct DevicesSummary: Equatable {
     case .syncing: "Syncing failed"
     case .switchingAutomatic: "Automatic syncing did not change"
     case .changingDevice: "The iPhone was not changed"
+    case .installing: "The sync tool was not installed"
+    case .settingUp: "Syncing failed"
+    case .allowingDeletes: "Deleting was not allowed"
+    case .stopping: "Syncing did not stop"
     }
   }
 

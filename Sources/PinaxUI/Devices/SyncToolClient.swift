@@ -37,6 +37,14 @@ struct SyncStatus: Decodable, Equatable, Sendable {
   var libraryName: String
   var catalogPath: String
   var bucket: String
+  // What an older tool does not tell is nil, and what needs it is hidden.
+  var endpoint: String?
+  /// "missing" or "refused".
+  var tokenState: String?
+  /// Image buckets this Mac may not delete from.
+  var noDeleteAccess: [String]?
+  var logPath: String?
+  var backupsPath: String?
   /// The last characters of the Mac's Access Key ID. Nil from a tool that does
   /// not tell, or without a token.
   var keyHint: String?
@@ -80,6 +88,8 @@ struct SyncToolClient: Sendable {
     static let answers: TimeInterval = 90
     static let agent: TimeInterval = 30
     static let sync: TimeInterval = 30 * 60
+    /// A person has to answer macOS.
+    static let keychain: TimeInterval = 10 * 60
   }
 
   /// Nil where there is no tool to run.
@@ -113,6 +123,28 @@ struct SyncToolClient: Sendable {
   func sync() async throws {
     let run: SyncRun = try await ask(["run"], timeout: Timeout.sync)
     if let error = run.error { throw Self.failure(error) }
+  }
+
+  /// Has macOS ask for the image buckets' credentials, in the tool's own name.
+  func allowDeletes() async throws {
+    struct Answer: Decodable { var noDeleteAccess: [String] }
+    let _: Answer = try await ask(["allow-deletes"], timeout: Timeout.keychain)
+  }
+
+  /// Removes the agent, the tool's settings and the Mac's token.
+  func reset() async throws {
+    struct Done: Decodable { var reset: Bool }
+    let _: Done = try await ask(["reset"], timeout: Timeout.answers)
+  }
+
+  var canInstall: Bool { tool?.canInstall ?? false }
+
+  /// Builds the tool and puts it in place, new or over an old one.
+  func install() async throws {
+    guard let tool, tool.canInstall else { throw SyncToolError.notInstalled }
+    guard try await tool.install().status == 0 else {
+      throw SyncToolError.failed("Run the command below in Terminal to see why.")
+    }
   }
 
   // MARK: - iPhones
@@ -249,7 +281,7 @@ struct SyncToolClient: Sendable {
       ("syncToolOutdated", "This library is newer than the sync tool. Update the tool."),
       ("Rebuild pinax-sync", "This library is newer than the sync tool. Update the tool."),
       ("refused the access key", "The bucket refused the access key."),
-      ("No token in the Keychain", "The Mac’s access key is missing. Set up syncing again."),
+      ("No token in the Keychain", "This Mac’s token is missing. Change it under Syncing."),
       ("Nothing is published yet", "Nothing is published yet. Sync once, then pair."),
       ("Not a usable endpoint", "This endpoint or bucket name cannot be used."),
       ("There is no catalog at", "The library was not found."),

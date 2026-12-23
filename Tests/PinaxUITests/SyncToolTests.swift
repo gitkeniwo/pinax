@@ -33,6 +33,8 @@ import Testing
     #expect(status.keyHint == nil)
     let (hinting, _) = client(FakeSyncTool.status(["keyHint": "7f51"]))
     #expect(try await hinting.status().keyHint == "7f51")
+    // Nor what the page's newer rows need, which stay hidden.
+    #expect(status.endpoint == nil && status.noDeleteAccess == nil && status.logPath == nil)
 
     let (empty, _) = client(
       SyncToolOutput(

@@ -11,14 +11,26 @@ final class FakeSyncTool: SyncToolRunning, @unchecked Sendable {
 
   typealias Answer = @Sendable (Call) async throws -> SyncToolOutput
 
-  let isInstalled: Bool
+  let canInstall: Bool
+  var isInstalled: Bool { lock.withLock { installed } }
+  private var installed: Bool
   private let lock = NSLock()
   private var made: [Call] = []
   private let answer: Answer
 
-  init(isInstalled: Bool = true, answer: @escaping Answer) {
-    self.isInstalled = isInstalled
+  init(isInstalled: Bool = true, canInstall: Bool = false, answer: @escaping Answer) {
+    installed = isInstalled
+    self.canInstall = canInstall
     self.answer = answer
+  }
+
+  /// Kept as a call of its own; one that succeeds leaves the tool installed.
+  func install() async throws -> SyncToolOutput {
+    let call = Call(arguments: ["install-tool"])
+    lock.withLock { made.append(call) }
+    let output = try await answer(call)
+    if output.status == 0 { lock.withLock { installed = true } }
+    return output
   }
 
   var calls: [Call] { lock.withLock { made } }
