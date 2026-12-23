@@ -6,6 +6,8 @@ Entries marked **Upgrade note** need action before or after upgrading.
 
 ## Unreleased
 
+## 0.4.8 — 2026-12-23
+
 ### Fixed
 - Changes another process made to the catalog now show in the gallery, sidebar counts and inspector by themselves, within a few seconds or when Pinax becomes active.
 - With several images selected, the inspector shows the Add Tag… and Archive (or Put Back) buttons' labels again; Add to Project… no longer takes the whole row.
