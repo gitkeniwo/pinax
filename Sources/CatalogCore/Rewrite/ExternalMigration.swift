@@ -81,7 +81,7 @@ public enum ExternalMigration {
   /// beside `rewrite-backups`.
   /// Each library has its own folder in it, see `cacheDirectory`.
   public static func defaultCacheRoot(
-    homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    homeDirectory: URL = FileManager.default.userHomeDirectory
   ) -> URL {
     homeDirectory.appendingPathComponent(
       "Library/Application Support/tech.gitkeniwo.pinax/migrate-downloads", isDirectory: true)

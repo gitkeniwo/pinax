@@ -107,6 +107,7 @@ public struct ShellCommandRunner: CommandSourceRunning {
   }
 
   public func run(_ request: CommandSourceRequest) throws -> Data {
+    #if os(macOS)
     var isDirectory: ObjCBool = false
     guard
       FileManager.default.fileExists(
@@ -192,12 +193,17 @@ public struct ShellCommandRunner: CommandSourceRunning {
           .trimmingCharacters(in: .whitespacesAndNewlines))
     }
     return collected
+    #else
+    throw CommandSourceError.commandFailed(
+      label: request.label, status: 127, stderrTail: "Commands cannot run on this platform.")
+    #endif
   }
 
   private static func now() -> TimeInterval {
     ProcessInfo.processInfo.systemUptime
   }
 
+  #if os(macOS)
   /// SIGTERM to the command's process group, then SIGKILL to whatever of it
   /// is left after `killDelay`.
   private static func end(_ process: Process) {
@@ -213,6 +219,7 @@ public struct ShellCommandRunner: CommandSourceRunning {
     }
     _ = kill(target, SIGKILL)
   }
+  #endif
 }
 
 /// What a command source's command prints:

@@ -53,7 +53,7 @@ public enum CatalogLibrary {
   /// again drops the locks SQLite holds on it, as POSIX locks work.
   public static func inspect(
     _ url: URL,
-    homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+    homeDirectory: URL = FileManager.default.userHomeDirectory,
     probe: LocationProbe = .system
   ) -> LibraryInspection {
     let databaseURL = DBLocation.databaseURL(inLibrary: url)

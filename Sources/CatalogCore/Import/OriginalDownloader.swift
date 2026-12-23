@@ -61,7 +61,7 @@ public struct OriginalDownloader: Sendable {
 
   public static var defaultFolder: URL {
     FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
-      ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
+      ?? FileManager.default.userHomeDirectory.appendingPathComponent("Downloads")
   }
 
   /// The original filename as a single path component; a name that is not

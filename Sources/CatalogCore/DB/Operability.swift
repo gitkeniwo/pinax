@@ -67,7 +67,7 @@ public struct LocationProbe: Sendable {
 public enum DatabasePathSafety {
   public static func problem(
     at databaseURL: URL,
-    homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+    homeDirectory: URL = FileManager.default.userHomeDirectory,
     probe: LocationProbe = .system
   ) -> String? {
     let assessment = assessHazard(at: databaseURL, homeDirectory: homeDirectory, probe: probe)
@@ -83,7 +83,7 @@ public enum DatabasePathSafety {
 
   public static func hazard(
     at databaseURL: URL,
-    homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+    homeDirectory: URL = FileManager.default.userHomeDirectory,
     probe: LocationProbe = .system
   ) -> LibraryLocationHazard? {
     assessHazard(at: databaseURL, homeDirectory: homeDirectory, probe: probe).hazard
@@ -125,7 +125,7 @@ public enum DatabasePathSafety {
 
   static func refuseNewDatabase(
     at databaseURL: URL,
-    homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+    homeDirectory: URL = FileManager.default.userHomeDirectory,
     probe: LocationProbe = .system,
     fileManager: FileManager = .default
   ) throws {
@@ -142,7 +142,7 @@ public enum DatabasePathSafety {
   static func prepareToOpen(
     at databaseURL: URL,
     creating: Bool = false,
-    homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+    homeDirectory: URL = FileManager.default.userHomeDirectory,
     probe: LocationProbe = .system,
     fileManager: FileManager = .default
   ) throws -> DatabaseLocationWarning? {

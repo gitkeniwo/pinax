@@ -230,7 +230,7 @@ public struct LocalBackupStore: Sendable {
   /// `~/Library/Application Support/tech.gitkeniwo.pinax/Originals/`.
   public static func defaultRoot(
     environment: [String: String] = ProcessInfo.processInfo.environment,
-    home: URL = FileManager.default.homeDirectoryForCurrentUser
+    home: URL = FileManager.default.userHomeDirectory
   ) -> URL {
     if let value = environment["PINAX_ORIGINALS_DIR"], !value.isEmpty {
       return URL(fileURLWithPath: (value as NSString).expandingTildeInPath, isDirectory: true)

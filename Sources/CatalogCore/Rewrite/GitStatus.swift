@@ -61,6 +61,7 @@ public struct GitStatusProvider: GitStatusProviding {
 
   public func status(of root: URL) -> SourceGitStatus {
     guard Self.containingRepository(root) != nil else { return .notGit }
+    #if os(macOS)
     let process = Process()
     process.executableURL = URL(fileURLWithPath: gitPath)
     process.arguments = [
@@ -109,6 +110,9 @@ public struct GitStatusProvider: GitStatusProviding {
     }
     let paths = Self.parsePorcelain(collected.output)
     return paths.isEmpty ? .clean : .dirty(paths: paths)
+    #else
+    return .unknown(reason: "git is not available on this platform")
+    #endif
   }
 
   /// The folder holding `.git` at or above `root`, or nil.

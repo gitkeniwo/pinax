@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
   name: "Pinax",
-  platforms: [.macOS(.v14)],
+  platforms: [.macOS(.v14), .iOS(.v17)],
   products: [
     .library(name: "CatalogCore", targets: ["CatalogCore"]),
     .library(name: "PinaxUI", targets: ["PinaxUI"]),
