@@ -203,7 +203,7 @@ import Testing
     let fileB = URL(fileURLWithPath: "/tmp/pinax-b.jpg")
     nspb.clearContents()
     nspb.writeObjects([fileA as NSURL, fileB as NSURL])
-    let filesCount = reader.changeCount
+    let filesCount = changeCount(of: reader, after: initialCount)
     #expect(filesCount > initialCount)
     #expect(reader.changeCount == filesCount)
     #expect(reader.fileURLs() == [fileA, fileB])
@@ -216,7 +216,7 @@ import Testing
     photo.setString("public.jpeg", forType: ImageDropReader.promisedType)
     photo.setString(fileA.absoluteString, forType: .fileURL)
     nspb.writeObjects([photo])
-    let photoCount = reader.changeCount
+    let photoCount = changeCount(of: reader, after: filesCount)
     #expect(photoCount > filesCount)
     #expect(
       reader.draggedImages()
@@ -230,6 +230,8 @@ import Testing
     video.setString("com.apple.quicktime-movie", forType: ImageDropReader.promisedType)
     video.setString(fileA.absoluteString, forType: .fileURL)
     nspb.writeObjects([video])
+    let videoCount = changeCount(of: reader, after: photoCount)
+    #expect(videoCount > photoCount)
     #expect(reader.draggedImages().isEmpty)
     #expect(reader.draggedImages() == ImageDropReader.draggedImages(on: nspb))
 
@@ -237,6 +239,8 @@ import Testing
     let delegate = UnfulfilledPromiseDelegate()
     nspb.clearContents()
     nspb.writeObjects([NSFilePromiseProvider(fileType: "public.png", delegate: delegate)])
+    let providerCount = changeCount(of: reader, after: videoCount)
+    #expect(providerCount > videoCount)
     #expect(reader.draggedImages() == ImageDropReader.draggedImages(on: nspb))
     #expect(reader.draggedImages().promisedImages == 1)
     #expect(delegate.writeCount == 0)
@@ -247,20 +251,23 @@ import Testing
     plistPromise.setPropertyList(
       ["public.jpeg"], forType: .init("com.apple.NSFilePromiseItemMetaData"))
     nspb.writeObjects([plistPromise])
+    let plistCount = changeCount(of: reader, after: providerCount)
+    #expect(plistCount > providerCount)
     #expect(reader.draggedImages() == ImageDropReader.draggedImages(on: nspb))
     #expect(reader.draggedImages().promisedImages == 1)
 
     // Non-file URLs yield empty.
     nspb.clearContents()
     nspb.writeObjects([NSURL(string: "https://example.com/a.jpg")!])
+    let webCount = changeCount(of: reader, after: plistCount)
+    #expect(webCount > plistCount)
     #expect(reader.fileURLs().isEmpty)
     #expect(reader.draggedImages().isEmpty)
     #expect(reader.draggedImages() == ImageDropReader.draggedImages(on: nspb))
 
     // Clearing advances changeCount and empties results.
-    let beforeClear = reader.changeCount
     nspb.clearContents()
-    #expect(reader.changeCount > beforeClear)
+    #expect(changeCount(of: reader, after: webCount) > webCount)
     #expect(reader.fileURLs().isEmpty)
     #expect(reader.draggedImages().isEmpty)
   }
@@ -335,6 +342,17 @@ import Testing
     #expect(summary.mainThreadViolations == 0)
     #expect(summary.monotonicityViolations == 0)
     #expect(delegate.writeCount == 0)
+  }
+
+  /// The reader can learn of a write a moment after the call that made it has
+  /// returned, so reads the count until it passes `previous` or a deadline does.
+  private func changeCount(of reader: SystemDragPasteboard, after previous: Int) -> Int {
+    let deadline = Date().addingTimeInterval(2)
+    var count = reader.changeCount
+    while count <= previous, Date() < deadline {
+      count = reader.changeCount
+    }
+    return count
   }
 
   private func waitUntil(_ condition: @escaping () -> Bool) async {
