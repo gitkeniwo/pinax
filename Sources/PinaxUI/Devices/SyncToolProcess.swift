@@ -25,6 +25,9 @@ public protocol SyncToolRunning: Sendable {
 
 /// `pinax-sync` where its installer puts it.
 public struct SyncToolProcess: SyncToolRunning {
+  /// Builds the tool and puts it where `init` looks for it.
+  static let updateCommand = "~/ws/pinax-ios/Scripts/install-sync.sh"
+
   let executable: URL
   /// How long the tool has to end after SIGTERM before SIGKILL.
   static let killDelay: TimeInterval = 2

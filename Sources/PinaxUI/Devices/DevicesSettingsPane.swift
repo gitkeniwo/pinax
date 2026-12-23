@@ -16,8 +16,8 @@ struct DevicesSettingsPane: View {
   }
 }
 
-/// Whether the library reaches the iPhone, on a card of its own, then what is
-/// synced and the phone's pairing.
+/// Whether the library reaches the iPhone, on a card of its own, then the
+/// paired phones and what is synced.
 struct DevicesSettingsContent: View {
   @ObservedObject var model: DevicesModel
   let openLibrary: SyncLibrary
@@ -35,8 +35,12 @@ struct DevicesSettingsContent: View {
             card(DevicesSummary(model, now: context.date))
           }
           if let status = model.status {
+            DevicesPhonesSection(model: model, status: status) {
+              model.beginPairing(backends: openLibrary.isSynced(by: status) ? backends : [])
+            }
             syncing(status)
-            phone(status)
+          } else if model.state == .outdatedTool {
+            update
           }
         }
       }
@@ -106,9 +110,13 @@ struct DevicesSettingsContent: View {
           value(status.libraryName)
         }
         SettingsRowDivider()
-        SettingsRow("Last published") { value(DevicesSummary.published(status)) }
+        SettingsRow("Last sync", subtitle: DevicesSummary.result(status)) {
+          value(DevicesSummary.lastSync(status))
+        }
         SettingsRowDivider()
-        SettingsRow("Changes from iPhone") { value(DevicesSummary.waiting(status)) }
+        SettingsRow("Next sync") { value(DevicesSummary.nextSync(status, work: model.work)) }
+        SettingsRowDivider()
+        SettingsRow("Last published") { value(DevicesSummary.published(status)) }
         SettingsRowDivider()
         SettingsRow("Private bucket") {
           value(status.bucket)
@@ -116,7 +124,7 @@ struct DevicesSettingsContent: View {
             .disabled(model.work != nil)
         }
         SettingsRowDivider()
-        SettingsRow("Sync automatically", subtitle: "Every five minutes, also while Pinax is closed.") {
+        SettingsRow("Sync automatically", subtitle: "Every minute, also while Pinax is closed.") {
           if status.agent == .outdated {
             Button("Update") { Task { await model.setAutomatic(true) } }
               .disabled(model.work != nil)
@@ -133,17 +141,17 @@ struct DevicesSettingsContent: View {
     }
   }
 
-  private func phone(_ status: SyncStatus) -> some View {
-    SettingsSection("iPhone") {
+  private var update: some View {
+    SettingsSection("Update") {
       SettingsGroup {
-        SettingsRow(
-          "Pair an iPhone",
-          subtitle: DevicesSummary.pairing(status)
-        ) {
-          Button("Pair iPhone…") {
-            model.beginPairing(backends: openLibrary.isSynced(by: status) ? backends : [])
+        SettingsRow("Run in Terminal") {
+          SettingsCodeChip(SyncToolProcess.updateCommand)
+            .fixedSize()
+            .textSelection(.enabled)
+          Button("Copy") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(SyncToolProcess.updateCommand, forType: .string)
           }
-          .disabled(status.snapshot == nil)
         }
       }
     }
@@ -160,7 +168,7 @@ struct DevicesSettingsContent: View {
 
 /// The page's card and values, in words.
 struct DevicesSummary: Equatable {
-  /// The Mac looks every five minutes; an hour without it is a fault, unless
+  /// The Mac looks every minute; an hour without it is a fault, unless
   /// the Mac slept.
   private static let staleAfter: TimeInterval = 60 * 60
 
@@ -180,7 +188,7 @@ struct DevicesSummary: Equatable {
         subtitle: "Syncing needs pinax-sync, which is not installed.")
     case .outdatedTool:
       self.init(
-        symbol: .warning, title: "The sync tool needs an update",
+        symbol: .warning, title: "Update the sync tool",
         subtitle: "The installed pinax-sync is older than this page.")
     case .notSetUp:
       self.init(
@@ -202,11 +210,13 @@ struct DevicesSummary: Equatable {
   init(
     _ status: SyncStatus, work: DevicesModel.Work?, failure: DevicesModel.Failure?, now: Date
   ) {
-    let lastSync = status.checkedAt.map { "Last sync \(PinaxFormat.checkedTime($0, now: now))" }
+    let lastSyncedAt = [status.checkedAt, status.lastRun?.error == nil ? status.lastRun?.startedAt : nil]
+      .compactMap { $0 }.max()
+    let lastSync = lastSyncedAt.map { "Last sync \(PinaxFormat.checkedTime($0, now: now))" }
     if let failure {
       self.init(
         symbol: .failure,
-        title: failure.work == .syncing ? "Syncing failed" : "Automatic syncing did not change",
+        title: Self.title(failure.work),
         subtitle: failure.message)
     } else if work == .syncing {
       self.init(symbol: .info, title: "Syncing…", subtitle: lastSync ?? "The first time takes longest.")
@@ -221,31 +231,65 @@ struct DevicesSummary: Equatable {
       self.init(
         symbol: .warning, title: "Automatic syncing needs an update",
         subtitle: "Changes from your iPhone are not applied.")
+    } else if let error = status.lastRun?.error {
+      self.init(
+        symbol: .warning, title: "The last sync had a problem", subtitle: SyncToolClient.plain(error))
     } else if status.agent != .loaded {
       self.init(symbol: .info, title: "Syncs when you ask", subtitle: lastSync ?? "")
-    } else if let checkedAt = status.checkedAt, now.timeIntervalSince(checkedAt) > Self.staleAfter {
+    } else if let lastSyncedAt, now.timeIntervalSince(lastSyncedAt) > Self.staleAfter {
       self.init(symbol: .warning, title: "Not synced for a while", subtitle: lastSync ?? "")
     } else {
       self.init(symbol: .pass, title: "Syncing works", subtitle: lastSync ?? "")
     }
   }
 
+  private static func title(_ failed: DevicesModel.Work) -> String {
+    switch failed {
+    case .syncing: "Syncing failed"
+    case .switchingAutomatic: "Automatic syncing did not change"
+    case .changingDevice: "The iPhone was not changed"
+    }
+  }
+
+  static func lastSync(_ status: SyncStatus, now: Date = .now) -> String {
+    status.lastRun.map { DeviceWords.moment($0.startedAt, now: now) } ?? "Unknown"
+  }
+
+  /// What the last run did.
+  static func result(_ status: SyncStatus) -> String {
+    guard let run = status.lastRun else { return "Not since the sync tool was updated." }
+    if let error = run.error { return SyncToolClient.plain(error) }
+    func changes(_ count: Int) -> String {
+      count == 1 ? "1 change" : "\(count.formatted()) changes"
+    }
+    if run.refused > 0 {
+      return run.applied > 0
+        ? "Saved \(changes(run.applied)) from iPhone, \(run.refused.formatted()) could not be saved."
+        : "\(changes(run.refused)) from iPhone could not be saved."
+    }
+    if run.applied > 0 { return "Saved \(changes(run.applied)) from iPhone." }
+    return run.published ? "Published the library." : "Nothing had changed."
+  }
+
+  static func nextSync(
+    _ status: SyncStatus, work: DevicesModel.Work?, now: Date = .now
+  ) -> String {
+    if work == .syncing { return "Now" }
+    guard status.agent == .loaded else { return "When you ask" }
+    if let last = status.lastRun?.startedAt, let interval = status.interval {
+      let next = last.addingTimeInterval(TimeInterval(interval))
+      if next.timeIntervalSince(now) > 60 { return DeviceWords.moment(next, now: now) }
+    }
+    return "Within a minute"
+  }
+
   static func published(_ status: SyncStatus, now: Date = .now) -> String {
     guard let snapshot = status.snapshot else { return status.problem == nil ? "Never" : "Unknown" }
-    let time = PinaxFormat.checkedTime(snapshot.createdAt, now: now)
-    return "\(time.prefix(1).uppercased())\(time.dropFirst()) · \(PinaxFormat.fileSize(snapshot.byteSize))"
+    return "\(DeviceWords.moment(snapshot.createdAt, now: now)) · \(PinaxFormat.fileSize(snapshot.byteSize))"
   }
 
   static func pairing(_ status: SyncStatus) -> String {
     if status.snapshot != nil { return "Scan a code with Pinax on the iPhone." }
     return status.problem == nil ? "Sync once first." : "Possible once syncing works."
-  }
-
-  static func waiting(_ status: SyncStatus) -> String {
-    switch status.waiting {
-    case nil: "Unknown"
-    case 0: "None waiting"
-    case let count?: "\(count.formatted()) waiting"
-    }
   }
 }

@@ -75,13 +75,16 @@ import Testing
     #expect(await error { _ = try await absent.status() } == .notInstalled)
   }
 
-  @Test("A failed run gives its last line without the time, a failed install its error line")
+  @Test("A failed run gives its error, a failed uninstall its last line without the time, a failed install its error line")
   func plainFailures() async {
-    let (offline, tool) = client(
-      SyncToolOutput(
-        status: 1, output: "2026-08-01T10:00:00Z Published snapshot 7.\n2026-08-01T10:00:01Z Offline.\n"))
+    let (offline, tool) = client(FakeSyncTool.run(["published": true, "error": "Offline."]))
     #expect(await error { try await offline.sync() } == .failed("No connection to the bucket."))
-    #expect(tool.calls == [.init(arguments: ["run"], input: nil)])
+    #expect(tool.calls == [.init(arguments: ["run", "--json"], input: nil)])
+
+    let (stamped, _) = client(
+      SyncToolOutput(status: 1, output: "2026-08-01T10:00:00Z Started.\n2026-08-01T10:00:01Z Offline.\n"))
+    #expect(
+      await error { try await stamped.uninstallAgent() } == .failed("No connection to the bucket."))
 
     let (install, _) = client(
       SyncToolOutput(

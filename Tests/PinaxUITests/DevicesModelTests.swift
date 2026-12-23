@@ -11,8 +11,7 @@ import Testing
   ]
 
   private func ready(_ fields: [String: Any?] = [:]) async -> DevicesModel {
-    let output = FakeSyncTool.status(fields)
-    let model = DevicesModel(tool: FakeSyncTool { _ in output })
+    let model = DevicesModel(tool: FakeSyncTool.answering(status: FakeSyncTool.status(fields)))
     await model.refresh()
     return model
   }
@@ -26,6 +25,9 @@ import Testing
     let unset = DevicesModel(tool: FakeSyncTool { _ in FakeSyncTool.refusal("Not set up yet.") })
     await unset.refresh()
     #expect(unset.state == .notSetUp && !unset.isChecking)
+    let old = DevicesModel(tool: FakeSyncTool.answering(devices: FakeSyncTool.unknownCommand))
+    await old.refresh()
+    #expect(old.state == .outdatedTool)
   }
 
   @Test("The card says the worst that is true")
@@ -38,6 +40,11 @@ import Testing
     #expect(await title(["agent": "notInstalled"]) == "Syncs when you ask")
     #expect(await title(["agent": "outdated"]) == "Automatic syncing needs an update")
     #expect(await title(["snapshot": nil, "checkedAt": nil]) == "Nothing published yet")
+    let failed: [String: Any] = [
+      "startedAt": "2026-08-01T10:09:00Z", "duration": 1, "applied": 0, "refused": 0, "left": 0,
+      "published": false, "error": "Catalog: busy",
+    ]
+    #expect(await title(["lastRun": failed]) == "The last sync had a problem")
     #expect(await title(["checkedAt": "2026-08-01T07:00:00Z"]) == "Not synced for a while")
     let offline = DevicesSummary(await ready(["problem": "Offline."]), now: now)
     #expect(offline.title == "Syncing has a problem")
@@ -50,13 +57,20 @@ import Testing
       call.arguments == ["uninstall"]
         ? SyncToolOutput(status: 1, output: "", errorOutput: "Error: No.")
         : call.arguments == ["status", "--json"]
-          ? FakeSyncTool.status() : SyncToolOutput(status: 0, output: "Done.")
+          ? FakeSyncTool.status()
+          : call.arguments == ["devices", "--json"]
+            ? FakeSyncTool.devices()
+            : call.arguments == ["run", "--json"]
+              ? FakeSyncTool.run() : SyncToolOutput(status: 0, output: "Done.")
     }
     let model = DevicesModel(tool: tool)
     await model.syncNow()
     await model.setAutomatic(true)
+    let commands = tool.calls.map { $0.arguments.joined(separator: " ") }
     #expect(
-      tool.calls.map(\.arguments) == [["run"], ["status", "--json"], ["install"], ["status", "--json"]])
+      commands == [
+        "run --json", "status --json", "devices --json", "install", "status --json", "devices --json",
+      ])
     #expect(model.isAutomatic && model.failure == nil && model.work == nil)
     // A switch that failed goes back.
     await model.setAutomatic(false)
@@ -102,6 +116,94 @@ import Testing
     #expect(setup.library.name == "Other" && setup.libraries.last == library && setup.isChange)
     #expect(setup.bucket == "pinax-sync")
   }
+
+  // MARK: - iPhones
+
+  @Test("A phone's rename, pause and forget run their commands; only changes the user was told of are dropped")
+  func deviceCommands() async throws {
+    let tool = FakeSyncTool.answering(
+      devices: FakeSyncTool.devices([["waiting": 3], ["id": "other", "waiting": 0]]))
+    let model = DevicesModel(tool: tool)
+    await model.refresh()
+    #expect(model.devices.map(\.id) == ["phone", "other"])
+    await model.rename(model.devices[0], to: "-Travel")
+    await model.setPaused(true, model.devices[0])
+    await model.setPaused(false, model.devices[0])
+    await model.forget(model.devices[0])
+    await model.forget(model.devices[1])
+    let changes = tool.calls.map(\.arguments).filter { $0.first == "devices" && $0.count > 2 }
+    #expect(
+      changes == [
+        ["devices", "rename", "--json", "--", "phone", "-Travel"],
+        ["devices", "pause", "--json", "--", "phone"],
+        ["devices", "resume", "--json", "--", "phone"],
+        ["devices", "forget", "--force", "--json", "--", "phone"],
+        ["devices", "forget", "--json", "--", "other"],
+      ])
+    #expect(model.failure == nil && model.work == nil)
+  }
+
+  @Test("A phone in words")
+  func deviceWords() async throws {
+    let now = ISO8601DateFormatter().date(from: "2026-08-01T10:10:00Z")!
+    let list = FakeSyncTool.devices([
+      [:], ["isPaused": true, "waiting": 2], ["waiting": 1], ["isSeen": false, "lastSeenAt": nil],
+      ["kind": "view", "isSeen": false, "uploadKeyHint": "91C0"],
+    ])
+    let model = DevicesModel(tool: FakeSyncTool.answering(devices: list))
+    await model.refresh()
+    let phones = model.devices
+    #expect(DeviceWords.state(phones[0], now: now).hasPrefix("Upload and edit · Last seen today at "))
+    #expect(DeviceWords.badge(phones[0]) == nil)
+    #expect(DeviceWords.badge(phones[1])?.text == "Paused · 2 waiting")
+    #expect(DeviceWords.badge(phones[2])?.text == "1 waiting")
+    #expect(DeviceWords.state(phones[3], now: now) == "Paired, not seen yet")
+    #expect(DeviceWords.state(phones[4], now: now).hasPrefix("View only · Paired "))
+    #expect(DeviceWords.keys(phones[4]) == "Ending 4F2A and 91C0")
+    #expect(DeviceWords.versions(phones[0]) == "iOS 26.3 · Pinax 1.0 (12)")
+    #expect(DeviceWords.forgetting(phones[1]).hasPrefix("2 changes are not saved yet and will be lost."))
+  }
+
+  // MARK: - Refresh
+
+  @Test("Refresh syncs once with a sync already running, and says when it failed")
+  func syncForRefresh() async {
+    let tool = FakeSyncTool.answering(run: FakeSyncTool.run(["error": "Offline."]))
+    let model = DevicesModel(tool: tool)
+    async let first = model.syncForRefresh()
+    async let second = model.syncForRefresh()
+    #expect(await [first, second] == [false, false])
+    #expect(tool.calls.map(\.arguments) == [["run", "--json"]])
+    #expect(model.failure?.message == "No connection to the bucket." && model.work == nil)
+  }
+
+  @Test("Refresh stays local without a tool, a setup or a tool that can")
+  func refreshWithoutSyncing() async {
+    let answers = [FakeSyncTool.refusal("Not set up yet."), FakeSyncTool.unknownCommand]
+    let tools: [FakeSyncTool?] = [nil] + answers.map { answer in FakeSyncTool { _ in answer } }
+    for tool in tools {
+      let model = DevicesModel(tool: tool)
+      #expect(await model.syncForRefresh())
+      #expect(model.failure == nil && model.work == nil)
+    }
+  }
+
+  @Test("Refresh waits for a slow sync only so long; the sync goes on")
+  func slowSync() async throws {
+    let (stream, end) = AsyncStream<Void>.makeStream()
+    let model = DevicesModel(
+      tool: FakeSyncTool { _ in
+        for await _ in stream { break }
+        return FakeSyncTool.run(["error": "Offline."])
+      })
+    #expect(await model.syncForRefresh(atMost: .milliseconds(50)))
+    #expect(model.work == .syncing)
+    end.yield()
+    for _ in 0..<200 where model.work != nil { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(model.work == nil && model.failure?.work == .syncing)
+  }
+
+  // MARK: - Pairing
 
   private func pairing(
     _ sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },

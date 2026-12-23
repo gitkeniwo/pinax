@@ -42,6 +42,10 @@ struct SyncStatus: Decodable, Equatable, Sendable {
   var checkedAt: Date?
   var waiting: Int?
   var problem: String?
+  /// Whoever asked for it. Nil from a tool that does not keep it.
+  var lastRun: SyncRun?
+  /// Seconds between two runs by themselves.
+  var interval: Int?
 }
 
 struct SyncSetupRequest: Encodable, Sendable {
@@ -102,7 +106,38 @@ struct SyncToolClient: Sendable {
     return answer.code
   }
 
-  func sync() async throws { try await perform("run", timeout: Timeout.sync) }
+  /// Applies the iPhones' changes and publishes. It waits for a run under way.
+  func sync() async throws {
+    let run: SyncRun = try await ask(["run"], timeout: Timeout.sync)
+    if let error = run.error { throw Self.failure(error) }
+  }
+
+  // MARK: - iPhones
+
+  func devices() async throws -> SyncDeviceList {
+    try await ask(["devices"], timeout: Timeout.status)
+  }
+
+  func rename(_ id: String, to name: String) async throws {
+    try await change("rename", [id, name])
+  }
+
+  func setPaused(_ isPaused: Bool, _ id: String) async throws {
+    try await change(isPaused ? "pause" : "resume", [id])
+  }
+
+  /// `droppingChanges`: also when some are not applied yet.
+  func forget(_ id: String, droppingChanges: Bool) async throws {
+    try await change("forget", [id], options: droppingChanges ? ["--force"] : [])
+  }
+
+  /// After `--`, a name may begin with a hyphen.
+  private func change(_ command: String, _ operands: [String], options: [String] = []) async throws {
+    struct Done: Decodable { var id: String }
+    let _: Done = try await ask(
+      ["devices", command] + options, operands: operands, timeout: Timeout.answers)
+  }
+
   func installAgent() async throws { try await perform("install", timeout: Timeout.agent) }
   func uninstallAgent() async throws { try await perform("uninstall", timeout: Timeout.agent) }
 
@@ -121,17 +156,19 @@ struct SyncToolClient: Sendable {
     throw Self.failure(Self.lastLine(result.output) ?? Self.errorLine(result.errorOutput))
   }
 
-  private func ask<Answer: Decodable>(_ command: [String], timeout: TimeInterval) async throws
-    -> Answer
-  {
-    try await ask(command, String?.none, secrets: [], timeout: timeout)
+  private func ask<Answer: Decodable>(
+    _ command: [String], operands: [String] = [], timeout: TimeInterval
+  ) async throws -> Answer {
+    try await ask(command, operands: operands, String?.none, secrets: [], timeout: timeout)
   }
 
   private func ask<Answer: Decodable>(
-    _ command: [String], _ request: (some Encodable)?, secrets: [String], timeout: TimeInterval
+    _ command: [String], operands: [String] = [], _ request: (some Encodable)?, secrets: [String],
+    timeout: TimeInterval
   ) async throws -> Answer {
     let input = try request.map { try JSONEncoder().encode($0) }
-    let result = try await installed().run(command + ["--json"], input: input, timeout: timeout)
+    let arguments = command + ["--json"] + (operands.isEmpty ? [] : ["--"] + operands)
+    let result = try await installed().run(arguments, input: input, timeout: timeout)
     let decoder = JSONDecoder()
     decoder.dateDecodingStrategy = .iso8601
     let data = Data(result.output.utf8)
@@ -142,8 +179,8 @@ struct SyncToolClient: Sendable {
       return answer
     }
     guard let refusal = try? decoder.decode(Refusal.self, from: data) else {
-      // Its argument parser refuses an option it does not know.
-      throw result.errorOutput.contains("--json") ? SyncToolError.needsUpdate : Self.failure(nil)
+      // Its argument parser refuses what it does not know.
+      throw result.status == EX_USAGE ? SyncToolError.needsUpdate : Self.failure(nil)
     }
     // The tool never repeats a key; this holds even if it one day does. A
     // few letters are no key, and would only blot out the words.

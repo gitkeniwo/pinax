@@ -1,8 +1,8 @@
 import CatalogCore
 import Foundation
 
-/// Settings ▸ Devices: whether the library reaches the iPhone, and the two
-/// sheets that set syncing up and pair a phone.
+/// Settings ▸ Devices: whether the library reaches the iPhone, the paired
+/// phones, and the two sheets that set syncing up and pair one.
 @MainActor
 public final class DevicesModel: ObservableObject {
   enum State: Equatable {
@@ -18,14 +18,22 @@ public final class DevicesModel: ObservableObject {
   enum Work: Equatable {
     case syncing
     case switchingAutomatic(on: Bool)
+    case changingDevice
   }
 
   struct Failure: Equatable {
     var work: Work
     var message: String
+    var at = Date()
   }
 
   @Published private(set) var state = State.checking
+  /// Kept while the bucket cannot be asked.
+  @Published private(set) var devices: [SyncDevice] = []
+  /// Its details are open.
+  @Published var selectedDeviceID: SyncDevice.ID?
+  /// The phone the user is asked about.
+  @Published var forgetting: SyncDevice?
   /// An answer is on its way; what is shown is the one before.
   @Published private(set) var isChecking = false
   @Published private(set) var work: Work?
@@ -35,7 +43,11 @@ public final class DevicesModel: ObservableObject {
   @Published private(set) var pairing: DevicePairingModel?
 
   let client: SyncToolClient
+  private static let refreshInterval = Duration.seconds(60)
+
   private var refreshTask: Task<Void, Never>?
+  private var isShown = false
+  private var run: Task<Void, any Error>?
   private var generation = 0
 
   init(tool: (any SyncToolRunning)?) {
@@ -48,16 +60,29 @@ public final class DevicesModel: ObservableObject {
 
   // MARK: - Status
 
-  /// Asks while the page is on screen; `stopRefreshing` ends it.
+  /// Asks while the page is on screen, now and then as often as the Mac
+  /// syncs; `stopRefreshing` ends it.
   func startRefreshing() {
-    guard work == nil else { return }
+    isShown = true
+    guard work == nil || state == .checking else { return }
+    keepRefreshing(after: .zero)
+  }
+
+  private func keepRefreshing(after delay: Duration) {
     refreshTask?.cancel()
-    refreshTask = Task { await refresh() }
+    refreshTask = Task { [weak self] in
+      try? await Task.sleep(for: delay)
+      while !Task.isCancelled, let self {
+        await refresh()
+        try? await Task.sleep(for: Self.refreshInterval)
+      }
+    }
   }
 
   /// The page went away. A sync the user asked for goes on: stopping it
   /// halfway helps no one, and its result is there when the page is back.
   func stopRefreshing() {
+    isShown = false
     refreshTask?.cancel()
     refreshTask = nil
     cancelSetup()
@@ -70,8 +95,11 @@ public final class DevicesModel: ObservableObject {
     isChecking = true
     defer { if current == generation { isChecking = false } }
     let answer: State
+    var list: SyncDeviceList?
     do {
-      answer = .ready(try await client.status())
+      let status = try await client.status()
+      list = try await client.devices()
+      answer = .ready(status)
     } catch is CancellationError {
       return
     } catch SyncToolError.notInstalled {
@@ -83,14 +111,89 @@ public final class DevicesModel: ObservableObject {
     } catch {
       answer = .failed(UserFacingErrorMessage.resolve(error))
     }
-    if current == generation { state = answer }
+    guard current == generation else { return }
+    if let list, devices != list.devices { devices = list.devices }
+    if let failure, failure.work == .syncing, case .ready(let status) = answer,
+      let last = status.lastRun, last.error == nil, last.startedAt > failure.at
+    {
+      self.failure = nil
+    }
+    state = answer
   }
 
   // MARK: - Syncing
 
   func syncNow() async {
-    await perform(.syncing) { try await $0.sync() }
+    let run = sharedRun()
+    await perform(.syncing) { _ in try await run.value }
   }
+
+  /// One run of the tool at a time: whoever asks meanwhile gets the same.
+  private func sharedRun() -> Task<Void, any Error> {
+    if let run { return run }
+    let task = Task {
+      defer { run = nil }
+      try await client.sync()
+    }
+    run = task
+    return task
+  }
+
+  static let refreshLimit = Duration.seconds(15)
+
+  /// View ▸ Refresh syncs first, where syncing is set up. After `limit` the run
+  /// goes on by itself. False when it failed; the page says why.
+  func syncForRefresh(atMost limit: Duration = DevicesModel.refreshLimit) async -> Bool {
+    let run = sharedRun()
+    // Otherwise the page's own work says how it went.
+    let isAlone = work == nil
+    if isAlone { work = .syncing }
+    let finished = Task {
+      var succeeded = true
+      do {
+        try await run.value
+        if isAlone, failure?.work == .syncing { failure = nil }
+      } catch SyncToolError.notInstalled, SyncToolError.notSetUp, SyncToolError.needsUpdate {
+      } catch {
+        succeeded = false
+        if isAlone {
+          failure = Failure(work: .syncing, message: UserFacingErrorMessage.resolve(error))
+        }
+      }
+      if isAlone {
+        work = nil
+        if isShown { keepRefreshing(after: .zero) }
+      }
+      return succeeded
+    }
+    let (answers, answer) = AsyncStream<Bool>.makeStream()
+    let timer = Task {
+      try? await Task.sleep(for: limit)
+      answer.yield(true)
+    }
+    defer { timer.cancel() }
+    Task { answer.yield(await finished.value) }
+    return await answers.first { _ in true } ?? true
+  }
+
+  // MARK: - iPhones
+
+  func rename(_ device: SyncDevice, to name: String) async {
+    await perform(.changingDevice) { try await $0.rename(device.id, to: name) }
+  }
+
+  func setPaused(_ isPaused: Bool, _ device: SyncDevice) async {
+    await perform(.changingDevice) { try await $0.setPaused(isPaused, device.id) }
+  }
+
+  /// `device` as the user was asked about it: only changes it named are dropped.
+  func forget(_ device: SyncDevice) async {
+    await perform(.changingDevice) {
+      try await $0.forget(device.id, droppingChanges: (device.waiting ?? 0) > 0)
+    }
+  }
+
+  // MARK: - Automatic syncing
 
   /// Turning it on also replaces an outdated agent.
   func setAutomatic(_ isOn: Bool) async {
@@ -119,6 +222,7 @@ public final class DevicesModel: ObservableObject {
     }
     await refresh()
     work = nil
+    if isShown { keepRefreshing(after: Self.refreshInterval) }
   }
 
   // MARK: - Sheets

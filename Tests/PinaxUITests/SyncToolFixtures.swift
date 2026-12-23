@@ -43,6 +43,55 @@ final class FakeSyncTool: SyncToolRunning, @unchecked Sendable {
     return SyncToolOutput(status: 0, output: String(decoding: data, as: UTF8.self))
   }
 
+  /// `devices --json`. An iPhone that uploads and edits; `phones` replaces or adds.
+  static func devices(_ phones: [[String: Any?]] = [], problem: String? = nil) -> SyncToolOutput {
+    let devices = phones.map { fields in
+      var device: [String: Any] = [
+        "id": "phone", "name": "iPhone 17 Pro", "kind": "edit", "isSeen": true,
+        "model": "iPhone 17 Pro", "system": "iOS 26.3", "app": "1.0 (12)",
+        "pairedAt": "2026-07-20T09:12:00Z", "lastSeenAt": "2026-08-01T09:32:00Z", "waiting": 0,
+        "isPaused": false, "keyHint": "4F2A",
+      ]
+      for (key, value) in fields { device[key] = value }
+      return device
+    }
+    var answer: [String: Any] = ["devices": devices]
+    answer["problem"] = problem
+    let data = try! JSONSerialization.data(withJSONObject: answer)
+    return SyncToolOutput(status: 0, output: String(decoding: data, as: UTF8.self))
+  }
+
+  /// `run --json`.
+  static func run(_ fields: [String: Any] = [:]) -> SyncToolOutput {
+    var run: [String: Any] = [
+      "startedAt": "2026-08-01T10:05:00Z", "duration": 1.2, "applied": 0, "refused": 0, "left": 0,
+      "published": false,
+    ]
+    for (key, value) in fields { run[key] = value }
+    let data = try! JSONSerialization.data(withJSONObject: run)
+    return SyncToolOutput(status: fields["error"] == nil ? 0 : 1, output: String(decoding: data, as: UTF8.self))
+  }
+
+  /// A tool that is set up: each command has its answer.
+  static func answering(
+    status: SyncToolOutput = status(), devices: SyncToolOutput = devices(),
+    run: SyncToolOutput = run()
+  ) -> FakeSyncTool {
+    FakeSyncTool { call in
+      switch call.arguments.first {
+      case "status": status
+      case "devices" where call.arguments == ["devices", "--json"]: devices
+      case "devices": SyncToolOutput(status: 0, output: #"{"id":"phone"}"#)
+      case "run": run
+      default: SyncToolOutput(status: 0, output: "Done.")
+      }
+    }
+  }
+
+  /// What the argument parser of a tool from before `devices` says.
+  static let unknownCommand = SyncToolOutput(
+    status: 64, output: "", errorOutput: "Error: 2 unexpected arguments: 'devices', '--json'")
+
   static func refusal(_ message: String) -> SyncToolOutput {
     SyncToolOutput(status: 1, output: #"{"error":"\#(message)"}"#)
   }

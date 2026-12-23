@@ -10,5 +10,7 @@ extension DesignMetrics {
     /// The app's symbol in the clear square in the code's middle.
     public static let codeMarkRatio: CGFloat = 0.78
     public static let hiddenSymbolSize: CGFloat = 28
+    /// A phone's name in its details.
+    public static let nameFieldWidth: CGFloat = 220
   }
 }
