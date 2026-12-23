@@ -1,8 +1,9 @@
 import CatalogCore
+import Combine
 import Foundation
 
 /// Settings ▸ Devices: whether the library reaches the iPhone, the paired
-/// phones, and the two sheets that set syncing up and pair one.
+/// phones, and the two forms that set syncing up and pair one.
 @MainActor
 public final class DevicesModel: ObservableObject {
   enum State: Equatable {
@@ -48,14 +49,19 @@ public final class DevicesModel: ObservableObject {
   @Published private(set) var work: Work?
   /// Why the last sync or switch failed, until the next one.
   @Published private(set) var failure: Failure?
+  /// The open form. Only one of the two is ever open, and what was typed or
+  /// drawn in it stays until its own button, or the window's, closes it.
   @Published private(set) var setup: DeviceSetupModel?
   @Published private(set) var pairing: DevicePairingModel?
 
   let client: SyncToolClient
   private static let refreshInterval = Duration.seconds(60)
+  /// While someone is scanning a code.
+  private static let pairingInterval = Duration.seconds(10)
 
   private var refreshTask: Task<Void, Never>?
   private var isShown = false
+  private var pairingSteps: AnyCancellable?
   private var run: Task<Void, any Error>?
   /// What a first setup goes on to do.
   private(set) var followUp: Task<Void, Never>?
@@ -85,17 +91,32 @@ public final class DevicesModel: ObservableObject {
       try? await Task.sleep(for: delay)
       while !Task.isCancelled, let self {
         await refresh()
-        try? await Task.sleep(for: Self.refreshInterval)
+        try? await Task.sleep(for: interval)
       }
     }
   }
 
+  private var interval: Duration {
+    pairing?.isCodeVisible == true ? Self.pairingInterval : Self.refreshInterval
+  }
+
+  private func refreshIfShown() {
+    if isShown { startRefreshing() }
+  }
+
   /// The page went away. A sync the user asked for goes on: stopping it
-  /// halfway helps no one, and its result is there when the page is back.
+  /// halfway helps no one, and its result is there when the page is back. So
+  /// is an open form, its code covered.
   func stopRefreshing() {
     isShown = false
     refreshTask?.cancel()
     refreshTask = nil
+    pairing?.hideCode()
+  }
+
+  /// The settings window closed: its forms and their keys go.
+  func close() {
+    stopRefreshing()
     cancelSetup()
     endPairing()
   }
@@ -127,8 +148,12 @@ public final class DevicesModel: ObservableObject {
       answer = .failed(UserFacingErrorMessage.resolve(error))
     }
     guard current == generation else { return }
+    // An open form outlasts an answer that did not come.
+    if case .failed = answer, isFormOpen, status != nil { return }
     if let list, devices != list.devices { devices = list.devices }
+    if list != nil { pairing?.lookForPhone(in: devices) }
     if answer == .notSetUp {
+      endPairing()
       devices = []
       selectedDeviceID = nil
       hasAskedToDelete = false
@@ -198,6 +223,13 @@ public final class DevicesModel: ObservableObject {
 
   // MARK: - iPhones
 
+  /// Without the entry the tool makes for the code on screen, which would push
+  /// the code down while it is scanned.
+  var listedDevices: [SyncDevice] {
+    guard let pairing else { return devices }
+    return devices.filter { !pairing.isWaiting(for: $0) }
+  }
+
   func rename(_ device: SyncDevice, to name: String) async {
     await perform(.changingDevice) { try await $0.rename(device.id, to: name) }
   }
@@ -254,7 +286,7 @@ public final class DevicesModel: ObservableObject {
   /// A new setup publishes at once and keeps doing so, so that pairing is next.
   /// A failure leaves the setup, with Sync Now and the switch to try again.
   private func finishSetup() async {
-    guard work == nil else { return startRefreshing() }
+    guard work == nil else { return refreshIfShown() }
     work = .settingUp(isSwitching: false)
     failure = nil
     refreshTask?.cancel()
@@ -270,7 +302,7 @@ public final class DevicesModel: ObservableObject {
     }
     await refresh()
     work = nil
-    if isShown { keepRefreshing(after: Self.refreshInterval) }
+    if isShown { keepRefreshing(after: interval) }
   }
 
   private func perform(
@@ -287,13 +319,16 @@ public final class DevicesModel: ObservableObject {
     }
     await refresh()
     work = nil
-    if isShown { keepRefreshing(after: Self.refreshInterval) }
+    if isShown { keepRefreshing(after: interval) }
   }
 
-  // MARK: - Sheets
+  // MARK: - Forms
+
+  /// Opening another form would drop the keys typed in this one.
+  var isFormOpen: Bool { setup != nil || pairing != nil }
 
   /// `open` is the library open in the app. Once another one is synced, the
-  /// sheet offers both and keeps the synced one until told otherwise.
+  /// form offers both and keeps the synced one until told otherwise.
   /// `backends` are the open library's, which tell the account for a new setup.
   func beginSetup(open: SyncLibrary, backends: [BackendListRow] = []) {
     var libraries = [open]
@@ -319,6 +354,7 @@ public final class DevicesModel: ObservableObject {
   }
 
   private func present(_ model: DeviceSetupModel) {
+    guard !isFormOpen else { return }
     model.onDone = { [weak self, purpose = model.purpose] in
       guard let self else { return }
       cancelSetup()
@@ -326,7 +362,7 @@ public final class DevicesModel: ObservableObject {
       if purpose == .first {
         followUp = Task { await self.finishSetup() }
       } else {
-        startRefreshing()
+        refreshIfShown()
       }
     }
     setup = model
@@ -338,12 +374,25 @@ public final class DevicesModel: ObservableObject {
   }
 
   func beginPairing(backends: [BackendListRow]) {
-    guard let status else { return }
-    pairing = DevicePairingModel(
+    guard let status, !isFormOpen else { return }
+    let model = DevicePairingModel(
       client: client, syncBucket: status.bucket, macKeyHint: status.keyHint, backends: backends)
+    // The page around the form moves with its steps.
+    pairingSteps = model.$step.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] step in
+      guard let self else { return }
+      objectWillChange.send()
+      if step == .code, isShown, work == nil { keepRefreshing(after: Self.pairingInterval) }
+    }
+    pairing = model
+  }
+
+  /// The code is shown at once only to someone looking at the page.
+  func submitPairing(isAppActive: @escaping @MainActor () -> Bool) {
+    pairing?.submit(listed: devices) { [weak self] in isAppActive() && self?.isShown == true }
   }
 
   func endPairing() {
+    pairingSteps = nil
     pairing?.close()
     pairing = nil
   }
@@ -360,7 +409,7 @@ struct SyncLibrary: Hashable, Sendable {
   }
 }
 
-/// The Set Up sheet's form.
+/// The form that sets syncing up, or changes it.
 @MainActor
 final class DeviceSetupModel: ObservableObject, Identifiable {
   enum Purpose: Equatable {
@@ -483,7 +532,7 @@ struct KeyProblem: Equatable {
   }
 }
 
-/// The Pair iPhone sheet: the phone's keys, then the code that carries them.
+/// Pair iPhone: the phone's keys, then the code that carries them.
 @MainActor
 final class DevicePairingModel: ObservableObject, Identifiable {
   /// How long the code stays on screen.
@@ -494,6 +543,13 @@ final class DevicePairingModel: ObservableObject, Identifiable {
     /// Also both uses, when one token serves them.
     case syncing
     case images
+  }
+
+  enum Step: Equatable {
+    case form
+    case code
+    /// The phone with this name answered.
+    case paired(String)
   }
 
   /// Where the tool's refusal is shown.
@@ -531,6 +587,7 @@ final class DevicePairingModel: ObservableObject, Identifiable {
   }
   @Published private(set) var isWorking = false
   @Published private(set) var refusal: Refusal?
+  @Published private(set) var step = Step.form
   @Published private(set) var code: PairingCode?
   @Published private(set) var isCodeVisible = false
 
@@ -538,6 +595,8 @@ final class DevicePairingModel: ObservableObject, Identifiable {
   private let sleep: @Sendable (Duration) async throws -> Void
   private var task: Task<Void, Never>?
   private var hiding: Task<Void, Never>?
+  /// The list before the code was asked for; nil while none is.
+  private var known: [SyncDevice]?
 
   init(
     client: SyncToolClient, syncBucket: String, macKeyHint: String? = nil,
@@ -622,17 +681,22 @@ final class DevicePairingModel: ObservableObject, Identifiable {
     return !isWorking && keys.allSatisfy { !$0.trimmed.isEmpty }
   }
 
-  func submit(isAppActive: @escaping @MainActor () -> Bool) {
+  /// `listed` are the phones there are before this one.
+  func submit(listed: [SyncDevice] = [], isWatched: @escaping @MainActor () -> Bool) {
     guard canSubmit else { return }
-    task = Task { await makeCode(isAppActive: isAppActive) }
+    task = Task { await makeCode(listed: listed, isWatched: isWatched) }
   }
 
-  /// `isAppActive` is asked when the code arrives, which may be after the
-  /// user went to another app.
-  func makeCode(isAppActive: @MainActor () -> Bool) async {
+  /// `isWatched` is asked when the code arrives, which may be after the user
+  /// went to another app or page.
+  func makeCode(listed: [SyncDevice] = [], isWatched: @MainActor () -> Bool) async {
     isWorking = true
     refusal = nil
-    defer { isWorking = false }
+    known = listed
+    defer {
+      isWorking = false
+      if code == nil { known = nil }
+    }
     do {
       let upload = hasSeparateTokens
         ? (uploadAccessKeyID, uploadSecretAccessKey) : (accessKeyID, secretAccessKey)
@@ -651,7 +715,8 @@ final class DevicePairingModel: ObservableObject, Identifiable {
       }
       clearKeys()
       self.code = code
-      if isAppActive() { showCode() }
+      step = .code
+      if isWatched() { showCode() }
     } catch is CancellationError {
     } catch {
       let message = UserFacingErrorMessage.resolve(error)
@@ -675,11 +740,36 @@ final class DevicePairingModel: ObservableObject, Identifiable {
     isCodeVisible = false
   }
 
+  // MARK: - The phone
+
+  /// The tool lists a code as a phone not seen yet.
+  func isWaiting(for device: SyncDevice) -> Bool {
+    guard let known, !device.isSeen else { return false }
+    return !known.contains { $0.id == device.id }
+  }
+
+  /// A phone that answers is new in the list, or was paired before and is
+  /// again. One that only views never answers.
+  func lookForPhone(in devices: [SyncDevice]) {
+    guard step == .code, let known else { return }
+    let phone = devices.first { device in
+      guard device.isSeen else { return false }
+      guard let before = known.first(where: { $0.id == device.id }) else { return true }
+      guard let old = before.pairedAt, let new = device.pairedAt else { return false }
+      return new > old
+    }
+    guard let phone else { return }
+    hideCode()
+    code = nil
+    step = .paired(phone.name)
+  }
+
   func close() {
     task?.cancel()
     task = nil
     hideCode()
     code = nil
+    known = nil
     clearKeys()
   }
 

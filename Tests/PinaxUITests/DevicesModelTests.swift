@@ -489,7 +489,7 @@ import Testing
     #expect(single.error == nil)
   }
 
-  @Test("The code hides after its time, is shown again on request, and is gone with the sheet")
+  @Test("The code hides after its time, is shown again on request, and is gone once closed")
   func codeHides() async throws {
     let (stream, elapse) = AsyncStream<Void>.makeStream()
     let (model, _) = pairing { _ in for await _ in stream { return } }
@@ -517,5 +517,148 @@ import Testing
     await model.makeCode { true }
     #expect(model.error == "The token cannot read the bucket." && model.code == nil)
     #expect(model.accessKeyID == "phone-id" && model.canSubmit)
+  }
+
+  // MARK: - Forms stay
+
+  private static let phone: [String: Any?] = [:]
+  private static let pending: [String: Any?] = [
+    "id": "code", "name": "iPhone", "isSeen": false, "model": nil, "lastSeenAt": nil,
+  ]
+
+  /// A tool whose list of phones changes, and that makes codes.
+  private final class Phones: @unchecked Sendable {
+    private let lock = NSLock()
+    private var output = FakeSyncTool.devices()
+    private var fails = false
+
+    func set(_ phones: [[String: Any?]]) {
+      lock.withLock { output = FakeSyncTool.devices(phones) }
+    }
+    func fail() { lock.withLock { fails = true } }
+
+    func answer(_ call: FakeSyncTool.Call) -> SyncToolOutput {
+      lock.withLock {
+        switch call.arguments.first {
+        case "status":
+          fails
+            ? FakeSyncTool.refusal("Something odd.")
+            : FakeSyncTool.status(["endpoint": "https://account.r2.cloudflarestorage.com"])
+        case "devices": output
+        case "pair": SyncToolOutput(status: 0, output: #"{"code":"pinax-pair:1:abc"}"#)
+        default: SyncToolOutput(status: 0, output: "Done.")
+        }
+      }
+    }
+  }
+
+  private func showingCode(
+    _ phones: Phones = Phones()
+  ) async throws -> (DevicesModel, DevicePairingModel) {
+    let model = DevicesModel(tool: FakeSyncTool { phones.answer($0) })
+    await model.refresh()
+    model.beginPairing(backends: backends)
+    let pairing = try #require(model.pairing)
+    pairing.accessKeyID = "phone-id"
+    pairing.secretAccessKey = "phone-secret"
+    await pairing.makeCode(listed: model.devices) { true }
+    #expect(pairing.step == .code && pairing.isCodeVisible)
+    return (model, pairing)
+  }
+
+  @Test("Leaving the page keeps typed keys and the code, covered; closing the window drops both")
+  func formsOutliveThePage() async throws {
+    let (model, pairing) = try await showingCode()
+    model.stopRefreshing()
+    #expect(model.pairing === pairing && pairing.code != nil && !pairing.isCodeVisible)
+    model.startRefreshing()
+    #expect(pairing.code != nil && !pairing.isCodeVisible)
+    model.close()
+    #expect(model.pairing == nil && pairing.code == nil)
+
+    model.beginTokenChange()
+    let setup = try #require(model.setup)
+    setup.secretAccessKey = "typed"
+    model.stopRefreshing()
+    #expect(model.setup === setup && setup.secretAccessKey == "typed")
+    model.close()
+    #expect(model.setup == nil && setup.secretAccessKey.isEmpty)
+  }
+
+  @Test("One form at a time: opening another changes nothing")
+  func oneForm() async throws {
+    let model = DevicesModel(tool: FakeSyncTool { [phones = Phones()] in phones.answer($0) })
+    await model.refresh()
+    #expect(!model.isFormOpen)
+    model.beginPairing(backends: backends)
+    let pairing = try #require(model.pairing)
+    pairing.secretAccessKey = "typed"
+    model.beginSetup(open: library)
+    model.beginTokenChange()
+    model.beginPairing(backends: [])
+    #expect(model.setup == nil && model.pairing === pairing && pairing.secretAccessKey == "typed")
+    model.endPairing()
+    model.beginSetup(open: library)
+    let setup = try #require(model.setup)
+    model.beginTokenChange()
+    model.beginPairing(backends: backends)
+    #expect(model.setup === setup && model.pairing == nil && model.isFormOpen)
+    model.cancelSetup()
+    #expect(!model.isFormOpen)
+  }
+
+  @Test("Opening a phone and an answer that fails leave the form alone")
+  func formSurvivesTheRest() async throws {
+    let phones = Phones()
+    phones.set([Self.phone])
+    let (model, pairing) = try await showingCode(phones)
+    model.selectedDeviceID = "phone"
+    model.selectedDeviceID = nil
+    phones.fail()
+    await model.refresh()
+    #expect(model.status != nil && model.pairing === pairing && pairing.isCodeVisible)
+  }
+
+  @Test("The code's own entry waits out of the list; the phone that answers ends the pairing")
+  func phoneAnswers() async throws {
+    let phones = Phones()
+    let old = Self.phone.merging(["id": "old", "name": "Old"]) { $1 }
+    phones.set([old])
+    let (model, pairing) = try await showingCode(phones)
+    phones.set([old, Self.pending])
+    await model.refresh()
+    #expect(model.devices.count == 2 && model.listedDevices.map(\.id) == ["old"])
+    #expect(pairing.step == .code && pairing.isCodeVisible)
+    phones.set([old, Self.phone])
+    await model.refresh()
+    #expect(pairing.step == .paired("iPhone 17 Pro") && pairing.code == nil)
+    #expect(model.listedDevices.count == 2)
+    model.endPairing()
+    #expect(!model.isFormOpen)
+  }
+
+  @Test("A phone paired again is noticed by its new date")
+  func phonePairedAgain() async throws {
+    let phones = Phones()
+    phones.set([Self.phone])
+    let (model, pairing) = try await showingCode(phones)
+    await model.refresh()
+    #expect(pairing.step == .code)
+    phones.set([["pairedAt": "2026-08-01T10:06:00Z"]])
+    await model.refresh()
+    #expect(pairing.step == .paired("iPhone 17 Pro"))
+  }
+
+  @Test("A code that arrives while another page is open is covered")
+  func codeArrivesOnAnotherPage() async throws {
+    let model = DevicesModel(tool: FakeSyncTool { [phones = Phones()] in phones.answer($0) })
+    await model.refresh()
+    model.beginPairing(backends: backends)
+    let pairing = try #require(model.pairing)
+    pairing.accessKeyID = "phone-id"
+    pairing.secretAccessKey = "phone-secret"
+    model.submitPairing { true }
+    for _ in 0..<200 where pairing.code == nil { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(pairing.code != nil && !pairing.isCodeVisible)
   }
 }
