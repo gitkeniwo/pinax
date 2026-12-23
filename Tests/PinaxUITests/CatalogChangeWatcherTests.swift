@@ -7,18 +7,20 @@ import Testing
 
 @MainActor
 @Suite struct CatalogChangeTests {
-  @Test("A commit from another connection is reported once")
-  func reportsOutsideCommits() throws {
+  @Test("Only a commit from another connection is reported, once")
+  func reportsOutsideCommits() async throws {
     let (database, directory) = try makeUITestDatabase()
     defer { try? FileManager.default.removeItem(at: directory) }
     try seedAsset(database, index: 0, uploadedAt: "2026-08-01T00:00:00Z")
-    let watcher = try CatalogChangeWatcher(path: database.path)
-    #expect(!watcher.consumeChange())
+    let watcher = try CatalogChangeWatcher(database: database)
+    #expect(await !watcher.consumeChange())
+    try await database.write { try $0.execute(sql: "UPDATE asset SET favorite = 1") }
+    #expect(await !watcher.consumeChange())
 
     let other = try DatabaseQueue(path: database.path)
-    try other.write { try $0.execute(sql: "UPDATE asset SET favorite = 1") }
-    #expect(watcher.consumeChange())
-    #expect(!watcher.consumeChange())
+    try await other.write { try $0.execute(sql: "UPDATE asset SET favorite = 0") }
+    #expect(await watcher.consumeChange())
+    #expect(await !watcher.consumeChange())
   }
 
   @Test("The refresh keeps the loaded pages and the selection")

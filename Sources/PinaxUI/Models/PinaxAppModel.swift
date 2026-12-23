@@ -205,6 +205,7 @@ public final class PinaxAppModel: ObservableObject {
   /// Rebuilt with each catalog the models are loaded over.
   private var catalogChanges: CatalogChangeWatcher?
   private var activationCancellable: AnyCancellable?
+  private var catalogPolling: Task<Void, Never>?
   private var lastMenuBarRecentStamp: String?
   private var lastMenuBarStatsStamp: String?
   private var lastMenuBarStatsSlug: String?
@@ -386,12 +387,20 @@ public final class PinaxAppModel: ObservableObject {
 
   /// Builds the models over the open catalog.
   func load(_ database: DatabasePool) async {
-    catalogChanges = try? CatalogChangeWatcher(path: database.path)
+    catalogChanges = try? CatalogChangeWatcher(database: database)
     activationCancellable = NotificationCenter.default
       .publisher(for: NSApplication.didBecomeActiveNotification)
       .sink { [weak self] _ in
         Task { @MainActor in await self?.refreshAfterOutsideChange() }
       }
+    catalogPolling?.cancel()
+    catalogPolling = Task { [weak self] in
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .seconds(3))
+        guard !Task.isCancelled, let self else { return }
+        if NSApplication.shared.isActive { await self.refreshAfterOutsideChange() }
+      }
+    }
     let keychain = keychain
     let loadCredentials: @Sendable (Backend) throws -> BackendCredentials? = {
       $0.keychainRef.isEmpty ? nil : try keychain.load(for: $0.keychainRef)
@@ -1009,10 +1018,11 @@ public final class PinaxAppModel: ObservableObject {
     menuBarDataDirty = true
   }
 
-  /// The app came forward: if the catalog was committed to meanwhile, what
-  /// shows it is read again. The app's own commits count too.
+  /// Asked when the app comes forward and every few seconds while it is
+  /// active: if another process committed to the catalog, what shows it is
+  /// read again.
   func refreshAfterOutsideChange() async {
-    guard let gallery, catalogChanges?.consumeChange() == true else { return }
+    guard let gallery, await catalogChanges?.consumeChange() == true else { return }
     invalidateMenuBarData()
     await gallery.refreshAfterOutsideChange()
     await refreshRecentUploads()
