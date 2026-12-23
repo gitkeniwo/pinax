@@ -1009,8 +1009,6 @@ public final class PinaxAppModel: ObservableObject {
     menuBarDataDirty = true
   }
 
-  /// Refreshes menu bar data when the popover opens, skipping full stats and
-  /// avoiding Keychain reads when the catalog and project scope are unchanged.
   /// The app came forward: if the catalog was committed to meanwhile, what
   /// shows it is read again. The app's own commits count too.
   func refreshAfterOutsideChange() async {
@@ -1021,6 +1019,8 @@ public final class PinaxAppModel: ObservableObject {
     await backup?.refreshCatalogState()
   }
 
+  /// Refreshes menu bar data when the popover opens, skipping full stats and
+  /// avoiding Keychain reads when the catalog and project scope are unchanged.
   func refreshMenuBarOnOpen() async {
     guard let gallery else { return }
     let wasDirty = menuBarDataDirty

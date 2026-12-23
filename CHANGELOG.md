@@ -6,10 +6,6 @@ Entries marked **Upgrade note** need action before or after upgrading.
 
 ## Unreleased
 
-### Added
-
-- CatalogCore can record an object that was already uploaded, with its compression facts and project (`CatalogAssets.registerUploaded`).
-
 ### Fixed
 - Changes another process made to the catalog now show in the gallery, sidebar counts and inspector when Pinax becomes active.
 - With several images selected, the inspector shows the Add Tag… and Archive (or Put Back) buttons' labels again; Add to Project… no longer takes the whole row.
