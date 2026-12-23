@@ -202,6 +202,9 @@ public final class PinaxAppModel: ObservableObject {
   private var projectCancellables: Set<AnyCancellable> = []
   private var lifecycleCancellables: Set<AnyCancellable> = []
   private var menuBarDataDirty = true
+  /// Rebuilt with each catalog the models are loaded over.
+  private var catalogChanges: CatalogChangeWatcher?
+  private var activationCancellable: AnyCancellable?
   private var lastMenuBarRecentStamp: String?
   private var lastMenuBarStatsStamp: String?
   private var lastMenuBarStatsSlug: String?
@@ -383,6 +386,12 @@ public final class PinaxAppModel: ObservableObject {
 
   /// Builds the models over the open catalog.
   func load(_ database: DatabasePool) async {
+    catalogChanges = try? CatalogChangeWatcher(path: database.path)
+    activationCancellable = NotificationCenter.default
+      .publisher(for: NSApplication.didBecomeActiveNotification)
+      .sink { [weak self] _ in
+        Task { @MainActor in await self?.refreshAfterOutsideChange() }
+      }
     let keychain = keychain
     let loadCredentials: @Sendable (Backend) throws -> BackendCredentials? = {
       $0.keychainRef.isEmpty ? nil : try keychain.load(for: $0.keychainRef)
@@ -998,6 +1007,16 @@ public final class PinaxAppModel: ObservableObject {
 
   func invalidateMenuBarData() {
     menuBarDataDirty = true
+  }
+
+  /// The app came forward: if the catalog was committed to meanwhile, what
+  /// shows it is read again. The app's own commits count too.
+  func refreshAfterOutsideChange() async {
+    guard let gallery, catalogChanges?.consumeChange() == true else { return }
+    invalidateMenuBarData()
+    await gallery.refreshAfterOutsideChange()
+    await refreshRecentUploads()
+    await backup?.refreshCatalogState()
   }
 
   /// Refreshes menu bar data when the popover opens, skipping full stats and

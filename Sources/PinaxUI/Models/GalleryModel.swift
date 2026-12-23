@@ -1297,6 +1297,8 @@ public final class GalleryModel: ObservableObject {
   private var nextCursor: AssetCursor?
   private var generation = 0
   private var detailsGeneration = 0
+  /// Paging waits while the loaded rows are being read again in place.
+  private var isRefreshingInPlace = false
   /// Selection whose next completed asset load selects every loaded row
   /// (from Storage context menu's Select All in Folder / Backend).
   var pendingSelectAllSelection: SidebarSelection?
@@ -4254,6 +4256,106 @@ public final class GalleryModel: ObservableObject {
     await load()
   }
 
+  /// Another process committed to the catalog: the sidebar, the gallery and
+  /// the inspector are read again where they stand, with no spinner and with
+  /// the loaded pages and the selection kept. Orphans, Externals, Usage and
+  /// the bucket reports are left as they are until they are next opened.
+  func refreshAfterOutsideChange() async {
+    async let tagsTask = catalog.tagSummaries()
+    async let projectsTask = catalog.projectSummaries()
+    async let labelsTask = catalog.labelSummaries()
+    tags = (try? await tagsTask) ?? tags
+    projects = (try? await projectsTask) ?? projects
+    labels = (try? await labelsTask) ?? labels
+    await refreshSourcedProjects()
+    await refreshDomainBackends()
+    // Project links and keys can change without moving `changeStamp`.
+    folderChildrenStamp = nil
+    await refreshFolderChildrenIfCatalogChanged()
+    await refreshUnfinishedDeletions()
+    await refreshMonths()
+    await refreshSourceCounts()
+
+    switch sidebarSelection {
+    case .orphans, .externals, .usage, .notInLibrary, .missingObjects:
+      break
+    case .overview, .optimize:
+      await reload()
+    case .projectFolder, .projectFile:
+      await reload()
+      await refreshLoadedMetadata()
+      await loadDetails()
+    default:
+      await refreshAssetsInPlace()
+    }
+    await activityPanel.refresh()
+  }
+
+  private func refreshAssetsInPlace() async {
+    // A reload in flight reads the new state itself.
+    guard hasShownAssets, !isAwaitingRows else { return }
+    // Drops a next page read from before the change.
+    generation += 1
+    let currentGeneration = generation
+    isLoadingPage = false
+    isRefreshingInPlace = true
+    defer { isRefreshingInPlace = false }
+    do {
+      var query = makeQuery()
+      let count = try await catalog.count(query)
+      // As many rows as are loaded, and room for those that arrived above.
+      query.limit = max(query.limit, rows.count + max(0, count - (totalCount ?? count)))
+      let page = try await catalog.page(query)
+      let loadedRows = Row.rows(from: page)
+      let unfiltered = try await countUnfilteredSelection()
+      let months = isMonthGroupable ? try await catalog.availableMonths(matching: query) : []
+      let memberships = try await catalog.projectMemberships(assetIDs: loadedRows.map(\.id))
+      guard generation == currentGeneration else { return }
+      replaceContextMenuMetadata(
+        merging: metadata(for: loadedRows, memberships: memberships),
+        keepingIdentifiers: loadedRows.map(\.item.asset.sha256))
+      // An untouched note draft follows the stored note.
+      if let shown = selectedDetails?.item.asset, noteDraftOwner == shown.sha256,
+        noteDraft == (shown.note ?? "")
+      {
+        noteDraftOwner = nil
+      }
+      monthTotals = Dictionary(uniqueKeysWithValues: months.map { ($0.month, $0.count) })
+      rows = loadedRows
+      nextCursor = page.next
+      canLoadMore = page.next != nil
+      totalCount = count
+      unfilteredTotalCount = unfiltered
+      let kept = selectedIDs.filter { rowsByID[$0] != nil }
+      if kept != selectedIDs { selectedIDs = kept }
+      await loadDetails()
+    } catch {
+      // What is on screen stays; the next reload reports what is wrong.
+    }
+  }
+
+  /// The context menus' memberships and notes for the rows shown, read again.
+  private func refreshLoadedMetadata() async {
+    let shown = rows
+    guard let memberships = try? await catalog.projectMemberships(assetIDs: shown.map(\.id))
+    else { return }
+    contextMenuMetadata.merge(metadata(for: shown, memberships: memberships)) { _, fresh in fresh }
+  }
+
+  private func metadata(
+    for rows: [Row], memberships: [Int64: Set<String>]
+  ) -> [String: ContextMenuMetadata] {
+    Dictionary(
+      rows.map { row in
+        (
+          row.item.asset.sha256,
+          ContextMenuMetadata(
+            memberSlugs: memberships[row.id] ?? [], note: row.item.asset.note)
+        )
+      },
+      uniquingKeysWith: { first, _ in first })
+  }
+
   func reloadAfterBucketMissingArchive() async {
     async let tagsTask = catalog.tagSummaries()
     async let projectsTask = catalog.projectSummaries()
@@ -4291,7 +4393,7 @@ public final class GalleryModel: ObservableObject {
   }
 
   public func loadNextPage() async {
-    guard canLoadMore, !isLoadingPage, let cursor = nextCursor else { return }
+    guard canLoadMore, !isLoadingPage, !isRefreshingInPlace, let cursor = nextCursor else { return }
     isLoadingPage = true
     let requestGeneration = generation
     defer { if generation == requestGeneration { isLoadingPage = false } }
