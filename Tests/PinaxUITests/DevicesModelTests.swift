@@ -334,10 +334,10 @@ import Testing
     #expect(DeviceWords.badge(phones[2])?.text == "1 waiting")
     #expect(DeviceWords.state(phones[3], now: now) == "Paired, not seen yet")
     #expect(DeviceWords.state(phones[4], now: now).hasPrefix("View only · Paired "))
-    #expect(DeviceWords.keys(phones[4]) == "Ending 4F2A and 91C0")
+    #expect(DeviceWords.keys(phones[4]) == ["Syncing · ending 4F2A", "Images · ending 91C0"])
     var one = phones[4]
     one.uploadKeyHint = one.keyHint
-    #expect(DeviceWords.keys(one) == "Ending 4F2A" && !DeviceWords.hasTwoKeys(one))
+    #expect(DeviceWords.keys(one) == ["Ending 4F2A"] && !DeviceWords.hasTwoKeys(one))
     #expect(DeviceWords.versions(phones[0]) == "iOS 26.3 · Pinax 1.0 (12)")
     #expect(DeviceWords.forgetting(phones[1]).hasPrefix("2 changes are not saved yet and will be lost."))
   }

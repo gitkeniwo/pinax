@@ -17,25 +17,47 @@ struct DevicesSettingsPane: View {
 }
 
 /// Whether the library reaches the iPhone, on a card of its own, then the
-/// paired phones and what is synced.
+/// paired phones and what is synced. Its forms open in the page.
 struct DevicesSettingsContent: View {
+  /// Where the page scrolls to for a form that sets syncing up or changes it.
+  private static let setupID = "setup"
+
   @ObservedObject var model: DevicesModel
   let openLibrary: SyncLibrary
   var isLibraryOpen = true
   let backends: [BackendListRow]
+
+  @State private var scrollTarget: AnyHashable?
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
   /// Also while another library is the synced one.
   private var openBackends: [BackendListRow] { isLibraryOpen ? backends : [] }
 
+  /// What opens and closes in the page.
+  private struct Openings: Equatable {
+    var device: SyncDevice.ID?
+    var setup: ObjectIdentifier?
+    var pairing: ObjectIdentifier?
+    var step: DevicePairingModel.Step?
+  }
+
+  private var openings: Openings {
+    Openings(
+      device: model.selectedDeviceID, setup: model.setup.map(ObjectIdentifier.init),
+      pairing: model.pairing.map(ObjectIdentifier.init), step: model.pairing?.step)
+  }
+
   var body: some View {
+    let motion = DeviceMotion.expand(reducesMotion: reduceMotion)
     Group {
       if model.state == .checking {
         ProgressView()
           .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
-        SettingsPage {
-          TimelineView(.periodic(from: .now, by: 60)) { context in
-            card(DevicesSummary(model, now: context.date))
-          }
+        SettingsPage(
+          scrollTarget: scrollTarget, scrollAnimation: motion, onScrolled: { scrollTarget = nil }
+        ) {
+          head
           if let status = model.status {
             DevicesPhonesSection(model: model, status: status) {
               model.beginPairing(backends: openLibrary.isSynced(by: status) ? backends : [])
@@ -47,24 +69,26 @@ struct DevicesSettingsContent: View {
             terminal
           }
         }
+        .animation(motion, value: openings)
       }
     }
-    .onAppear { model.startRefreshing() }
+    .onAppear {
+      model.startRefreshing()
+      showForm()
+    }
     .onDisappear { model.stopRefreshing() }
     .onReceive(
       NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
     ) { _ in
       model.startRefreshing()
     }
-    .sheet(
-      item: Binding(get: { model.setup }, set: { if $0 == nil { model.cancelSetup() } })
-    ) { setup in
-      DeviceSetupSheet(model: setup) { model.cancelSetup() }
+    .onReceive(
+      NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)
+    ) { _ in
+      model.pairing?.hideCode()
     }
-    .sheet(
-      item: Binding(get: { model.pairing }, set: { if $0 == nil { model.endPairing() } })
-    ) { pairing in
-      DevicePairingSheet(model: pairing) { model.endPairing() }
+    .onChange(of: openings) { old, new in
+      if old.setup != new.setup || old.pairing != new.pairing || old.step != new.step { showForm() }
     }
     .alert("Stop syncing?", isPresented: $model.isConfirmingStop) {
       Button("Stop Syncing", role: .destructive) { Task { await model.stopSyncing() } }
@@ -74,7 +98,76 @@ struct DevicesSettingsContent: View {
     }
   }
 
-  // MARK: - Card
+  private func showForm() {
+    if model.pairing != nil {
+      // The heading too, while there is no phone between it and the form.
+      scrollTarget =
+        model.listedDevices.isEmpty
+        ? DevicesPhonesSection.sectionID : DevicesPhonesSection.pairingID
+    } else if model.setup != nil {
+      scrollTarget = Self.setupID
+    }
+  }
+
+  // MARK: - Head
+
+  /// The way in while there is nothing to sync with; then how syncing goes.
+  @ViewBuilder private var head: some View {
+    if isWelcome {
+      DeviceWelcome(summary: DevicesSummary(model)) { welcomeAction }
+    } else {
+      TimelineView(.periodic(from: .now, by: 60)) { context in
+        card(DevicesSummary(model, now: context.date))
+      }
+    }
+    // Also a change to a setup that is gone meanwhile.
+    if let setup = model.setup, setup.purpose == .first || model.status == nil {
+      DeviceSetupForm(model: setup, placement: .page, cancel: model.cancelSetup)
+        .id(Self.setupID)
+        .transition(.opacity)
+    }
+  }
+
+  private var isWelcome: Bool {
+    switch model.state {
+    case .missingTool: true
+    // A first setup goes straight on to its first sync.
+    case .notSetUp: !isSyncing
+    default: false
+    }
+  }
+
+  @ViewBuilder private var welcomeAction: some View {
+    if model.state == .notSetUp {
+      if model.setup == nil {
+        DeviceProminentButton("Set Up…") {
+          model.beginSetup(open: openLibrary, backends: openBackends)
+        }
+        .disabled(!isLibraryOpen)
+      }
+    } else if model.canInstall {
+      installButton
+        .buttonStyle(.borderedProminent)
+        .tint(PinaxPalette.accentFill)
+    } else {
+      checkAgain
+    }
+  }
+
+  private var installButton: some View {
+    SpinningButton(
+      model.state == .missingTool ? "Install" : "Update", busy: "Installing",
+      isBusy: model.work == .installing
+    ) {
+      Task { await model.install() }
+    }
+    .disabled(model.work != nil)
+  }
+
+  private var checkAgain: some View {
+    Button("Check Again") { model.startRefreshing() }
+      .disabled(model.isChecking)
+  }
 
   private func card(_ summary: DevicesSummary) -> some View {
     SettingsHeaderCard(summary.title, subtitle: summary.subtitle) {
@@ -85,25 +178,15 @@ struct DevicesSettingsContent: View {
       }
     } trailing: {
       switch model.state {
-      case .notSetUp:
-        Button("Set Up…") { model.beginSetup(open: openLibrary, backends: openBackends) }
-          .disabled(!isLibraryOpen)
-      case .ready:
+      case .ready, .notSetUp:
         SpinningButton("Sync Now", busy: "Syncing", isBusy: isSyncing) {
           Task { await model.syncNow() }
         }
         .disabled(model.work != nil)
-      case .missingTool where model.canInstall, .outdatedTool where model.canInstall:
-        SpinningButton(
-          model.state == .missingTool ? "Install" : "Update", busy: "Installing",
-          isBusy: model.work == .installing
-        ) {
-          Task { await model.install() }
-        }
-        .disabled(model.work != nil)
+      case .outdatedTool where model.canInstall:
+        installButton
       default:
-        Button("Check Again") { model.startRefreshing() }
-          .disabled(model.isChecking)
+        checkAgain
       }
     }
   }
@@ -115,72 +198,97 @@ struct DevicesSettingsContent: View {
     }
   }
 
-  // MARK: - Sections
+  // MARK: - Syncing
 
   private func syncing(_ status: SyncStatus) -> some View {
     SettingsSection("Syncing") {
-      SettingsGroup {
-        SettingsRow(
-          "Library",
-          subtitle: openLibrary.isSynced(by: status) ? nil : "Not the library open in Pinax."
-        ) {
-          value(status.libraryName)
-        }
-        SettingsRowDivider()
-        SettingsRow("Last sync", subtitle: DevicesSummary.result(status)) {
-          value(DevicesSummary.lastSync(status))
-        }
-        SettingsRowDivider()
-        SettingsRow("Next sync") { value(DevicesSummary.nextSync(status, work: model.work)) }
-        SettingsRowDivider()
-        SettingsRow("Last published") { value(DevicesSummary.published(status)) }
-        SettingsRowDivider()
-        SettingsRow("Private bucket") {
-          value(status.bucket)
-          Button("Change…") { model.beginSetup(open: openLibrary) }
-            .disabled(model.work != nil)
-        }
-        SettingsRowDivider()
-        if status.endpoint != nil {
-          SettingsRow("This Mac’s token", subtitle: "Used only by this Mac to sync.") {
-            if let token = DeviceWords.macToken(status) { value(token) }
-            Button("Change…") { model.beginTokenChange() }
-              .disabled(model.work != nil)
+      VStack(alignment: .leading, spacing: DesignMetrics.spacing.m) {
+        SettingsGroup {
+          SettingsRow(
+            "Library",
+            subtitle: openLibrary.isSynced(by: status) ? nil : "Not the library open in Pinax."
+          ) {
+            value(status.libraryName)
           }
           SettingsRowDivider()
-        }
-        SettingsRow("Sync automatically", subtitle: "Every minute, also while Pinax is closed.") {
-          if status.agent == .outdated {
-            Button("Update") { Task { await model.setAutomatic(true) } }
-              .disabled(model.work != nil)
+          SettingsRow("Last sync", subtitle: DevicesSummary.result(status)) {
+            value(DevicesSummary.lastSync(status))
           }
-          SettingsRowSwitch(
-            "Sync automatically",
-            isOn: Binding(
-              get: { model.isAutomatic },
-              set: { isOn in Task { await model.setAutomatic(isOn) } })
-          )
-          .disabled(model.work != nil)
+          SettingsRowDivider()
+          SettingsRow("Last published") { value(DevicesSummary.published(status)) }
         }
-        deletes(status)
-        files(status)
-      }
-      // Tools that can tell the endpoint can also stop.
-      if status.endpoint != nil {
-        HStack {
-          Spacer()
+        SettingsGroup {
+          SettingsRow("Private bucket") {
+            value(status.bucket)
+            changeButton(.change) { model.beginSetup(open: openLibrary) }
+          }
+          form(.change)
+          SettingsRowDivider()
+          if status.endpoint != nil {
+            SettingsRow("This Mac’s token", subtitle: "Used only by this Mac to sync.") {
+              if let token = DeviceWords.macToken(status) { value(token) }
+              changeButton(.token) { model.beginTokenChange() }
+            }
+            form(.token)
+            SettingsRowDivider()
+          }
+          deletes(status)
+          automatic(status)
+          files(status)
+        }
+        // Tools that can tell the endpoint can also stop.
+        if status.endpoint != nil {
           SpinningButton("Stop Syncing…", busy: "Stopping", isBusy: model.work == .stopping) {
             model.isConfirmingStop = true
           }
-          .disabled(model.work != nil)
+          .buttonStyle(.borderless)
+          .disabled(model.work != nil || model.isFormOpen)
+          .padding(.trailing, Metrics.rowHorizontalPadding)
+          .frame(maxWidth: .infinity, alignment: .trailing)
         }
       }
+    }
+    .fixedSize(horizontal: false, vertical: true)
+  }
+
+  /// Gone while its form is open; the form has the buttons then.
+  @ViewBuilder private func changeButton(
+    _ purpose: DeviceSetupModel.Purpose, _ change: @escaping () -> Void
+  ) -> some View {
+    if model.setup?.purpose != purpose {
+      Button("Change…", action: change)
+        .disabled(model.work != nil || model.isFormOpen)
+    }
+  }
+
+  private func form(_ purpose: DeviceSetupModel.Purpose) -> some View {
+    DeviceDisclosure(isOpen: model.setup?.purpose == purpose) {
+      if let setup = model.setup {
+        SettingsRowDivider()
+        DeviceSetupForm(model: setup, placement: .row, cancel: model.cancelSetup)
+          .id(Self.setupID)
+      }
+    }
+  }
+
+  private func automatic(_ status: SyncStatus) -> some View {
+    SettingsRow("Sync automatically", subtitle: "Every minute, also while Pinax is closed.") {
+      if status.agent == .outdated {
+        Button("Update") { Task { await model.setAutomatic(true) } }
+          .disabled(model.work != nil)
+      }
+      SettingsRowSwitch(
+        "Sync automatically",
+        isOn: Binding(
+          get: { model.isAutomatic },
+          set: { isOn in Task { await model.setAutomatic(isOn) } })
+      )
+      .disabled(model.work != nil)
     }
   }
 
   @ViewBuilder private func deletes(_ status: SyncStatus) -> some View {
     if let closed = status.noDeleteAccess, closed.isEmpty || status.endpoint != nil {
-      SettingsRowDivider()
       SettingsRow(
         "Delete images from iPhone",
         subtitle: closed.isEmpty ? nil : DeviceWords.deleting(closed, asked: model.hasAskedToDelete)
@@ -196,6 +304,7 @@ struct DevicesSettingsContent: View {
           .disabled(model.work != nil)
         }
       }
+      SettingsRowDivider()
     }
   }
 
@@ -203,8 +312,8 @@ struct DevicesSettingsContent: View {
     if let log = status.logPath, let backups = status.backupsPath {
       SettingsRowDivider()
       SettingsRow("Files") {
-        reveal("Show Log", log)
-        reveal("Show Backups", backups)
+        reveal("Log", log)
+        reveal("Backups", backups)
       }
     }
   }
@@ -213,6 +322,7 @@ struct DevicesSettingsContent: View {
     Button(title) {
       NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: path)])
     }
+    .help("Show in Finder")
     .disabled(!FileManager.default.fileExists(atPath: path))
   }
 
@@ -302,9 +412,13 @@ struct DevicesSummary: Equatable {
           subtitle: "The installed tool is older than this page.")
       }
     case .notSetUp:
-      self.init(
-        title: "Sync with your iPhone",
-        subtitle: "Publishes this library to your own private bucket.")
+      if case .settingUp = model.work {
+        self.init(symbol: .info, title: "Syncing…", subtitle: "The first time takes longest.")
+      } else {
+        self.init(
+          title: "Sync with your iPhone",
+          subtitle: "Publishes this library to your own private bucket.")
+      }
     case .failed(let message):
       self.init(symbol: .failure, title: "Syncing cannot be checked", subtitle: message)
     case .ready(let status):
@@ -386,18 +500,6 @@ struct DevicesSummary: Equatable {
     }
     if run.applied > 0 { return "Saved \(changes(run.applied)) from iPhone." }
     return run.published ? "Published the library." : "Nothing had changed."
-  }
-
-  static func nextSync(
-    _ status: SyncStatus, work: DevicesModel.Work?, now: Date = .now
-  ) -> String {
-    if work == .syncing { return "Now" }
-    guard status.agent == .loaded else { return "When you ask" }
-    if let last = status.lastRun?.startedAt, let interval = status.interval {
-      let next = last.addingTimeInterval(TimeInterval(interval))
-      if next.timeIntervalSince(now) > 60 { return DeviceWords.moment(next, now: now) }
-    }
-    return "Within a minute"
   }
 
   static func published(_ status: SyncStatus, now: Date = .now) -> String {

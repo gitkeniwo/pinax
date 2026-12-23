@@ -55,8 +55,6 @@ struct SyncStatus: Decodable, Equatable, Sendable {
   var problem: String?
   /// Whoever asked for it. Nil from a tool that does not keep it.
   var lastRun: SyncRun?
-  /// Seconds between two runs by themselves.
-  var interval: Int?
 }
 
 struct SyncSetupRequest: Encodable, Sendable {

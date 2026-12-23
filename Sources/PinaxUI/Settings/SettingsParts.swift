@@ -36,6 +36,7 @@ struct SettingsPage<Content: View>: View {
   var leadingInset = Metrics.pageInset
   /// When non-nil, scrolls to the child view with this `.id(...)` and calls `onScrolled`.
   var scrollTarget: AnyHashable? = nil
+  var scrollAnimation: Animation? = nil
   var onScrolled: (() -> Void)? = nil
   /// The visible height, so the page's ground (and its click) reaches the
   /// bottom when the sections are shorter.
@@ -44,11 +45,13 @@ struct SettingsPage<Content: View>: View {
   init(
     leadingInset: CGFloat = Metrics.pageInset,
     scrollTarget: AnyHashable? = nil,
+    scrollAnimation: Animation? = nil,
     onScrolled: (() -> Void)? = nil,
     @ViewBuilder content: () -> Content
   ) {
     self.leadingInset = leadingInset
     self.scrollTarget = scrollTarget
+    self.scrollAnimation = scrollAnimation
     self.onScrolled = onScrolled
     self.content = content()
   }
@@ -74,7 +77,7 @@ struct SettingsPage<Content: View>: View {
       }
       .onChange(of: scrollTarget, initial: true) { _, target in
         guard let target else { return }
-        proxy.scrollTo(target, anchor: .top)
+        withAnimation(scrollAnimation) { proxy.scrollTo(target, anchor: .top) }
         onScrolled?()
       }
     }

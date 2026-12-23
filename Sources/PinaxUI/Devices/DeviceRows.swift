@@ -3,37 +3,42 @@ import SwiftUI
 
 private typealias Metrics = DesignMetrics.settings
 
-/// Settings ▸ Devices ▸ iPhones: a row per phone, and Pair iPhone… under them.
-/// Clicking a row opens its details under it, as Projects ▸ Sources does.
+/// Settings ▸ Devices ▸ iPhones: a row per phone that opens its details under
+/// it, and Pair iPhone…, which opens its form, then the code, in the same way.
 struct DevicesPhonesSection: View {
+  /// Where the page scrolls to for the form.
+  static let sectionID = "iPhones"
+  static let pairingID = "pairing"
+
   @ObservedObject var model: DevicesModel
   let status: SyncStatus
   let pair: () -> Void
 
   var body: some View {
+    let devices = model.listedDevices
     SettingsSection("iPhones") {
       SettingsGroup {
-        ForEach(model.devices) { device in
-          let isSelected = device.id == model.selectedDeviceID
-          DeviceRow(device: device, isSelected: isSelected) {
-            model.selectedDeviceID = isSelected ? nil : device.id
+        ForEach(devices) { device in
+          let isExpanded = device.id == model.selectedDeviceID
+          DeviceRow(
+            device: device, isExpanded: isExpanded, isFirst: device.id == devices.first?.id
+          ) {
+            model.selectedDeviceID = isExpanded ? nil : device.id
+          }
+          DeviceDisclosure(isOpen: isExpanded) {
+            DeviceDetails(device: device, model: model)
+              .padding(.leading, DesignMetrics.devices.detailIndent)
+              .id(device.id)
           }
           SettingsRowDivider()
-          if isSelected {
-            DeviceDetails(device: device, model: model)
-              .id(device.id)
-            SettingsRowDivider()
-          }
         }
-        SettingsRow(
-          model.devices.isEmpty ? "No iPhone paired" : "Pair another iPhone",
-          subtitle: DevicesSummary.pairing(status)
-        ) {
-          Button("Pair iPhone…", action: pair)
-            .disabled(status.snapshot == nil)
-        }
+        pairing
+          .id(Self.pairingID)
       }
     }
+    // The page offers its own height; the rows keep theirs.
+    .fixedSize(horizontal: false, vertical: true)
+    .id(Self.sectionID)
     .alert(
       "Forget “\(model.forgetting?.name ?? "")”?",
       isPresented: Binding(
@@ -46,128 +51,227 @@ struct DevicesPhonesSection: View {
       Text(DeviceWords.forgetting(device))
     }
   }
-}
 
-struct DeviceRow: View {
-  let device: SyncDevice
-  let isSelected: Bool
-  let select: () -> Void
-
-  var body: some View {
-    HStack(spacing: Metrics.rowSpacing) {
-      Image(systemName: "iphone")
-        .resizable()
-        .scaledToFit()
-        .frame(width: Metrics.sourceFolderIconSize, height: Metrics.sourceFolderIconSize)
-        .foregroundStyle(.secondary)
-        .accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: Metrics.rowSubtitleSpacing) {
-        Text(device.name)
-          .lineLimit(1)
-        Text(DeviceWords.state(device))
-          .pinaxSettingsRowSubtitle()
-          .monospacedDigit()
-          .lineLimit(1)
+  /// Each step fades into the next in the same place, from the same top.
+  private var pairing: some View {
+    ZStack(alignment: .top) {
+      switch model.pairing?.step {
+      case nil, .form:
+        VStack(alignment: .leading, spacing: DesignMetrics.spacing.none) {
+          pairRow
+          DeviceDisclosure(isOpen: model.pairing != nil) {
+            if let pairing = model.pairing {
+              SettingsRowDivider()
+              DevicePairingForm(
+                model: pairing, cancel: model.endPairing,
+                submit: { model.submitPairing { NSApp.isActive } })
+            }
+          }
+        }
+        .transition(.opacity)
+      case .code:
+        if let pairing = model.pairing, let code = pairing.code {
+          DeviceCodePage(model: pairing, code: code, close: model.endPairing)
+            .transition(.opacity)
+        }
+      case .paired(let name):
+        DevicePairedPage(name: name, close: model.endPairing)
+          .transition(.opacity)
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      if let badge = DeviceWords.badge(device) {
-        SettingsStatusPill(badge.text, status: badge.status)
-          .monospacedDigit()
+    }
+    .frame(maxWidth: .infinity, alignment: .top)
+    .clipped()
+  }
+
+  private var pairRow: some View {
+    HStack(spacing: Metrics.rowSpacing) {
+      DevicePlusTile()
+      SettingsRowLabel(
+        title: model.devices.isEmpty ? "Pair your iPhone" : "Pair another iPhone",
+        subtitle: model.pairing == nil
+          ? DevicesSummary.pairing(status) : "It gets a token of its own.")
+      if model.pairing == nil {
+        Group {
+          if model.devices.isEmpty {
+            DeviceProminentButton("Pair iPhone…", action: pair)
+          } else {
+            Button("Pair iPhone…", action: pair)
+          }
+        }
+        .disabled(status.snapshot == nil || model.isFormOpen)
       }
     }
     .padding(.vertical, Metrics.rowVerticalPadding)
     .padding(.horizontal, Metrics.rowHorizontalPadding)
-    .frame(maxWidth: .infinity, minHeight: Metrics.rowMinHeight, alignment: .leading)
-    .background(isSelected ? PinaxPalette.Settings.listSelection : Color.clear)
-    .contentShape(Rectangle())
-    .onTapGesture(perform: select)
+    .frame(maxWidth: .infinity, minHeight: Metrics.rowMinHeight)
+  }
+}
+
+/// A phone's tile without a phone.
+private struct DevicePlusTile: View {
+  var body: some View {
+    let size = DesignMetrics.devices.tileSize
+    RoundedRectangle(cornerRadius: size * Metrics.iconCornerRatio, style: .continuous)
+      .fill(PinaxPalette.Settings.chip)
+      .overlay {
+        Image(systemName: "plus")
+          .fontWeight(.semibold)
+          .foregroundStyle(.secondary)
+      }
+      .frame(width: size, height: size)
+      .accessibilityHidden(true)
+  }
+}
+
+struct DeviceRow: View {
+  let device: SyncDevice
+  let isExpanded: Bool
+  /// It fills the group's top corners.
+  var isFirst = false
+  let toggle: () -> Void
+
+  @State private var isHovered = false
+
+  var body: some View {
+    Button(action: toggle) {
+      HStack(spacing: Metrics.rowSpacing) {
+        SettingsIcon(kind: .devices, size: DesignMetrics.devices.tileSize)
+        VStack(alignment: .leading, spacing: Metrics.rowSubtitleSpacing) {
+          Text(device.name)
+          Text(DeviceWords.state(device))
+            .pinaxSettingsRowSubtitle()
+            .monospacedDigit()
+        }
+        .lineLimit(1)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        if let badge = DeviceWords.badge(device) {
+          SettingsStatusPill(badge.text, status: badge.status)
+            .monospacedDigit()
+        }
+        Image(systemName: "chevron.right")
+          .pinaxSettingsPopUpChevron()
+          .foregroundStyle(.secondary)
+          .rotationEffect(.degrees(isExpanded ? 90 : 0))
+          .frame(width: DesignMetrics.devices.chevronWidth)
+      }
+      .padding(.vertical, Metrics.rowVerticalPadding)
+      .padding(.horizontal, Metrics.rowHorizontalPadding)
+      .frame(maxWidth: .infinity, minHeight: Metrics.rowMinHeight)
+      // A shape of its own: a plain colour takes the group's rounded corners
+      // on all four sides.
+      .background {
+        UnevenRoundedRectangle(
+          topLeadingRadius: isFirst ? Metrics.groupRadius : 0,
+          topTrailingRadius: isFirst ? Metrics.groupRadius : 0, style: .continuous
+        )
+        .fill(isHovered ? PinaxPalette.Devices.rowHover : .clear)
+      }
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .onHover { isHovered = $0 }
     .accessibilityElement(children: .combine)
-    .accessibilityAddTraits(isSelected ? [.isSelected, .isButton] : .isButton)
-    .accessibilityAction(.default, select)
+    .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
   }
 }
 
 private struct DeviceDetails: View {
   let device: SyncDevice
   @ObservedObject var model: DevicesModel
-  /// The name being typed; nil shows the one it has.
-  @State private var draft: String?
-
-  private static let tokensPage = URL(
-    string: "https://dash.cloudflare.com/?to=/:account/r2/api-tokens")!
-
-  private var name: String { draft ?? device.name }
-  private var canRename: Bool { name != device.name && model.work == nil }
 
   var body: some View {
-    SettingsRow("Name") {
-      TextField(
-        "Name", text: Binding(get: { name }, set: { draft = $0 }), prompt: Text(device.model ?? "iPhone")
-      )
-      .labelsHidden()
-      .textFieldStyle(.roundedBorder)
-      .frame(width: DesignMetrics.devices.nameFieldWidth)
-      .onSubmit(rename)
-      Button("Set", action: rename)
-        .disabled(!canRename)
-    }
-    SettingsRowDivider()
-    if let model = device.model {
-      SettingsRow("Model") { value(model) }
+    VStack(alignment: .leading, spacing: DesignMetrics.spacing.none) {
       SettingsRowDivider()
-    }
-    if let versions = DeviceWords.versions(device) {
-      SettingsRow("Version") { value(versions) }
-      SettingsRowDivider()
-    }
-    if let pairedAt = device.pairedAt {
-      SettingsRow("Paired") { value(DeviceWords.moment(pairedAt)) }
-      SettingsRowDivider()
-    }
-    SettingsRow(
-      DeviceWords.hasTwoKeys(device) ? "Access keys" : "Access key",
-      subtitle: "To cut it off, delete \(DeviceWords.hasTwoKeys(device) ? "them" : "it") in Cloudflare."
-    ) {
-      value(DeviceWords.keys(device))
-      Button("Open Cloudflare") { NSWorkspace.shared.open(Self.tokensPage) }
-    }
-    SettingsRowDivider()
-    if device.isSeen {
-      SettingsRow(
-        "Changes from this iPhone",
-        subtitle: device.isPaused ? "They wait until you resume." : "Saved to the library at the next sync."
-      ) {
-        Button(device.isPaused ? "Resume Changes" : "Pause Changes") {
-          Task { await model.setPaused(!device.isPaused, device) }
-        }
-        .disabled(model.work != nil)
+      SettingsRow("Name") {
+        DeviceNameField(device: device, model: model)
       }
       SettingsRowDivider()
+      if device.model != nil || device.pairedAt != nil {
+        if let phone = device.model {
+          SettingsRow("Model", subtitle: DeviceWords.paired(device)) {
+            values([phone, DeviceWords.versions(device)].compactMap { $0 })
+          }
+        } else if let pairedAt = device.pairedAt {
+          SettingsRow("Paired") { values([DeviceWords.moment(pairedAt)]) }
+        }
+        SettingsRowDivider()
+      }
+      SettingsRow(DeviceWords.hasTwoKeys(device) ? "Access keys" : "Access key") {
+        values(DeviceWords.keys(device))
+        DeviceCloudflareButton(showsTokens: true)
+          .help("Delete the key there to cut this iPhone off.")
+      }
+      SettingsRowDivider()
+      HStack(spacing: DesignMetrics.spacing.s) {
+        if device.isSeen {
+          Button(device.isPaused ? "Resume Changes" : "Pause Changes") {
+            Task { await model.setPaused(!device.isPaused, device) }
+          }
+          .help(
+            device.isPaused
+              ? "Its changes wait until you resume." : "Its changes are saved at the next sync.")
+        }
+        Button("Forget…") { model.forgetting = device }
+      }
+      .disabled(model.work != nil)
+      .padding(.vertical, Metrics.rowVerticalPadding)
+      .padding(.horizontal, Metrics.rowHorizontalPadding)
+      .frame(maxWidth: .infinity, minHeight: Metrics.rowMinHeight, alignment: .leading)
     }
-    HStack {
-      Spacer()
-      Button("Forget This iPhone…") { model.forgetting = device }
-        .disabled(model.work != nil)
+  }
+
+  private func values(_ lines: [String]) -> some View {
+    VStack(alignment: .trailing, spacing: Metrics.rowSubtitleSpacing) {
+      ForEach(lines, id: \.self) { line in
+        Text(line)
+          .pinaxSettingsValue()
+          .monospacedDigit()
+          .lineLimit(1)
+          .textSelection(.enabled)
+      }
     }
-    .padding(.vertical, Metrics.rowVerticalPadding)
-    .padding(.horizontal, Metrics.rowHorizontalPadding)
-    .frame(maxWidth: .infinity, minHeight: Metrics.rowMinHeight)
+  }
+}
+
+/// The phone's name, changed where it stands: Return or leaving the field
+/// keeps it, Escape does not.
+private struct DeviceNameField: View {
+  let device: SyncDevice
+  @ObservedObject var model: DevicesModel
+  /// What was typed; nil shows the name it has.
+  @State private var draft: String?
+  @FocusState private var isFocused: Bool
+
+  var body: some View {
+    TextField(
+      "Name", text: Binding(get: { draft ?? device.name }, set: { draft = $0 }),
+      prompt: Text(device.model ?? "iPhone")
+    )
+    .labelsHidden()
+    .textFieldStyle(.roundedBorder)
+    .frame(width: DesignMetrics.devices.nameFieldWidth)
+    .focused($isFocused)
+    .onSubmit(rename)
+    .onExitCommand {
+      draft = nil
+      isFocused = false
+    }
+    .onChange(of: isFocused) { if !isFocused { rename() } }
+    // One typed while something else was running.
+    .onChange(of: model.work) { if !isFocused { rename() } }
+    .onDisappear(perform: rename)
   }
 
   private func rename() {
-    guard canRename else { return }
+    guard let name = draft, model.work == nil else { return }
+    guard name != device.name, model.devices.contains(where: { $0.id == device.id }) else {
+      draft = nil
+      return
+    }
     Task {
       await model.rename(device, to: name)
       draft = nil
     }
-  }
-
-  private func value(_ text: String) -> some View {
-    Text(text)
-      .pinaxSettingsValue()
-      .monospacedDigit()
-      .lineLimit(1)
-      .textSelection(.enabled)
   }
 }
 
@@ -178,7 +282,7 @@ enum DeviceWords {
     switch status.tokenState {
     case "missing": "Missing"
     case "refused": "Refused"
-    default: status.keyHint.map { ending([$0]) }
+    default: status.keyHint.map(ending)
     }
   }
 
@@ -199,8 +303,7 @@ enum DeviceWords {
   static func state(_ device: SyncDevice, now: Date = .now) -> String {
     switch device.kind {
     case .view:
-      let paired = device.pairedAt.map { " · Paired \(PinaxFormat.checkedTime($0, now: now))" }
-      return "View only" + (paired ?? "")
+      return ["View only", paired(device, now: now)].compactMap { $0 }.joined(separator: " · ")
     case .edit:
       guard device.isSeen else { return "Paired, not seen yet" }
       let seen = device.lastSeenAt.map { " · Last seen \(PinaxFormat.checkedTime($0, now: now))" }
@@ -216,6 +319,10 @@ enum DeviceWords {
     return waiting.map { ($0, .info) }
   }
 
+  static func paired(_ device: SyncDevice, now: Date = .now) -> String? {
+    device.pairedAt.map { "Paired \(PinaxFormat.checkedTime($0, now: now))" }
+  }
+
   static func versions(_ device: SyncDevice) -> String? {
     let parts = [device.system, device.app.map { "Pinax \($0)" }].compactMap { $0 }
     return parts.isEmpty ? nil : parts.joined(separator: " · ")
@@ -226,14 +333,19 @@ enum DeviceWords {
     device.uploadKeyHint != nil && device.uploadKeyHint != device.keyHint
   }
 
-  static func keys(_ device: SyncDevice) -> String {
-    let hints = [device.keyHint, hasTwoKeys(device) ? device.uploadKeyHint : nil].compactMap { $0 }
-    return hints.isEmpty ? "Unknown" : ending(hints)
+  /// A line for each, by what it is for when there are two.
+  static func keys(_ device: SyncDevice) -> [String] {
+    guard hasTwoKeys(device), let images = device.uploadKeyHint else {
+      return [device.keyHint.map(ending) ?? "Unknown"]
+    }
+    return [device.keyHint.map { "Syncing · ending \($0)" }, "Images · ending \(images)"]
+      .compactMap { $0 }
   }
 
-  static func ending(_ hints: [String]) -> String {
-    "Ending \(hints.joined(separator: " and "))"
-  }
+  static func ending(_ hint: String) -> String { "Ending \(hint)" }
+
+  static let tokenPath = "R2 ▸ API Tokens ▸ Manage"
+  static let keysOnce = "Cloudflare shows them only once."
 
   static func forgetting(_ device: SyncDevice) -> String {
     let token =

@@ -1,5 +1,6 @@
 import AppKit
 import CatalogCore
+import Combine
 import SwiftUI
 
 private typealias Metrics = DesignMetrics.settings
@@ -67,7 +68,7 @@ public struct PinaxSettingsView: View {
     .ignoresSafeArea(.container, edges: .top)
     .frame(width: Metrics.windowWidth(for: app.settingsTab, sidebar: sidebarWidth))
     .frame(minHeight: Metrics.minHeight, idealHeight: Metrics.idealHeight, maxHeight: .infinity)
-    .background(SettingsWindowChrome())
+    .background(SettingsWindowChrome { [devices = app.devices] in devices.close() })
     // On the window, not a page: a Scan Now from Backends asks here too, and
     // empty-scan confirmations from Projects or Maintenance's doctor check land here.
     .commandApprovalSheet(app.usageSync, presenter: .settings)
@@ -122,8 +123,18 @@ public struct PinaxSettingsView: View {
 /// them. The scene gives no resize edge; this adds one — each page fixes the
 /// width, so only the height drags.
 struct SettingsWindowChrome: NSViewRepresentable {
-  func makeNSView(context: Context) -> NSView { ChromeProbe() }
-  func updateNSView(_ nsView: NSView, context: Context) {}
+  /// The window closed. A page cannot tell: it goes as well when another one
+  /// is chosen.
+  let onClose: @MainActor () -> Void
+
+  func makeNSView(context: Context) -> NSView {
+    let probe = ChromeProbe()
+    probe.onClose = onClose
+    return probe
+  }
+  func updateNSView(_ nsView: NSView, context: Context) {
+    (nsView as? ChromeProbe)?.onClose = onClose
+  }
 
   static let required: NSWindow.StyleMask = [.fullSizeContentView, .resizable]
 
@@ -142,12 +153,18 @@ struct SettingsWindowChrome: NSViewRepresentable {
   }
 
   private final class ChromeProbe: NSView {
+    var onClose: @MainActor () -> Void = {}
     private var observation: NSKeyValueObservation?
+    private var closing: AnyCancellable?
 
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
       observation = nil
+      closing = nil
       guard let window else { return }
+      closing = NotificationCenter.default
+        .publisher(for: NSWindow.willCloseNotification, object: window)
+        .sink { [weak self] _ in MainActor.assumeIsolated { self?.onClose() } }
       SettingsWindowChrome.apply(to: window)
       // Turning the page re-fits the window and may reset the mask; put
       // the full-size content and the resize edge back.
