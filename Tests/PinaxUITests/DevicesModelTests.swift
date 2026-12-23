@@ -160,6 +160,9 @@ import Testing
     #expect(DeviceWords.state(phones[3], now: now) == "Paired, not seen yet")
     #expect(DeviceWords.state(phones[4], now: now).hasPrefix("View only · Paired "))
     #expect(DeviceWords.keys(phones[4]) == "Ending 4F2A and 91C0")
+    var one = phones[4]
+    one.uploadKeyHint = one.keyHint
+    #expect(DeviceWords.keys(one) == "Ending 4F2A" && !DeviceWords.hasTwoKeys(one))
     #expect(DeviceWords.versions(phones[0]) == "iOS 26.3 · Pinax 1.0 (12)")
     #expect(DeviceWords.forgetting(phones[1]).hasPrefix("2 changes are not saved yet and will be lost."))
   }
@@ -207,31 +210,108 @@ import Testing
 
   private func pairing(
     _ sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-    answer: SyncToolOutput = SyncToolOutput(status: 0, output: #"{"code":"pinax-pair:1:abc"}"#)
+    answer: SyncToolOutput = SyncToolOutput(status: 0, output: #"{"code":"pinax-pair:1:abc"}"#),
+    macKeyHint: String? = nil
   ) -> (DevicePairingModel, FakeSyncTool) {
     let tool = FakeSyncTool { _ in answer }
     let model = DevicePairingModel(
-      client: SyncToolClient(tool: tool), syncBucket: "pinax-sync", backends: backends, sleep: sleep)
+      client: SyncToolClient(tool: tool), syncBucket: "pinax-sync", macKeyHint: macKeyHint,
+      backends: backends, sleep: sleep)
     model.accessKeyID = "phone-id"
     model.secretAccessKey = "phone-secret"
     return (model, tool)
   }
 
-  @Test("The second token is asked for and sent only with uploads allowed")
+  private func sent(_ tool: FakeSyncTool) throws -> [String: Any] {
+    let input = try #require(tool.calls.last?.input)
+    return try #require(JSONSerialization.jsonObject(with: Data(input.utf8)) as? [String: Any])
+  }
+
+  @Test("One token serves both buckets unless a token for each is asked for")
   func uploads() async throws {
     let (model, tool) = pairing()
-    #expect(model.canSubmit)
+    #expect(model.allowsUploads && !model.usesSeparateTokens && model.canSubmit)
+    #expect(model.permission == "Object Read & Write" && model.buckets == ["pinax-sync", "images"])
     await model.makeCode { true }
-    #expect(try #require(tool.calls.first?.input).contains("upload") == false)
+    let upload = try #require(try sent(tool)["upload"] as? [String: String])
+    #expect(
+      upload == ["backend": "r2", "accessKeyID": "phone-id", "secretAccessKey": "phone-secret"])
 
-    let (uploading, uploadTool) = pairing()
-    uploading.allowsUploads = true
-    #expect(!uploading.canSubmit)
-    uploading.uploadAccessKeyID = "upload-id"
-    uploading.uploadSecretAccessKey = "upload-secret"
-    #expect(uploading.canSubmit)
-    await uploading.makeCode { true }
-    #expect(try #require(uploadTool.calls.first?.input).contains(#""backend":"r2""#))
+    let (viewing, viewTool) = pairing()
+    viewing.allowsUploads = false
+    #expect(viewing.permission == "Object Read only" && viewing.buckets == ["pinax-sync"])
+    await viewing.makeCode { true }
+    #expect(try sent(viewTool)["upload"] == nil)
+
+    let (two, twoTool) = pairing()
+    two.usesSeparateTokens = true
+    #expect(!two.canSubmit)
+    two.uploadAccessKeyID = "upload-id"
+    two.uploadSecretAccessKey = "upload-secret"
+    #expect(two.canSubmit)
+    await two.makeCode { true }
+    #expect((try sent(twoTool)["upload"] as? [String: String])?["accessKeyID"] == "upload-id")
+
+    // Without an image bucket there is nothing to upload to.
+    let none = DevicePairingModel(
+      client: SyncToolClient(tool: nil), syncBucket: "pinax-sync", backends: [])
+    #expect(!none.allowsUploads && none.buckets == ["pinax-sync"])
+  }
+
+  @Test("Keys in each other's fields are named, other shapes are left alone")
+  func swappedKeys() {
+    let id = String(repeating: "a1", count: 16)
+    let secret = String(repeating: "b2", count: 32)
+    let right = KeyProblem(accessKeyID: " \(id)\n", secretAccessKey: secret)
+    #expect(right.accessKeyID == nil && right.secretAccessKey == nil)
+    #expect(KeyProblem(accessKeyID: secret, secretAccessKey: id).accessKeyID == KeyProblem.swapped)
+    #expect(KeyProblem(accessKeyID: "", secretAccessKey: id).secretAccessKey == KeyProblem.swapped)
+    let other = KeyProblem(accessKeyID: "AKIAEXAMPLE", secretAccessKey: "not/hex+at+all")
+    #expect(other.accessKeyID == nil && other.secretAccessKey == nil)
+  }
+
+  @Test("The end of the Mac's key is pointed out, and the tool still decides")
+  func macKeyAdvice() {
+    let (model, _) = pairing(macKeyHint: "7f51")
+    #expect(model.accessKeyIDMessage(.syncing) == nil)
+    model.accessKeyID = "0000007f51 "
+    #expect(model.accessKeyIDMessage(.syncing) == SyncToolClient.macToken && model.canSubmit)
+    #expect(model.accessKeyIDMessage(.images) == nil)
+  }
+
+  @Test("A refusal is shown by what it is about, and goes once that is being changed")
+  func refusalPlaces() async {
+    func refused(
+      _ message: String, separate: Bool = false, hint: String? = nil
+    ) async -> DevicePairingModel {
+      let (model, _) = pairing(answer: FakeSyncTool.refusal(message), macKeyHint: hint)
+      model.usesSeparateTokens = separate
+      model.uploadAccessKeyID = "upload-7f51"
+      model.uploadSecretAccessKey = "upload-secret"
+      await model.makeCode { true }
+      return model
+    }
+    let mac = "That is the Mac's token. Make a separate one for the phone."
+    let single = await refused(mac)
+    #expect(single.accessKeyIDMessage(.syncing) == SyncToolClient.macToken)
+    #expect(single.footerError == nil)
+    let second = await refused(mac, separate: true, hint: "7f51")
+    #expect(second.refusal?.place == .accessKeyID(.images))
+
+    let sync = await refused("The phone's sync token cannot read the bucket pinax-sync.")
+    #expect(sync.cardError(.syncing) == SyncToolClient.cannotRead("pinax-sync"))
+    let write = await refused(
+      "The phone's sync token needs Object Read & Write on the bucket pinax-sync.", separate: true)
+    #expect(write.cardError(.syncing) == SyncToolClient.cannotWrite("pinax-sync"))
+    let images = "The upload token cannot read the image bucket images."
+    #expect(await refused(images).cardError(.syncing) == SyncToolClient.cannotRead("images"))
+    let apart = await refused(images, separate: true)
+    #expect(apart.cardError(.images) == SyncToolClient.cannotRead("images"))
+
+    apart.uploadAccessKeyID = "upload-7f52"
+    #expect(apart.error == nil)
+    single.usesSeparateTokens = true
+    #expect(single.error == nil)
   }
 
   @Test("The code hides after its time, is shown again on request, and is gone with the sheet")

@@ -125,8 +125,8 @@ private struct DeviceDetails: View {
       SettingsRowDivider()
     }
     SettingsRow(
-      device.uploadKeyHint == nil ? "Access key" : "Access keys",
-      subtitle: "To cut it off, delete \(device.uploadKeyHint == nil ? "it" : "them") in Cloudflare."
+      DeviceWords.hasTwoKeys(device) ? "Access keys" : "Access key",
+      subtitle: "To cut it off, delete \(DeviceWords.hasTwoKeys(device) ? "them" : "it") in Cloudflare."
     ) {
       value(DeviceWords.keys(device))
       Button("Open Cloudflare") { NSWorkspace.shared.open(Self.tokensPage) }
@@ -203,14 +203,23 @@ enum DeviceWords {
     return parts.isEmpty ? nil : parts.joined(separator: " · ")
   }
 
+  /// One token for both buckets leaves the same hint twice.
+  static func hasTwoKeys(_ device: SyncDevice) -> Bool {
+    device.uploadKeyHint != nil && device.uploadKeyHint != device.keyHint
+  }
+
   static func keys(_ device: SyncDevice) -> String {
-    let hints = [device.keyHint, device.uploadKeyHint].compactMap { $0 }
-    return hints.isEmpty ? "Unknown" : "Ending \(hints.joined(separator: " and "))"
+    let hints = [device.keyHint, hasTwoKeys(device) ? device.uploadKeyHint : nil].compactMap { $0 }
+    return hints.isEmpty ? "Unknown" : ending(hints)
+  }
+
+  static func ending(_ hints: [String]) -> String {
+    "Ending \(hints.joined(separator: " and "))"
   }
 
   static func forgetting(_ device: SyncDevice) -> String {
     let token =
-      device.uploadKeyHint == nil
+      !hasTwoKeys(device)
       ? "Its access key keeps working until you delete it in Cloudflare."
       : "Its access keys keep working until you delete them in Cloudflare."
     guard let waiting = device.waiting, waiting > 0 else { return token }

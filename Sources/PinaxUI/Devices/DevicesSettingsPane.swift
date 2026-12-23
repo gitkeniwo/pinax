@@ -124,6 +124,10 @@ struct DevicesSettingsContent: View {
             .disabled(model.work != nil)
         }
         SettingsRowDivider()
+        if let hint = status.keyHint {
+          SettingsRow("This Mac’s token") { value(DeviceWords.ending([hint])) }
+          SettingsRowDivider()
+        }
         SettingsRow("Sync automatically", subtitle: "Every minute, also while Pinax is closed.") {
           if status.agent == .outdated {
             Button("Update") { Task { await model.setAutomatic(true) } }

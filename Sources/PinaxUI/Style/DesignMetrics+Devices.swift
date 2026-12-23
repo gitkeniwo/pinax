@@ -12,5 +12,7 @@ extension DesignMetrics {
     public static let hiddenSymbolSize: CGFloat = 28
     /// A phone's name in its details.
     public static let nameFieldWidth: CGFloat = 220
+    /// A sheet's form scrolls past this, keeping the sheet within 700 pt.
+    public static let sheetFormMaxHeight: CGFloat = 540
   }
 }

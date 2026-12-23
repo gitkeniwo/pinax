@@ -29,6 +29,10 @@ import Testing
     #expect(tool.calls == [.init(arguments: ["status", "--json"], input: nil)])
     #expect(status.agent == .loaded && status.snapshot?.seq == 7 && status.waiting == 0)
     #expect(status.checkedAt == ISO8601DateFormatter().date(from: "2026-08-01T10:05:00Z"))
+    // A tool from before the hint does not send one.
+    #expect(status.keyHint == nil)
+    let (hinting, _) = client(FakeSyncTool.status(["keyHint": "7f51"]))
+    #expect(try await hinting.status().keyHint == "7f51")
 
     let (empty, _) = client(
       SyncToolOutput(

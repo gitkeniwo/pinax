@@ -28,14 +28,23 @@ struct DeviceSetupSheet: View {
           SettingsRowDivider()
           DeviceFieldRow("Private bucket", text: $model.bucket)
         }
-        SetupCard {
-          DeviceKeyRows(accessKeyID: $model.accessKeyID, secretAccessKey: $model.secretAccessKey)
+        DeviceGroup("Token for this Mac") {
+          SetupCard {
+            DeviceCreateTokenRow()
+            SettingsRowDivider()
+            DeviceValueRow("Permission", ["Object Read & Write"])
+            SettingsRowDivider()
+            DeviceValueRow("Bucket", [model.bucket.isEmpty ? "Your private bucket" : model.bucket])
+          }
+          SetupCard {
+            DeviceKeyRows(
+              accessKeyID: $model.accessKeyID, secretAccessKey: $model.secretAccessKey,
+              accessKeyIDMessage: model.keyProblem.accessKeyID,
+              secretAccessKeyMessage: model.keyProblem.secretAccessKey)
+          }
         }
       }
       .disabled(model.isWorking)
-      Text("The Mac’s token needs Object Read & Write, for this bucket only.")
-        .pinaxSecondary()
-        .padding(.leading, Metrics.noteInset)
       DeviceSheetFooter(
         action: model.isChange ? "Save" : "Set Up", isWorking: model.isWorking, error: model.error,
         canSubmit: model.canSubmit, cancel: cancel, submit: model.submit)
@@ -83,48 +92,83 @@ struct DevicePairingSheet: View {
 
   @ViewBuilder private var form: some View {
     SetupTitle(
-      title: "Pair iPhone", subtitle: "Give the iPhone tokens of its own. You can revoke them later.")
-    Group {
-      SetupCard {
-        DeviceKeyRows(
-          accessKeyID: $model.accessKeyID, secretAccessKey: $model.secretAccessKey,
-          note: """
-            \(model.allowsUploads ? "Object Read & Write" : "Object Read only"), \
-            for \(model.syncBucket) only.
-            """)
-      }
-      SetupCard {
-        SettingsRow(
-          "Allow uploads and edits",
-          subtitle: model.backends.isEmpty
-            ? "Open the synced library in Pinax to allow this."
-            : "Needs a second token, for the image bucket."
-        ) {
-          SettingsRowSwitch("Allow uploads and edits", isOn: $model.allowsUploads)
-            .disabled(model.backends.isEmpty)
+      title: "Pair iPhone",
+      subtitle: model.hasSeparateTokens
+        ? "Make two new API tokens in Cloudflare R2, just for this iPhone."
+        : "Make one new API token in Cloudflare R2, just for this iPhone.")
+    DeviceScrollingForm {
+      VStack(alignment: .leading, spacing: Metrics.spacing) {
+        uploadCard
+        SetupCard {
+          DeviceCreateTokenRow()
+          SettingsRowDivider()
+          DeviceValueRow("Permission", [model.permission])
+          if !model.hasSeparateTokens {
+            SettingsRowDivider()
+            DeviceValueRow(model.buckets.count > 1 ? "Buckets" : "Bucket", model.buckets)
+          }
+        }
+        if model.hasSeparateTokens {
+          DeviceGroup("For syncing · \(model.syncBucket)") { keys(.syncing) }
+          DeviceGroup("For images · \(model.imageBucket ?? "")") { keys(.images) }
+        } else {
+          keys(.syncing)
         }
         if model.allowsUploads {
-          if model.backends.count > 1 {
-            SettingsRowDivider()
-            SetupFieldRow {
-              Text("Backend")
-            } field: {
-              Picker("Backend", selection: $model.backendSlug) {
-                ForEach(model.backends) { Text($0.slug).tag($0.slug) }
-              }
-            }
+          HStack(spacing: DesignMetrics.settings.rowSpacing) {
+            Text("Use separate tokens for each bucket")
+              .pinaxSecondary()
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .accessibilityHidden(true)
+            SettingsRowSwitch(
+              "Use separate tokens for each bucket", isOn: $model.usesSeparateTokens)
           }
-          SettingsRowDivider()
-          DeviceKeyRows(
-            accessKeyID: $model.uploadAccessKeyID, secretAccessKey: $model.uploadSecretAccessKey,
-            note: model.imageBucket.map { "Object Read & Write, for \($0) only." })
+          .padding(.horizontal, DesignMetrics.settings.rowHorizontalPadding)
+        }
+      }
+      .disabled(model.isWorking)
+    }
+    DeviceSheetFooter(
+      action: "Show Code", isWorking: model.isWorking, error: model.footerError,
+      canSubmit: model.canSubmit, cancel: close, submit: { model.submit { NSApp.isActive } })
+  }
+
+  private var uploadCard: some View {
+    SetupCard {
+      SettingsRow(
+        "Allow uploads and edits",
+        subtitle: model.backends.isEmpty
+          ? "Open the synced library in Pinax to allow this." : nil
+      ) {
+        SettingsRowSwitch("Allow uploads and edits", isOn: $model.allowsUploads)
+          .disabled(model.backends.isEmpty)
+      }
+      if model.allowsUploads, model.backends.count > 1 {
+        SettingsRowDivider()
+        SetupFieldRow {
+          Text("Backend")
+        } field: {
+          Picker("Backend", selection: $model.backendSlug) {
+            ForEach(model.backends) { Text($0.slug).tag($0.slug) }
+          }
         }
       }
     }
-    .disabled(model.isWorking)
-    DeviceSheetFooter(
-      action: "Show Code", isWorking: model.isWorking, error: model.error,
-      canSubmit: model.canSubmit, cancel: close, submit: { model.submit { NSApp.isActive } })
+  }
+
+  /// A token's fields, with what the tool said about it under them.
+  @ViewBuilder private func keys(_ use: DevicePairingModel.KeyUse) -> some View {
+    SetupCard {
+      DeviceKeyRows(
+        accessKeyID: use == .syncing ? $model.accessKeyID : $model.uploadAccessKeyID,
+        secretAccessKey: use == .syncing
+          ? $model.secretAccessKey : $model.uploadSecretAccessKey,
+        accessKeyIDMessage: model.accessKeyIDMessage(use),
+        secretAccessKeyMessage: model.secretAccessKeyMessage(use))
+    }
+    if let error = model.cardError(use) {
+      DeviceErrorText(error)
+    }
   }
 }
 
@@ -178,15 +222,17 @@ private struct DeviceFieldRow: View {
   let title: String
   @Binding var text: String
   let prompt: String
+  let error: String?
 
-  init(_ title: String, text: Binding<String>, prompt: String = "") {
+  init(_ title: String, text: Binding<String>, prompt: String = "", error: String? = nil) {
     self.title = title
     self._text = text
     self.prompt = prompt
+    self.error = error
   }
 
   var body: some View {
-    SetupFieldRow {
+    SetupFieldRow(error: error) {
       Text(title)
     } field: {
       // Without a prompt a field would repeat its label as one.
@@ -197,20 +243,126 @@ private struct DeviceFieldRow: View {
   }
 }
 
-/// A token's two halves; `note` says what the token may do.
+/// Parts of the form under a heading of their own.
+private struct DeviceGroup<Content: View>: View {
+  let title: String
+  let content: Content
+
+  init(_ title: String, @ViewBuilder content: () -> Content) {
+    self.title = title
+    self.content = content()
+  }
+
+  var body: some View {
+    SettingsSection(title) {
+      VStack(alignment: .leading, spacing: Metrics.spacing) { content }
+    }
+    // So the bucket in the heading can be copied.
+    .textSelection(.enabled)
+  }
+}
+
+/// Where the token is made, in Cloudflare's words.
+private struct DeviceCreateTokenRow: View {
+  private static let page = URL(string: "https://dash.cloudflare.com/?to=/:account/r2/overview")!
+
+  var body: some View {
+    SettingsRow("Create an API token", subtitle: "R2 ▸ API Tokens ▸ Manage") {
+      Button("Open Cloudflare…") { NSWorkspace.shared.open(Self.page) }
+    }
+  }
+}
+
+/// What to choose in Cloudflare.
+private struct DeviceValueRow: View {
+  let title: String
+  let values: [String]
+
+  init(_ title: String, _ values: [String]) {
+    self.title = title
+    self.values = values
+  }
+
+  var body: some View {
+    SettingsRow(title, alignment: .firstTextBaseline) {
+      VStack(alignment: .trailing, spacing: DesignMetrics.settings.rowSubtitleSpacing) {
+        ForEach(values, id: \.self) { value in
+          Text(value)
+            .pinaxSettingsValue()
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .textSelection(.enabled)
+        }
+      }
+    }
+  }
+}
+
+/// A token's two halves, by Cloudflare's names.
 private struct DeviceKeyRows: View {
   @Binding var accessKeyID: String
   @Binding var secretAccessKey: String
-  var note: String?
+  var accessKeyIDMessage: String?
+  var secretAccessKeyMessage: String?
 
   var body: some View {
-    DeviceFieldRow("Access key ID", text: $accessKeyID)
+    DeviceFieldRow("Access Key ID", text: $accessKeyID, error: accessKeyIDMessage)
     SettingsRowDivider()
-    SetupFieldRow(hint: note) {
-      Text("Secret access key")
+    SetupFieldRow(
+      hint: "Cloudflare shows both only once.", error: secretAccessKeyMessage
+    ) {
+      Text("Secret Access Key")
     } field: {
-      SecureField("Secret access key", text: $secretAccessKey, prompt: Text(""))
+      SecureField("Secret Access Key", text: $secretAccessKey, prompt: Text(""))
     }
+  }
+}
+
+private struct DeviceErrorText: View {
+  let message: String
+
+  init(_ message: String) { self.message = message }
+
+  var body: some View {
+    Text(message)
+      .pinaxBody()
+      .pinaxError()
+      .fixedSize(horizontal: false, vertical: true)
+      .padding(.leading, Metrics.noteInset)
+  }
+}
+
+/// As tall as its content, up to what a small screen leaves beside the title
+/// and the buttons; then it scrolls.
+private struct DeviceScrollingForm<Content: View>: View {
+  let content: Content
+
+  init(@ViewBuilder content: () -> Content) {
+    self.content = content()
+  }
+
+  var body: some View {
+    HeightCap(maxHeight: DesignMetrics.devices.sheetFormMaxHeight) {
+      ScrollView {
+        content
+      }
+      .scrollBounceBehavior(.basedOnSize)
+    }
+  }
+}
+
+private struct HeightCap: Layout {
+  let maxHeight: CGFloat
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let ideal = subviews[0].sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+    return CGSize(width: proposal.width ?? ideal.width, height: min(ideal.height, maxHeight))
+  }
+
+  func placeSubviews(
+    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+  ) {
+    subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
   }
 }
 
@@ -224,11 +376,7 @@ private struct DeviceSheetFooter: View {
 
   var body: some View {
     if let error {
-      Text(error)
-        .pinaxBody()
-        .pinaxError()
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.leading, Metrics.noteInset)
+      DeviceErrorText(error)
     }
     HStack {
       Spacer()

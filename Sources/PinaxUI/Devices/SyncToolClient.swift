@@ -37,6 +37,9 @@ struct SyncStatus: Decodable, Equatable, Sendable {
   var libraryName: String
   var catalogPath: String
   var bucket: String
+  /// The last characters of the Mac's Access Key ID. Nil from a tool that does
+  /// not tell, or without a token.
+  var keyHint: String?
   var agent: Agent
   var snapshot: Snapshot?
   var checkedAt: Date?
@@ -213,10 +216,35 @@ struct SyncToolClient: Sendable {
     return message.contains("Not set up yet") ? .notSetUp : .failed(plain(message))
   }
 
+  static let macToken = "This is the token this Mac uses. Create a new one for the iPhone."
+
+  static func cannotRead(_ bucket: String) -> String {
+    "This token cannot read \(bucket). Add the bucket to it in Cloudflare."
+  }
+
+  static func cannotWrite(_ bucket: String) -> String {
+    "This token cannot write to \(bucket). It needs Object Read & Write."
+  }
+
+  /// What the tool says before the name of a bucket a token may not use.
+  private static let bucketRefusals: [(String, @Sendable (String) -> String)] = [
+    ("sync token cannot read the bucket ", cannotRead),
+    ("sync token needs Object Read & Write on the bucket ", cannotWrite),
+    ("upload token cannot read the image bucket ", cannotRead),
+  ]
+
   /// The tool speaks to someone at a terminal; these are the same answers for
   /// someone in Settings.
   static func plain(_ message: String) -> String {
+    for (marker, say) in bucketRefusals {
+      if let found = message.range(of: marker) {
+        var bucket = message[found.upperBound...]
+        if bucket.hasSuffix(".") { bucket = bucket.dropLast() }
+        return say(String(bucket))
+      }
+    }
     let words = [
+      ("That is the Mac's token", macToken),
       ("Offline.", "No connection to the bucket."),
       ("syncToolOutdated", "This library is newer than the sync tool. Update the tool."),
       ("Rebuild pinax-sync", "This library is newer than the sync tool. Update the tool."),

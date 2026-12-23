@@ -252,7 +252,8 @@ public final class DevicesModel: ObservableObject {
 
   func beginPairing(backends: [BackendListRow]) {
     guard let status else { return }
-    pairing = DevicePairingModel(client: client, syncBucket: status.bucket, backends: backends)
+    pairing = DevicePairingModel(
+      client: client, syncBucket: status.bucket, macKeyHint: status.keyHint, backends: backends)
   }
 
   func endPairing() {
@@ -279,10 +280,10 @@ final class DeviceSetupModel: ObservableObject, Identifiable {
   /// Syncing was set up before.
   let isChange: Bool
   @Published var library: SyncLibrary
-  @Published var endpoint = ""
-  @Published var bucket: String
-  @Published var accessKeyID = ""
-  @Published var secretAccessKey = ""
+  @Published var endpoint = "" { didSet { edited(oldValue != endpoint) } }
+  @Published var bucket: String { didSet { edited(oldValue != bucket) } }
+  @Published var accessKeyID = "" { didSet { edited(oldValue != accessKeyID) } }
+  @Published var secretAccessKey = "" { didSet { edited(oldValue != secretAccessKey) } }
   @Published private(set) var isWorking = false
   @Published private(set) var error: String?
 
@@ -298,6 +299,14 @@ final class DeviceSetupModel: ObservableObject, Identifiable {
     self.isChange = isChange
     library = libraries[0]
     self.bucket = bucket ?? ""
+  }
+
+  private func edited(_ changed: Bool) {
+    if changed { error = nil }
+  }
+
+  var keyProblem: KeyProblem {
+    KeyProblem(accessKeyID: accessKeyID, secretAccessKey: secretAccessKey)
   }
 
   var canSubmit: Bool {
@@ -347,25 +356,76 @@ final class DeviceSetupModel: ObservableObject, Identifiable {
   }
 }
 
+/// What is plainly wrong with a pair of keys, by R2's shapes: an Access Key ID
+/// is 32 hex characters, a Secret Access Key 64. Anything else may be another
+/// store's.
+struct KeyProblem: Equatable {
+  static let swapped = "The two keys are swapped."
+
+  var accessKeyID: String?
+  var secretAccessKey: String?
+
+  init(accessKeyID: String, secretAccessKey: String) {
+    func isHex(_ text: String, _ count: Int) -> Bool {
+      let text = text.trimmed
+      return text.count == count && text.allSatisfy(\.isHexDigit)
+    }
+    if isHex(accessKeyID, 64) {
+      self.accessKeyID = Self.swapped
+    } else if isHex(secretAccessKey, 32) {
+      self.secretAccessKey = Self.swapped
+    }
+  }
+}
+
 /// The Pair iPhone sheet: the phone's keys, then the code that carries them.
 @MainActor
 final class DevicePairingModel: ObservableObject, Identifiable {
   /// How long the code stays on screen.
   static let visibleTime = Duration.seconds(120)
 
+  /// What the two pairs of fields are for.
+  enum KeyUse: Equatable {
+    /// Also both uses, when one token serves them.
+    case syncing
+    case images
+  }
+
+  /// Where the tool's refusal is shown.
+  enum Place: Equatable {
+    case footer
+    /// Under the Access Key ID field.
+    case accessKeyID(KeyUse)
+    /// Under the card with that token's fields.
+    case card(KeyUse)
+  }
+
+  struct Refusal: Equatable {
+    var message: String
+    var place: Place
+  }
+
   let syncBucket: String
+  /// The end of the Mac's Access Key ID, when the tool tells.
+  let macKeyHint: String?
   /// The image buckets the phone may upload to; empty when the synced library
   /// is not the open one.
   let backends: [BackendListRow]
 
-  @Published var accessKeyID = ""
-  @Published var secretAccessKey = ""
-  @Published var allowsUploads = false
-  @Published var backendSlug: String
-  @Published var uploadAccessKeyID = ""
-  @Published var uploadSecretAccessKey = ""
+  @Published var accessKeyID = "" { didSet { edited(oldValue != accessKeyID) } }
+  @Published var secretAccessKey = "" { didSet { edited(oldValue != secretAccessKey) } }
+  @Published var allowsUploads: Bool { didSet { edited(oldValue != allowsUploads) } }
+  /// A token for each bucket, as buckets in different accounts need.
+  @Published var usesSeparateTokens = false {
+    didSet { edited(oldValue != usesSeparateTokens) }
+  }
+  @Published var backendSlug: String { didSet { edited(oldValue != backendSlug) } }
+  @Published var uploadAccessKeyID = "" { didSet { edited(oldValue != uploadAccessKeyID) } }
+  @Published var uploadSecretAccessKey = "" {
+    didSet { edited(oldValue != uploadSecretAccessKey) }
+  }
   @Published private(set) var isWorking = false
-  @Published private(set) var error: String?
+  @Published private(set) var refusal: Refusal?
   @Published private(set) var code: PairingCode?
   @Published private(set) var isCodeVisible = false
 
@@ -375,21 +435,85 @@ final class DevicePairingModel: ObservableObject, Identifiable {
   private var hiding: Task<Void, Never>?
 
   init(
-    client: SyncToolClient, syncBucket: String, backends: [BackendListRow],
+    client: SyncToolClient, syncBucket: String, macKeyHint: String? = nil,
+    backends: [BackendListRow],
     sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
   ) {
     self.client = client
     self.syncBucket = syncBucket
+    self.macKeyHint = macKeyHint
     self.backends = backends
     self.sleep = sleep
+    allowsUploads = !backends.isEmpty
     backendSlug = backends.first?.slug ?? ""
   }
 
   var imageBucket: String? { backends.first { $0.slug == backendSlug }?.bucket }
 
+  var hasSeparateTokens: Bool { allowsUploads && usesSeparateTokens }
+
+  var permission: String { allowsUploads ? "Object Read & Write" : "Object Read only" }
+
+  /// The buckets the one token is for.
+  var buckets: [String] {
+    guard allowsUploads, let imageBucket, imageBucket != syncBucket else { return [syncBucket] }
+    return [syncBucket, imageBucket]
+  }
+
+  var error: String? { refusal?.message }
+
+  /// What to say under the Access Key ID field of `use`. The Mac's hint only
+  /// advises: the tool decides.
+  func accessKeyIDMessage(_ use: KeyUse) -> String? {
+    if let refusal, refusal.place == .accessKeyID(use) { return refusal.message }
+    if let swapped = keyProblem(use).accessKeyID { return swapped }
+    return isMacKey(use == .syncing ? accessKeyID : uploadAccessKeyID)
+      ? SyncToolClient.macToken : nil
+  }
+
+  func secretAccessKeyMessage(_ use: KeyUse) -> String? { keyProblem(use).secretAccessKey }
+
+  func cardError(_ use: KeyUse) -> String? {
+    refusal?.place == .card(use) ? refusal?.message : nil
+  }
+
+  var footerError: String? { refusal?.place == .footer ? refusal?.message : nil }
+
+  private func keyProblem(_ use: KeyUse) -> KeyProblem {
+    use == .syncing
+      ? KeyProblem(accessKeyID: accessKeyID, secretAccessKey: secretAccessKey)
+      : KeyProblem(accessKeyID: uploadAccessKeyID, secretAccessKey: uploadSecretAccessKey)
+  }
+
+  private func isMacKey(_ id: String) -> Bool {
+    guard let macKeyHint, !macKeyHint.isEmpty else { return false }
+    return id.trimmed.hasSuffix(macKeyHint)
+  }
+
+  private func place(of message: String) -> Place {
+    if message == SyncToolClient.macToken {
+      guard hasSeparateTokens else { return .accessKeyID(.syncing) }
+      if isMacKey(accessKeyID) { return .accessKeyID(.syncing) }
+      return isMacKey(uploadAccessKeyID) ? .accessKeyID(.images) : .footer
+    }
+    if message == SyncToolClient.cannotRead(syncBucket)
+      || message == SyncToolClient.cannotWrite(syncBucket)
+    {
+      return .card(.syncing)
+    }
+    if let imageBucket, message == SyncToolClient.cannotRead(imageBucket) {
+      return .card(hasSeparateTokens ? .images : .syncing)
+    }
+    return .footer
+  }
+
+  private func edited(_ changed: Bool) {
+    if changed { refusal = nil }
+  }
+
   var canSubmit: Bool {
     let keys = [accessKeyID, secretAccessKey]
-      + (allowsUploads ? [uploadAccessKeyID, uploadSecretAccessKey] : [])
+      + (hasSeparateTokens ? [uploadAccessKeyID, uploadSecretAccessKey] : [])
     return !isWorking && keys.allSatisfy { !$0.trimmed.isEmpty }
   }
 
@@ -402,20 +526,22 @@ final class DevicePairingModel: ObservableObject, Identifiable {
   /// user went to another app.
   func makeCode(isAppActive: @MainActor () -> Bool) async {
     isWorking = true
-    error = nil
+    refusal = nil
     defer { isWorking = false }
     do {
+      let upload = hasSeparateTokens
+        ? (uploadAccessKeyID, uploadSecretAccessKey) : (accessKeyID, secretAccessKey)
       let text = try await client.pair(
         SyncPairingRequest(
           accessKeyID: accessKeyID.trimmed, secretAccessKey: secretAccessKey.trimmed,
           upload: allowsUploads
             ? .init(
-              backend: backendSlug, accessKeyID: uploadAccessKeyID.trimmed,
-              secretAccessKey: uploadSecretAccessKey.trimmed)
+              backend: backendSlug, accessKeyID: upload.0.trimmed,
+              secretAccessKey: upload.1.trimmed)
             : nil))
       try Task.checkCancellation()
       guard let code = PairingCode(text) else {
-        error = "The code could not be drawn."
+        refusal = Refusal(message: "The code could not be drawn.", place: .footer)
         return
       }
       clearKeys()
@@ -423,7 +549,8 @@ final class DevicePairingModel: ObservableObject, Identifiable {
       if isAppActive() { showCode() }
     } catch is CancellationError {
     } catch {
-      self.error = UserFacingErrorMessage.resolve(error)
+      let message = UserFacingErrorMessage.resolve(error)
+      refusal = Refusal(message: message, place: place(of: message))
     }
   }
 
