@@ -1,0 +1,130 @@
+import Darwin
+import Foundation
+
+/// How a run of the sync tool ended.
+public struct SyncToolOutput: Equatable, Sendable {
+  public var status: Int32
+  public var output: String
+  public var errorOutput: String
+
+  public init(status: Int32, output: String, errorOutput: String = "") {
+    self.status = status
+    self.output = output
+    self.errorOutput = errorOutput
+  }
+}
+
+/// Runs the sync tool once. `input` goes to its standard input: secrets
+/// travel nowhere else.
+public protocol SyncToolRunning: Sendable {
+  var isInstalled: Bool { get }
+  /// Throws `SyncToolError.timedOut`, or `CancellationError` when the calling
+  /// task was cancelled; the tool has been told to stop in either case.
+  func run(_ arguments: [String], input: Data?, timeout: TimeInterval) async throws -> SyncToolOutput
+}
+
+/// `pinax-sync` where its installer puts it.
+public struct SyncToolProcess: SyncToolRunning {
+  let executable: URL
+  /// How long the tool has to end after SIGTERM before SIGKILL.
+  static let killDelay: TimeInterval = 2
+
+  public init() {
+    self.init(
+      executable: FileManager.default.homeDirectoryForCurrentUser
+        .appending(path: ".local/bin/pinax-sync"))
+  }
+
+  init(executable: URL) {
+    self.executable = executable
+  }
+
+  public var isInstalled: Bool {
+    FileManager.default.isExecutableFile(atPath: executable.path)
+  }
+
+  public func run(_ arguments: [String], input: Data?, timeout: TimeInterval) async throws
+    -> SyncToolOutput
+  {
+    let child = SyncToolChild()
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        DispatchQueue.global(qos: .userInitiated).async {
+          continuation.resume(
+            with: Result {
+              try child.run(executable, arguments: arguments, input: input, timeout: timeout)
+            })
+        }
+      }
+    } onCancel: {
+      child.stop(because: CancellationError())
+    }
+  }
+}
+
+/// One child process, which another thread may stop before or while it runs.
+private final class SyncToolChild: @unchecked Sendable {
+  private let lock = NSLock()
+  private let process = Process()
+  private var isRunning = false
+  private var stopReason: (any Error)?
+
+  func run(_ executable: URL, arguments: [String], input: Data?, timeout: TimeInterval) throws
+    -> SyncToolOutput
+  {
+    let output = Pipe()
+    let errors = Pipe()
+    let source = Pipe()
+    process.executableURL = executable
+    process.arguments = arguments
+    process.standardOutput = output
+    process.standardError = errors
+    process.standardInput = input == nil ? FileHandle.nullDevice : source
+
+    try lock.withLock {
+      if let stopReason { throw stopReason }
+      do { try process.run() } catch { throw SyncToolError.notInstalled }
+      isRunning = true
+    }
+    let deadline = DispatchWorkItem { [self] in stop(because: SyncToolError.timedOut) }
+    DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)
+    defer { deadline.cancel() }
+
+    if let input {
+      // A tool that does not read its input must not end the app with SIGPIPE.
+      let writer = source.fileHandleForWriting
+      _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+      try? writer.write(contentsOf: input)
+      try? writer.close()
+    }
+    var errorData = Data()
+    let errorsRead = DispatchGroup()
+    DispatchQueue.global().async(group: errorsRead) {
+      errorData = (try? errors.fileHandleForReading.readToEnd()) ?? Data()
+    }
+    let outputData = (try? output.fileHandleForReading.readToEnd()) ?? Data()
+    errorsRead.wait()
+    process.waitUntilExit()
+    try lock.withLock {
+      isRunning = false
+      if let stopReason { throw stopReason }
+    }
+    return SyncToolOutput(
+      status: process.terminationStatus, output: String(decoding: outputData, as: UTF8.self),
+      errorOutput: String(decoding: errorData, as: UTF8.self))
+  }
+
+  func stop(because reason: any Error) {
+    lock.withLock {
+      guard stopReason == nil else { return }
+      stopReason = reason
+      guard isRunning else { return }
+      process.terminate()
+      DispatchQueue.global().asyncAfter(deadline: .now() + SyncToolProcess.killDelay) { [self] in
+        lock.withLock {
+          if isRunning, process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        }
+      }
+    }
+  }
+}
