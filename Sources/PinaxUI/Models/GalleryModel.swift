@@ -1299,6 +1299,14 @@ public final class GalleryModel: ObservableObject {
   private var detailsGeneration = 0
   /// Paging waits while the loaded rows are being read again in place.
   private var isRefreshingInPlace = false
+
+  /// A manual `refresh()` is running.
+  @Published public private(set) var isRefreshing = false
+  /// When the catalog was last read again, by hand or after an outside change.
+  @Published public private(set) var lastRefreshed: Date?
+  /// What a manual refresh reads again outside the gallery.
+  var onRefresh: (() async -> Void)?
+  static let minimumRefreshShown = Duration.milliseconds(400)
   /// Selection whose next completed asset load selects every loaded row
   /// (from Storage context menu's Select All in Folder / Backend).
   var pendingSelectAllSelection: SidebarSelection?
@@ -4256,11 +4264,26 @@ public final class GalleryModel: ObservableObject {
     await load()
   }
 
+  /// View ▸ Refresh and the toolbar's button: everything that reads the
+  /// catalog reads it again, changed or not. A second call while one runs
+  /// does nothing.
+  public func refresh() async {
+    guard !isRefreshing else { return }
+    isRefreshing = true
+    // A read too quick to see still shows that it happened.
+    let shown = Task { try? await Task.sleep(for: Self.minimumRefreshShown) }
+    await onRefresh?()
+    await refreshAfterOutsideChange(includingReports: true)
+    await shown.value
+    isRefreshing = false
+  }
+
   /// Another process committed to the catalog: the sidebar, the gallery and
   /// the inspector are read again where they stand, with no spinner and with
-  /// the loaded pages and the selection kept. Orphans, Externals, Usage and
-  /// the bucket reports are left as they are until they are next opened.
-  func refreshAfterOutsideChange() async {
+  /// the loaded pages and the selection kept. Orphans, Externals and Usage are
+  /// left as they are until they are next opened, unless `includingReports`.
+  /// The bucket reports need a listing of the bucket and are never read here.
+  func refreshAfterOutsideChange(includingReports: Bool = false) async {
     async let tagsTask = catalog.tagSummaries()
     async let projectsTask = catalog.projectSummaries()
     async let labelsTask = catalog.labelSummaries()
@@ -4277,7 +4300,9 @@ public final class GalleryModel: ObservableObject {
     await refreshSourceCounts()
 
     switch sidebarSelection {
-    case .orphans, .externals, .usage, .notInLibrary, .missingObjects:
+    case .orphans, .externals, .usage:
+      if includingReports { await reload() }
+    case .notInLibrary, .missingObjects:
       break
     case .overview, .optimize:
       await reload()
@@ -4289,6 +4314,7 @@ public final class GalleryModel: ObservableObject {
       await refreshAssetsInPlace()
     }
     await activityPanel.refresh()
+    lastRefreshed = Date()
   }
 
   private func refreshAssetsInPlace() async {

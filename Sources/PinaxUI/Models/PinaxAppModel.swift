@@ -931,6 +931,7 @@ public final class PinaxAppModel: ObservableObject {
       }
     }
     gallery.onOpenBackendSettings = { [weak self] slug in self?.showBackendSettings(slug: slug) }
+    gallery.onRefresh = { [weak self] in await self?.refreshForGallery() }
     gallery.onDomainsChanged = { [weak self, weak backends, weak settings] in
       self?.invalidateMenuBarData()
       await settings?.loadAsync()
@@ -1025,6 +1026,18 @@ public final class PinaxAppModel: ObservableObject {
     guard let gallery, await catalogChanges?.consumeChange() == true else { return }
     invalidateMenuBarData()
     await gallery.refreshAfterOutsideChange()
+    await refreshMenuBarAndBackup()
+  }
+
+  /// The gallery's manual refresh, outside the gallery. The pending change is
+  /// consumed first, so the next poll does not read the same commits again.
+  private func refreshForGallery() async {
+    _ = await catalogChanges?.consumeChange()
+    invalidateMenuBarData()
+    await refreshMenuBarAndBackup()
+  }
+
+  private func refreshMenuBarAndBackup() async {
     await refreshRecentUploads()
     await backup?.refreshCatalogState()
   }
