@@ -135,6 +135,7 @@ struct SyncToolClient: Sendable {
     let _: Done = try await ask(["reset"], timeout: Timeout.answers)
   }
 
+  var isInstalled: Bool { tool?.isInstalled ?? false }
   var canInstall: Bool { tool?.canInstall ?? false }
   var isBundled: Bool { tool?.isBundled ?? false }
 

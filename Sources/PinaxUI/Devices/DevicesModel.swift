@@ -151,7 +151,7 @@ public final class DevicesModel: ObservableObject {
     await finishUpdate()
     if updateProblem != nil {
       // Until the old tool is gone, by the button or by other hands.
-      if client.canInstall {
+      if client.isInstalled, client.canInstall {
         state = .outdatedTool
         return
       }

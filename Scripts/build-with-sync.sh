@@ -26,7 +26,7 @@ signed_as() { codesign -dvv "$1" 2>&1 | grep -E '^(Identifier|TeamIdentifier|CDH
 "$repo/Scripts/build-sync.sh" "$built"
 # An unsigned tool would replace a signed one, and the Keychain would not know it.
 codesign --verify --strict "$built/pinax-sync"
-codesign -dv "$built/pinax-sync" 2>&1 | grep -q '^TeamIdentifier=[A-Z0-9]\{10\}$' \
+[[ "$(codesign -dvv "$built/pinax-sync" 2>&1)" =~ TeamIdentifier=[A-Z0-9]{10} ]] \
   || { echo "error: pinax-sync is not signed with a development identity" >&2; exit 1; }
 
 xcodebuild -quiet -project PinaxApp/PinaxApp.xcodeproj -scheme PinaxApp -configuration Release \
@@ -47,5 +47,5 @@ codesign --verify --strict --deep --verbose=2 "$app"
   || { echo "error: the tool's signature changed" >&2; exit 1; }
 cmp "$built/pinax-sync" "$app/Contents/Helpers/pinax-sync"
 signed_as "$app/Contents/Helpers/pinax-sync"
-grep -q "identifier \"$identifier\"" <(codesign -d -r- "$app/Contents/Helpers/pinax-sync" 2>&1)
+[[ "$(codesign -d -r- "$app/Contents/Helpers/pinax-sync" 2>&1)" == *"identifier \"$identifier\""* ]]
 echo "Built $app with pinax-sync build $("$built/pinax-sync" --version)"

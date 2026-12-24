@@ -125,5 +125,10 @@ import Testing
     #expect(model.state == .outdatedTool && model.failure?.work == .installing)
     #expect(DevicesSummary(model).title == "Update the sync tool")
     #expect(try bytes(installed) == before)
+    // Removed by hand, it is missing rather than old.
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+    try FileManager.default.removeItem(at: installed)
+    await model.refresh()
+    #expect(model.state == .missingTool && model.updateProblem == nil)
   }
 }
