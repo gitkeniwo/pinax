@@ -54,7 +54,12 @@ public final class DevicesModel: ObservableObject {
   @Published private(set) var setup: DeviceSetupModel?
   @Published private(set) var pairing: DevicePairingModel?
 
+  /// Why the installed tool, older than the app's, could not be replaced.
+  @Published private(set) var updateProblem: String?
+
   let client: SyncToolClient
+  /// The update begun at launch; gives its problem.
+  private var update: Task<String?, Never>?
   private static let refreshInterval = Duration.seconds(60)
   /// While someone is scanning a code.
   private static let pairingInterval = Duration.seconds(10)
@@ -67,8 +72,29 @@ public final class DevicesModel: ObservableObject {
   private(set) var followUp: Task<Void, Never>?
   private var generation = 0
 
+  /// An installed tool older than the app's is replaced at once, quietly.
   init(tool: (any SyncToolRunning)?) {
     client = SyncToolClient(tool: tool)
+    guard let tool else { return }
+    update = Task.detached {
+      do {
+        try await tool.updateIfOlder()
+        return nil
+      } catch {
+        return UserFacingErrorMessage.resolve(error)
+      }
+    }
+  }
+
+  /// Nothing is asked of the tool before the update is through.
+  private func finishUpdate() async {
+    guard let update else { return }
+    let problem = await update.value
+    // Another caller may have taken it already.
+    if self.update != nil {
+      self.update = nil
+      updateProblem = problem
+    }
   }
 
   var status: SyncStatus? {
@@ -122,6 +148,15 @@ public final class DevicesModel: ObservableObject {
   }
 
   func refresh() async {
+    await finishUpdate()
+    if updateProblem != nil {
+      // Until the old tool is gone, by the button or by other hands.
+      if client.canInstall {
+        state = .outdatedTool
+        return
+      }
+      updateProblem = nil
+    }
     generation += 1
     let current = generation
     isChecking = true
@@ -264,13 +299,17 @@ public final class DevicesModel: ObservableObject {
   // MARK: - The tool
 
   var canInstall: Bool { client.canInstall }
+  var isBundled: Bool { client.isBundled }
 
   /// Installs or updates it, then asks again what there is.
   func install() async {
     await perform(.installing) { try await $0.install() }
     if state == .outdatedTool, failure == nil {
       failure = Failure(
-        work: .installing, message: "The tool built is still too old. Update pinax-ios first.")
+        work: .installing,
+        message: isBundled
+          ? "The installed tool does not match this Pinax. Update Pinax."
+          : "The tool built is still too old. Update pinax-ios first.")
     }
   }
 

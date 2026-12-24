@@ -18,22 +18,36 @@ public struct SyncToolOutput: Equatable, Sendable {
 /// travel nowhere else.
 public protocol SyncToolRunning: Sendable {
   var isInstalled: Bool { get }
-  /// The script that builds and installs the tool is there.
+  /// The app carries the tool, so installing copies it.
+  var isBundled: Bool { get }
+  /// There is something to install: a carried tool that is not older than the
+  /// installed one, or the script that builds and installs it.
   var canInstall: Bool { get }
-  /// Runs that script, which takes minutes.
+  /// Copies the carried tool; without one runs the script, which takes minutes.
   func install() async throws -> SyncToolOutput
+  /// Replaces an installed tool that is older than the carried one. It installs
+  /// nothing where there is none.
+  func updateIfOlder() async throws
   /// Throws `SyncToolError.timedOut`, or `CancellationError` when the calling
   /// task was cancelled; the tool has been told to stop in either case.
   func run(_ arguments: [String], input: Data?, timeout: TimeInterval) async throws -> SyncToolOutput
 }
 
-/// `pinax-sync` where its installer puts it.
+extension SyncToolRunning {
+  public var isBundled: Bool { false }
+  public func updateIfOlder() async throws {}
+}
+
+/// `pinax-sync` in `~/.local/bin`, installed from the copy the app carries, or
+/// by the script in a build without one.
 public struct SyncToolProcess: SyncToolRunning {
   /// Builds the tool and puts it where `init` looks for it.
   static let updateCommand = "~/ws/pinax-ios/Scripts/install-sync.sh"
 
   let executable: URL
   let installer: URL
+  /// The tool inside the app, which may not be there.
+  let bundled: URL?
   /// A first build fetches and compiles everything.
   private static let installTimeout: TimeInterval = 30 * 60
   /// How long the tool has to end after SIGTERM before SIGKILL.
@@ -43,25 +57,39 @@ public struct SyncToolProcess: SyncToolRunning {
     self.init(
       executable: FileManager.default.homeDirectoryForCurrentUser
         .appending(path: ".local/bin/pinax-sync"),
-      installer: URL(filePath: (Self.updateCommand as NSString).expandingTildeInPath))
+      installer: URL(filePath: (Self.updateCommand as NSString).expandingTildeInPath),
+      bundled: Bundle.main.bundleURL.appending(path: "Contents/Helpers/pinax-sync"))
   }
 
-  init(executable: URL, installer: URL = URL(filePath: "/nonexistent")) {
+  init(executable: URL, installer: URL = URL(filePath: "/nonexistent"), bundled: URL? = nil) {
     self.executable = executable
     self.installer = installer
+    self.bundled = bundled
   }
 
   public var isInstalled: Bool {
     FileManager.default.isExecutableFile(atPath: executable.path)
   }
 
+  public var isBundled: Bool { carried != nil }
+
   public var canInstall: Bool {
-    FileManager.default.fileExists(atPath: installer.path)
+    guard let carried else { return FileManager.default.fileExists(atPath: installer.path) }
+    return !isInstalled || Self.isOlder(executable, than: carried)
   }
 
   public func install() async throws -> SyncToolOutput {
-    try await run(
+    if let carried {
+      try await copy(carried) { !isInstalled || Self.isOlder(executable, than: carried) }
+      return SyncToolOutput(status: 0, output: "")
+    }
+    return try await run(
       URL(filePath: "/bin/bash"), [installer.path], input: nil, timeout: Self.installTimeout)
+  }
+
+  public func updateIfOlder() async throws {
+    guard let carried else { return }
+    try await copy(carried) { isInstalled && Self.isOlder(executable, than: carried) }
   }
 
   public func run(_ arguments: [String], input: Data?, timeout: TimeInterval) async throws
@@ -69,6 +97,75 @@ public struct SyncToolProcess: SyncToolRunning {
   {
     try await run(executable, arguments, input: input, timeout: timeout)
   }
+
+  // MARK: - The carried tool
+
+  private var carried: URL? {
+    bundled.flatMap { FileManager.default.isExecutableFile(atPath: $0.path) ? $0 : nil }
+  }
+
+  /// The build number linked into a tool, read without running it.
+  enum Version: Equatable {
+    /// A tool from before the numbers, which the script installed.
+    case none
+    case build(Int)
+    case unreadable
+  }
+
+  static func version(of tool: URL) -> Version {
+    let info = CFBundleCopyInfoDictionaryForURL(tool as CFURL) as? [String: Any]
+    guard let value = info?["CFBundleVersion"] else { return .none }
+    return (value as? String).flatMap { Int($0) }.map(Version.build) ?? .unreadable
+  }
+
+  /// Whether the carried tool may replace the installed one: never when it is
+  /// not newer, or when the two cannot be compared.
+  static func isOlder(_ installed: URL, than carried: URL) -> Bool {
+    guard case .build(let new) = version(of: carried) else { return false }
+    switch version(of: installed) {
+    case .none: return true
+    case .build(let old): return old < new
+    case .unreadable: return false
+    }
+  }
+
+  /// One copy at a time: the launch and the page may both ask.
+  private static let copying = NSLock()
+
+  /// Puts `carried` in place if `isWanted` still says so. The file is copied as
+  /// it is, since its signature is what the Keychain knows it by, and renamed
+  /// over the old one, which may be running.
+  private func copy(_ carried: URL, if isWanted: @escaping @Sendable () -> Bool) async throws {
+    let target = executable
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+      DispatchQueue.global(qos: .userInitiated).async {
+        continuation.resume(
+          with: Result {
+            try Self.copying.withLock {
+              guard isWanted() else { return }
+              try Self.replace(target, with: carried)
+            }
+          })
+      }
+    }
+  }
+
+  private static func replace(_ target: URL, with source: URL) throws {
+    let folder = target.deletingLastPathComponent()
+    let new = folder.appending(path: ".\(target.lastPathComponent).\(UUID().uuidString)")
+    do {
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      defer { try? FileManager.default.removeItem(at: new) }
+      try FileManager.default.copyItem(at: source, to: new)
+      try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: new.path)
+      guard rename(new.path, target.path) == 0 else { throw POSIXError(.EIO) }
+    } catch {
+      let shown = (folder.path as NSString).abbreviatingWithTildeInPath
+      throw SyncToolError.failed("Pinax could not write to \(shown). Check its permissions.")
+    }
+  }
+
+  // MARK: - Running
 
   private func run(
     _ executable: URL, _ arguments: [String], input: Data?, timeout: TimeInterval

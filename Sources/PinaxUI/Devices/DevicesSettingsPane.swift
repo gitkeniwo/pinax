@@ -64,7 +64,7 @@ struct DevicesSettingsContent: View {
             }
             syncing(status)
           } else if model.state == .missingTool || model.state == .outdatedTool,
-            !model.canInstall || model.failure?.work == .installing
+            !model.isBundled, !model.canInstall || model.failure?.work == .installing
           {
             terminal
           }
@@ -399,17 +399,23 @@ struct DevicesSummary: Equatable {
       if model.work == .installing {
         self.init(
           symbol: .info, title: isMissing ? "Installing…" : "Updating…",
-          subtitle: "Building the sync tool takes a few minutes.")
+          subtitle: model.isBundled ? "" : "Building the sync tool takes a few minutes.")
       } else if let failure = model.failure, failure.work == .installing {
         self.init(
-          symbol: .failure, title: Self.title(failure.work), subtitle: failure.message)
+          symbol: .failure,
+          title: isMissing ? Self.title(failure.work) : "Update the sync tool",
+          subtitle: failure.message)
+      } else if let problem = model.updateProblem {
+        self.init(symbol: .warning, title: "Update the sync tool", subtitle: problem)
       } else if isMissing {
         self.init(
           title: "Sync with your iPhone", subtitle: "First, install the sync tool on this Mac.")
       } else {
         self.init(
           symbol: .warning, title: "Update the sync tool",
-          subtitle: "The installed tool is older than this page.")
+          subtitle: model.isBundled && !model.canInstall
+            ? "The installed tool does not match this Pinax. Update Pinax."
+            : "The installed tool is older than this page.")
       }
     case .notSetUp:
       if case .settingUp = model.work {

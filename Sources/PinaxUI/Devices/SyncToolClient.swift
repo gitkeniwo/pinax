@@ -136,8 +136,9 @@ struct SyncToolClient: Sendable {
   }
 
   var canInstall: Bool { tool?.canInstall ?? false }
+  var isBundled: Bool { tool?.isBundled ?? false }
 
-  /// Builds the tool and puts it in place, new or over an old one.
+  /// Puts the tool in place, new or over an old one.
   func install() async throws {
     guard let tool, tool.canInstall else { throw SyncToolError.notInstalled }
     guard try await tool.install().status == 0 else {
