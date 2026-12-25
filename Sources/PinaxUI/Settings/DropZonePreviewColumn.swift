@@ -42,8 +42,32 @@ struct DropZonePreviewColumn: View {
   /// What the header can name: the projects' slugs and names.
   private var projectNames: [String] { projects.map { "\($0.slug)/\($0.name)" } }
 
-  /// The shown zone's size.
-  private var size: CGSize { zone == .upload ? preferences.dropZoneSize : compress.size }
+  private var uploadPreviewSize: CGSize {
+    Geometry.previewSize(
+      stage: preview.stage,
+      usesSeparateDraggingSize: preferences.dropZoneUsesSeparateDraggingSize,
+      resultsSize: preferences.dropZoneSize,
+      draggingSize: preferences.dropZoneDraggingSize)
+  }
+
+  private var compressPreviewSize: CGSize {
+    Geometry.previewSize(
+      stage: compressPreview.stage,
+      usesSeparateDraggingSize: compress.usesSeparateDraggingSize,
+      resultsSize: compress.size,
+      draggingSize: compress.draggingSize)
+  }
+
+  /// The shown zone's active size.
+  private var size: CGSize { zone == .upload ? uploadPreviewSize : compressPreviewSize }
+
+  private var currentStage: DropZonePreviewStage {
+    zone == .upload ? preview.stage : compressPreview.stage
+  }
+
+  private var usesSeparateDraggingSize: Bool {
+    zone == .upload ? preferences.dropZoneUsesSeparateDraggingSize : compress.usesSeparateDraggingSize
+  }
 
   /// The shown panel's Appearance; Auto is the settings window's own.
   private var scheme: ColorScheme {
@@ -78,9 +102,12 @@ struct DropZonePreviewColumn: View {
       .shadow(
         color: .black.opacity(Metrics.previewDesktopShadowOpacity),
         radius: Metrics.previewDesktopShadowRadius, y: Metrics.previewDesktopShadowOffset)
-      Text(Geometry.sizeLabel(for: size))
-        .pinaxSettingsPreviewLabel()
-        .padding(.top, Metrics.previewLabelGap)
+      Text(
+        Geometry.sizeLabel(
+          for: size, stage: currentStage, usesSeparateDraggingSize: usesSeparateDraggingSize)
+      )
+      .pinaxSettingsPreviewLabel()
+      .padding(.top, Metrics.previewLabelGap)
       stateSwitch
         .padding(.top, Metrics.previewSegmentGap)
     }
@@ -108,7 +135,7 @@ struct DropZonePreviewColumn: View {
     .onChange(of: preferences.dropZoneTransparency, initial: true) { _, transparency in
       preview.state.transparency = transparency
     }
-    .onChange(of: preferences.dropZoneSize, initial: true) { _, size in
+    .onChange(of: uploadPreviewSize, initial: true) { _, size in
       preview.state.panelSize = size
     }
     .onChange(of: compress.layout, initial: true) { _, layout in
@@ -117,7 +144,7 @@ struct DropZonePreviewColumn: View {
     .onChange(of: compress.transparency, initial: true) { _, transparency in
       compressPreview.state.transparency = transparency
     }
-    .onChange(of: compress.size, initial: true) { _, size in
+    .onChange(of: compressPreviewSize, initial: true) { _, size in
       compressPreview.state.panelSize = size
     }
   }

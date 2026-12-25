@@ -78,6 +78,9 @@ public final class LocalCompressPreferences: ObservableObject {
   private static let transparencyKey = prefix + "transparency"
   private static let widthKey = prefix + "width"
   private static let heightKey = prefix + "height"
+  private static let usesSeparateDraggingSizeKey = prefix + "usesSeparateDraggingSize"
+  private static let draggingWidthKey = prefix + "draggingWidth"
+  private static let draggingHeightKey = prefix + "draggingHeight"
   /// The upload zone's look, which the compress zone starts from.
   private static let uploadAppearanceKey = "pinax.dropZone.appearance"
   private static let uploadLayoutKey = "pinax.dropZone.layout"
@@ -279,6 +282,38 @@ public final class LocalCompressPreferences: ObservableObject {
     setSize(DropZoneSize.defaultSize)
   }
 
+  /// Whether the compress zone uses a separate compact size when empty or
+  /// starting a drag. Off by default.
+  @Published public var usesSeparateDraggingSize: Bool {
+    didSet {
+      guard oldValue != usesSeparateDraggingSize else { return }
+      defaults.set(usesSeparateDraggingSize, forKey: Self.usesSeparateDraggingSizeKey)
+      lookChanged.send()
+      placementChanged.send()
+    }
+  }
+
+  /// The compress zone's compact size when empty or starting a drag, always
+  /// inside `DropZoneDraggingSize`'s ranges.
+  @Published public private(set) var draggingSize: CGSize {
+    didSet {
+      guard oldValue != draggingSize else { return }
+      defaults.set(Double(draggingSize.width), forKey: Self.draggingWidthKey)
+      defaults.set(Double(draggingSize.height), forKey: Self.draggingHeightKey)
+      lookChanged.send()
+      placementChanged.send()
+    }
+  }
+
+  public func setDraggingSize(_ size: CGSize) {
+    let clamped = DropZoneDraggingSize.clamped(size)
+    if clamped != self.draggingSize { self.draggingSize = clamped }
+  }
+
+  public func resetDraggingSize() {
+    setDraggingSize(DropZoneDraggingSize.defaultSize)
+  }
+
   /// The shell's reaction to the switch.
   public var onEnabledChange: ((Bool) -> Void)?
 
@@ -354,6 +389,15 @@ public final class LocalCompressPreferences: ObservableObject {
             Self.widthKey, else: Self.uploadWidthKey, default: DropZoneSize.defaultSize.width),
           height: number(
             Self.heightKey, else: Self.uploadHeightKey, default: DropZoneSize.defaultSize.height))))
+    _usesSeparateDraggingSize = Published(
+      wrappedValue: defaults.object(forKey: Self.usesSeparateDraggingSizeKey) as? Bool ?? false)
+    _draggingSize = Published(
+      wrappedValue: DropZoneDraggingSize.clamped(
+        CGSize(
+          width: defaults.object(forKey: Self.draggingWidthKey) as? Double
+            ?? DropZoneDraggingSize.defaultSize.width,
+          height: defaults.object(forKey: Self.draggingHeightKey) as? Double
+            ?? DropZoneDraggingSize.defaultSize.height)))
     // Kept from then on, so a later change to the upload zone stays its own.
     if defaults.object(forKey: Self.widthKey) == nil {
       defaults.set(appearance.rawValue, forKey: Self.appearanceKey)

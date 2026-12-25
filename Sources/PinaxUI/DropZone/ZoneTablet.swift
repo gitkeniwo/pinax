@@ -216,7 +216,11 @@ struct ZoneDragArt: View {
 
   /// The art's scale in a content area `height` tall.
   static func scale(forContentHeight height: CGFloat) -> CGFloat {
-    height < M.dragCompactHeight ? M.dragCompactScale : 1
+    guard height < M.dragCompactHeight else { return 1 }
+    // Keep the art and the words below it inside the viewfinder on compact panels.
+    let available = max(0, height - M.dragArtGap - 52)
+    let fit = available / M.tabletTallHeight
+    return min(M.dragCompactScale, max(0.35, fit))
   }
 }
 

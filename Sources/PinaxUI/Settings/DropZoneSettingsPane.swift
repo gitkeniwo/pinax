@@ -71,6 +71,31 @@ struct DropZoneSettingsPane: View {
     if editsCompress { compress.setSize(size) } else { preferences.setDropZoneSize(size) }
   }
 
+  private var usesSeparateDraggingSize: Bool {
+    editsCompress ? compress.usesSeparateDraggingSize : preferences.dropZoneUsesSeparateDraggingSize
+  }
+
+  private var usesSeparateDraggingSizeBinding: Binding<Bool> {
+    editsCompress ? $compress.usesSeparateDraggingSize : $preferences.dropZoneUsesSeparateDraggingSize
+  }
+
+  private var lookDraggingSize: CGSize {
+    editsCompress ? compress.draggingSize : preferences.dropZoneDraggingSize
+  }
+
+  private func setLookDraggingSize(_ size: CGSize) {
+    if editsCompress {
+      compress.setDraggingSize(size)
+    } else {
+      preferences.setDropZoneDraggingSize(size)
+    }
+  }
+
+  private var isAtDefaultSizes: Bool {
+    lookSize == DropZoneSize.defaultSize
+      && (!usesSeparateDraggingSize || lookDraggingSize == DropZoneDraggingSize.defaultSize)
+  }
+
   private var appearance: Binding<DropZoneAppearance> {
     editsCompress ? $compress.appearance : $preferences.dropZoneAppearance
   }
@@ -93,13 +118,24 @@ struct DropZoneSettingsPane: View {
       })
   }
 
-  /// "Width 280–560, height 320–800. …", from the preference's own ranges.
+  private func draggingSizeBinding(_ axis: WritableKeyPath<CGSize, CGFloat>) -> Binding<Double> {
+    Binding(
+      get: { Double(lookDraggingSize[keyPath: axis]) },
+      set: { value in
+        var size = lookDraggingSize
+        size[keyPath: axis] = CGFloat(value)
+        setLookDraggingSize(size)
+      })
+  }
+
+  /// "Width 280–560, height 280–800. …", from the preference's own ranges.
   static var sizeSubtitle: String {
-    func span(_ range: ClosedRange<Double>) -> String {
-      "\(Int(range.lowerBound))–\(Int(range.upperBound))"
-    }
-    return "Width \(span(DropZoneSize.widthRange)), height \(span(DropZoneSize.heightRange)). "
-      + "Dragging the panel's edge also changes it."
+    "\(DropZoneSize.rangeDescription). Dragging the panel's edge also changes it."
+  }
+
+  /// "Width 200–420, height 180–420. …", from the preference's own ranges.
+  static var draggingSizeSubtitle: String {
+    "\(DropZoneDraggingSize.rangeDescription). Used when empty or starting a drag."
   }
 
   var body: some View {
@@ -296,22 +332,55 @@ struct DropZoneSettingsPane: View {
             .disabled(reduceTransparency)
         }
         SettingsRowDivider()
-        SettingsRow("Size", subtitle: Self.sizeSubtitle) {
+        SettingsRow(
+          usesSeparateDraggingSize ? "Results & Review size" : "Size",
+          subtitle: Self.sizeSubtitle
+        ) {
           HStack(spacing: Metrics.sizeFieldSpacing) {
-            sizeField("Width", \.width, in: DropZoneSize.widthRange)
+            sizeField("Width", binding: sizeBinding(\.width), in: DropZoneSize.widthRange)
             Text(verbatim: "×").pinaxSettingsValue()
-            sizeField("Height", \.height, in: DropZoneSize.heightRange)
+            sizeField("Height", binding: sizeBinding(\.height), in: DropZoneSize.heightRange)
             Text("pt").pinaxSettingsValue()
           }
           .fixedSize()
         }
         SettingsRowDivider()
+        SettingsRow(
+          "Separate size while dragging",
+          subtitle: "Use a compact panel when empty or dragging files."
+        ) {
+          SettingsRowSwitch(
+            "Separate size while dragging", isOn: usesSeparateDraggingSizeBinding)
+        }
+        if usesSeparateDraggingSize {
+          SettingsRowDivider()
+          SettingsRow("Dragging & Empty size", subtitle: Self.draggingSizeSubtitle) {
+            HStack(spacing: Metrics.sizeFieldSpacing) {
+              sizeField(
+                "Width", binding: draggingSizeBinding(\.width),
+                in: DropZoneDraggingSize.widthRange)
+              Text(verbatim: "×").pinaxSettingsValue()
+              sizeField(
+                "Height", binding: draggingSizeBinding(\.height),
+                in: DropZoneDraggingSize.heightRange)
+              Text("pt").pinaxSettingsValue()
+            }
+            .fixedSize()
+          }
+          .padding(.leading, Metrics.subRowIndent)
+        }
+        SettingsRowDivider()
         HStack {
           Spacer()
-          Button("Reset to Default Size") { setLookSize(DropZoneSize.defaultSize) }
-            .buttonStyle(.link)
-            .pinaxSettingsLink()
-            .disabled(lookSize == DropZoneSize.defaultSize)
+          Button(usesSeparateDraggingSize ? "Reset to Default Sizes" : "Reset to Default Size") {
+            setLookSize(DropZoneSize.defaultSize)
+            if usesSeparateDraggingSize {
+              setLookDraggingSize(DropZoneDraggingSize.defaultSize)
+            }
+          }
+          .buttonStyle(.link)
+          .pinaxSettingsLink()
+          .disabled(isAtDefaultSizes)
         }
         .padding(.horizontal, Metrics.rowHorizontalPadding)
         .frame(maxWidth: .infinity, minHeight: Metrics.linkRowMinHeight)
@@ -321,16 +390,16 @@ struct DropZoneSettingsPane: View {
 
   /// A number field and its stepper, one axis of the panel's size; the
   /// store clamps what either writes to the range.
-  private func sizeField(_ title: String, _ axis: WritableKeyPath<CGSize, CGFloat>, in range: ClosedRange<Double>)
-    -> some View
-  {
+  private func sizeField(
+    _ title: String, binding: Binding<Double>, in range: ClosedRange<Double>
+  ) -> some View {
     HStack(spacing: DesignMetrics.spacing.none) {
-      TextField(title, value: sizeBinding(axis), format: .number.precision(.fractionLength(0)))
+      TextField(title, value: binding, format: .number.precision(.fractionLength(0)))
         .labelsHidden()
         .multilineTextAlignment(.trailing)
         .monospacedDigit()
         .frame(width: Metrics.sizeFieldWidth)
-      Stepper(title, value: sizeBinding(axis), in: range, step: Metrics.sizeStep)
+      Stepper(title, value: binding, in: range, step: Metrics.sizeStep)
         .labelsHidden()
     }
   }

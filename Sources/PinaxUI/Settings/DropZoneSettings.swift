@@ -234,10 +234,31 @@ public enum DropZoneUploadInto: Hashable, Sendable {
 /// Settings ▸ Drop Zone ▸ Size, in points.
 public enum DropZoneSize {
   public static let widthRange: ClosedRange<Double> = 280...560
-  public static let heightRange: ClosedRange<Double> = 320...800
+  public static let heightRange: ClosedRange<Double> = 280...800
   public static let defaultSize = CGSize(width: 340, height: 420)
 
-  /// "Width 280–560, height 320–800".
+  /// "Width 280–560, height 280–800".
+  public static var rangeDescription: String {
+    func span(_ range: ClosedRange<Double>) -> String {
+      "\(Int(range.lowerBound))–\(Int(range.upperBound))"
+    }
+    return "Width \(span(widthRange)), height \(span(heightRange))"
+  }
+
+  public static func clamped(_ size: CGSize) -> CGSize {
+    CGSize(
+      width: min(max(size.width, widthRange.lowerBound), widthRange.upperBound),
+      height: min(max(size.height, heightRange.lowerBound), heightRange.upperBound))
+  }
+}
+
+/// Settings ▸ Drop Zone ▸ Dragging & Empty size, in points.
+public enum DropZoneDraggingSize {
+  public static let widthRange: ClosedRange<Double> = 200...420
+  public static let heightRange: ClosedRange<Double> = 180...420
+  public static let defaultSize = CGSize(width: 240, height: 220)
+
+  /// "Width 200–420, height 180–420".
   public static var rangeDescription: String {
     func span(_ range: ClosedRange<Double>) -> String {
       "\(Int(range.lowerBound))–\(Int(range.upperBound))"
