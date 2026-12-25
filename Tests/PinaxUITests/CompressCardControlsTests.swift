@@ -345,18 +345,18 @@ import UniformTypeIdentifiers
   @Test("Preset list, context menu helpers, glyph spec, and capsule slider custom width")
   func presetsContextMenuAndSliderHelpers() {
     #expect(CompressCardPopoverState.presetRows == [
-      [15, 30, 50, 60, 70],
-      [75, 80, 85, 90, 95],
+      [5, 15, 20, 25, 30],
+      [40, 50, 64, 75, 85],
     ])
-    #expect(CompressCardPopoverState.presets == [15, 30, 50, 60, 70, 75, 80, 85, 90, 95])
+    #expect(CompressCardPopoverState.presets == [5, 15, 20, 25, 30, 40, 50, 64, 75, 85])
 
     let standard = CompressCardPopoverState.contextCompressionValues(current: 30)
     #expect(standard.custom == nil)
-    #expect(standard.presets == [5, 15, 30, 50, 60, 64, 70, 75, 80, 85, 90, 95])
+    #expect(standard.presets == [5, 15, 20, 25, 30, 40, 50, 64, 75, 85])
 
     let custom = CompressCardPopoverState.contextCompressionValues(current: 42)
     #expect(custom.custom == 42)
-    #expect(custom.presets == [5, 15, 30, 50, 60, 64, 70, 75, 80, 85, 90, 95])
+    #expect(custom.presets == [5, 15, 20, 25, 30, 40, 50, 64, 75, 85])
 
     // Calling dismiss() when idle must not fire objectWillChange (keeps scrolling smooth).
     let idlePopover = CompressCardPopoverState()
@@ -368,15 +368,27 @@ import UniformTypeIdentifiers
       #expect(changeCount == 0)
     }
 
-    #expect(CompressCardPopoverState.contextCompressionLabel(30) == "30% (Normal)")
-    #expect(CompressCardPopoverState.contextCompressionLabel(64) == "64% (Aggressive)")
-    #expect(CompressCardPopoverState.contextCompressionLabel(42) == "42%")
-    #expect(CompressCardPopoverState.sliderReadout(30) == "30% · Normal")
-    #expect(CompressCardPopoverState.sliderReadout(64) == "64% · Aggressive")
-    #expect(CompressCardPopoverState.sliderReadout(42) == "42%")
-    #expect(CompressCardPopoverState.presetAccessibilityLabel(30) == "30%, Normal")
-    #expect(CompressCardPopoverState.presetAccessibilityLabel(64) == "64%, Aggressive")
-    #expect(CompressCardPopoverState.presetAccessibilityLabel(5) == "5%")
+    #expect(CompressCardPopoverState.contextCompressionLabel(30) == "70% (Normal)")
+    #expect(CompressCardPopoverState.contextCompressionLabel(64) == "36% (Aggressive)")
+    #expect(CompressCardPopoverState.contextCompressionLabel(42) == "58%")
+    #expect(CompressCardPopoverState.sliderReadout(30) == "70% · Normal")
+    #expect(CompressCardPopoverState.sliderReadout(64) == "36% · Aggressive")
+    #expect(CompressCardPopoverState.sliderReadout(42) == "58%")
+    #expect(CompressCardPopoverState.presetAccessibilityLabel(30) == "70%, Normal")
+    #expect(CompressCardPopoverState.presetAccessibilityLabel(64) == "36%, Aggressive")
+    #expect(CompressCardPopoverState.presetAccessibilityLabel(15) == "85%")
+    #expect(CompressCardPopoverState.presetLabel(15, mode: .quality) == "85%")
+
+    #expect(CompressCardPopoverState.contextCompressionLabel(30, mode: .compression) == "−30% (Normal)")
+    #expect(CompressCardPopoverState.contextCompressionLabel(64, mode: .compression) == "−64% (Aggressive)")
+    #expect(CompressCardPopoverState.contextCompressionLabel(42, mode: .compression) == "−42%")
+    #expect(CompressCardPopoverState.sliderReadout(30, mode: .compression) == "−30% · Normal")
+    #expect(CompressCardPopoverState.sliderReadout(64, mode: .compression) == "−64% · Aggressive")
+    #expect(CompressCardPopoverState.sliderReadout(42, mode: .compression) == "−42%")
+    #expect(CompressCardPopoverState.presetAccessibilityLabel(30, mode: .compression) == "−30%, Normal")
+    #expect(CompressCardPopoverState.presetAccessibilityLabel(64, mode: .compression) == "−64%, Aggressive")
+    #expect(CompressCardPopoverState.presetAccessibilityLabel(15, mode: .compression) == "−15%")
+    #expect(CompressCardPopoverState.presetLabel(15, mode: .compression) == "−15%")
 
     #expect(
       LocalCompressDefaults.downscaleChoices == [1.0, 0.9, 0.85, 0.8, 0.75, 0.7, 0.6, 0.5, 0.4, 0.25])

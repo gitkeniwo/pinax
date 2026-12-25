@@ -6,6 +6,7 @@ import SwiftUI
 /// grouped cards: Save, Images, Size. Changes here apply to this batch only.
 struct BatchCompressForm: View {
   @ObservedObject var model: BatchCompressModel
+  @AppStorage(CompressionScaleMode.storageKey) private var scaleMode: CompressionScaleMode = .quality
 
   var body: some View {
     VStack(alignment: .leading, spacing: BatchCompressMetrics.sectionGap) {
@@ -73,9 +74,11 @@ struct BatchCompressForm: View {
   /// The inspector is as wide as the slider, so the row is the bar alone, at
   /// a normal row's height.
   private var qualityRow: some View {
-    SettingsQualitySlider("Compression", quality: $model.parameters.quality)
-      .padding(.vertical, DesignMetrics.settings.rowVerticalPadding)
-      .frame(maxWidth: .infinity, minHeight: DesignMetrics.settings.rowMinHeight)
+    SettingsQualitySlider(
+      scaleMode.rowTitle, quality: $model.parameters.quality, mode: scaleMode
+    )
+    .padding(.vertical, DesignMetrics.settings.rowVerticalPadding)
+    .frame(maxWidth: .infinity, minHeight: DesignMetrics.settings.rowMinHeight)
   }
 
   private var sameFormatMenu: some View {

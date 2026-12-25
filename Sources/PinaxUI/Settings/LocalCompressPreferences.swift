@@ -57,6 +57,38 @@ public enum CompressPhotosChoice: String, CaseIterable, Hashable, Sendable {
   }
 }
 
+/// How compression strength is displayed in sliders, presets, and labels.
+/// The underlying value is always `CompressionQuality` (`5...100` strength).
+public enum CompressionScaleMode: String, CaseIterable, Hashable, Sendable {
+  case quality
+  case compression
+
+  public static let storageKey = "pinax.localCompress.scaleMode"
+
+  public var rowTitle: String {
+    switch self {
+    case .quality: "Quality"
+    case .compression: "Compression"
+    }
+  }
+
+  public func formattedPercent(for strength: Int) -> String {
+    switch self {
+    case .quality: "\(100 - strength)%"
+    case .compression: "−\(strength)%"
+    }
+  }
+
+  public var accessibilityHint: String {
+    switch self {
+    case .quality:
+      "Higher percentage keeps more quality, lower makes smaller files."
+    case .compression:
+      "Higher negative percentage compresses more strongly for smaller files."
+    }
+  }
+}
+
 /// Settings ▸ Compress, which the zone, the batch window and the menu bar
 /// share, and the compress zone's corner and look (size, layout,
 /// appearance): its switch, the batch threshold, where copies go, the
@@ -178,6 +210,14 @@ public final class LocalCompressPreferences: ObservableObject {
 
   @Published public var quality: CompressionQuality {
     didSet { if oldValue != quality { LocalCompressDefaults.save(quality, to: defaults) } }
+  }
+
+  @Published public var scaleMode: CompressionScaleMode {
+    didSet {
+      if oldValue != scaleMode {
+        defaults.set(scaleMode.rawValue, forKey: CompressionScaleMode.storageKey)
+      }
+    }
   }
 
   /// nil = no limit.
@@ -356,6 +396,9 @@ public final class LocalCompressPreferences: ObservableObject {
     _changedFormat = Published(wrappedValue: snapshot.changedFormat)
     _changedFormatFolder = Published(wrappedValue: snapshot.changedFormatFolder)
     _quality = Published(wrappedValue: snapshot.quality)
+    _scaleMode = Published(
+      wrappedValue: CompressionScaleMode(
+        rawValue: defaults.string(forKey: CompressionScaleMode.storageKey) ?? "") ?? .quality)
     _longestEdge = Published(wrappedValue: snapshot.longestEdge)
     _convertTo = Published(wrappedValue: snapshot.convertTo)
     _adaptive = Published(wrappedValue: snapshot.adaptive)

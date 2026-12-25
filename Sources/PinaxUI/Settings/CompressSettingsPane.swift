@@ -138,8 +138,22 @@ struct CompressSettingsPane: View {
   private var images: some View {
     SettingsSection("Images") {
       SettingsGroup {
-        SettingsRow("Compression") {
-          SettingsQualitySlider("Compression", quality: $preferences.quality)
+        SettingsRow(preferences.scaleMode.rowTitle) {
+          SettingsQualitySlider(
+            preferences.scaleMode.rowTitle,
+            quality: $preferences.quality,
+            mode: preferences.scaleMode)
+        }
+        SettingsRowDivider()
+        SettingsRow("Show scale as") {
+          Picker("Show scale as", selection: $preferences.scaleMode) {
+            ForEach(CompressionScaleMode.allCases, id: \.self) { mode in
+              Text(mode.rowTitle).tag(mode)
+            }
+          }
+          .pickerStyle(.segmented)
+          .labelsHidden()
+          .fixedSize()
         }
         SettingsRowDivider()
         SettingsRow(Self.convertTitle) { convertMenu }

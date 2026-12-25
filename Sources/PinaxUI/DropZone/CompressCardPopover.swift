@@ -12,11 +12,11 @@ final class CompressCardPopoverState: ObservableObject {
   }
 
   static let presetRows: [[Int]] = [
-    [15, 30, 50, 60, 70],
-    [75, 80, 85, 90, 95],
+    [5, 15, 20, 25, 30],
+    [40, 50, 64, 75, 85],
   ]
   static let presets: [Int] = presetRows.flatMap { $0 }
-  static let contextPresets: [Int] = [5, 15, 30, 50, 60, 64, 70, 75, 80, 85, 90, 95]
+  static let contextPresets: [Int] = [5, 15, 20, 25, 30, 40, 50, 64, 75, 85]
 
   @Published var mode: Mode?
   /// Anchor frames of each card's compression button in `DropZoneView.space`.
@@ -166,27 +166,38 @@ final class CompressCardPopoverState: ObservableObject {
     return (custom, contextPresets)
   }
 
-  static func contextCompressionLabel(_ percent: Int) -> String {
+  static func presetLabel(_ strength: Int, mode: CompressionScaleMode = .quality) -> String {
+    mode.formattedPercent(for: strength)
+  }
+
+  static func contextCompressionLabel(
+    _ percent: Int, mode: CompressionScaleMode = .quality
+  ) -> String {
+    let formatted = mode.formattedPercent(for: percent)
     switch percent {
-    case 30: "30% (Normal)"
-    case 64: "64% (Aggressive)"
-    default: "\(percent)%"
+    case 30: return "\(formatted) (Normal)"
+    case 64: return "\(formatted) (Aggressive)"
+    default: return formatted
     }
   }
 
-  static func sliderReadout(_ percent: Int) -> String {
+  static func sliderReadout(_ percent: Int, mode: CompressionScaleMode = .quality) -> String {
+    let formatted = mode.formattedPercent(for: percent)
     switch percent {
-    case 30: "30% · Normal"
-    case 64: "64% · Aggressive"
-    default: "\(percent)%"
+    case 30: return "\(formatted) · Normal"
+    case 64: return "\(formatted) · Aggressive"
+    default: return formatted
     }
   }
 
-  static func presetAccessibilityLabel(_ percent: Int) -> String {
+  static func presetAccessibilityLabel(
+    _ percent: Int, mode: CompressionScaleMode = .quality
+  ) -> String {
+    let formatted = mode.formattedPercent(for: percent)
     switch percent {
-    case 30: "30%, Normal"
-    case 64: "64%, Aggressive"
-    default: "\(percent)%"
+    case 30: return "\(formatted), Normal"
+    case 64: return "\(formatted), Aggressive"
+    default: return formatted
     }
   }
 
@@ -216,7 +227,8 @@ struct CompressCardPopoverOverlay: View {
             panelSize: panelSize,
             reducesMotion: reducesMotion,
             popover: popover,
-            model: model
+            model: model,
+            preferences: model.preferences
           )
           .id(cardID)
         }
@@ -237,7 +249,8 @@ struct CompressCardPopoverOverlay: View {
               panelSize: panelSize,
               reducesMotion: reducesMotion,
               popover: popover,
-              model: model
+              model: model,
+              preferences: model.preferences
             )
             .id(cardID)
           }
@@ -255,6 +268,7 @@ private struct PresetsStack: View {
   let reducesMotion: Bool
   @ObservedObject var popover: CompressCardPopoverState
   @ObservedObject var model: CompressZoneModel
+  @ObservedObject var preferences: LocalCompressPreferences
 
   @Environment(\.colorScheme) private var colorScheme
   @State private var open = false
@@ -264,7 +278,8 @@ private struct PresetsStack: View {
   private static let bridgeOverlap: CGFloat = 6
 
   var body: some View {
-    let activePercent = card.effectiveCompression(default: model.preferences.quality).percent
+    let activePercent = card.effectiveCompression(default: preferences.quality).percent
+    let scaleMode = preferences.scaleMode
     let placed = CompressCardPopoverState.placement(
       anchor: anchor, overlaySize: stackSize, panelSize: panelSize, margin: 4)
     let rows = CompressCardPopoverState.presetRows
@@ -277,6 +292,7 @@ private struct PresetsStack: View {
           ForEach(Array(row.enumerated()), id: \.element) { colIdx, preset in
             PresetPill(
               preset: preset,
+              scaleMode: scaleMode,
               isActive: preset == activePercent,
               isHovered: hoveredPreset == preset,
               open: open,
@@ -312,6 +328,7 @@ private struct PresetsStack: View {
 
 private struct PresetPill: View {
   let preset: Int
+  let scaleMode: CompressionScaleMode
   let isActive: Bool
   let isHovered: Bool
   let open: Bool
@@ -331,12 +348,12 @@ private struct PresetPill: View {
       : .spring(response: 0.16, dampingFraction: 0.68).delay(Double(staggerIndex) * 0.012)
 
     Button(action: onSelect) {
-      Text("\(preset)%")
+      Text(CompressCardPopoverState.presetLabel(preset, mode: scaleMode))
         .font(.system(size: 11, weight: .semibold))
         .monospacedDigit()
         .foregroundStyle(isActive ? Color.white : palette.primary)
         .padding(.horizontal, 7)
-        .frame(minWidth: 42)
+        .frame(minWidth: 46)
         .frame(height: 22)
         .background { pillBackground(palette: palette) }
         .contentShape(Capsule())
@@ -356,7 +373,7 @@ private struct PresetPill: View {
     .offset(y: reducesMotion ? 0 : (open ? 0 : closedOffsetY))
     .animation(appearAnimation, value: open)
     .onHover(perform: onHoverChanged)
-    .accessibilityLabel(CompressCardPopoverState.presetAccessibilityLabel(preset))
+    .accessibilityLabel(CompressCardPopoverState.presetAccessibilityLabel(preset, mode: scaleMode))
     .accessibilityAddTraits(isActive ? .isSelected : [])
   }
 
@@ -382,6 +399,7 @@ private struct SliderPopoverCard: View {
   let reducesMotion: Bool
   @ObservedObject var popover: CompressCardPopoverState
   @ObservedObject var model: CompressZoneModel
+  @ObservedObject var preferences: LocalCompressPreferences
 
   @Environment(\.colorScheme) private var colorScheme
   @StateObject private var session = SliderKeySession()
@@ -397,7 +415,8 @@ private struct SliderPopoverCard: View {
     panelSize: CGSize,
     reducesMotion: Bool,
     popover: CompressCardPopoverState,
-    model: CompressZoneModel
+    model: CompressZoneModel,
+    preferences: LocalCompressPreferences
   ) {
     self.card = card
     self.anchor = anchor
@@ -405,13 +424,15 @@ private struct SliderPopoverCard: View {
     self.reducesMotion = reducesMotion
     self.popover = popover
     self.model = model
+    self.preferences = preferences
     let initialSliderWidth = min(192, max(150, panelSize.width - 56))
     _cardSize = State(initialValue: CGSize(width: initialSliderWidth + 20, height: 64))
   }
 
   var body: some View {
     let palette = DropZonePalette.of(colorScheme)
-    let initialPercent = card.effectiveCompression(default: model.preferences.quality).percent
+    let scaleMode = preferences.scaleMode
+    let initialPercent = card.effectiveCompression(default: preferences.quality).percent
     let displayedPercent = session.liveValue ?? session.value
     let placed = CompressCardPopoverState.placement(
       anchor: anchor, overlaySize: cardSize, panelSize: panelSize)
@@ -419,11 +440,11 @@ private struct SliderPopoverCard: View {
 
     VStack(alignment: .leading, spacing: 6) {
       HStack {
-        Text("Compression")
+        Text(scaleMode.rowTitle)
           .font(.system(size: 11, weight: .medium))
           .foregroundStyle(palette.secondary)
         Spacer(minLength: 8)
-        Text(CompressCardPopoverState.sliderReadout(displayedPercent))
+        Text(CompressCardPopoverState.sliderReadout(displayedPercent, mode: scaleMode))
           .font(.system(size: 11, weight: .semibold))
           .monospacedDigit()
           .foregroundStyle(palette.primary)
@@ -431,11 +452,20 @@ private struct SliderPopoverCard: View {
       .frame(width: sliderWidth)
 
       SettingsCapsuleSlider(
-        "Compression",
+        scaleMode.rowTitle,
         value: $session.value,
         scale: SettingsQualitySlider.scale,
         width: sliderWidth,
         preset: SettingsQualitySlider.presetLabel,
+        fillFromTrailing: true,
+        valueLabel: { scaleMode.formattedPercent(for: $0) },
+        leadingPreset: scaleMode == .quality,
+        edgeLineVisible: { value, _, width in
+          SettingsQualitySlider.showsEdgeLine(forPercent: value, mode: scaleMode, width: width)
+        },
+        accessibilityText: {
+          SettingsQualitySlider.accessibilityValue(for: CompressionQuality($0), mode: scaleMode)
+        },
         onPreview: { session.liveValue = $0 },
         onCommit: { final in
           session.liveValue = nil
@@ -445,6 +475,7 @@ private struct SliderPopoverCard: View {
           }
         }
       )
+      .accessibilityHint(scaleMode.accessibilityHint)
     }
     .fixedSize()
     .padding(10)

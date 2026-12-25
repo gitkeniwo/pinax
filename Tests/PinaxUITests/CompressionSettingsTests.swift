@@ -123,9 +123,12 @@ import Testing
     let store = MemoryStore()
     let (_, make) = try section(store)
     let off = controlStates(in: try make().body)
+    let expectedScaleTitle = (CompressionScaleMode(
+      rawValue: UserDefaults.standard.string(forKey: CompressionScaleMode.storageKey) ?? "")
+      ?? .quality).rowTitle
     #expect(
       off == [
-        "switch Compress on upload": true, "menu Longest edge": false, "slider Compression": false,
+        "switch Compress on upload": true, "menu Longest edge": false, "slider \(expectedScaleTitle)": false,
         "menu Output format": false, "switch Remove metadata": false, "formats Convert to JPEG": false,
       ], "\(off)")
 
@@ -224,13 +227,22 @@ import Testing
     #expect(SettingsQualitySlider.percent(forX: x50 + (x51 - x50) * 0.4) == 50)
     #expect(SettingsQualitySlider.percent(forX: x50 + (x51 - x50) * 0.6) == 51)
 
-    // Inner edge line hides when fill width is narrower than 16 pt (5%...11%)
-    for p in 5...11 {
-      #expect(!SettingsQualitySlider.showsEdgeLine(forPercent: p))
-    }
-    for p in [12, 30, 64, 100] {
-      #expect(SettingsQualitySlider.showsEdgeLine(forPercent: p))
-    }
+    // Edge line hides when green fill is narrow (< 48 pt in Quality, < 16 pt always)
+    // or when the handle would collide with the left label (< 48 pt in Compression).
+    #expect(SettingsQualitySlider.showsEdgeLine(forPercent: 5, mode: .quality))
+    #expect(SettingsQualitySlider.showsEdgeLine(forPercent: 30, mode: .quality))
+    #expect(SettingsQualitySlider.showsEdgeLine(forPercent: 64, mode: .quality))
+    #expect(!SettingsQualitySlider.showsEdgeLine(forPercent: 85, mode: .quality))
+    #expect(!SettingsQualitySlider.showsEdgeLine(forPercent: 95, mode: .quality))
+    #expect(!SettingsQualitySlider.showsEdgeLine(forPercent: 100, mode: .quality))
+
+    #expect(!SettingsQualitySlider.showsEdgeLine(forPercent: 5, mode: .compression))
+    #expect(!SettingsQualitySlider.showsEdgeLine(forPercent: 16, mode: .compression))
+    #expect(!SettingsQualitySlider.showsEdgeLine(forPercent: 25, mode: .compression))
+    #expect(SettingsQualitySlider.showsEdgeLine(forPercent: 30, mode: .compression))
+    #expect(SettingsQualitySlider.showsEdgeLine(forPercent: 64, mode: .compression))
+    #expect(!SettingsQualitySlider.showsEdgeLine(forPercent: 95, mode: .compression))
+    #expect(!SettingsQualitySlider.showsEdgeLine(forPercent: 100, mode: .compression))
 
     // Preset labels only for 30 (Normal) and 64 (Aggressive)
     #expect(SettingsQualitySlider.presetLabel(for: 30) == "Normal")
@@ -239,21 +251,37 @@ import Testing
       #expect(SettingsQualitySlider.presetLabel(for: nonPreset) == nil)
     }
 
-    // Accessibility value formatting
-    #expect(SettingsQualitySlider.accessibilityValue(for: 30) == "30%, Normal")
-    #expect(SettingsQualitySlider.accessibilityValue(for: 64) == "64%, Aggressive")
-    #expect(SettingsQualitySlider.accessibilityValue(for: 50) == "50%")
+    // Accessibility value formatting for both modes
+    #expect(SettingsQualitySlider.accessibilityValue(for: 30, mode: .quality) == "70%, Normal")
+    #expect(SettingsQualitySlider.accessibilityValue(for: 64, mode: .quality) == "36%, Aggressive")
+    #expect(SettingsQualitySlider.accessibilityValue(for: 50, mode: .quality) == "50%")
+    #expect(SettingsQualitySlider.accessibilityValue(for: 30, mode: .compression) == "−30%, Normal")
+    #expect(SettingsQualitySlider.accessibilityValue(for: 64, mode: .compression) == "−64%, Aggressive")
+    #expect(SettingsQualitySlider.accessibilityValue(for: 50, mode: .compression) == "−50%")
 
-    // Both tick notches are drawn, classified as inside or outside the fill
-    #expect(!SettingsQualitySlider.isTickInFill(tickPercent: 30, currentPercent: 5))
-    #expect(!SettingsQualitySlider.isTickInFill(tickPercent: 64, currentPercent: 5))
+    // CompressionScaleMode helpers
+    #expect(CompressionScaleMode.quality.rowTitle == "Quality")
+    #expect(CompressionScaleMode.compression.rowTitle == "Compression")
+    #expect(CompressionScaleMode.quality.formattedPercent(for: 30) == "70%")
+    #expect(CompressionScaleMode.quality.formattedPercent(for: 15) == "85%")
+    #expect(CompressionScaleMode.quality.formattedPercent(for: 64) == "36%")
+    #expect(CompressionScaleMode.quality.formattedPercent(for: 5) == "95%")
+    #expect(CompressionScaleMode.quality.formattedPercent(for: 100) == "0%")
+    #expect(CompressionScaleMode.compression.formattedPercent(for: 5) == "−5%")
+    #expect(CompressionScaleMode.compression.formattedPercent(for: 30) == "−30%")
+    #expect(CompressionScaleMode.compression.formattedPercent(for: 64) == "−64%")
+    #expect(CompressionScaleMode.compression.formattedPercent(for: 85) == "−85%")
+
+    // Both tick notches are drawn, classified as inside or outside the trailing green fill
+    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 30, currentPercent: 5))
+    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 64, currentPercent: 5))
     #expect(SettingsQualitySlider.isTickInFill(tickPercent: 30, currentPercent: 30))
-    #expect(!SettingsQualitySlider.isTickInFill(tickPercent: 64, currentPercent: 30))
-    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 30, currentPercent: 50))
-    #expect(!SettingsQualitySlider.isTickInFill(tickPercent: 64, currentPercent: 50))
-    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 30, currentPercent: 64))
+    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 64, currentPercent: 30))
+    #expect(!SettingsQualitySlider.isTickInFill(tickPercent: 30, currentPercent: 50))
+    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 64, currentPercent: 50))
+    #expect(!SettingsQualitySlider.isTickInFill(tickPercent: 30, currentPercent: 64))
     #expect(SettingsQualitySlider.isTickInFill(tickPercent: 64, currentPercent: 64))
-    #expect(SettingsQualitySlider.isTickInFill(tickPercent: 64, currentPercent: 100))
+    #expect(!SettingsQualitySlider.isTickInFill(tickPercent: 64, currentPercent: 100))
 
     // The row's slider writes through the section's binding.
     let store = MemoryStore(compression: ProjectCompression(isEnabled: true))

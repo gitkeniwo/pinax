@@ -883,6 +883,7 @@ struct CompressCardContextMenu: View {
       }
     } else {
       let canRecompress = CompressCardActions.canRecompress(card: card, status: status)
+      let scaleMode = model.preferences.scaleMode
       let effectiveQuality = card.effectiveCompression(default: model.preferences.quality)
       let compressionItems = CompressCardPopoverState.contextCompressionValues(
         current: effectiveQuality.percent)
@@ -893,14 +894,14 @@ struct CompressCardContextMenu: View {
           .disabled(!CompressCardActions.isEnabled(primary, card: card, status: status))
       }
       Divider()
-      Menu("Compression") {
+      Menu(scaleMode.rowTitle) {
         if let custom = compressionItems.custom {
           Toggle(
             isOn: Binding(
               get: { true },
               set: { _ in model.setCompression(card.id, CompressionQuality(custom)) })
           ) {
-            Text(CompressCardPopoverState.contextCompressionLabel(custom))
+            Text(CompressCardPopoverState.contextCompressionLabel(custom, mode: scaleMode))
           }
           Divider()
         }
@@ -910,7 +911,7 @@ struct CompressCardContextMenu: View {
               get: { effectiveQuality.percent == value },
               set: { _ in model.setCompression(card.id, CompressionQuality(value)) })
           ) {
-            Text(CompressCardPopoverState.contextCompressionLabel(value))
+            Text(CompressCardPopoverState.contextCompressionLabel(value, mode: scaleMode))
           }
         }
       }
@@ -1151,9 +1152,11 @@ private struct CompressCardActionButton: View {
     let enabled = CompressCardActions.isEnabled(spec, card: card, status: status)
     let isCompression = spec.id == CompressCardActions.compression.id
     let effective = card.effectiveCompression(default: defaultQuality)
+    let scaleMode = model.preferences.scaleMode
+    let formattedEffective = scaleMode.formattedPercent(for: effective.percent)
     let tint: Color? =
       (isCompression && card.requestedCompression != nil && enabled) ? tintColor : nil
-    let helpText = isCompression ? "Compression · \(effective.percent)%" : spec.help
+    let helpText = isCompression ? "\(scaleMode.rowTitle) · \(formattedEffective)" : spec.help
 
     Button {
       if isCompression {
@@ -1172,7 +1175,7 @@ private struct CompressCardActionButton: View {
     .dropZoneHelp(
       helpText, alignment: helpAlignment,
       suppressed: isCompression)
-    .accessibilityLabel(isCompression ? "Compression, \(effective.percent)%" : spec.help)
+    .accessibilityLabel(isCompression ? "\(scaleMode.rowTitle), \(formattedEffective)" : spec.help)
     .modifier(CompressionAccessibilityHint(isCompression: isCompression))
     .fixedSize()
     .disabled(!enabled)
