@@ -476,8 +476,19 @@ struct LocalCompressTests {
     let frame = try CompressionFixtures.photo(width: 40, height: 30)
     let gif = try box.write(try CompressionFixtures.gif([frame, frame]), "loop.gif")
     let svg = try box.write(Data("<svg xmlns='http://www.w3.org/2000/svg'/>".utf8), "icon.svg")
-    let run = await box.compressor.compress([gif, svg])
-    #expect(run.results.map(\.skip) == [.compressor(.animated), .compressor(.unsupportedFormat)])
+    let mp4 = try box.write(
+      Data([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]), "clip.mp4")
+    let pdf = try box.write(Data("%PDF-1.7\n".utf8), "doc.pdf")
+    let txt = try box.write(Data("notes".utf8), "notes.txt")
+    let run = await box.compressor.compress([gif, svg, mp4, pdf, txt])
+    #expect(
+      run.results.map(\.skip) == [
+        .compressor(.animated),
+        .compressor(.unsupportedFormat),
+        .compressor(.unsupportedFormat),
+        .compressor(.unsupportedFormat),
+        .compressor(.unsupportedFormat),
+      ])
     #expect(LocalCompressor.collect([box.images]).isEmpty)
   }
 

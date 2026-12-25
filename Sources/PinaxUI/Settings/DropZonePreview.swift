@@ -384,12 +384,42 @@ enum DropZonePreviewGeometry {
     return min(1, available.width / panel.width, available.height / panel.height)
   }
 
-  /// "340 × 420 pt", with " · 62%" when shrunk.
-  static func sizeLabel(for panel: CGSize) -> String {
+  /// Whether `stage` uses the compact dragging/empty size when separate
+  /// dragging size is enabled.
+  static func usesCompactSize(for stage: DropZonePreviewStage) -> Bool {
+    stage == .empty || stage == .dragging
+  }
+
+  /// The panel size shown in the preview for `stage`.
+  static func previewSize(
+    stage: DropZonePreviewStage,
+    usesSeparateDraggingSize: Bool,
+    resultsSize: CGSize,
+    draggingSize: CGSize
+  ) -> CGSize {
+    if usesSeparateDraggingSize && usesCompactSize(for: stage) {
+      return draggingSize
+    }
+    return resultsSize
+  }
+
+  /// "340 × 420 pt", with " · 62%" when shrunk, and when separate dragging
+  /// size is enabled, " · Dragging size" or " · Results & Review size".
+  static func sizeLabel(
+    for panel: CGSize,
+    stage: DropZonePreviewStage? = nil,
+    usesSeparateDraggingSize: Bool = false
+  ) -> String {
     let base = "\(Int(panel.width.rounded())) × \(Int(panel.height.rounded())) pt"
     let scale = scale(for: panel)
-    guard scale < 1 else { return base }
-    return base + " · \(Int((scale * 100).rounded()))%"
+    var parts = [base]
+    if scale < 1 {
+      parts.append("\(Int((scale * 100).rounded()))%")
+    }
+    if usesSeparateDraggingSize, let stage {
+      parts.append(usesCompactSize(for: stage) ? "Dragging size" : "Results & Review size")
+    }
+    return parts.joined(separator: " · ")
   }
 
   /// The panel as drawn on the desktop, at its corner.

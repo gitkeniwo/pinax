@@ -286,14 +286,20 @@ public final class CompressZoneModel: ObservableObject {
   }
 
   public func dragDidChange(_ drag: DraggedImages, modifiers: NSEvent.ModifierFlags) {
+    let filtered = drag.promisedImages > 0
+      ? drag
+      : DraggedImages(
+        fileURLs: ImageDropReader.compressibleURLs(drag.fileURLs),
+        promisedImages: drag.promisedImages,
+        isFromPhotos: drag.isFromPhotos)
     let gateSatisfied = dragVisibilityModifier?.isSatisfied(by: modifiers) ?? true
-    let active = !drag.isEmpty && gateSatisfied
+    let active = !filtered.isEmpty && gateSatisfied
     let wasActive = isDragActive
     isDragActive = active
-    if drag != draggedImages {
+    if filtered != draggedImages {
       dragGoesToPhotos =
-        drag.isFromPhotos && preferences.photos == .addToPhotos && photoLibrary.isAllowed
-      draggedImages = drag
+        filtered.isFromPhotos && preferences.photos == .addToPhotos && photoLibrary.isAllowed
+      draggedImages = filtered
     }
     if active != wasActive { restartCountdown() }
     refreshVisibility()
@@ -433,7 +439,8 @@ public final class CompressZoneModel: ObservableObject {
     guard !isPreview else { return }
     isDragActive = false
     draggedImages = DraggedImages()
-    guard !fileURLs.isEmpty else {
+    let accepted = ImageDropReader.compressibleURLs(fileURLs)
+    guard !accepted.isEmpty else {
       refreshVisibility()
       return
     }
@@ -443,7 +450,7 @@ public final class CompressZoneModel: ObservableObject {
     let threshold = preferences.batchThreshold
     Task { [weak self] in
       let files = await Task.detached(priority: .userInitiated) {
-        LocalCompressor.collect(fileURLs, excluding: excluding)
+        LocalCompressor.collect(accepted, excluding: excluding)
       }.value
       guard let self, !files.isEmpty else { return }
       if files.count > threshold {

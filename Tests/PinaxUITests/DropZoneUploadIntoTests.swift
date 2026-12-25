@@ -119,7 +119,7 @@ import Testing
     #expect(preferences.dropZoneSize == CGSize(width: 340, height: 420))
 
     preferences.setDropZoneSize(CGSize(width: 1000, height: 100))
-    #expect(preferences.dropZoneSize == CGSize(width: 560, height: 320))
+    #expect(preferences.dropZoneSize == CGSize(width: 560, height: 280))
     preferences.setDropZoneSize(CGSize(width: 10, height: 5000))
     #expect(preferences.dropZoneSize == CGSize(width: 280, height: 800))
     preferences.resetDropZoneSize()

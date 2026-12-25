@@ -1,4 +1,5 @@
 import AppKit
+import CatalogCore
 import UniformTypeIdentifiers
 
 /// What a drag carries that a zone can take: files on disk, or images
@@ -63,10 +64,37 @@ enum ImageDropReader {
       fileURLs: fileURLs(on: pasteboard), promisedImages: promised, isFromPhotos: isFromPhotos)
   }
 
-  /// Whether a drop would give anything: a promised image, a file, or the
-  /// data of an image.
-  static func canRead(_ pasteboard: NSPasteboard) -> Bool {
-    if !draggedImages(on: pasteboard).isEmpty { return true }
+  /// Files supported by the Upload Zone (extension check only, no disk I/O).
+  static func uploadableFiles(_ urls: [URL]) -> [URL] {
+    urls.filter { MimeDetector.mimeType(forExtension: $0.pathExtension) != nil }
+  }
+
+  /// Files and folders accepted by the Compress Zone: static raster image
+  /// extensions from `LocalCompressor.imageExtensions`, plus directories which
+  /// `LocalCompressor.collect` scans recursively.
+  static func compressibleURLs(_ urls: [URL]) -> [URL] {
+    urls.filter(isCompressibleURL)
+  }
+
+  static func isCompressibleURL(_ url: URL) -> Bool {
+    if LocalCompressor.imageExtensions.contains(url.pathExtension.lowercased()) {
+      return true
+    }
+    if let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]) {
+      return values.isDirectory == true && values.isPackage != true
+    }
+    return url.hasDirectoryPath
+  }
+
+  /// Whether a drop would give anything: a promised image, an accepted file,
+  /// or the data of an image.
+  static func canRead(
+    _ pasteboard: NSPasteboard,
+    acceptsFiles: ([URL]) -> Bool = { !$0.isEmpty }
+  ) -> Bool {
+    let dragged = draggedImages(on: pasteboard)
+    if dragged.promisedImages > 0 { return true }
+    if !dragged.fileURLs.isEmpty, acceptsFiles(dragged.fileURLs) { return true }
     let items = pasteboard.pasteboardItems ?? []
     return !isFromPhotos(items) && items.contains { imageType(of: $0) != nil }
   }

@@ -854,8 +854,8 @@ import Testing
       try writePNG(width: width, height: height, to: url)
       urls.append(url)
     }
-    let failed = folder.appendingPathComponent("fail-notes.md")
-    try Data("# notes".utf8).write(to: failed)
+    let failed = folder.appendingPathComponent("fail-notes.png")
+    try Data("not a png".utf8).write(to: failed)
     model.drop(fileURLs: urls + [failed])
     await waitUntil {
       model.cards.allSatisfy { !$0.phase.isPending }

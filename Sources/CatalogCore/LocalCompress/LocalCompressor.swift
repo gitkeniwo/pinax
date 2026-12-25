@@ -354,6 +354,31 @@ public struct LocalCompressor: Sendable {
   ) -> MadeCopy {
     autoreleasepool {
       do {
+        if let mime = try MimeDetector.mimeType(ofFileAt: source) {
+          switch mime {
+          case "image/svg+xml", "application/pdf":
+            return .finished(
+              LocalCompressResult(
+                source: source, outcome: .skipped(.compressor(.unsupportedFormat)),
+                sourceBytes: fileSize))
+          case "image/gif":
+            let cgSource = CGImageSourceCreateWithURL(
+              source as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
+            let reason: SkipReason =
+              cgSource.map { CGImageSourceGetCount($0) > 1 } == true
+              ? .animated : .unsupportedFormat
+            return .finished(
+              LocalCompressResult(
+                source: source, outcome: .skipped(.compressor(reason)), sourceBytes: fileSize))
+          default:
+            break
+          }
+        } else {
+          return .finished(
+            LocalCompressResult(
+              source: source, outcome: .skipped(.compressor(.unsupportedFormat)),
+              sourceBytes: fileSize))
+        }
         let data = try Data(contentsOf: source)
         let sha256 = Hashing.sha256(of: data)
         let options = settings.compressorOptions(

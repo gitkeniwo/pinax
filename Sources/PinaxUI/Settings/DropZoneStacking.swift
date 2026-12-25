@@ -31,9 +31,10 @@ public enum DropZoneStacking {
   /// half. Otherwise the Settings maximum.
   public static func maxHeight(
     ownCorner: DropZoneCorner, otherCorner: DropZoneCorner?, otherHeight: CGFloat,
-    visibleFrame: NSRect, margin: CGFloat = DropZonePlacement.margin
+    visibleFrame: NSRect, margin: CGFloat = DropZonePlacement.margin,
+    maxLimit: CGFloat = CGFloat(DropZoneSize.heightRange.upperBound)
   ) -> CGFloat {
-    let limit = CGFloat(DropZoneSize.heightRange.upperBound)
+    let limit = maxLimit
     guard let otherCorner, otherCorner.isRight == ownCorner.isRight else { return limit }
     let fitting = visibleFrame.height - 2 * margin - gap - otherHeight
     let half = max(0, (visibleFrame.height - 3 * gap) / 2)

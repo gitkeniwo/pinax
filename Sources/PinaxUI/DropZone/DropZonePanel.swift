@@ -90,11 +90,15 @@ public final class DropZoneController: ObservableObject {
       preferences: preferences,
       look: .upload(preferences),
       corner: { preferences.dropZoneCorner },
-      frame: { visibleFrame in
-        DropZoneStacking.frames(
+      frame: { visibleFrame, activeSize in
+        let otherSize = CGSize(
+          width: compress.size.width,
+          height: compress.usesSeparateDraggingSize
+            ? max(compress.size.height, compress.draggingSize.height) : compress.size.height)
+        return DropZoneStacking.frames(
           upload: preferences.dropZoneCorner,
           compress: compress.isEnabled ? compress.corner : nil,
-          uploadSize: preferences.dropZoneSize, compressSize: compress.size,
+          uploadSize: activeSize, compressSize: otherSize,
           visibleFrame: visibleFrame
         ).upload
       },
@@ -107,11 +111,17 @@ public final class DropZoneController: ObservableObject {
       onPointerEnter: { [weak model] in model?.pointerDidEnter() },
       onPointerExit: { [weak model] in model?.pointerDidExit() },
       onPointerActivity: { [weak model] in model?.pointerDidInteract() },
-      maxHeight: { visibleFrame in
-        DropZoneStacking.maxHeight(
+      maxHeight: { visibleFrame, isCompact in
+        let otherHeight = compress.usesSeparateDraggingSize
+          ? max(compress.size.height, compress.draggingSize.height) : compress.size.height
+        return DropZoneStacking.maxHeight(
           ownCorner: preferences.dropZoneCorner,
           otherCorner: compress.isEnabled ? compress.corner : nil,
-          otherHeight: compress.size.height, visibleFrame: visibleFrame)
+          otherHeight: otherHeight, visibleFrame: visibleFrame,
+          maxLimit: CGFloat(
+            isCompact
+              ? DropZoneDraggingSize.heightRange.upperBound
+              : DropZoneSize.heightRange.upperBound))
       },
       extraPlacementEvents: [compress.observePlacement])
     hub.register(
@@ -142,9 +152,13 @@ public final class DropZoneController: ObservableObject {
   /// The panel itself, nil while it has never been shown. Read-only
   /// exposure for tests (its appearance, its frame).
   var panelWindow: NSPanel? { host.panel }
+  /// Whether the panel is currently in compact dragging/empty mode; for tests.
+  var isCompactMode: Bool { host.isCompactMode }
 
   private func refreshWindowVisibility() {
-    host.refresh(visible: model.isWindowVisible, reviewing: model.isReviewing)
+    host.refresh(
+      visible: model.isWindowVisible, reviewing: model.isReviewing,
+      hasCards: !model.cards.isEmpty, isDragActive: model.isDragActive)
   }
 }
 
@@ -158,6 +172,9 @@ struct DropZoneLookSource {
   let appearance: @MainActor () -> DropZoneAppearance
   let size: @MainActor () -> CGSize
   let setSize: @MainActor (CGSize) -> Void
+  let usesSeparateDraggingSize: @MainActor () -> Bool
+  let draggingSize: @MainActor () -> CGSize
+  let setDraggingSize: @MainActor (CGSize) -> Void
   let observe: @MainActor (@escaping @MainActor () -> Void) -> AnyCancellable
 
   static func upload(_ preferences: PreferencesStore) -> DropZoneLookSource {
@@ -167,6 +184,9 @@ struct DropZoneLookSource {
       appearance: { preferences.dropZoneAppearance },
       size: { preferences.dropZoneSize },
       setSize: { preferences.setDropZoneSize($0) },
+      usesSeparateDraggingSize: { preferences.dropZoneUsesSeparateDraggingSize },
+      draggingSize: { preferences.dropZoneDraggingSize },
+      setDraggingSize: { preferences.setDropZoneDraggingSize($0) },
       observe: { preferences.observeDropZoneLook($0) })
   }
 
@@ -177,6 +197,9 @@ struct DropZoneLookSource {
       appearance: { preferences.appearance },
       size: { preferences.size },
       setSize: { preferences.setSize($0) },
+      usesSeparateDraggingSize: { preferences.usesSeparateDraggingSize },
+      draggingSize: { preferences.draggingSize },
+      setDraggingSize: { preferences.setDraggingSize($0) },
       observe: { preferences.observeLook($0) })
   }
 }
@@ -191,16 +214,21 @@ final class DropZonePanelHost {
   private let preferences: PreferencesStore
   private let look: DropZoneLookSource
   private let corner: @MainActor () -> DropZoneCorner
-  /// The zone's frame inside a screen's visible frame.
-  private let frame: @MainActor (NSRect) -> NSRect
+  /// The zone's frame inside a screen's visible frame for its active size.
+  private let frame: @MainActor (NSRect, CGSize) -> NSRect
   private let content: @MainActor (DropZoneViewState) -> NSView
   private let onPointerEnter: @MainActor () -> Void
   private let onPointerExit: @MainActor () -> Void
   private let onPointerActivity: @MainActor () -> Void
   /// The tallest this zone can stand: the Settings range, or less where
   /// two zones share a side and the snap on release would shrink it.
-  private let maxHeight: @MainActor (NSRect) -> CGFloat
+  private let maxHeight: @MainActor (NSRect, Bool) -> CGFloat
   private(set) var panel: DropZonePanel?
+  /// Whether the panel is currently using its compact dragging/empty size.
+  private(set) var isCompactMode = false
+  private var lastVisible = false
+  private var lastHasCards = false
+  private var lastIsDragActive = false
   /// The hover preview beside the panel: its own window, attached to the
   /// panel, never taking a click.
   private(set) var besideWindow: NSPanel?
@@ -233,12 +261,12 @@ final class DropZonePanelHost {
     preferences: PreferencesStore,
     look: DropZoneLookSource,
     corner: @escaping @MainActor () -> DropZoneCorner,
-    frame: @escaping @MainActor (NSRect) -> NSRect,
+    frame: @escaping @MainActor (NSRect, CGSize) -> NSRect,
     content: @escaping @MainActor (DropZoneViewState) -> NSView,
     onPointerEnter: @escaping @MainActor () -> Void,
     onPointerExit: @escaping @MainActor () -> Void,
     onPointerActivity: @escaping @MainActor () -> Void,
-    maxHeight: @escaping @MainActor (NSRect) -> CGFloat,
+    maxHeight: @escaping @MainActor (NSRect, Bool) -> CGFloat,
     extraPlacementEvents: [(@escaping @MainActor () -> Void) -> AnyCancellable] = []
   ) {
     self.preferences = preferences
@@ -295,9 +323,32 @@ final class DropZonePanelHost {
     }
   }
 
-  func refresh(visible: Bool, reviewing: Bool) {
+  private var activeSize: CGSize {
+    isCompactMode ? look.draggingSize() : look.size()
+  }
+
+  private func computeCompactMode(
+    wasAlreadyVisible: Bool, hasCards: Bool, isDragActive: Bool
+  ) -> Bool {
+    guard look.usesSeparateDraggingSize() else { return false }
+    if !hasCards { return true }
+    if isDragActive {
+      return wasAlreadyVisible ? isCompactMode : true
+    }
+    return false
+  }
+
+  func refresh(visible: Bool, reviewing: Bool, hasCards: Bool, isDragActive: Bool) {
+    lastVisible = visible
+    lastHasCards = hasCards
+    lastIsDragActive = isDragActive
     if visible {
       viewState.isPanelHidden = false
+      let wasAlreadyVisible = (panel?.isVisible == true) && !isHiding
+      let previousCompact = isCompactMode
+      isCompactMode = computeCompactMode(
+        wasAlreadyVisible: wasAlreadyVisible, hasCards: hasCards, isDragActive: isDragActive)
+      let compactChanged = wasAlreadyVisible && previousCompact != isCompactMode
       let panel = ensurePanel()
       let screen = targetScreen()
       let screenID = screen?.displayID
@@ -309,8 +360,8 @@ final class DropZonePanelHost {
         isHiding = false
         animateAlpha(of: panel, to: 1)
       }
-      if !panel.isVisible || crossedScreens {
-        position(panel, on: screen)
+      if !panel.isVisible || crossedScreens || compactChanged {
+        position(panel, on: screen, animated: compactChanged && !crossedScreens)
         if !panel.isVisible {
           appear(panel, corner: corner())
         }
@@ -323,6 +374,7 @@ final class DropZonePanelHost {
         disappear(panel)
       } else if panel == nil || panel?.isVisible == false {
         viewState.isPanelHidden = true
+        isCompactMode = false
       }
       panel?.allowsBecomingKey = false
       wasReviewing = false
@@ -364,6 +416,7 @@ final class DropZonePanelHost {
       panel.orderOut(nil)
       panel.alphaValue = 1
       viewState.isPanelHidden = true
+      isCompactMode = false
       windowChanges.append(.disappeared(animated: false))
       return
     }
@@ -381,6 +434,7 @@ final class DropZonePanelHost {
         panel.orderOut(nil)
         panel.alphaValue = 1
         self.viewState.isPanelHidden = true
+        self.isCompactMode = false
       }
     }
     windowChanges.append(.disappeared(animated: true))
@@ -411,7 +465,7 @@ final class DropZonePanelHost {
 
   private func ensurePanel() -> DropZonePanel {
     if let panel { return panel }
-    let size = look.size()
+    let size = activeSize
     let hosting = content(viewState)
     let panel = DropZonePanel(
       contentView: PointerTrackingView(
@@ -483,11 +537,16 @@ final class DropZonePanelHost {
   }
 
   /// The size the user left the panel at, clamped, becomes this zone's
-  /// Settings ▸ Size;
-  /// the panel then takes the clamped size and is placed at its corner again.
+  /// active Settings size (Dragging & Empty size in compact mode, Results
+  /// size otherwise); the panel then takes the clamped size and is placed
+  /// at its corner again.
   private func panelDidEndResize() {
     guard let panel else { return }
-    look.setSize(panel.contentLayoutRect.size)
+    if isCompactMode {
+      look.setDraggingSize(panel.contentLayoutRect.size)
+    } else {
+      look.setSize(panel.contentLayoutRect.size)
+    }
     applyLook()
     replaceIfVisible()
   }
@@ -501,6 +560,15 @@ final class DropZonePanelHost {
     viewState.layout = look.layout()
     viewState.transparency = look.transparency()
     panel?.appearance = look.appearance().nsAppearance
+    if lastVisible {
+      let wasAlreadyVisible = (panel?.isVisible == true) && !isHiding
+      isCompactMode = computeCompactMode(
+        wasAlreadyVisible: wasAlreadyVisible, hasCards: lastHasCards,
+        isDragActive: lastIsDragActive)
+    } else if !look.usesSeparateDraggingSize() {
+      isCompactMode = false
+    }
+    updateSizeLimits()
     // Settings ▸ Size; a live resize in progress is left alone.
     let size = effectiveSize()
     if let panel, !panel.inLiveResize, panel.contentLayoutRect.size != size {
@@ -512,40 +580,55 @@ final class DropZonePanelHost {
   /// The size Settings keeps, or less where two zones share one side of
   /// the screen the panel is on.
   private func effectiveSize() -> CGSize {
+    let size = activeSize
     guard let visibleFrame = (panel?.screen ?? targetScreen())?.visibleFrame else {
-      return look.size()
+      return size
     }
-    return frame(visibleFrame).size
+    return frame(visibleFrame, size).size
   }
 
   /// Stops a drag at the limit the release would snap to, so the panel
   /// never grows past it and back.
   func updateSizeLimits() {
-    guard let panel, let visibleFrame = (panel.screen ?? targetScreen())?.visibleFrame else { return }
+    guard let panel else { return }
+    let widthRange = isCompactMode ? DropZoneDraggingSize.widthRange : DropZoneSize.widthRange
+    let heightRange = isCompactMode ? DropZoneDraggingSize.heightRange : DropZoneSize.heightRange
+    panel.contentMinSize = CGSize(width: widthRange.lowerBound, height: heightRange.lowerBound)
+    guard let visibleFrame = (panel.screen ?? targetScreen())?.visibleFrame else {
+      panel.contentMaxSize = CGSize(width: widthRange.upperBound, height: heightRange.upperBound)
+      return
+    }
     let limit = max(
-      DropZoneSize.heightRange.lowerBound,
-      min(DropZoneSize.heightRange.upperBound, maxHeight(visibleFrame)))
-    panel.contentMaxSize = CGSize(width: DropZoneSize.widthRange.upperBound, height: limit)
+      heightRange.lowerBound,
+      min(heightRange.upperBound, maxHeight(visibleFrame, isCompactMode)))
+    panel.contentMaxSize = CGSize(width: widthRange.upperBound, height: limit)
   }
 
-  private func position(_ panel: DropZonePanel, on screen: NSScreen?) {
+  private func position(_ panel: DropZonePanel, on screen: NSScreen?, animated: Bool = false) {
     guard let visibleFrame = screen?.visibleFrame else { return }
     updateSizeLimits()
-    let target = frame(visibleFrame)
-    if !panel.inLiveResize, panel.contentLayoutRect.size != target.size {
-      panel.setContentSize(target.size)
+    let target = frame(visibleFrame, activeSize)
+    if !panel.inLiveResize {
       if viewState.panelSize != target.size { viewState.panelSize = target.size }
-    }
-    let origin = target.origin
-    if isAppearing {
-      // Through the animator, so the slide still under way cannot carry
-      // the panel back to where it was headed.
-      NSAnimationContext.runAnimationGroup { context in
-        context.duration = 0
-        panel.animator().setFrameOrigin(origin)
+      if animated && !viewState.reducesMotion && panel.isVisible && !isAppearing {
+        NSAnimationContext.runAnimationGroup { context in
+          context.duration = DropZonePanelMotion.appearDuration
+          context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+          panel.animator().setFrame(target, display: true)
+        }
+      } else if isAppearing {
+        if panel.contentLayoutRect.size != target.size {
+          panel.setContentSize(target.size)
+        }
+        // Through the animator, so the slide still under way cannot carry
+        // the panel back to where it was headed.
+        NSAnimationContext.runAnimationGroup { context in
+          context.duration = 0
+          panel.animator().setFrameOrigin(target.origin)
+        }
+      } else if panel.frame != target {
+        panel.setFrame(target, display: true)
       }
-    } else {
-      panel.setFrameOrigin(origin)
     }
     placedScreenID = screen?.displayID
     placementRecomputations += 1

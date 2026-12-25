@@ -117,7 +117,9 @@ struct CompressZoneView: View {
 
     func body(content: Content) -> some View {
       if isOn {
-        content.imageDropTarget { drop, _ in
+        content.imageDropTarget(
+          acceptsFiles: { !ImageDropReader.compressibleURLs($0).isEmpty }
+        ) { drop, _ in
           switch drop {
           case .files(let urls): model.drop(fileURLs: urls)
           case .images(let images): model.drop(images: images)

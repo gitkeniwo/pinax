@@ -149,7 +149,9 @@ public struct DropZoneView: View {
     func body(content: Content) -> some View {
       if isOn {
         content
-          .imageDropTarget { drop, modifiers in
+          .imageDropTarget(
+            acceptsFiles: { !ImageDropReader.uploadableFiles($0).isEmpty }
+          ) { drop, modifiers in
             // The keys down as the drop lands: ⇧ holds it for review.
             switch drop {
             case .files(let urls): model.drop(fileURLs: urls, modifiers: modifiers)

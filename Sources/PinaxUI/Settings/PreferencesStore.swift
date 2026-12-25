@@ -25,6 +25,9 @@ public final class PreferencesStore: ObservableObject {
   private static let dropZoneTransparencyKey = "pinax.dropZone.transparency"
   private static let dropZoneWidthKey = "pinax.dropZone.width"
   private static let dropZoneHeightKey = "pinax.dropZone.height"
+  private static let dropZoneUsesSeparateDraggingSizeKey = "pinax.dropZone.usesSeparateDraggingSize"
+  private static let dropZoneDraggingWidthKey = "pinax.dropZone.draggingWidth"
+  private static let dropZoneDraggingHeightKey = "pinax.dropZone.draggingHeight"
   private static let gridColumnsKey = "pinax.grid.columns"
   private static let tableRowHeightKey = "pinax.table.rowHeight"
   /// Always / hoverOrSelected / off. Replaces the on/off key
@@ -206,6 +209,39 @@ public final class PreferencesStore: ObservableObject {
 
   public func resetDropZoneSize() {
     setDropZoneSize(DropZoneSize.defaultSize)
+  }
+
+  /// Whether the upload zone uses a separate compact size when empty or
+  /// starting a drag. Off by default.
+  @Published public var dropZoneUsesSeparateDraggingSize: Bool {
+    didSet {
+      guard oldValue != dropZoneUsesSeparateDraggingSize else { return }
+      defaults.set(
+        dropZoneUsesSeparateDraggingSize, forKey: Self.dropZoneUsesSeparateDraggingSizeKey)
+      dropZoneLookChanged.send()
+      dropZonePlacementChanged.send()
+    }
+  }
+
+  /// The upload zone's compact size when empty or starting a drag, always
+  /// inside `DropZoneDraggingSize`'s ranges.
+  @Published public private(set) var dropZoneDraggingSize: CGSize {
+    didSet {
+      guard oldValue != dropZoneDraggingSize else { return }
+      defaults.set(Double(dropZoneDraggingSize.width), forKey: Self.dropZoneDraggingWidthKey)
+      defaults.set(Double(dropZoneDraggingSize.height), forKey: Self.dropZoneDraggingHeightKey)
+      dropZoneLookChanged.send()
+      dropZonePlacementChanged.send()
+    }
+  }
+
+  public func setDropZoneDraggingSize(_ size: CGSize) {
+    let clamped = DropZoneDraggingSize.clamped(size)
+    if clamped != dropZoneDraggingSize { dropZoneDraggingSize = clamped }
+  }
+
+  public func resetDropZoneDraggingSize() {
+    setDropZoneDraggingSize(DropZoneDraggingSize.defaultSize)
   }
 
   /// The grid's zoom rung — a column count on `GridZoom.columns`
@@ -570,6 +606,16 @@ public final class PreferencesStore: ObservableObject {
             ?? DropZoneSize.defaultSize.width,
           height: defaults.object(forKey: Self.dropZoneHeightKey) as? Double
             ?? DropZoneSize.defaultSize.height)))
+    _dropZoneUsesSeparateDraggingSize = Published(
+      wrappedValue: defaults.object(forKey: Self.dropZoneUsesSeparateDraggingSizeKey) as? Bool
+        ?? false)
+    _dropZoneDraggingSize = Published(
+      wrappedValue: DropZoneDraggingSize.clamped(
+        CGSize(
+          width: defaults.object(forKey: Self.dropZoneDraggingWidthKey) as? Double
+            ?? DropZoneDraggingSize.defaultSize.width,
+          height: defaults.object(forKey: Self.dropZoneDraggingHeightKey) as? Double
+            ?? DropZoneDraggingSize.defaultSize.height)))
     let storedColumns =
       defaults.object(forKey: Self.gridColumnsKey) as? Int ?? GridZoom.defaultColumns
     _gridColumns = Published(

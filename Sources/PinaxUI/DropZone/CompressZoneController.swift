@@ -24,17 +24,22 @@ public final class CompressZoneController {
       preferences: preferences,
       look: .compress(compress),
       corner: { compress.corner },
-      frame: { visibleFrame in
+      frame: { visibleFrame, activeSize in
         if preferences.isDropZoneEnabled {
-          DropZoneStacking.frames(
+          let otherSize = CGSize(
+            width: preferences.dropZoneSize.width,
+            height: preferences.dropZoneUsesSeparateDraggingSize
+              ? max(preferences.dropZoneSize.height, preferences.dropZoneDraggingSize.height)
+              : preferences.dropZoneSize.height)
+          return DropZoneStacking.frames(
             upload: preferences.dropZoneCorner, compress: compress.corner,
-            uploadSize: preferences.dropZoneSize, compressSize: compress.size,
+            uploadSize: otherSize, compressSize: activeSize,
             visibleFrame: visibleFrame
           ).compress
             ?? .zero
         } else {
-          DropZoneStacking.frames(
-            upload: compress.corner, compress: nil, size: compress.size,
+          return DropZoneStacking.frames(
+            upload: compress.corner, compress: nil, size: activeSize,
             visibleFrame: visibleFrame
           ).upload
         }
@@ -47,11 +52,18 @@ public final class CompressZoneController {
       onPointerEnter: { [weak model] in model?.pointerDidEnter() },
       onPointerExit: { [weak model] in model?.pointerDidExit() },
       onPointerActivity: { [weak model] in model?.pointerDidInteract() },
-      maxHeight: { visibleFrame in
-        DropZoneStacking.maxHeight(
+      maxHeight: { visibleFrame, isCompact in
+        let otherHeight = preferences.dropZoneUsesSeparateDraggingSize
+          ? max(preferences.dropZoneSize.height, preferences.dropZoneDraggingSize.height)
+          : preferences.dropZoneSize.height
+        return DropZoneStacking.maxHeight(
           ownCorner: compress.corner,
           otherCorner: preferences.isDropZoneEnabled ? preferences.dropZoneCorner : nil,
-          otherHeight: preferences.dropZoneSize.height, visibleFrame: visibleFrame)
+          otherHeight: otherHeight, visibleFrame: visibleFrame,
+          maxLimit: CGFloat(
+            isCompact
+              ? DropZoneDraggingSize.heightRange.upperBound
+              : DropZoneSize.heightRange.upperBound))
       },
       extraPlacementEvents: [compress.observePlacement])
     hub.register(
@@ -83,8 +95,13 @@ public final class CompressZoneController {
   /// The panel's frame, nil while it has never been shown; for tests.
   public var panelFrame: NSRect? { host.panel?.frame }
   var panelWindow: NSPanel? { host.panel }
+  var isCompactMode: Bool { host.isCompactMode }
+  var viewState: DropZoneViewState { host.viewState }
+  var placementRecomputations: Int { host.placementRecomputations }
 
   private func refresh() {
-    host.refresh(visible: model.isWindowVisible, reviewing: false)
+    host.refresh(
+      visible: model.isWindowVisible, reviewing: false,
+      hasCards: !model.cards.isEmpty || model.batch != nil, isDragActive: model.isDragActive)
   }
 }
