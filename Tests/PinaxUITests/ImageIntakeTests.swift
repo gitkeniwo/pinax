@@ -200,6 +200,14 @@ import UniformTypeIdentifiers
     view.accepts = { false }
     #expect(view.draggingEntered(drag) == [])
     #expect(!view.performDragOperation(drag))
+
+    view.accepts = { true }
+    view.acceptsFiles = { !ImageDropReader.compressibleURLs($0).isEmpty }
+    let video = box.root.appendingPathComponent("clip.mp4")
+    try Data([0x00, 0x00, 0x00, 0x18]).write(to: video)
+    let videoDrag = DragInfo(box.pasteboard([.file(video)]))
+    #expect(view.draggingEntered(videoDrag) == [])
+    #expect(!view.performDragOperation(videoDrag))
   }
 
   // MARK: The monitor

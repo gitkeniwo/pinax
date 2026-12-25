@@ -355,6 +355,48 @@ import Testing
     #expect(!model.isWindowVisible)
   }
 
+  @Test("Upload Zone ignores non-supported drags/drops and filters mixed drags")
+  func filtersUnsupportedDragsAndDrops() async throws {
+    let service = StubUploadService()
+    let model = makeModel(service: service)
+
+    // Non-supported files must not wake up the panel.
+    let unsupported = [
+      URL(fileURLWithPath: "/tmp/video.mp4"),
+      URL(fileURLWithPath: "/tmp/archive.zip"),
+      URL(fileURLWithPath: "/tmp/notes.txt"),
+    ]
+    model.dragDidChange(fileURLs: unsupported, modifiers: [])
+    #expect(!model.isDragActive)
+    #expect(!model.isWindowVisible)
+    #expect(model.draggedFileURLs.isEmpty)
+
+    model.drop(fileURLs: unsupported)
+    #expect(model.cards.isEmpty)
+    #expect(!model.isWindowVisible)
+
+    // Mixed drag keeps only supported files.
+    let goodA = URL(fileURLWithPath: "/tmp/a.png")
+    let goodB = URL(fileURLWithPath: "/tmp/b.jpg")
+    let doc = URL(fileURLWithPath: "/tmp/spec.pdf")
+    let video = URL(fileURLWithPath: "/tmp/clip.mp4")
+    model.dragDidChange(fileURLs: [goodA, video, goodB, doc], modifiers: [])
+    #expect(model.isDragActive)
+    #expect(model.isWindowVisible)
+    #expect(model.draggedFileURLs == [goodA, goodB, doc])
+
+    model.drop(fileURLs: [goodA, video, goodB, doc])
+    await waitUntil { model.cards.count == 3 && model.cards.allSatisfy { !$0.phase.isPending } }
+    #expect(Set(model.cards.map(\.filename)) == ["a.png", "b.jpg", "spec.pdf"])
+
+    // Promised images still wake up the panel without file URLs.
+    model.dismiss()
+    model.dragDidChange(DraggedImages(promisedImages: 2), modifiers: [])
+    #expect(model.isDragActive)
+    #expect(model.isWindowVisible)
+    #expect(model.draggedImages.promisedImages == 2)
+  }
+
   // MARK: - Modifier gate ("Require modifier to show")
 
   @Test("A gated drag surfaces the zone only while its modifier is held")
@@ -582,7 +624,7 @@ import Testing
     await waitUntil { model.cards.allSatisfy { !$0.phase.isPending } }
     #expect(copies.values == ["https://img.example.com/blog/good-a.png"])
 
-    model.drop(fileURLs: [URL(fileURLWithPath: "/tmp/bad.md")])
+    model.drop(fileURLs: [URL(fileURLWithPath: "/tmp/bad.png")])
     await waitUntil { model.cards.allSatisfy { !$0.phase.isPending } }
     try await Task.sleep(nanoseconds: 100_000_000)
     #expect(model.cards.count == 2)

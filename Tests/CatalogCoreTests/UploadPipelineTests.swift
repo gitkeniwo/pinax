@@ -169,6 +169,41 @@ func uploadWithoutSourceURL() async throws {
   #expect(AssetSource.of(meta: meta) == .pinax)
 }
 
+@Test("Unsupported files are rejected in preflight before reading full bytes")
+func uploadRejectsUnsupportedBeforeReading() async throws {
+  let fixture = try UploadFixture()
+  defer { fixture.remove() }
+  let mp4 = fixture.directory.appendingPathComponent("clip.mp4")
+  let zip = fixture.directory.appendingPathComponent("archive.zip")
+  let txt = fixture.directory.appendingPathComponent("notes.txt")
+  try Data([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]).write(to: mp4)
+  try Data([0x50, 0x4b, 0x03, 0x04, 0x00, 0x00]).write(to: zip)
+  try Data("hello world".utf8).write(to: txt)
+
+  let uploader = CountingUploader()
+  let pipeline = UploadPipeline(
+    database: fixture.database,
+    uploader: uploader,
+    backend: fixture.backend,
+    project: fixture.project,
+    dataReader: { url in
+      Issue.record("dataReader must not be called for unsupported file \(url.lastPathComponent)")
+      return Data()
+    }
+  )
+
+  for file in [mp4, zip, txt] {
+    await #expect(throws: UploadPipelineError.unsupportedFileType(file.lastPathComponent)) {
+      _ = try await pipeline.prepare(fileURL: file)
+    }
+    await #expect(throws: UploadPipelineError.unsupportedFileType(file.lastPathComponent)) {
+      _ = try await pipeline.upload(fileURL: file, date: fixture.date)
+    }
+  }
+  #expect(await uploader.uploadCount == 0)
+  #expect(try fixture.rowCount("asset") == 0)
+}
+
 @Test("A failed upload leaves the catalog unchanged")
 func failedUploadLeavesNoAsset() async throws {
   let fixture = try UploadFixture()

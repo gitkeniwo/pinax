@@ -6,11 +6,13 @@ extension View {
   /// anywhere on this view. `onDrop` gets the keys down as the drop lands.
   func imageDropTarget(
     accepts: @escaping @MainActor () -> Bool = { true },
+    acceptsFiles: @escaping @MainActor ([URL]) -> Bool = { !$0.isEmpty },
     onDrop: @escaping @MainActor (ImageDrop, NSEvent.ModifierFlags) -> Void,
     isTargeted: @escaping @MainActor (Bool) -> Void
   ) -> some View {
     background {
-      ImageDropTarget(accepts: accepts, onDrop: onDrop, isTargeted: isTargeted)
+      ImageDropTarget(
+        accepts: accepts, acceptsFiles: acceptsFiles, onDrop: onDrop, isTargeted: isTargeted)
         .accessibilityHidden(true)
     }
   }
@@ -21,6 +23,7 @@ extension View {
 /// view that takes no drops.
 private struct ImageDropTarget: NSViewRepresentable {
   let accepts: @MainActor () -> Bool
+  let acceptsFiles: @MainActor ([URL]) -> Bool
   let onDrop: @MainActor (ImageDrop, NSEvent.ModifierFlags) -> Void
   let isTargeted: @MainActor (Bool) -> Void
 
@@ -32,6 +35,7 @@ private struct ImageDropTarget: NSViewRepresentable {
 
   func updateNSView(_ view: ImageDropTargetView, context: Context) {
     view.accepts = accepts
+    view.acceptsFiles = acceptsFiles
     view.onDrop = onDrop
     view.onTargeted = isTargeted
   }
@@ -39,6 +43,7 @@ private struct ImageDropTarget: NSViewRepresentable {
 
 final class ImageDropTargetView: NSView {
   var accepts: @MainActor () -> Bool = { true }
+  var acceptsFiles: @MainActor ([URL]) -> Bool = { !$0.isEmpty }
   var onDrop: @MainActor (ImageDrop, NSEvent.ModifierFlags) -> Void = { _, _ in }
   var onTargeted: @MainActor (Bool) -> Void = { _ in }
   /// Reads a drop; a test hands in its own promises and folder.
@@ -59,7 +64,8 @@ final class ImageDropTargetView: NSView {
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
   override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-    isTargeted = accepts() && ImageDropReader.canRead(sender.draggingPasteboard)
+    isTargeted = accepts() && ImageDropReader.canRead(
+      sender.draggingPasteboard, acceptsFiles: acceptsFiles)
     return operation(for: sender)
   }
 
@@ -74,6 +80,7 @@ final class ImageDropTargetView: NSView {
   override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
     isTargeted = false
     guard accepts(), let drop = read(sender.draggingPasteboard) else { return false }
+    if case .files(let urls) = drop, !acceptsFiles(urls) { return false }
     onDrop(drop, NSEvent.modifierFlags)
     return true
   }

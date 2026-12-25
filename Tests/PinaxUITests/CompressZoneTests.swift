@@ -219,6 +219,55 @@ import UniformTypeIdentifiers
     #expect(!hub.isMonitoring)
   }
 
+  @Test("Compress Zone ignores non-image files while accepting images and folders")
+  func filtersNonImageFiles() async throws {
+    let box = try Box()
+    defer { box.remove() }
+    let model = box.model()
+
+    let nonImages = [
+      URL(fileURLWithPath: "/tmp/clip.mp4"),
+      URL(fileURLWithPath: "/tmp/doc.pdf"),
+      URL(fileURLWithPath: "/tmp/icon.svg"),
+      URL(fileURLWithPath: "/tmp/anim.gif"),
+      URL(fileURLWithPath: "/tmp/archive.zip"),
+    ]
+    model.dragDidChange(fileURLs: nonImages, modifiers: [])
+    #expect(!model.isDragActive)
+    #expect(!model.isWindowVisible)
+    #expect(model.draggedFileURLs.isEmpty)
+
+    model.drop(fileURLs: nonImages)
+    #expect(!model.isWindowVisible)
+    #expect(model.cards.isEmpty)
+
+    // A macOS package (e.g. .app bundle) is a directory on disk, but must not wake up Compress Zone.
+    let bundle = box.images.appendingPathComponent("Demo.app", isDirectory: true)
+    try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+    model.dragDidChange(fileURLs: [bundle], modifiers: [])
+    #expect(!model.isDragActive)
+    #expect(!model.isWindowVisible)
+
+    // A folder on disk is accepted (even without a trailing slash).
+    let folder = box.images.appendingPathComponent("album", isDirectory: false)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let photo = try box.photo("album/pic.jpg", seed: 7)
+    model.dragDidChange(fileURLs: [nonImages[0], folder], modifiers: [])
+    #expect(model.isDragActive)
+    #expect(model.isWindowVisible)
+    #expect(model.draggedFileURLs == [folder])
+
+    model.drop(fileURLs: [nonImages[0], nonImages[2], folder])
+    await waitUntil { model.cards.count == 1 && model.cards[0].isCompressed }
+    #expect(model.cards[0].original == photo.standardizedFileURL)
+
+    // Promised images still wake up the panel.
+    model.dismiss()
+    model.dragDidChange(DraggedImages(promisedImages: 1), modifiers: [])
+    #expect(model.isDragActive)
+    #expect(model.isWindowVisible)
+  }
+
   @Test("The shared key gates the compress zone's drag too")
   func modifierGate() throws {
     let (preferences, _) = try makePreferences()

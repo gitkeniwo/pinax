@@ -391,14 +391,20 @@ public final class DropZoneModel: ObservableObject {
   }
 
   public func dragDidChange(_ drag: DraggedImages, modifiers: NSEvent.ModifierFlags) {
+    let filtered = drag.promisedImages > 0
+      ? drag
+      : DraggedImages(
+        fileURLs: ImageDropReader.uploadableFiles(drag.fileURLs),
+        promisedImages: drag.promisedImages,
+        isFromPhotos: drag.isFromPhotos)
     let gateSatisfied = dragVisibilityModifier?.isSatisfied(by: modifiers) ?? true
-    let active = !drag.isEmpty && gateSatisfied
+    let active = !filtered.isEmpty && gateSatisfied
     let wasActive = isDragActive
     isDragActive = active
     let shift = modifiers.contains(.shift)
     if shift != dragHoldsShift { dragHoldsShift = shift }
     // Gate or no gate: a pinned or revealed panel is a target either way.
-    if drag != draggedImages { draggedImages = drag }
+    if filtered != draggedImages { draggedImages = filtered }
     if active != wasActive {
       // A drag over the results is a new interaction: the countdown must not
       // fire mid-drag and yank the drop target away; it restarts afterwards.
@@ -438,8 +444,9 @@ public final class DropZoneModel: ObservableObject {
   /// the keys down at the drop) or Always review on, they join the review
   /// batch. A plain drop during a review uploads at once beside it.
   public func drop(fileURLs: [URL], modifiers: NSEvent.ModifierFlags = []) {
+    let accepted = ImageDropReader.uploadableFiles(fileURLs)
     add(
-      fileURLs.map { UploadCard(fileURL: $0, projectSlug: selectedProjectSlug) },
+      accepted.map { UploadCard(fileURL: $0, projectSlug: selectedProjectSlug) },
       modifiers: modifiers)
   }
 

@@ -150,6 +150,7 @@ public final class UploadPipeline: Sendable {
   /// Process-wide: every pipeline in the app shares it.
   private static let keyClaims = KeyClaims()
   private let dataReader: @Sendable (URL) throws -> Data
+  private let hasCustomDataReader: Bool
 
   public init(
     database: DatabasePool,
@@ -162,6 +163,7 @@ public final class UploadPipeline: Sendable {
     self.backend = backend
     self.project = project
     self.dataReader = { try Data(contentsOf: $0) }
+    self.hasCustomDataReader = false
   }
 
   init(
@@ -176,6 +178,7 @@ public final class UploadPipeline: Sendable {
     self.backend = backend
     self.project = project
     self.dataReader = dataReader
+    self.hasCustomDataReader = true
   }
 
   private static let singleReadPreflightLimit = 64 * 1024 * 1024
@@ -225,6 +228,7 @@ public final class UploadPipeline: Sendable {
   }
 
   private func readPreflight(for fileURL: URL) throws -> (sha256: String, data: Data?) {
+    try checkSupportedFileType(at: fileURL)
     if let fileSize = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize),
       fileSize <= Self.singleReadPreflightLimit
     {
@@ -232,6 +236,20 @@ public final class UploadPipeline: Sendable {
       return (Hashing.sha256(of: data), data)
     }
     return (try Hashing.sha256(ofFileAt: fileURL), nil)
+  }
+
+  private func checkSupportedFileType(at fileURL: URL) throws {
+    do {
+      guard try MimeDetector.mimeType(ofFileAt: fileURL) != nil else {
+        throw UploadPipelineError.unsupportedFileType(fileURL.lastPathComponent)
+      }
+    } catch let error as UploadPipelineError {
+      throw error
+    } catch {
+      if !hasCustomDataReader {
+        throw error
+      }
+    }
   }
 
   private func prepare(
