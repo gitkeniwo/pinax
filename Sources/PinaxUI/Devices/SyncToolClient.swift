@@ -1,5 +1,13 @@
 import Foundation
 
+public enum SyncToolFailureReason: String, Equatable, Sendable {
+  case refused
+  case offline
+  case locked
+  case cancelled
+  case noToken
+}
+
 public enum SyncToolError: Error, Equatable, LocalizedError {
   case notInstalled
   /// The installed tool does not know what the app asks of it.
@@ -8,6 +16,12 @@ public enum SyncToolError: Error, Equatable, LocalizedError {
   case timedOut
   /// The tool's own words, put plainly.
   case failed(String)
+  /// A failure the tool named a reason for.
+  case refusal(String, reason: SyncToolFailureReason)
+
+  public var reason: SyncToolFailureReason? {
+    if case .refusal(_, let reason) = self { reason } else { nil }
+  }
 
   public var errorDescription: String? {
     switch self {
@@ -15,7 +29,7 @@ public enum SyncToolError: Error, Equatable, LocalizedError {
     case .needsUpdate: "The sync tool needs an update."
     case .notSetUp: "Syncing is not set up yet."
     case .timedOut: "No answer from the bucket. Try again."
-    case .failed(let message): message
+    case .failed(let message), .refusal(let message, _): message
     }
   }
 }
@@ -34,6 +48,17 @@ struct SyncStatus: Decodable, Equatable, Sendable {
     var createdAt: Date
   }
 
+  struct PhoneToken: Decodable, Equatable, Sendable {
+    enum State: String, Decodable, Sendable { case none, saved, locked }
+
+    var state: State
+    var keyHint: String?
+    var uploadKeyHint: String?
+    var backend: String?
+    var canEdit: Bool?
+    var savedAt: Date?
+  }
+
   var libraryName: String
   var catalogPath: String
   var bucket: String
@@ -48,6 +73,8 @@ struct SyncStatus: Decodable, Equatable, Sendable {
   /// The last characters of the Mac's Access Key ID. Nil from a tool that does
   /// not tell, or without a token.
   var keyHint: String?
+  /// Nil from an older tool that does not keep a saved iPhone token.
+  var phoneToken: PhoneToken?
   var agent: Agent
   var snapshot: Snapshot?
   var checkedAt: Date?
@@ -75,6 +102,12 @@ struct SyncPairingRequest: Encodable, Sendable {
   var accessKeyID: String
   var secretAccessKey: String
   var upload: Upload?
+  var remember: Bool?
+}
+
+struct SyncPhoneTokenHints: Decodable, Equatable, Sendable {
+  var keyHint: String
+  var uploadKeyHint: String?
 }
 
 /// The sync tool's commands. It keeps its own configuration and keys; the app
@@ -115,6 +148,36 @@ struct SyncToolClient: Sendable {
       ].compactMap { $0 },
       timeout: Timeout.answers)
     return answer.code
+  }
+
+  /// Issues a pairing code from the saved iPhone token after the tool verifies
+  /// access.
+  func pairSaved() async throws -> String {
+    struct SavedRequest: Encodable { var saved = true }
+    struct Answer: Decodable { var code: String }
+    let answer: Answer = try await ask(
+      ["pair"], SavedRequest(), secrets: [], timeout: Timeout.keychain)
+    return answer.code
+  }
+
+  /// Saves a new iPhone token in the Keychain via the sync tool.
+  @discardableResult
+  func setPhoneToken(_ request: SyncPairingRequest) async throws -> SyncPhoneTokenHints {
+    var tokenRequest = request
+    tokenRequest.remember = nil
+    return try await ask(
+      ["token", "set"], tokenRequest,
+      secrets: [
+        tokenRequest.secretAccessKey, tokenRequest.accessKeyID,
+        tokenRequest.upload?.secretAccessKey, tokenRequest.upload?.accessKeyID,
+      ].compactMap { $0 },
+      timeout: Timeout.answers)
+  }
+
+  /// Removes the saved iPhone token from the Keychain via the sync tool.
+  func removePhoneToken() async throws {
+    struct Done: Decodable { var removed: Bool }
+    let _: Done = try await ask(["token", "remove"], timeout: Timeout.answers)
   }
 
   /// Applies the iPhones' changes and publishes. It waits for a run under way.
@@ -178,7 +241,10 @@ struct SyncToolClient: Sendable {
 
   // MARK: - Running
 
-  private struct Refusal: Decodable { var error: String }
+  private struct Refusal: Decodable {
+    var error: String
+    var reason: String?
+  }
 
   private func installed() throws -> any SyncToolRunning {
     guard let tool, tool.isInstalled else { throw SyncToolError.notInstalled }
@@ -221,7 +287,8 @@ struct SyncToolClient: Sendable {
     // few letters are no key, and would only blot out the words.
     let message = secrets.filter { $0.count >= 8 }
       .reduce(refusal.error) { $0.replacingOccurrences(of: $1, with: "…") }
-    throw Self.failure(message)
+    let reason = refusal.reason.flatMap(SyncToolFailureReason.init(rawValue:))
+    throw Self.failure(message, reason: reason)
   }
 
   // MARK: - Words
@@ -241,11 +308,17 @@ struct SyncToolClient: Sendable {
       .map { String($0.dropFirst("Error: ".count)) }
   }
 
-  private static func failure(_ message: String?) -> SyncToolError {
-    guard let message, !message.isEmpty else {
+  private static func failure(_ message: String?, reason: SyncToolFailureReason? = nil)
+    -> SyncToolError
+  {
+    let resolved = message.flatMap { $0.isEmpty ? nil : $0 }
+    if let reason {
+      return .refusal(resolved.map(plain) ?? "The sync tool stopped unexpectedly.", reason: reason)
+    }
+    guard let resolved else {
       return .failed("The sync tool stopped unexpectedly.")
     }
-    return message.contains("Not set up yet") ? .notSetUp : .failed(plain(message))
+    return resolved.contains("Not set up yet") ? .notSetUp : .failed(plain(resolved))
   }
 
   static let macToken = "This is the token this Mac uses. Create a new one for the iPhone."

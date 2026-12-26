@@ -41,6 +41,44 @@ import Testing
         status: 0,
         output: #"{"libraryName":"A","catalogPath":"/a","bucket":"b","agent":"notInstalled"}"#))
     #expect(try await empty.status().snapshot == nil)
+    #expect(try await empty.status().phoneToken == nil)
+  }
+
+  @Test("Status decodes saved iPhone token states, and ignores it when absent")
+  func statusPhoneToken() async throws {
+    let (noneClient, _) = client(FakeSyncTool.status(["phoneToken": ["state": "none"]]))
+    let noneToken = try #require(try await noneClient.status().phoneToken)
+    #expect(noneToken == .init(state: .none))
+
+    let savedDate = ISO8601DateFormatter().date(from: "2026-12-24T09:15:00Z")
+    let (singleClient, _) = client(
+      FakeSyncTool.status([
+        "phoneToken": [
+          "state": "saved", "keyHint": "3f8a", "uploadKeyHint": "3f8a",
+          "backend": "images", "canEdit": true, "savedAt": "2026-12-24T09:15:00Z",
+        ]
+      ]))
+    let single = try #require(try await singleClient.status().phoneToken)
+    #expect(
+      single
+        == .init(
+          state: .saved, keyHint: "3f8a", uploadKeyHint: "3f8a", backend: "images", canEdit: true,
+          savedAt: savedDate))
+
+    let (splitClient, _) = client(
+      FakeSyncTool.status([
+        "phoneToken": [
+          "state": "saved", "keyHint": "3f8a", "uploadKeyHint": "9c21",
+          "backend": "images", "canEdit": true,
+        ]
+      ]))
+    let split = try #require(try await splitClient.status().phoneToken)
+    #expect(split.keyHint == "3f8a" && split.uploadKeyHint == "9c21")
+
+    let (lockedClient, _) = client(
+      FakeSyncTool.status(["phoneToken": ["state": "locked", "canEdit": false]]))
+    let locked = try #require(try await lockedClient.status().phoneToken)
+    #expect(locked == .init(state: .locked, canEdit: false))
   }
 
   @Test("Keys go to standard input only, never into the arguments")
@@ -53,6 +91,77 @@ import Testing
     for key in ["phone-key-id", "phone-secret", "upload-id", "upload-secret"] {
       #expect(input.contains(key))
     }
+  }
+
+  @Test("Pair encodes remember, saved-token pairing, and token set/remove commands")
+  func phoneTokenCommands() async throws {
+    for remember in [true, false] {
+      var request = Self.request
+      request.remember = remember
+      let (client, tool) = client(SyncToolOutput(status: 0, output: #"{"code":"pinax-pair:1:x"}"#))
+      #expect(try await client.pair(request) == "pinax-pair:1:x")
+      let input = try #require(tool.calls.first?.input)
+      let sent = try #require(
+        JSONSerialization.jsonObject(with: Data(input.utf8)) as? [String: Any])
+      #expect(sent["remember"] as? Bool == remember)
+    }
+
+    let (savedClient, savedTool) = client(
+      SyncToolOutput(status: 0, output: #"{"code":"pinax-pair:1:saved"}"#))
+    #expect(try await savedClient.pairSaved() == "pinax-pair:1:saved")
+    let savedCall = try #require(savedTool.calls.first)
+    #expect(savedCall.arguments == ["pair", "--json"])
+    let savedInput = try #require(savedCall.input)
+    let savedJSON = try #require(
+      JSONSerialization.jsonObject(with: Data(savedInput.utf8)) as? [String: Any])
+    #expect(savedJSON["saved"] as? Bool == true)
+
+    let (setClient, setTool) = client(
+      SyncToolOutput(status: 0, output: #"{"keyHint":"3f8a","uploadKeyHint":"9c21"}"#))
+    var reqWithRemember = Self.request
+    reqWithRemember.remember = true
+    let hints = try await setClient.setPhoneToken(reqWithRemember)
+    #expect(hints == SyncPhoneTokenHints(keyHint: "3f8a", uploadKeyHint: "9c21"))
+    let setCall = try #require(setTool.calls.first)
+    #expect(setCall.arguments == ["token", "set", "--json"])
+    let setJSON = try #require(
+      JSONSerialization.jsonObject(with: Data((setCall.input ?? "").utf8)) as? [String: Any])
+    #expect(setJSON["remember"] == nil && setJSON["accessKeyID"] as? String == "phone-key-id")
+
+    let (redactedClient, _) = client(
+      FakeSyncTool.refusal("Wrong phone-secret for phone-key-id", reason: "refused"))
+    let setFailure = await error { _ = try await redactedClient.setPhoneToken(Self.request) }
+    #expect(setFailure == .refusal("Wrong … for …", reason: .refused))
+
+    let (removeClient, removeTool) = client(
+      SyncToolOutput(status: 0, output: #"{"removed":true}"#))
+    try await removeClient.removePhoneToken()
+    #expect(removeTool.calls == [.init(arguments: ["token", "remove", "--json"], input: nil)])
+  }
+
+  @Test("Error responses decode optional reasons and ignore unknown reasons")
+  func errorReasons() async {
+    let cases: [(String, SyncToolFailureReason)] = [
+      ("refused", .refused),
+      ("offline", .offline),
+      ("locked", .locked),
+      ("cancelled", .cancelled),
+      ("noToken", .noToken),
+    ]
+    for (raw, expected) in cases {
+      let (client, _) = client(FakeSyncTool.refusal("Denied.", reason: raw))
+      let failure = await error { _ = try await client.pairSaved() }
+      #expect(failure == .refusal("Denied.", reason: expected))
+      #expect(failure?.reason == expected)
+    }
+
+    let (futureClient, _) = client(FakeSyncTool.refusal("Something new.", reason: "futureReason"))
+    let futureFailure = await error { _ = try await futureClient.pairSaved() }
+    #expect(futureFailure == .failed("Something new.") && futureFailure?.reason == nil)
+
+    let (legacyClient, _) = client(FakeSyncTool.refusal("Plain failure."))
+    let legacyFailure = await error { _ = try await legacyClient.pairSaved() }
+    #expect(legacyFailure == .failed("Plain failure.") && legacyFailure?.reason == nil)
   }
 
   @Test("A key a refusal repeats is not shown")

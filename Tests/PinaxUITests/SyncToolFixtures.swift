@@ -104,7 +104,10 @@ final class FakeSyncTool: SyncToolRunning, @unchecked Sendable {
   static let unknownCommand = SyncToolOutput(
     status: 64, output: "", errorOutput: "Error: 2 unexpected arguments: 'devices', '--json'")
 
-  static func refusal(_ message: String) -> SyncToolOutput {
-    SyncToolOutput(status: 1, output: #"{"error":"\#(message)"}"#)
+  static func refusal(_ message: String, reason: String? = nil) -> SyncToolOutput {
+    var object: [String: Any] = ["error": message]
+    if let reason { object["reason"] = reason }
+    let data = try! JSONSerialization.data(withJSONObject: object)
+    return SyncToolOutput(status: 1, output: String(decoding: data, as: UTF8.self))
   }
 }
