@@ -1,3 +1,3 @@
 public enum PinaxVersion {
-  public static let current = "0.4.8"
+  public static let current = "0.4.9"
 }

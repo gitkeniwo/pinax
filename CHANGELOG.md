@@ -6,8 +6,19 @@ Entries marked **Upgrade note** need action before or after upgrading.
 
 ## Unreleased
 
+## 0.4.9 — 2026-12-26
+
 ### Added
-- View › Refresh (⌘R) and a Refresh button in the main window's toolbar read the library again.
+- View › Refresh (⌘R) and a Refresh button in the main window's toolbar read the library again, and sync with paired iPhones when sync is enabled.
+- Settings › Devices sets up library sync, pairs iPhones with a QR pairing code, and manages paired devices (rename, pause or resume, update access tokens, allow or block deletions, forget, or reset). Pinax bundles `pinax-sync` and installs or updates it from the pane.
+- Settings › Compress › Show scale as switches compression sliders and labels between Quality (positive percentages) and Compression (negative reduction percentages), while keeping the bar direction and Normal/Aggressive ticks consistent across Settings, the Compress zone, Batch Compress, Projects, and Optimize.
+- Settings › Drop Zone › Look adds a per-zone Separate size while dragging toggle and Dragging & Empty size setting.
+
+### Changed
+- The Upload Zone and Compress Zone can now be resized down to 280 pt tall.
+
+### Fixed
+- Dragging unsupported files (such as videos, archives, or macOS packages) no longer wakes up or highlights the Upload or Compress drop zones, and unsupported files are rejected immediately before reading them into memory.
 
 ## 0.4.8 — 2026-12-23
 
