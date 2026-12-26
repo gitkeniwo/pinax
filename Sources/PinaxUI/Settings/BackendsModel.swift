@@ -9,12 +9,14 @@ public struct BackendListRow: Identifiable, Equatable, Sendable {
   public let kind: String
   public let bucket: String
   public let urlPrefix: String
+  public let endpoint: String
 
-  public init(slug: String, kind: String, bucket: String, urlPrefix: String) {
+  public init(slug: String, kind: String, bucket: String, urlPrefix: String, endpoint: String = "") {
     self.slug = slug
     self.kind = kind
     self.bucket = bucket
     self.urlPrefix = urlPrefix
+    self.endpoint = endpoint
   }
 }
 
@@ -162,7 +164,9 @@ public struct CatalogBackendsReader: BackendsReading, BackendsWriting, BackendCr
     let database = database
     return try await Task.detached {
       try CatalogConfiguration.backends(in: database).map {
-        BackendListRow(slug: $0.slug, kind: $0.kind, bucket: $0.bucket, urlPrefix: $0.urlPrefix)
+        BackendListRow(
+          slug: $0.slug, kind: $0.kind, bucket: $0.bucket, urlPrefix: $0.urlPrefix,
+          endpoint: $0.endpoint)
       }
     }.value
   }

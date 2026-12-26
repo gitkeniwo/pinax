@@ -102,7 +102,7 @@ import Testing
       .dropZone: "DropZoneSettingsPane", .compress: "CompressSettingsPane",
       .gallery: "GallerySettingsPane",
       .libraries: "LibrariesSettingsPane", .projects: "ProjectsSettingsPane", .backends: "BackendsSettingsPane",
-      .maintenance: "MaintenanceSettingsPane",
+      .devices: "DevicesSettingsPane", .maintenance: "MaintenanceSettingsPane",
     ]
     for tab in SettingsTab.sidebarGroups.flatMap({ $0 }) {
       app.settingsTab = tab
@@ -117,13 +117,13 @@ import Testing
     }
   }
 
-  @Test("The sidebar lists the nine pages in four groups and picking a row turns the page")
+  @Test("The sidebar lists the ten pages in four groups and picking a row turns the page")
   func settingsSidebarTurnsThePage() async throws {
     let (app, directory) = try await makeApp()
     defer { try? FileManager.default.removeItem(at: directory) }
     #expect(SettingsTab.sidebarGroups.map { $0.map(\.title) } == [
       ["General", "Appearance"], ["Drop Zone", "Compress", "Gallery"],
-      ["Libraries", "Projects", "Backends"], ["Maintenance"],
+      ["Libraries", "Projects", "Backends", "Devices"], ["Maintenance"],
     ])
     // The sidebar the app installs, its binding: a pick writes `settingsTab`,
     // which the menu bar's ⌘, and Show in Settings also write.
@@ -444,7 +444,7 @@ import Testing
     return found
   }
 
-  @Test("The eight settings pages, as the app installs them, at their page width: no row cut off, nothing scrolls sideways")
+  @Test("The nine settings pages, as the app installs them, at their page width: no row cut off, nothing scrolls sideways")
   func noPageClipsAtTheWidth() async throws {
     let (app, directory) = try await makeApp()
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -455,7 +455,7 @@ import Testing
       (.dropZone, "DropZoneSettingsPane"), (.gallery, "GallerySettingsPane"),
       (.libraries, "LibrariesSettingsPane"),
       (.projects, "ProjectsSettingsPane"), (.backends, "BackendsSettingsPane"),
-      (.maintenance, "MaintenanceSettingsPane"),
+      (.devices, "DevicesSettingsPane"), (.maintenance, "MaintenanceSettingsPane"),
     ] {
       app.settingsTab = tab
       let settings = PinaxSettingsView(preferences: app.preferences, app: app)
@@ -478,6 +478,7 @@ import Testing
         switch name {
         case "ProjectsSettingsPane": { app.projectSettings?.snapshot != nil }
         case "BackendsSettingsPane": { app.backends?.details != nil }
+        case "DevicesSettingsPane": { app.devices.state != .checking }
         case "MaintenanceSettingsPane": { app.maintenance?.report != nil }
         default: { true }
         }

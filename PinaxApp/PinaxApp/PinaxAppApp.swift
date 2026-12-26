@@ -5,7 +5,8 @@ import SwiftUI
 struct PinaxAppApp: App {
   @NSApplicationDelegateAdaptor(PinaxAppDelegate.self) private var appDelegate
   @StateObject private var app = PinaxAppModel(
-    library: LibraryList().startupSession(), previousInstance: PreviousInstance())
+    library: LibraryList().startupSession(), previousInstance: PreviousInstance(),
+    syncTool: SyncToolProcess())
 
   var body: some Scene {
     Window("Pinax", id: "gallery") {

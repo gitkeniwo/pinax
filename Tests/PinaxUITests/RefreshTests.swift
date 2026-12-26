@@ -59,6 +59,27 @@ import Testing
     #expect(reads == 2)
   }
 
+  @Test("A refresh syncs before it reads, and reads when that failed too")
+  func syncsFirst() async throws {
+    let (database, directory) = try makeUITestDatabase()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let model = makeModel(database, directory)
+    await model.loadInitialData()
+    var steps: [String] = []
+    var succeeds = false
+    model.onSync = {
+      steps.append("sync")
+      return succeeds
+    }
+    model.onRefresh = { steps.append("read") }
+    await model.refresh()
+    #expect(steps == ["sync", "read"])
+    #expect(model.syncFailedAt != nil && model.lastRefreshed != nil)
+    succeeds = true
+    await model.refresh()
+    #expect(model.syncFailedAt == nil)
+  }
+
   @Test("View ▸ Refresh is enabled once a library is open, and reads it")
   func menuItem() async throws {
     let (database, directory) = try makeUITestDatabase()
@@ -83,5 +104,8 @@ import Testing
     #expect(RefreshToolbarButton.help(lastRefreshed: nil) == "Refresh (⌘R)")
     #expect(
       RefreshToolbarButton.help(lastRefreshed: Date()).hasPrefix("Refresh (⌘R)\nLast refreshed "))
+    #expect(
+      RefreshToolbarButton.help(lastRefreshed: Date(), syncFailedAt: Date())
+        .hasPrefix("Refresh (⌘R)\nCouldn’t sync "))
   }
 }

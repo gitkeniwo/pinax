@@ -103,6 +103,8 @@ public final class PinaxAppModel: ObservableObject {
       if oldValue != menuBarStats { menuBarStateChanged.send() }
     }
   }
+  /// Settings ▸ Devices. It outlives the page, as a sync does.
+  public let devices: DevicesModel
   /// The Settings window's page; Add Source… and Open Project Settings…
   /// on the reports turn it to Projects.
   @Published public var settingsTab: SettingsTab = .general
@@ -236,6 +238,8 @@ public final class PinaxAppModel: ObservableObject {
   /// - Parameter previousInstance: the process to wait for before opening.
   /// - Parameter credentialExists: asks `keychain` by default, as does
   ///   `deletionRemote`.
+  /// - Parameter syncTool: publishes the library for the iPhone. Without one
+  ///   Settings ▸ Devices finds no tool, so no test runs the user's.
   public init(
     dockIcon: @MainActor (PreferencesStore) -> DockIconApplier = DockIconApplier.system,
     defaults: UserDefaults = .standard,
@@ -264,8 +268,10 @@ public final class PinaxAppModel: ObservableObject {
     picGoGalleryExists: @escaping @Sendable (URL) -> Bool = {
       FileManager.default.fileExists(atPath: $0.path)
     },
-    choosePicGoGallery: @escaping @MainActor (URL) -> URL? = PicGoGalleryOpenPanel.choose
+    choosePicGoGallery: @escaping @MainActor (URL) -> URL? = PicGoGalleryOpenPanel.choose,
+    syncTool: (any SyncToolRunning)? = nil
   ) {
+    devices = DevicesModel(tool: syncTool)
     self.keychain = keychain
     self.backendSetup = backendSetup
     self.loadPicGoConfig = loadPicGoConfig
@@ -931,6 +937,7 @@ public final class PinaxAppModel: ObservableObject {
       }
     }
     gallery.onOpenBackendSettings = { [weak self] slug in self?.showBackendSettings(slug: slug) }
+    gallery.onSync = { [weak self] in await self?.devices.syncForRefresh() ?? true }
     gallery.onRefresh = { [weak self] in await self?.refreshForGallery() }
     gallery.onDomainsChanged = { [weak self, weak backends, weak settings] in
       self?.invalidateMenuBarData()
