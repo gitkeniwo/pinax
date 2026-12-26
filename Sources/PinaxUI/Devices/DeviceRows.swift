@@ -13,6 +13,7 @@ struct DevicesPhonesSection: View {
   @ObservedObject var model: DevicesModel
   let status: SyncStatus
   let pair: () -> Void
+  var changeToken: () -> Void = {}
 
   var body: some View {
     let devices = model.listedDevices
@@ -63,7 +64,7 @@ struct DevicesPhonesSection: View {
             if let pairing = model.pairing {
               SettingsRowDivider()
               DevicePairingForm(
-                model: pairing, cancel: model.endPairing,
+                model: pairing, cancel: pairing.cancel,
                 submit: { model.submitPairing { NSApp.isActive } })
             }
           }
@@ -71,8 +72,20 @@ struct DevicesPhonesSection: View {
         .transition(.opacity)
       case .code:
         if let pairing = model.pairing, let code = pairing.code {
-          DeviceCodePage(model: pairing, code: code, close: model.endPairing)
-            .transition(.opacity)
+          DeviceCodePage(
+            model: pairing, code: code, pasteboard: model.pasteboard, close: model.endPairing
+          )
+          .transition(.opacity)
+        }
+      case .failed(let failure):
+        if let pairing = model.pairing {
+          DevicePairingFailurePage(
+            model: pairing, failure: failure,
+            retry: { model.submitPairing { NSApp.isActive } },
+            changeToken: changeToken,
+            close: model.endPairing
+          )
+          .transition(.opacity)
         }
       case .paired(let name):
         DevicePairedPage(name: name, close: model.endPairing)
@@ -88,22 +101,37 @@ struct DevicesPhonesSection: View {
       DevicePlusTile()
       SettingsRowLabel(
         title: model.devices.isEmpty ? "Pair your iPhone" : "Pair another iPhone",
-        subtitle: model.pairing == nil
-          ? DevicesSummary.pairing(status) : "It gets a token of its own.")
+        subtitle: pairSubtitle)
       if model.pairing == nil {
+        let isBusy = model.work == .pairingSaved
         Group {
           if model.devices.isEmpty {
-            DeviceProminentButton("Pair iPhone…", action: pair)
+            SpinningButton("Pair iPhone…", busy: "Checking", isBusy: isBusy, action: pair)
+              .buttonStyle(.borderedProminent)
+              .tint(PinaxPalette.accentFill)
           } else {
-            Button("Pair iPhone…", action: pair)
+            SpinningButton("Pair iPhone…", busy: "Checking", isBusy: isBusy, action: pair)
           }
         }
-        .disabled(status.snapshot == nil || model.isFormOpen)
+        .disabled(status.snapshot == nil || model.isFormOpen || model.work != nil)
       }
     }
     .padding(.vertical, Metrics.rowVerticalPadding)
     .padding(.horizontal, Metrics.rowHorizontalPadding)
     .frame(maxWidth: .infinity, minHeight: Metrics.rowMinHeight)
+  }
+
+  private var pairSubtitle: String {
+    guard let pairing = model.pairing else {
+      return DevicesSummary.pairing(status)
+    }
+    if pairing.isOneOffToken {
+      return "This token is for one iPhone and is not saved."
+    }
+    if pairing.showsRememberToggle {
+      return "iPhones get a token separate from this Mac’s."
+    }
+    return "It gets a token of its own."
   }
 }
 
@@ -196,7 +224,10 @@ private struct DeviceDetails: View {
         }
         SettingsRowDivider()
       }
-      SettingsRow(DeviceWords.hasTwoKeys(device) ? "Access keys" : "Access key") {
+      SettingsRow(
+        DeviceWords.hasTwoKeys(device) ? "Access keys" : "Access key",
+        subtitle: DeviceWords.sharedWith(device, among: model.devices)
+      ) {
         values(DeviceWords.keys(device))
         DeviceCloudflareButton(showsTokens: true)
           .help("Delete the key there to cut this iPhone off.")
@@ -343,6 +374,74 @@ enum DeviceWords {
   }
 
   static func ending(_ hint: String) -> String { "Ending \(hint)" }
+
+  static func sharedWith(_ device: SyncDevice, among devices: [SyncDevice]) -> String? {
+    guard device.isSeen, let keyHint = device.keyHint, !keyHint.isEmpty else { return nil }
+    let others = devices.filter {
+      $0.id != device.id && $0.isSeen && $0.keyHint == keyHint
+        && $0.uploadKeyHint == device.uploadKeyHint
+    }
+    guard !others.isEmpty else { return nil }
+    return "Shared with \(others.map(\.name).joined(separator: ", "))."
+  }
+
+  static func phoneTokenHasTwoKeys(_ token: SyncStatus.PhoneToken) -> Bool {
+    token.keyHint != nil && token.uploadKeyHint != nil && token.uploadKeyHint != token.keyHint
+  }
+
+  static func phoneTokenSubtitle(
+    _ token: SyncStatus.PhoneToken, isEditing: Bool = false
+  ) -> String {
+    if isEditing {
+      return token.state == .none
+        ? "Saved when you pair an iPhone."
+        : "Paired iPhones keep their own keys until you delete them in Cloudflare."
+    }
+    switch token.state {
+    case .none:
+      return "Saved when you pair an iPhone."
+    case .saved, .locked:
+      if phoneTokenHasTwoKeys(token) {
+        return "Used to pair iPhones."
+      }
+      switch token.canEdit {
+      case true: return "Used to pair iPhones. Upload and edit."
+      case false: return "Used to pair iPhones. View only."
+      case nil: return "Used to pair iPhones."
+      }
+    }
+  }
+
+  static func phoneTokenValues(_ token: SyncStatus.PhoneToken) -> [String] {
+    switch token.state {
+    case .none:
+      return ["None"]
+    case .locked:
+      return ["Locked"]
+    case .saved:
+      guard let keyHint = token.keyHint else { return [] }
+      if phoneTokenHasTwoKeys(token), let upload = token.uploadKeyHint {
+        return ["Syncing · ending \(keyHint)", "Images · ending \(upload)"]
+      }
+      return [ending(keyHint)]
+    }
+  }
+
+  static func phoneTokenUsedLine(keyHint: String?, uploadKeyHint: String?) -> String {
+    guard let keyHint, !keyHint.isEmpty else { return "Uses the saved token." }
+    if let uploadKeyHint, uploadKeyHint != keyHint {
+      return "Uses the saved tokens, ending \(keyHint) and \(uploadKeyHint)."
+    }
+    return "Uses the saved token, ending \(keyHint)."
+  }
+
+  static func phoneTokenRefusedSubtitle(keyHint: String?, uploadKeyHint: String?) -> String {
+    guard let keyHint, !keyHint.isEmpty else { return "It may have been deleted there." }
+    if let uploadKeyHint, uploadKeyHint != keyHint {
+      return "They end in \(keyHint) and \(uploadKeyHint). One may have been deleted there."
+    }
+    return "It ends in \(keyHint). It may have been deleted there."
+  }
 
   static let tokenPath = "R2 ▸ API Tokens ▸ Manage"
   static let keysOnce = "Cloudflare shows them only once."

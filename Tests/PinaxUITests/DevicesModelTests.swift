@@ -661,4 +661,271 @@ import Testing
     for _ in 0..<200 where pairing.code == nil { try await Task.sleep(for: .milliseconds(10)) }
     #expect(pairing.code != nil && !pairing.isCodeVisible)
   }
+
+  // MARK: - Saved iPhone token & shared keys
+
+  @Test("Shared with matches both keyHint and uploadKeyHint on seen devices only")
+  func sharedWithDevices() async throws {
+    let list = FakeSyncTool.devices([
+      ["id": "a", "name": "iPhone 17 Pro", "keyHint": "3f8a", "uploadKeyHint": "3f8a"],
+      ["id": "b", "name": "iPhone 16e", "keyHint": "3f8a", "uploadKeyHint": "3f8a"],
+      ["id": "c", "name": "iPhone Split", "keyHint": "3f8a", "uploadKeyHint": "9c21"],
+      ["id": "d", "name": "iPhone View", "kind": "view", "keyHint": "3f8a", "uploadKeyHint": nil],
+      ["id": "e", "name": "Pending", "isSeen": false, "keyHint": "3f8a", "uploadKeyHint": "3f8a"],
+      ["id": "f", "name": "Legacy A", "keyHint": nil, "uploadKeyHint": nil],
+      ["id": "g", "name": "Legacy B", "keyHint": nil, "uploadKeyHint": nil],
+      ["id": "h", "name": "iPhone Mini", "keyHint": "3f8a", "uploadKeyHint": "3f8a"],
+    ])
+    let model = DevicesModel(tool: FakeSyncTool.answering(devices: list))
+    await model.refresh()
+    let byID = Dictionary(uniqueKeysWithValues: model.devices.map { ($0.id, $0) })
+
+    #expect(
+      DeviceWords.sharedWith(try #require(byID["a"]), among: model.devices)
+        == "Shared with iPhone 16e, iPhone Mini.")
+    #expect(
+      DeviceWords.sharedWith(try #require(byID["b"]), among: model.devices)
+        == "Shared with iPhone 17 Pro, iPhone Mini.")
+    #expect(DeviceWords.sharedWith(try #require(byID["c"]), among: model.devices) == nil)
+    #expect(DeviceWords.sharedWith(try #require(byID["d"]), among: model.devices) == nil)
+    #expect(DeviceWords.sharedWith(try #require(byID["e"]), among: model.devices) == nil)
+    #expect(DeviceWords.sharedWith(try #require(byID["f"]), among: model.devices) == nil)
+  }
+
+  @Test("iPhone token words cover none, single, split, locked, and editing states")
+  func phoneTokenWords() {
+    let none = SyncStatus.PhoneToken(state: .none)
+    #expect(DeviceWords.phoneTokenSubtitle(none) == "Saved when you pair an iPhone.")
+    #expect(DeviceWords.phoneTokenValues(none) == ["None"])
+
+    let singleEdit = SyncStatus.PhoneToken(
+      state: .saved, keyHint: "3f8a", uploadKeyHint: "3f8a", canEdit: true)
+    #expect(
+      DeviceWords.phoneTokenSubtitle(singleEdit) == "Used to pair iPhones. Upload and edit.")
+    #expect(DeviceWords.phoneTokenValues(singleEdit) == ["Ending 3f8a"])
+    #expect(
+      DeviceWords.phoneTokenSubtitle(singleEdit, isEditing: true)
+        == "Paired iPhones keep their own keys until you delete them in Cloudflare.")
+
+    let viewOnly = SyncStatus.PhoneToken(state: .saved, keyHint: "3f8a", canEdit: false)
+    #expect(DeviceWords.phoneTokenSubtitle(viewOnly) == "Used to pair iPhones. View only.")
+
+    let split = SyncStatus.PhoneToken(
+      state: .saved, keyHint: "3f8a", uploadKeyHint: "9c21", canEdit: true)
+    #expect(DeviceWords.phoneTokenSubtitle(split) == "Used to pair iPhones.")
+    #expect(
+      DeviceWords.phoneTokenValues(split)
+        == ["Syncing · ending 3f8a", "Images · ending 9c21"])
+
+    let locked = SyncStatus.PhoneToken(state: .locked, canEdit: true)
+    #expect(DeviceWords.phoneTokenValues(locked) == ["Locked"])
+  }
+
+  private final class Box<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: Value
+    init(_ value: Value) { storage = value }
+    var value: Value {
+      get { lock.withLock { storage } }
+      set { lock.withLock { storage = newValue } }
+    }
+  }
+
+  @Test("First-time pairing with phoneToken none sends remember and refreshes status")
+  func pairingWithRemember() async throws {
+    let saved = Box(false)
+    let tool = FakeSyncTool { call in
+      switch call.arguments.first {
+      case "status":
+        return FakeSyncTool.status([
+          "phoneToken": saved.value
+            ? ["state": "saved", "keyHint": "3f8a", "uploadKeyHint": "3f8a", "canEdit": true]
+            : ["state": "none"]
+        ])
+      case "devices":
+        return FakeSyncTool.devices()
+      case "pair":
+        saved.value = true
+        return SyncToolOutput(status: 0, output: #"{"code":"pinax-pair:1:new"}"#)
+      default:
+        return SyncToolOutput(status: 0, output: "Done.")
+      }
+    }
+    let model = DevicesModel(tool: tool)
+    model.startRefreshing()
+    for _ in 0..<200 where model.status == nil { try await Task.sleep(for: .milliseconds(5)) }
+
+    model.beginPairing(backends: backends)
+    let pairing = try #require(model.pairing)
+    #expect(pairing.showsRememberToggle && pairing.remember)
+    pairing.accessKeyID = "phone-id"
+    pairing.secretAccessKey = "phone-secret"
+    await pairing.makeCode(listed: model.devices) { true }
+    #expect(pairing.step == .code && !pairing.issuedFromSavedToken)
+    let sentPair = try sent(tool)
+    #expect(sentPair["remember"] as? Bool == true)
+
+    for _ in 0..<200 where model.status?.phoneToken?.state != .saved {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(model.status?.phoneToken?.keyHint == "3f8a")
+    model.close()
+  }
+
+  @Test("Saved-token pairing issues code directly, and handles refused, locked, cancelled, offline, and Use Another Token")
+  func savedTokenPairingAndReasons() async throws {
+    enum Mode { case ok, refused, locked, cancelled, offline }
+    let mode = Box(Mode.refused)
+    let tokenHint = Box("3f8a")
+
+    let tool = FakeSyncTool { call in
+      switch call.arguments.first {
+      case "status":
+        return FakeSyncTool.status([
+          "phoneToken": [
+            "state": "saved", "keyHint": tokenHint.value, "uploadKeyHint": tokenHint.value,
+            "canEdit": true,
+          ]
+        ])
+      case "devices":
+        return FakeSyncTool.devices()
+      case "token" where call.arguments.dropFirst().first == "set":
+        tokenHint.value = "9b12"
+        return SyncToolOutput(
+          status: 0, output: #"{"keyHint":"9b12","uploadKeyHint":"9b12"}"#)
+      case "token" where call.arguments.dropFirst().first == "remove":
+        return SyncToolOutput(status: 0, output: #"{"removed":true}"#)
+      case "pair":
+        let input = call.input ?? ""
+        if input.contains(#""saved":true"#) {
+          switch mode.value {
+          case .ok:
+            return SyncToolOutput(status: 0, output: #"{"code":"pinax-pair:1:saved"}"#)
+          case .refused:
+            // Intentionally put misleading words in the message to verify selection is by reason.
+            return FakeSyncTool.refusal("Offline.", reason: "refused")
+          case .locked:
+            return FakeSyncTool.refusal("Refused.", reason: "locked")
+          case .cancelled:
+            return FakeSyncTool.refusal("Cancelled.", reason: "cancelled")
+          case .offline:
+            return FakeSyncTool.refusal("Cloudflare refused.", reason: "offline")
+          }
+        }
+        return SyncToolOutput(status: 0, output: #"{"code":"pinax-pair:1:oneoff"}"#)
+      default:
+        return SyncToolOutput(status: 0, output: "Done.")
+      }
+    }
+
+    let model = DevicesModel(tool: tool)
+    await model.refresh()
+
+    // 1. Offline -> failure(.offline) -> Try Again -> ok
+    mode.value = .offline
+    await model.pairWithSavedToken(backends: backends) { true }
+    var pairing = try #require(model.pairing)
+    guard case .failed(let offlineFailure) = pairing.step else {
+      Issue.record("Expected offline failure step")
+      return
+    }
+    #expect(offlineFailure.kind == .offline)
+
+    // Use Another Token -> Cancel returns to the previous failure view.
+    pairing.useAnotherToken()
+    #expect(pairing.step == .form && pairing.isOneOffToken && !pairing.showsRememberToggle)
+    pairing.cancel()
+    #expect(pairing.step == .failed(offlineFailure))
+
+    mode.value = .ok
+    await pairing.runRetrySaved { true }
+    #expect(pairing.step == .code && pairing.issuedFromSavedToken && pairing.isCodeVisible)
+
+    // Use Another Token from .code -> Cancel returns to .code.
+    pairing.useAnotherToken()
+    #expect(pairing.step == .form && !pairing.isCodeVisible)
+    pairing.cancel()
+    #expect(pairing.step == .code && pairing.isCodeVisible)
+
+    // Submitting Use Another Token omits remember and clears issuedFromSavedToken.
+    pairing.useAnotherToken()
+    pairing.accessKeyID = "one-off-id"
+    pairing.secretAccessKey = "one-off-secret"
+    await pairing.makeCode(listed: model.devices) { true }
+    #expect(pairing.step == .code && !pairing.issuedFromSavedToken)
+    #expect(try sent(tool)["remember"] == nil)
+    model.endPairing()
+
+    // 2. Locked & Cancelled -> failure(.locked) -> Try Again -> ok
+    for failureMode in [Mode.locked, Mode.cancelled] {
+      mode.value = failureMode
+      await model.pairWithSavedToken(backends: backends) { true }
+      pairing = try #require(model.pairing)
+      guard case .failed(let lockedFailure) = pairing.step else {
+        Issue.record("Expected locked failure step")
+        return
+      }
+      #expect(lockedFailure.kind == .locked)
+      model.endPairing()
+    }
+
+    // 3. Refused -> Change Token… -> Save -> automatically re-pairs and shows QR code
+    mode.value = .refused
+    await model.pairWithSavedToken(backends: backends) { true }
+    pairing = try #require(model.pairing)
+    guard case .failed(let refusedFailure) = pairing.step else {
+      Issue.record("Expected refused failure step")
+      return
+    }
+    #expect(refusedFailure.kind == .refused && refusedFailure.keyHint == "3f8a")
+
+    model.changeRefusedPhoneToken(backends: backends)
+    #expect(model.pairing == nil)
+    let phoneTokenForm = try #require(model.phoneToken)
+    #expect(phoneTokenForm.isChangingExisting && model.isFormOpen)
+    phoneTokenForm.entry.accessKeyID = "new-id"
+    phoneTokenForm.entry.secretAccessKey = "new-secret"
+    mode.value = .ok
+    await phoneTokenForm.save()
+    await model.followUp?.value
+
+    #expect(model.phoneToken == nil)
+    #expect(model.status?.phoneToken?.keyHint == "9b12")
+    let rePaired = try #require(model.pairing)
+    #expect(rePaired.step == .code && rePaired.issuedFromSavedToken)
+    #expect(rePaired.savedPhoneToken?.keyHint == "9b12")
+    model.endPairing()
+
+    // 4. Remove saved token
+    await model.removePhoneToken()
+    #expect(tool.calls.contains { $0.arguments == ["token", "remove", "--json"] })
+    model.close()
+  }
+
+  @Test("noToken reason during saved-token pairing refreshes and opens pairing form")
+  func noTokenReasonFallsBackToForm() async throws {
+    let hasToken = Box(true)
+    let tool = FakeSyncTool { call in
+      switch call.arguments.first {
+      case "status":
+        return FakeSyncTool.status([
+          "phoneToken": hasToken.value ? ["state": "saved", "keyHint": "3f8a"] : ["state": "none"]
+        ])
+      case "devices":
+        return FakeSyncTool.devices()
+      case "pair":
+        hasToken.value = false
+        return FakeSyncTool.refusal("No saved iPhone token.", reason: "noToken")
+      default:
+        return SyncToolOutput(status: 0, output: "Done.")
+      }
+    }
+    let model = DevicesModel(tool: tool)
+    await model.refresh()
+    await model.pairWithSavedToken(backends: backends) { true }
+    let pairing = try #require(model.pairing)
+    #expect(pairing.step == .form && pairing.showsRememberToggle)
+    #expect(model.status?.phoneToken?.state == SyncStatus.PhoneToken.State.none)
+    model.close()
+  }
 }

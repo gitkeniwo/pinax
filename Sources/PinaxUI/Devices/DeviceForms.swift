@@ -120,22 +120,23 @@ struct DevicePairingForm: View {
   let cancel: () -> Void
   let submit: () -> Void
 
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
   var body: some View {
     VStack(alignment: .leading, spacing: DesignMetrics.spacing.none) {
       VStack(alignment: .leading, spacing: DesignMetrics.spacing.none) {
-        uploads
-          .padding(.leading, DesignMetrics.devices.detailIndent)
-        SettingsRowDivider()
-        tokens
-        SettingsRowDivider()
-        if model.hasSeparateTokens {
-          keys(2, .syncing, "Paste the keys for syncing", subtitle: model.syncBucket)
+        DeviceTokenFieldsView(
+          entry: $model.entry,
+          accessKeyIDMessage: model.accessKeyIDMessage,
+          secretAccessKeyMessage: model.secretAccessKeyMessage,
+          cardError: model.cardError)
+        if model.showsRememberToggle {
           SettingsRowDivider()
-          keys(3, .images, "Paste the keys for images", subtitle: model.imageBucket ?? "")
-        } else {
-          keys(2, .syncing, "Paste its keys", subtitle: DeviceWords.keysOnce)
+          SettingsRow(
+            "Remember for other iPhones",
+            subtitle: "Kept in this Mac’s Keychain."
+          ) {
+            SettingsRowSwitch("Remember for other iPhones", isOn: $model.remember)
+          }
+          .padding(.leading, DesignMetrics.devices.detailIndent)
         }
       }
       .disabled(model.isWorking)
@@ -146,6 +147,56 @@ struct DevicePairingForm: View {
     }
     .onSubmit(submit)
   }
+}
+
+/// Inline form under the saved iPhone token row to add or replace it.
+struct DevicePhoneTokenForm: View {
+  @ObservedObject var model: DevicePhoneTokenModel
+  let cancel: () -> Void
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: DesignMetrics.spacing.none) {
+      DeviceTokenFieldsView(
+        entry: $model.entry,
+        accessKeyIDMessage: model.accessKeyIDMessage,
+        secretAccessKeyMessage: model.secretAccessKeyMessage,
+        cardError: model.cardError
+      )
+      .disabled(model.isWorking)
+      SettingsRowDivider()
+      DeviceFormFooter(
+        action: "Save", isWorking: model.isWorking, error: model.footerError,
+        canSubmit: model.canSubmit, cancel: cancel, submit: model.submit)
+    }
+    .onSubmit(model.submit)
+  }
+}
+
+/// Shared fields for entering an iPhone token (used for pairing and saving).
+private struct DeviceTokenFieldsView: View {
+  @Binding var entry: PhoneTokenEntry
+  let accessKeyIDMessage: (PhoneTokenEntry.KeyUse) -> String?
+  let secretAccessKeyMessage: (PhoneTokenEntry.KeyUse) -> String?
+  let cardError: (PhoneTokenEntry.KeyUse) -> String?
+
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: DesignMetrics.spacing.none) {
+      uploads
+        .padding(.leading, DesignMetrics.devices.detailIndent)
+      SettingsRowDivider()
+      tokens
+      SettingsRowDivider()
+      if entry.hasSeparateTokens {
+        keys(2, .syncing, "Paste the keys for syncing", subtitle: entry.syncBucket)
+        SettingsRowDivider()
+        keys(3, .images, "Paste the keys for images", subtitle: entry.imageBucket ?? "")
+      } else {
+        keys(2, .syncing, "Paste its keys", subtitle: DeviceWords.keysOnce)
+      }
+    }
+  }
 
   private func animated(_ binding: Binding<Bool>) -> Binding<Bool> {
     binding.animation(DeviceMotion.expand(reducesMotion: reduceMotion))
@@ -154,18 +205,18 @@ struct DevicePairingForm: View {
   @ViewBuilder private var uploads: some View {
     SettingsRow(
       "Allow uploads and edits",
-      subtitle: model.backends.isEmpty ? "Open the synced library in Pinax to allow this." : nil
+      subtitle: entry.backends.isEmpty ? "Open the synced library in Pinax to allow this." : nil
     ) {
-      SettingsRowSwitch("Allow uploads and edits", isOn: animated($model.allowsUploads))
-        .disabled(model.backends.isEmpty)
+      SettingsRowSwitch("Allow uploads and edits", isOn: animated($entry.allowsUploads))
+        .disabled(entry.backends.isEmpty)
     }
-    if model.allowsUploads, model.backends.count > 1 {
+    if entry.allowsUploads, entry.backends.count > 1 {
       SettingsRowDivider()
       SetupFieldRow {
         Text("Backend")
       } field: {
-        Picker("Backend", selection: $model.backendSlug) {
-          ForEach(model.backends) { Text($0.slug).tag($0.slug) }
+        Picker("Backend", selection: $entry.backendSlug) {
+          ForEach(entry.backends) { Text($0.slug).tag($0.slug) }
         }
       }
     }
@@ -173,25 +224,25 @@ struct DevicePairingForm: View {
 
   private var tokens: some View {
     DeviceStep(
-      1, model.hasSeparateTokens ? "Create two API tokens" : "Create an API token",
+      1, entry.hasSeparateTokens ? "Create two API tokens" : "Create an API token",
       subtitle: DeviceWords.tokenPath
     ) {
       DeviceCloudflareButton()
     } details: {
-      DeviceValueRow("Permission", [model.permission])
+      DeviceValueRow("Permission", [entry.permission])
       SettingsRowDivider()
-      if model.hasSeparateTokens {
-        DeviceValueRow("Bucket for syncing", [model.syncBucket])
+      if entry.hasSeparateTokens {
+        DeviceValueRow("Bucket for syncing", [entry.syncBucket])
         SettingsRowDivider()
-        DeviceValueRow("Bucket for images", [model.imageBucket ?? ""])
+        DeviceValueRow("Bucket for images", [entry.imageBucket ?? ""])
       } else {
-        DeviceValueRow(model.buckets.count > 1 ? "Buckets" : "Bucket", model.buckets)
+        DeviceValueRow(entry.buckets.count > 1 ? "Buckets" : "Bucket", entry.buckets)
       }
-      if model.allowsUploads {
+      if entry.allowsUploads {
         SettingsRowDivider()
         SettingsRow("Separate token for each bucket") {
           SettingsRowSwitch(
-            "Separate token for each bucket", isOn: animated($model.usesSeparateTokens))
+            "Separate token for each bucket", isOn: animated($entry.usesSeparateTokens))
         }
       }
     }
@@ -199,15 +250,14 @@ struct DevicePairingForm: View {
 
   /// A token's fields, with what the tool said about it under them.
   private func keys(
-    _ step: Int, _ use: DevicePairingModel.KeyUse, _ title: String, subtitle: String
+    _ step: Int, _ use: PhoneTokenEntry.KeyUse, _ title: String, subtitle: String
   ) -> some View {
     DeviceStep(step, title, subtitle: subtitle) {
       DeviceKeyRows(
-        accessKeyID: use == .syncing ? $model.accessKeyID : $model.uploadAccessKeyID,
-        secretAccessKey: use == .syncing
-          ? $model.secretAccessKey : $model.uploadSecretAccessKey,
-        accessKeyIDMessage: model.accessKeyIDMessage(use),
-        secretAccessKeyMessage: model.secretAccessKeyMessage(use) ?? model.cardError(use))
+        accessKeyID: use == .syncing ? $entry.accessKeyID : $entry.uploadAccessKeyID,
+        secretAccessKey: use == .syncing ? $entry.secretAccessKey : $entry.uploadSecretAccessKey,
+        accessKeyIDMessage: accessKeyIDMessage(use),
+        secretAccessKeyMessage: secretAccessKeyMessage(use) ?? cardError(use))
     }
   }
 }
@@ -216,6 +266,7 @@ struct DevicePairingForm: View {
 struct DeviceCodePage: View {
   @ObservedObject var model: DevicePairingModel
   let code: PairingCode
+  @ObservedObject var pasteboard: PairingCodePasteboard
   let close: () -> Void
 
   var body: some View {
@@ -238,13 +289,50 @@ struct DeviceCodePage: View {
         }
       }
       VStack(spacing: DesignMetrics.spacing.m) {
-        Text("The code holds the iPhone’s keys. Show it to no one else.")
-          .pinaxSecondary()
-        DeviceProminentButton("Done", action: close)
+        Text(
+          model.isCopiedCodeArmed
+            ? "Paste it in Pinax on your iPhone. The clipboard is cleared in a minute."
+            : "The code holds the iPhone’s keys. Show it to no one else."
+        )
+        .pinaxSecondary()
+        .multilineTextAlignment(.center)
+        HStack(spacing: DesignMetrics.spacing.s) {
+          Button(action: model.copyCode) {
+            ZStack {
+              Text("Copy Code")
+                .opacity(pasteboard.showsCopied ? 0 : 1)
+                .accessibilityHidden(pasteboard.showsCopied)
+              Label("Copied", systemImage: "checkmark")
+                .labelStyle(.titleAndIcon)
+                .opacity(pasteboard.showsCopied ? 1 : 0)
+                .accessibilityHidden(!pasteboard.showsCopied)
+            }
+          }
+          .accessibilityLabel(pasteboard.showsCopied ? "Copied" : "Copy Code")
+          DeviceProminentButton("Done", action: close)
+        }
+        if model.issuedFromSavedToken {
+          savedTokenFooter
+            .padding(.top, DesignMetrics.spacing.xs)
+        }
       }
     }
     .padding(DesignMetrics.devices.pagePadding)
     .frame(maxWidth: .infinity)
+  }
+
+  private var savedTokenFooter: some View {
+    HStack(spacing: DesignMetrics.spacing.xs) {
+      Text(
+        DeviceWords.phoneTokenUsedLine(
+          keyHint: model.savedPhoneToken?.keyHint,
+          uploadKeyHint: model.savedPhoneToken?.uploadKeyHint)
+      )
+      .foregroundStyle(.secondary)
+      Button("Use Another Token…") { model.useAnotherToken() }
+        .buttonStyle(.link)
+    }
+    .font(.subheadline)
   }
 
   private func step(_ number: Int, _ text: String) -> some View {
@@ -270,6 +358,94 @@ struct DeviceCodePage: View {
     .background(
       PinaxPalette.band,
       in: RoundedRectangle(cornerRadius: DesignMetrics.devices.codeCardRadius, style: .continuous))
+  }
+}
+
+/// Reason-based failure card shown in place of the QR code when pairing with the
+/// saved token fails.
+struct DevicePairingFailurePage: View {
+  @ObservedObject var model: DevicePairingModel
+  let failure: DevicePairingModel.SavedFailure
+  let retry: () -> Void
+  let changeToken: () -> Void
+  let close: () -> Void
+
+  var body: some View {
+    VStack(spacing: DesignMetrics.spacing.l) {
+      card
+      Button("Cancel", action: close)
+      Button("Use Another Token…") { model.useAnotherToken() }
+        .buttonStyle(.link)
+        .font(.subheadline)
+        .disabled(model.isWorking)
+    }
+    .padding(DesignMetrics.devices.pagePadding)
+    .frame(maxWidth: .infinity)
+  }
+
+  private var card: some View {
+    VStack(spacing: DesignMetrics.spacing.m) {
+      Image(systemName: symbol)
+        .font(.system(size: DesignMetrics.devices.hiddenSymbolSize))
+        .foregroundStyle(.secondary)
+        .accessibilityHidden(true)
+      VStack(spacing: DesignMetrics.spacing.xs) {
+        Text(title)
+          .pinaxRowTitle()
+          .multilineTextAlignment(.center)
+        Text(subtitle)
+          .pinaxSecondary()
+          .multilineTextAlignment(.center)
+      }
+      .padding(.horizontal, DesignMetrics.devices.pagePadding)
+      action
+    }
+    .frame(width: DesignMetrics.devices.codeCardSize, height: DesignMetrics.devices.codeCardSize)
+    .background(
+      PinaxPalette.band,
+      in: RoundedRectangle(cornerRadius: DesignMetrics.devices.codeCardRadius, style: .continuous))
+  }
+
+  private var symbol: String {
+    switch failure.kind {
+    case .refused: "key.fill"
+    case .locked: "lock.fill"
+    case .offline: "wifi.slash"
+    case .other: "exclamationmark.triangle.fill"
+    }
+  }
+
+  private var title: String {
+    switch failure.kind {
+    case .refused: "Cloudflare refused the saved token"
+    case .locked: "The saved token is locked"
+    case .offline: "No Connection"
+    case .other: "Could not show the code"
+    }
+  }
+
+  private var subtitle: String {
+    switch failure.kind {
+    case .refused:
+      DeviceWords.phoneTokenRefusedSubtitle(
+        keyHint: failure.keyHint, uploadKeyHint: failure.uploadKeyHint)
+    case .locked:
+      "Use Touch ID or your password to show the code."
+    case .offline:
+      "Check your internet connection and try again."
+    case .other:
+      failure.message
+    }
+  }
+
+  @ViewBuilder private var action: some View {
+    switch failure.kind {
+    case .refused:
+      DeviceProminentButton("Change Token…", action: changeToken)
+    case .locked, .offline, .other:
+      SpinningButton("Try Again", busy: "Checking", isBusy: model.isWorking, action: retry)
+        .disabled(model.isWorking)
+    }
   }
 }
 

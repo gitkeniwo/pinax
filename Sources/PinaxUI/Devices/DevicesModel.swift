@@ -25,6 +25,8 @@ public final class DevicesModel: ObservableObject {
     case settingUp(isSwitching: Bool)
     case allowingDeletes
     case stopping
+    case removingPhoneToken
+    case pairingSaved
   }
 
   struct Failure: Equatable {
@@ -42,6 +44,8 @@ public final class DevicesModel: ObservableObject {
   @Published var forgetting: SyncDevice?
   /// The user is asked whether to stop syncing.
   @Published var isConfirmingStop = false
+  /// The user is asked whether to remove the saved iPhone token.
+  @Published var isConfirmingRemovePhoneToken = false
   /// macOS was asked for the image buckets; what is still closed stayed so.
   @Published private(set) var hasAskedToDelete = false
   /// An answer is on its way; what is shown is the one before.
@@ -49,15 +53,17 @@ public final class DevicesModel: ObservableObject {
   @Published private(set) var work: Work?
   /// Why the last sync or switch failed, until the next one.
   @Published private(set) var failure: Failure?
-  /// The open form. Only one of the two is ever open, and what was typed or
-  /// drawn in it stays until its own button, or the window's, closes it.
+  /// The open form. Only one is ever open, and what was typed or drawn in it
+  /// stays until its own button, or the window's, closes it.
   @Published private(set) var setup: DeviceSetupModel?
+  @Published private(set) var phoneToken: DevicePhoneTokenModel?
   @Published private(set) var pairing: DevicePairingModel?
 
   /// Why the installed tool, older than the app's, could not be replaced.
   @Published private(set) var updateProblem: String?
 
   let client: SyncToolClient
+  let pasteboard: PairingCodePasteboard
   /// The update begun at launch; gives its problem.
   private var update: Task<String?, Never>?
   private static let refreshInterval = Duration.seconds(60)
@@ -67,14 +73,16 @@ public final class DevicesModel: ObservableObject {
   private var refreshTask: Task<Void, Never>?
   private var isShown = false
   private var pairingSteps: AnyCancellable?
+  private var pairSavedTask: Task<Void, Never>?
   private var run: Task<Void, any Error>?
   /// What a first setup goes on to do.
   private(set) var followUp: Task<Void, Never>?
   private var generation = 0
 
   /// An installed tool older than the app's is replaced at once, quietly.
-  init(tool: (any SyncToolRunning)?) {
+  init(tool: (any SyncToolRunning)?, pasteboard: PairingCodePasteboard? = nil) {
     client = SyncToolClient(tool: tool)
+    self.pasteboard = pasteboard ?? PairingCodePasteboard()
     guard let tool else { return }
     update = Task.detached {
       do {
@@ -143,7 +151,11 @@ public final class DevicesModel: ObservableObject {
   /// The settings window closed: its forms and their keys go.
   func close() {
     stopRefreshing()
+    pairSavedTask?.cancel()
+    pairSavedTask = nil
+    if work == .pairingSaved { work = nil }
     cancelSetup()
+    cancelPhoneToken()
     endPairing()
   }
 
@@ -167,7 +179,8 @@ public final class DevicesModel: ObservableObject {
       let status = try await client.status()
       do {
         list = try await client.devices()
-      } catch SyncToolError.failed where status.tokenState != nil {
+      } catch SyncToolError.failed where status.tokenState != nil,
+        SyncToolError.refusal where status.tokenState != nil {
         // Without its token the tool cannot ask; the page must still offer a new one.
       }
       answer = .ready(status)
@@ -188,10 +201,12 @@ public final class DevicesModel: ObservableObject {
     if let list, devices != list.devices { devices = list.devices }
     if list != nil { pairing?.lookForPhone(in: devices) }
     if answer == .notSetUp {
+      cancelPhoneToken()
       endPairing()
       devices = []
       selectedDeviceID = nil
       hasAskedToDelete = false
+      isConfirmingRemovePhoneToken = false
     }
     if let failure, failure.work == .syncing, case .ready(let status) = answer,
       let last = status.lastRun, last.error == nil, last.startedAt > failure.at
@@ -322,6 +337,10 @@ public final class DevicesModel: ObservableObject {
     await perform(.stopping) { try await $0.reset() }
   }
 
+  func removePhoneToken() async {
+    await perform(.removingPhoneToken) { try await $0.removePhoneToken() }
+  }
+
   /// A new setup publishes at once and keeps doing so, so that pairing is next.
   /// A failure leaves the setup, with Sync Now and the switch to try again.
   private func finishSetup() async {
@@ -364,7 +383,7 @@ public final class DevicesModel: ObservableObject {
   // MARK: - Forms
 
   /// Opening another form would drop the keys typed in this one.
-  var isFormOpen: Bool { setup != nil || pairing != nil }
+  var isFormOpen: Bool { setup != nil || pairing != nil || phoneToken != nil }
 
   /// `open` is the library open in the app. Once another one is synced, the
   /// form offers both and keeps the synced one until told otherwise.
@@ -412,10 +431,132 @@ public final class DevicesModel: ObservableObject {
     setup = nil
   }
 
-  func beginPairing(backends: [BackendListRow]) {
+  func beginPhoneToken(
+    backends: [BackendListRow], returnsToPairing: Bool = false,
+    isAppActive: @escaping @MainActor () -> Bool = { true }
+  ) {
+    guard let status, status.phoneToken != nil, !isFormOpen else { return }
+    let model = DevicePhoneTokenModel(
+      client: client, syncBucket: status.bucket, macKeyHint: status.keyHint,
+      backends: backends,
+      isChangingExisting: status.phoneToken?.state != SyncStatus.PhoneToken.State.none)
+    model.onDone = { [weak self] in
+      guard let self else { return }
+      cancelPhoneToken()
+      failure = nil
+      if returnsToPairing {
+        followUp = Task {
+          await self.refresh()
+          await self.pairWithSavedToken(
+            backends: backends,
+            isWatched: { [weak self] in isAppActive() && self?.isShown == true })
+        }
+      } else {
+        refreshIfShown()
+      }
+    }
+    phoneToken = model
+  }
+
+  func cancelPhoneToken() {
+    phoneToken?.close()
+    phoneToken = nil
+  }
+
+  func changeRefusedPhoneToken(
+    backends: [BackendListRow], isAppActive: @escaping @MainActor () -> Bool = { true }
+  ) {
+    endPairing()
+    beginPhoneToken(backends: backends, returnsToPairing: true, isAppActive: isAppActive)
+  }
+
+  func beginPairing(
+    backends: [BackendListRow], isAppActive: @escaping @MainActor () -> Bool = { true }
+  ) {
+    guard let status, !isFormOpen else { return }
+    if let saved = status.phoneToken, saved.state != .none {
+      guard work == nil else { return }
+      pairSavedTask = Task {
+        await pairWithSavedToken(
+          backends: backends,
+          isWatched: { [weak self] in isAppActive() && self?.isShown == true })
+      }
+      return
+    }
+    openPairingForm(
+      backends: backends, showsRememberOption: status.phoneToken != nil,
+      isAppActive: isAppActive)
+  }
+
+  func pairWithSavedToken(
+    backends: [BackendListRow], isWatched: @escaping @MainActor () -> Bool
+  ) async {
+    guard let status, !isFormOpen, work == nil else { return }
+    work = .pairingSaved
+    refreshTask?.cancel()
+    let known = devices
+    defer {
+      if work == .pairingSaved { work = nil }
+      pairSavedTask = nil
+      if isShown { keepRefreshing(after: interval) }
+    }
+    do {
+      let text = try await client.pairSaved()
+      try Task.checkCancellation()
+      let model = DevicePairingModel(
+        client: client, syncBucket: status.bucket, macKeyHint: status.keyHint,
+        backends: backends, showsRememberOption: false, savedPhoneToken: status.phoneToken,
+        pasteboard: pasteboard)
+      attachPairing(model, backends: backends, isAppActive: isWatched)
+      model.presentSavedCode(text, listed: known, isWatched: isWatched)
+    } catch is CancellationError {
+    } catch let error as SyncToolError where error.reason == .noToken {
+      work = nil
+      await refresh()
+      openPairingForm(
+        backends: backends, showsRememberOption: self.status?.phoneToken != nil,
+        isAppActive: isWatched)
+    } catch {
+      let model = DevicePairingModel(
+        client: client, syncBucket: status.bucket, macKeyHint: status.keyHint,
+        backends: backends, showsRememberOption: false, savedPhoneToken: status.phoneToken,
+        pasteboard: pasteboard)
+      attachPairing(model, backends: backends, isAppActive: isWatched)
+      model.presentSavedFailure(error, known: known)
+    }
+  }
+
+  private func openPairingForm(
+    backends: [BackendListRow], showsRememberOption: Bool,
+    isAppActive: @escaping @MainActor () -> Bool
+  ) {
     guard let status, !isFormOpen else { return }
     let model = DevicePairingModel(
-      client: client, syncBucket: status.bucket, macKeyHint: status.keyHint, backends: backends)
+      client: client, syncBucket: status.bucket, macKeyHint: status.keyHint,
+      backends: backends, showsRememberOption: showsRememberOption,
+      savedPhoneToken: status.phoneToken, pasteboard: pasteboard)
+    attachPairing(model, backends: backends, isAppActive: isAppActive)
+  }
+
+  private func attachPairing(
+    _ model: DevicePairingModel, backends: [BackendListRow],
+    isAppActive: @escaping @MainActor () -> Bool
+  ) {
+    model.onEnd = { [weak self] in self?.endPairing() }
+    model.onSavedToken = { [weak self] in
+      guard let self else { return }
+      Task { await self.refresh() }
+    }
+    model.onNoSavedToken = { [weak self] in
+      guard let self else { return }
+      endPairing()
+      Task {
+        await self.refresh()
+        self.openPairingForm(
+          backends: backends, showsRememberOption: self.status?.phoneToken != nil,
+          isAppActive: isAppActive)
+      }
+    }
     // The page around the form moves with its steps.
     pairingSteps = model.$step.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] step in
       guard let self else { return }
@@ -427,7 +568,12 @@ public final class DevicesModel: ObservableObject {
 
   /// The code is shown at once only to someone looking at the page.
   func submitPairing(isAppActive: @escaping @MainActor () -> Bool) {
-    pairing?.submit(listed: devices) { [weak self] in isAppActive() && self?.isShown == true }
+    let isWatched: @MainActor () -> Bool = { [weak self] in isAppActive() && self?.isShown == true }
+    if case .failed = pairing?.step {
+      pairing?.retrySaved(listed: devices, isWatched: isWatched)
+    } else {
+      pairing?.submit(listed: devices, isWatched: isWatched)
+    }
   }
 
   func endPairing() {
@@ -571,28 +717,17 @@ struct KeyProblem: Equatable {
   }
 }
 
-/// Pair iPhone: the phone's keys, then the code that carries them.
-@MainActor
-final class DevicePairingModel: ObservableObject, Identifiable {
-  /// How long the code stays on screen.
-  static let visibleTime = Duration.seconds(120)
-
+/// Shared entry fields and validation for saving or pairing with an iPhone token.
+struct PhoneTokenEntry: Equatable, Sendable {
   /// What the two pairs of fields are for.
-  enum KeyUse: Equatable {
+  enum KeyUse: Equatable, Sendable {
     /// Also both uses, when one token serves them.
     case syncing
     case images
   }
 
-  enum Step: Equatable {
-    case form
-    case code
-    /// The phone with this name answered.
-    case paired(String)
-  }
-
   /// Where the tool's refusal is shown.
-  enum Place: Equatable {
+  enum Place: Equatable, Sendable {
     case footer
     /// Under the Access Key ID field.
     case accessKeyID(KeyUse)
@@ -600,7 +735,7 @@ final class DevicePairingModel: ObservableObject, Identifiable {
     case card(KeyUse)
   }
 
-  struct Refusal: Equatable {
+  struct Refusal: Equatable, Sendable {
     var message: String
     var place: Place
   }
@@ -612,41 +747,19 @@ final class DevicePairingModel: ObservableObject, Identifiable {
   /// is not the open one.
   let backends: [BackendListRow]
 
-  @Published var accessKeyID = "" { didSet { edited(oldValue != accessKeyID) } }
-  @Published var secretAccessKey = "" { didSet { edited(oldValue != secretAccessKey) } }
-  @Published var allowsUploads: Bool { didSet { edited(oldValue != allowsUploads) } }
+  var accessKeyID = ""
+  var secretAccessKey = ""
+  var allowsUploads: Bool
   /// A token for each bucket, as buckets in different accounts need.
-  @Published var usesSeparateTokens = false {
-    didSet { edited(oldValue != usesSeparateTokens) }
-  }
-  @Published var backendSlug: String { didSet { edited(oldValue != backendSlug) } }
-  @Published var uploadAccessKeyID = "" { didSet { edited(oldValue != uploadAccessKeyID) } }
-  @Published var uploadSecretAccessKey = "" {
-    didSet { edited(oldValue != uploadSecretAccessKey) }
-  }
-  @Published private(set) var isWorking = false
-  @Published private(set) var refusal: Refusal?
-  @Published private(set) var step = Step.form
-  @Published private(set) var code: PairingCode?
-  @Published private(set) var isCodeVisible = false
+  var usesSeparateTokens = false
+  var backendSlug: String
+  var uploadAccessKeyID = ""
+  var uploadSecretAccessKey = ""
 
-  private let client: SyncToolClient
-  private let sleep: @Sendable (Duration) async throws -> Void
-  private var task: Task<Void, Never>?
-  private var hiding: Task<Void, Never>?
-  /// The list before the code was asked for; nil while none is.
-  private var known: [SyncDevice]?
-
-  init(
-    client: SyncToolClient, syncBucket: String, macKeyHint: String? = nil,
-    backends: [BackendListRow],
-    sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
-  ) {
-    self.client = client
+  init(syncBucket: String, macKeyHint: String? = nil, backends: [BackendListRow]) {
     self.syncBucket = syncBucket
     self.macKeyHint = macKeyHint
     self.backends = backends
-    self.sleep = sleep
     allowsUploads = !backends.isEmpty
     backendSlug = backends.first?.slug ?? ""
   }
@@ -663,11 +776,13 @@ final class DevicePairingModel: ObservableObject, Identifiable {
     return [syncBucket, imageBucket]
   }
 
-  var error: String? { refusal?.message }
+  var canSubmit: Bool {
+    let keys = [accessKeyID, secretAccessKey]
+      + (hasSeparateTokens ? [uploadAccessKeyID, uploadSecretAccessKey] : [])
+    return keys.allSatisfy { !$0.trimmed.isEmpty }
+  }
 
-  /// What to say under the Access Key ID field of `use`. The Mac's hint only
-  /// advises: the tool decides.
-  func accessKeyIDMessage(_ use: KeyUse) -> String? {
+  func accessKeyIDMessage(_ use: KeyUse, refusal: Refusal?) -> String? {
     if let refusal, refusal.place == .accessKeyID(use) { return refusal.message }
     if let swapped = keyProblem(use).accessKeyID { return swapped }
     return isMacKey(use == .syncing ? accessKeyID : uploadAccessKeyID)
@@ -675,12 +790,6 @@ final class DevicePairingModel: ObservableObject, Identifiable {
   }
 
   func secretAccessKeyMessage(_ use: KeyUse) -> String? { keyProblem(use).secretAccessKey }
-
-  func cardError(_ use: KeyUse) -> String? {
-    refusal?.place == .card(use) ? refusal?.message : nil
-  }
-
-  var footerError: String? { refusal?.place == .footer ? refusal?.message : nil }
 
   private func keyProblem(_ use: KeyUse) -> KeyProblem {
     use == .syncing
@@ -693,7 +802,7 @@ final class DevicePairingModel: ObservableObject, Identifiable {
     return id.trimmed.hasSuffix(macKeyHint)
   }
 
-  private func place(of message: String) -> Place {
+  func place(of message: String) -> Place {
     if message == SyncToolClient.macToken {
       guard hasSeparateTokens else { return .accessKeyID(.syncing) }
       if isMacKey(accessKeyID) { return .accessKeyID(.syncing) }
@@ -710,15 +819,243 @@ final class DevicePairingModel: ObservableObject, Identifiable {
     return .footer
   }
 
-  private func edited(_ changed: Bool) {
-    if changed { refusal = nil }
+  func refusal(for error: Error) -> Refusal {
+    let message = UserFacingErrorMessage.resolve(error)
+    return Refusal(message: message, place: place(of: message))
   }
 
-  var canSubmit: Bool {
-    let keys = [accessKeyID, secretAccessKey]
-      + (hasSeparateTokens ? [uploadAccessKeyID, uploadSecretAccessKey] : [])
-    return !isWorking && keys.allSatisfy { !$0.trimmed.isEmpty }
+  func request(remember: Bool?) -> SyncPairingRequest {
+    let upload = hasSeparateTokens
+      ? (uploadAccessKeyID, uploadSecretAccessKey) : (accessKeyID, secretAccessKey)
+    return SyncPairingRequest(
+      accessKeyID: accessKeyID.trimmed, secretAccessKey: secretAccessKey.trimmed,
+      upload: allowsUploads
+        ? .init(
+          backend: backendSlug, accessKeyID: upload.0.trimmed,
+          secretAccessKey: upload.1.trimmed)
+        : nil,
+      remember: remember)
   }
+
+  mutating func clearKeys() {
+    accessKeyID = ""
+    secretAccessKey = ""
+    uploadAccessKeyID = ""
+    uploadSecretAccessKey = ""
+  }
+}
+
+/// Inline form to add or replace the saved iPhone token.
+@MainActor
+final class DevicePhoneTokenModel: ObservableObject, Identifiable {
+  let isChangingExisting: Bool
+  @Published var entry: PhoneTokenEntry {
+    didSet { if oldValue != entry { refusal = nil } }
+  }
+  @Published private(set) var isWorking = false
+  @Published private(set) var refusal: PhoneTokenEntry.Refusal?
+
+  var onDone: (() -> Void)?
+  private let client: SyncToolClient
+  private var task: Task<Void, Never>?
+
+  init(
+    client: SyncToolClient, syncBucket: String, macKeyHint: String? = nil,
+    backends: [BackendListRow], isChangingExisting: Bool
+  ) {
+    self.client = client
+    self.isChangingExisting = isChangingExisting
+    entry = PhoneTokenEntry(syncBucket: syncBucket, macKeyHint: macKeyHint, backends: backends)
+  }
+
+  var canSubmit: Bool { !isWorking && entry.canSubmit }
+  var footerError: String? { refusal?.place == .footer ? refusal?.message : nil }
+
+  func accessKeyIDMessage(_ use: PhoneTokenEntry.KeyUse) -> String? {
+    entry.accessKeyIDMessage(use, refusal: refusal)
+  }
+
+  func secretAccessKeyMessage(_ use: PhoneTokenEntry.KeyUse) -> String? {
+    entry.secretAccessKeyMessage(use)
+  }
+
+  func cardError(_ use: PhoneTokenEntry.KeyUse) -> String? {
+    refusal?.place == .card(use) ? refusal?.message : nil
+  }
+
+  func submit() {
+    guard canSubmit else { return }
+    task = Task { await save() }
+  }
+
+  func save() async {
+    isWorking = true
+    refusal = nil
+    defer { isWorking = false }
+    do {
+      _ = try await client.setPhoneToken(entry.request(remember: nil))
+      try Task.checkCancellation()
+      entry.clearKeys()
+      onDone?()
+    } catch is CancellationError {
+    } catch {
+      refusal = entry.refusal(for: error)
+    }
+  }
+
+  func close() {
+    task?.cancel()
+    task = nil
+    entry.clearKeys()
+  }
+}
+
+/// Pair iPhone: the phone's keys, then the code that carries them.
+@MainActor
+final class DevicePairingModel: ObservableObject, Identifiable {
+  /// How long the code stays on screen.
+  static let visibleTime = Duration.seconds(120)
+
+  typealias KeyUse = PhoneTokenEntry.KeyUse
+  typealias Place = PhoneTokenEntry.Place
+  typealias Refusal = PhoneTokenEntry.Refusal
+
+  enum SavedFailureKind: Equatable {
+    case refused
+    case locked
+    case offline
+    case other
+  }
+
+  struct SavedFailure: Equatable {
+    var kind: SavedFailureKind
+    var keyHint: String?
+    var uploadKeyHint: String?
+    var message: String
+
+    init(error: Error, phoneToken: SyncStatus.PhoneToken?) {
+      let reason = (error as? SyncToolError)?.reason
+      switch reason {
+      case .refused: kind = .refused
+      case .locked, .cancelled: kind = .locked
+      case .offline: kind = .offline
+      case .noToken, nil: kind = .other
+      }
+      keyHint = phoneToken?.keyHint
+      uploadKeyHint = phoneToken?.uploadKeyHint
+      message = UserFacingErrorMessage.resolve(error)
+    }
+  }
+
+  enum Step: Equatable {
+    case form
+    case code
+    case failed(SavedFailure)
+    /// The phone with this name answered.
+    case paired(String)
+  }
+
+  @Published var entry: PhoneTokenEntry {
+    didSet { if oldValue != entry { refusal = nil } }
+  }
+  @Published var remember = true
+  @Published private(set) var isWorking = false
+  @Published private(set) var refusal: Refusal?
+  @Published private(set) var step = Step.form
+  @Published private(set) var code: PairingCode?
+  @Published private(set) var codeText: String?
+  @Published private(set) var isCodeVisible = false
+  @Published private(set) var issuedFromSavedToken = false
+  @Published private(set) var isOneOffToken = false
+
+  let showsRememberOption: Bool
+  let savedPhoneToken: SyncStatus.PhoneToken?
+  let pasteboard: PairingCodePasteboard
+
+  var onEnd: (() -> Void)?
+  var onSavedToken: (() -> Void)?
+  var onNoSavedToken: (() -> Void)?
+
+  private let client: SyncToolClient
+  private let sleep: @Sendable (Duration) async throws -> Void
+  private var task: Task<Void, Never>?
+  private var hiding: Task<Void, Never>?
+  /// The list before the code was asked for; nil while none is.
+  private var known: [SyncDevice]?
+  private var previousStep: Step?
+
+  init(
+    client: SyncToolClient, syncBucket: String, macKeyHint: String? = nil,
+    backends: [BackendListRow],
+    showsRememberOption: Bool = false,
+    savedPhoneToken: SyncStatus.PhoneToken? = nil,
+    pasteboard: PairingCodePasteboard? = nil,
+    sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+  ) {
+    self.client = client
+    self.showsRememberOption = showsRememberOption
+    self.savedPhoneToken = savedPhoneToken
+    self.pasteboard = pasteboard ?? PairingCodePasteboard()
+    self.sleep = sleep
+    entry = PhoneTokenEntry(syncBucket: syncBucket, macKeyHint: macKeyHint, backends: backends)
+  }
+
+  var syncBucket: String { entry.syncBucket }
+  var macKeyHint: String? { entry.macKeyHint }
+  var backends: [BackendListRow] { entry.backends }
+
+  var accessKeyID: String {
+    get { entry.accessKeyID }
+    set { entry.accessKeyID = newValue }
+  }
+  var secretAccessKey: String {
+    get { entry.secretAccessKey }
+    set { entry.secretAccessKey = newValue }
+  }
+  var allowsUploads: Bool {
+    get { entry.allowsUploads }
+    set { entry.allowsUploads = newValue }
+  }
+  var usesSeparateTokens: Bool {
+    get { entry.usesSeparateTokens }
+    set { entry.usesSeparateTokens = newValue }
+  }
+  var backendSlug: String {
+    get { entry.backendSlug }
+    set { entry.backendSlug = newValue }
+  }
+  var uploadAccessKeyID: String {
+    get { entry.uploadAccessKeyID }
+    set { entry.uploadAccessKeyID = newValue }
+  }
+  var uploadSecretAccessKey: String {
+    get { entry.uploadSecretAccessKey }
+    set { entry.uploadSecretAccessKey = newValue }
+  }
+
+  var imageBucket: String? { entry.imageBucket }
+  var hasSeparateTokens: Bool { entry.hasSeparateTokens }
+  var permission: String { entry.permission }
+  var buckets: [String] { entry.buckets }
+  var error: String? { refusal?.message }
+  var showsRememberToggle: Bool { showsRememberOption && !isOneOffToken }
+  var isCopiedCodeArmed: Bool { codeText.map { pasteboard.isArmed(for: $0) } ?? false }
+
+  func accessKeyIDMessage(_ use: KeyUse) -> String? {
+    entry.accessKeyIDMessage(use, refusal: refusal)
+  }
+
+  func secretAccessKeyMessage(_ use: KeyUse) -> String? {
+    entry.secretAccessKeyMessage(use)
+  }
+
+  func cardError(_ use: KeyUse) -> String? {
+    refusal?.place == .card(use) ? refusal?.message : nil
+  }
+
+  var footerError: String? { refusal?.place == .footer ? refusal?.message : nil }
+
+  var canSubmit: Bool { !isWorking && entry.canSubmit }
 
   /// `listed` are the phones there are before this one.
   func submit(listed: [SyncDevice] = [], isWatched: @escaping @MainActor () -> Bool) {
@@ -737,29 +1074,104 @@ final class DevicePairingModel: ObservableObject, Identifiable {
       if code == nil { known = nil }
     }
     do {
-      let upload = hasSeparateTokens
-        ? (uploadAccessKeyID, uploadSecretAccessKey) : (accessKeyID, secretAccessKey)
-      let text = try await client.pair(
-        SyncPairingRequest(
-          accessKeyID: accessKeyID.trimmed, secretAccessKey: secretAccessKey.trimmed,
-          upload: allowsUploads
-            ? .init(
-              backend: backendSlug, accessKeyID: upload.0.trimmed,
-              secretAccessKey: upload.1.trimmed)
-            : nil))
+      let rememberChoice: Bool? = showsRememberToggle ? remember : nil
+      let text = try await client.pair(entry.request(remember: rememberChoice))
       try Task.checkCancellation()
       guard let code = PairingCode(text) else {
         refusal = Refusal(message: "The code could not be drawn.", place: .footer)
         return
       }
-      clearKeys()
+      entry.clearKeys()
       self.code = code
+      codeText = text
+      issuedFromSavedToken = false
+      isOneOffToken = false
+      previousStep = nil
       step = .code
       if isWatched() { showCode() }
+      if rememberChoice == true { onSavedToken?() }
     } catch is CancellationError {
     } catch {
-      let message = UserFacingErrorMessage.resolve(error)
-      refusal = Refusal(message: message, place: place(of: message))
+      refusal = entry.refusal(for: error)
+    }
+  }
+
+  func presentSavedCode(_ text: String, listed: [SyncDevice], isWatched: @MainActor () -> Bool) {
+    known = listed
+    guard let code = PairingCode(text) else {
+      presentSavedFailure(SyncToolError.failed("The code could not be drawn."), known: listed)
+      return
+    }
+    self.code = code
+    codeText = text
+    issuedFromSavedToken = true
+    isOneOffToken = false
+    previousStep = nil
+    step = .code
+    if isWatched() { showCode() }
+  }
+
+  func presentSavedFailure(_ error: Error, known: [SyncDevice]) {
+    self.known = known
+    hideCode()
+    code = nil
+    codeText = nil
+    step = .failed(SavedFailure(error: error, phoneToken: savedPhoneToken))
+  }
+
+  func retrySaved(listed: [SyncDevice]? = nil, isWatched: @escaping @MainActor () -> Bool) {
+    guard !isWorking else { return }
+    task = Task { await runRetrySaved(listed: listed, isWatched: isWatched) }
+  }
+
+  func runRetrySaved(listed: [SyncDevice]? = nil, isWatched: @MainActor () -> Bool) async {
+    isWorking = true
+    defer { isWorking = false }
+    let snapshotDevices = listed ?? known ?? []
+    do {
+      let text = try await client.pairSaved()
+      try Task.checkCancellation()
+      presentSavedCode(text, listed: snapshotDevices, isWatched: isWatched)
+    } catch is CancellationError {
+    } catch let error as SyncToolError where error.reason == .noToken {
+      onNoSavedToken?()
+    } catch {
+      presentSavedFailure(error, known: snapshotDevices)
+    }
+  }
+
+  func copyCode() {
+    guard let codeText else { return }
+    pasteboard.copy(codeText)
+  }
+
+  func useAnotherToken() {
+    guard !isWorking else { return }
+    switch step {
+    case .code, .failed:
+      previousStep = step
+    case .form, .paired:
+      break
+    }
+    hideCode()
+    entry.clearKeys()
+    refusal = nil
+    isOneOffToken = true
+    step = .form
+  }
+
+  func cancel() {
+    if let previous = previousStep {
+      task?.cancel()
+      task = nil
+      entry.clearKeys()
+      refusal = nil
+      isOneOffToken = false
+      previousStep = nil
+      step = previous
+      if previous == .code { showCode() }
+    } else {
+      onEnd?()
     }
   }
 
@@ -800,6 +1212,7 @@ final class DevicePairingModel: ObservableObject, Identifiable {
     guard let phone else { return }
     hideCode()
     code = nil
+    codeText = nil
     step = .paired(phone.name)
   }
 
@@ -808,15 +1221,10 @@ final class DevicePairingModel: ObservableObject, Identifiable {
     task = nil
     hideCode()
     code = nil
+    codeText = nil
     known = nil
-    clearKeys()
-  }
-
-  private func clearKeys() {
-    accessKeyID = ""
-    secretAccessKey = ""
-    uploadAccessKeyID = ""
-    uploadSecretAccessKey = ""
+    previousStep = nil
+    entry.clearKeys()
   }
 }
 

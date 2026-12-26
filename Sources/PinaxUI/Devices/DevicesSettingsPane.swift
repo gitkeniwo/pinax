@@ -21,6 +21,7 @@ struct DevicesSettingsPane: View {
 struct DevicesSettingsContent: View {
   /// Where the page scrolls to for a form that sets syncing up or changes it.
   private static let setupID = "setup"
+  private static let phoneTokenID = "phoneToken"
 
   @ObservedObject var model: DevicesModel
   let openLibrary: SyncLibrary
@@ -37,14 +38,18 @@ struct DevicesSettingsContent: View {
   private struct Openings: Equatable {
     var device: SyncDevice.ID?
     var setup: ObjectIdentifier?
+    var phoneToken: ObjectIdentifier?
     var pairing: ObjectIdentifier?
     var step: DevicePairingModel.Step?
+    var isPairingSaved: Bool
   }
 
   private var openings: Openings {
     Openings(
       device: model.selectedDeviceID, setup: model.setup.map(ObjectIdentifier.init),
-      pairing: model.pairing.map(ObjectIdentifier.init), step: model.pairing?.step)
+      phoneToken: model.phoneToken.map(ObjectIdentifier.init),
+      pairing: model.pairing.map(ObjectIdentifier.init), step: model.pairing?.step,
+      isPairingSaved: model.work == .pairingSaved)
   }
 
   var body: some View {
@@ -59,9 +64,19 @@ struct DevicesSettingsContent: View {
         ) {
           head
           if let status = model.status {
-            DevicesPhonesSection(model: model, status: status) {
-              model.beginPairing(backends: openLibrary.isSynced(by: status) ? backends : [])
-            }
+            DevicesPhonesSection(
+              model: model,
+              status: status,
+              pair: {
+                model.beginPairing(
+                  backends: openLibrary.isSynced(by: status) ? backends : [],
+                  isAppActive: { NSApp.isActive })
+              },
+              changeToken: {
+                model.changeRefusedPhoneToken(
+                  backends: openLibrary.isSynced(by: status) ? backends : [],
+                  isAppActive: { NSApp.isActive })
+              })
             syncing(status)
           } else if model.state == .missingTool || model.state == .outdatedTool,
             !model.isBundled, !model.canInstall || model.failure?.work == .installing
@@ -88,7 +103,12 @@ struct DevicesSettingsContent: View {
       model.pairing?.hideCode()
     }
     .onChange(of: openings) { old, new in
-      if old.setup != new.setup || old.pairing != new.pairing || old.step != new.step { showForm() }
+      if old.setup != new.setup || old.phoneToken != new.phoneToken
+        || old.pairing != new.pairing || old.step != new.step
+        || (!old.isPairingSaved && new.isPairingSaved)
+      {
+        showForm()
+      }
     }
     .alert("Stop syncing?", isPresented: $model.isConfirmingStop) {
       Button("Stop Syncing", role: .destructive) { Task { await model.stopSyncing() } }
@@ -96,14 +116,22 @@ struct DevicesSettingsContent: View {
     } message: {
       Text(DeviceWords.stopping)
     }
+    .alert("Remove the saved iPhone token?", isPresented: $model.isConfirmingRemovePhoneToken) {
+      Button("Remove", role: .destructive) { Task { await model.removePhoneToken() } }
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text("Paired iPhones keep their own keys until you delete them in Cloudflare.")
+    }
   }
 
   private func showForm() {
-    if model.pairing != nil {
+    if model.pairing != nil || model.work == .pairingSaved {
       // The heading too, while there is no phone between it and the form.
       scrollTarget =
         model.listedDevices.isEmpty
         ? DevicesPhonesSection.sectionID : DevicesPhonesSection.pairingID
+    } else if model.phoneToken != nil {
+      scrollTarget = Self.phoneTokenID
     } else if model.setup != nil {
       scrollTarget = Self.setupID
     }
@@ -232,6 +260,11 @@ struct DevicesSettingsContent: View {
             form(.token)
             SettingsRowDivider()
           }
+          if let phoneToken = status.phoneToken {
+            phoneTokenRow(status, phoneToken)
+            phoneTokenForm()
+            SettingsRowDivider()
+          }
           deletes(status)
           automatic(status)
           files(status)
@@ -267,6 +300,54 @@ struct DevicesSettingsContent: View {
         SettingsRowDivider()
         DeviceSetupForm(model: setup, placement: .row, cancel: model.cancelSetup)
           .id(Self.setupID)
+      }
+    }
+  }
+
+  private func phoneTokenRow(_ status: SyncStatus, _ phoneToken: SyncStatus.PhoneToken) -> some View {
+    let isEditing = model.phoneToken != nil
+    let lines = DeviceWords.phoneTokenValues(phoneToken)
+    return SettingsRow(
+      "iPhone token",
+      subtitle: DeviceWords.phoneTokenSubtitle(phoneToken, isEditing: isEditing)
+    ) {
+      if !lines.isEmpty && (phoneToken.state != .none || !isEditing) {
+        VStack(alignment: .trailing, spacing: Metrics.rowSubtitleSpacing) {
+          ForEach(lines, id: \.self) { line in
+            value(line)
+          }
+        }
+      }
+      if !isEditing {
+        if phoneToken.state == .none {
+          Button("Add…") {
+            model.beginPhoneToken(
+              backends: openLibrary.isSynced(by: status) ? backends : [],
+              isAppActive: { NSApp.isActive })
+          }
+          .disabled(model.work != nil || model.isFormOpen)
+        } else {
+          Button("Change…") {
+            model.beginPhoneToken(
+              backends: openLibrary.isSynced(by: status) ? backends : [],
+              isAppActive: { NSApp.isActive })
+          }
+          .disabled(model.work != nil || model.isFormOpen)
+          Button("Remove…") {
+            model.isConfirmingRemovePhoneToken = true
+          }
+          .disabled(model.work != nil || model.isFormOpen)
+        }
+      }
+    }
+    .id(Self.phoneTokenID)
+  }
+
+  private func phoneTokenForm() -> some View {
+    DeviceDisclosure(isOpen: model.phoneToken != nil) {
+      if let formModel = model.phoneToken {
+        SettingsRowDivider()
+        DevicePhoneTokenForm(model: formModel, cancel: model.cancelPhoneToken)
       }
     }
   }
@@ -353,7 +434,7 @@ struct DevicesSettingsContent: View {
 }
 
 /// The label keeps the button's width under the spinner.
-private struct SpinningButton: View {
+struct SpinningButton: View {
   let title: String
   let busy: String
   let isBusy: Bool
@@ -485,6 +566,8 @@ struct DevicesSummary: Equatable {
     case .settingUp: "Syncing failed"
     case .allowingDeletes: "Deleting was not allowed"
     case .stopping: "Syncing did not stop"
+    case .removingPhoneToken: "The saved iPhone token was not removed"
+    case .pairingSaved: "Could not pair iPhone"
     }
   }
 

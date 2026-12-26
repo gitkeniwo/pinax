@@ -9,16 +9,21 @@ import Testing
 @Suite(.serialized) struct DevicesPageTests {
   private let width = DesignMetrics.settings.contentWidth
 
-  private func model() async -> DevicesModel {
-    let status = FakeSyncTool.status([
+  private func model(
+    phoneToken: [String: Any?]? = nil,
+    pairResult: SyncToolOutput = SyncToolOutput(status: 0, output: #"{"code":"pinax-pair:1:abc"}"#)
+  ) async -> DevicesModel {
+    var fields: [String: Any?] = [
       "endpoint": "https://account.r2.cloudflarestorage.com", "keyHint": "7f51",
-    ])
+    ]
+    if let phoneToken { fields["phoneToken"] = phoneToken }
+    let status = FakeSyncTool.status(fields)
     let model = DevicesModel(
       tool: FakeSyncTool { call in
         switch call.arguments.first {
         case "status": status
         case "devices": FakeSyncTool.devices([[:]])
-        case "pair": SyncToolOutput(status: 0, output: #"{"code":"pinax-pair:1:abc"}"#)
+        case "pair": pairResult
         default: SyncToolOutput(status: 0, output: "Done.")
         }
       })
@@ -84,6 +89,37 @@ import Testing
     model.beginTokenChange()
     #expect(try await settled(scroll).minY > form)
     #expect(isInColumn())
+    model.close()
+  }
+
+  @Test("iPhone token inline form and saved-token failure card keep the page width and scroll")
+  func savedPhoneTokenOpenings() async throws {
+    let model = await model(
+      phoneToken: ["state": "saved", "keyHint": "3f8a", "uploadKeyHint": "3f8a", "canEdit": true],
+      pairResult: FakeSyncTool.refusal("Refused.", reason: "refused"))
+    let library = SyncLibrary(name: "Pinax", path: "/tmp/library/catalog.sqlite")
+    let backend = BackendListRow(slug: "r2", kind: "s3", bucket: "images", urlPrefix: "")
+    let host = NSHostingView(
+      rootView: DevicesSettingsContent(model: model, openLibrary: library, backends: [backend]))
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: width, height: DesignMetrics.settings.minHeight),
+      styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    window.orderFront(nil)
+    defer { window.orderOut(nil) }
+    try await Task.sleep(for: .milliseconds(300))
+    let scroll = try #require(scrollView(in: host))
+    let document = try #require(scroll.documentView)
+    func isInColumn() -> Bool { document.frame.width == scroll.contentSize.width }
+
+    await model.pairWithSavedToken(backends: [backend]) { true }
+    let failureY = try await settled(scroll).minY
+    #expect(failureY > 0 && isInColumn())
+
+    model.changeRefusedPhoneToken(backends: [backend])
+    let tokenFormY = try await settled(scroll).minY
+    #expect(tokenFormY > failureY && isInColumn())
     model.close()
   }
 
