@@ -319,9 +319,9 @@ struct CompressZoneView: View {
   /// The header pill: Compress, and behind it the quick settings.
   private var quickMenu: some View {
     Menu {
-      Picker("Compression", selection: $preferences.quality) {
+      Picker(preferences.scaleMode.rowTitle, selection: $preferences.quality) {
         ForEach(Self.qualityChoices(current: preferences.quality), id: \.self) { quality in
-          Text("\(quality.percent)%").tag(quality)
+          Text(preferences.scaleMode.formattedPercent(for: quality.percent)).tag(quality)
         }
       }
       Picker(CompressSettingsPane.sameFormatTitle, selection: $preferences.sameFormat) {

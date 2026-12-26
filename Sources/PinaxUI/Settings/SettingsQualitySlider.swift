@@ -9,17 +9,24 @@ private typealias Metrics = DesignMetrics.settings
 struct SettingsQualitySlider: View {
   let title: String
   @Binding var quality: CompressionQuality
+  private let explicitMode: CompressionScaleMode?
+  @AppStorage(CompressionScaleMode.storageKey) private var storedMode: CompressionScaleMode = .quality
 
-  init(_ title: String, quality: Binding<CompressionQuality>) {
+  private var activeMode: CompressionScaleMode {
+    explicitMode ?? storedMode
+  }
+
+  init(_ title: String, quality: Binding<CompressionQuality>, mode: CompressionScaleMode? = nil) {
     self.title = title
     self._quality = quality
+    self.explicitMode = mode
   }
 
   static let scale = SettingsCapsuleSlider.Scale(
     range: CompressionQuality.range, step: 1, ticks: CompressionQuality.ticks)
   static let bounds = Double(CompressionQuality.range.lowerBound)...Double(CompressionQuality.range.upperBound)
 
-  /// Horizontal fill width (pt) for `percent` (clamped to 5...100).
+  /// Horizontal divider coordinate (pt) for `percent` (clamped to 5...100).
   /// Formula: `x = (p - 5) * 220 / 95`.
   static func x(forPercent percent: Int) -> CGFloat {
     SettingsCapsuleSlider.x(for: percent, in: scale)
@@ -30,7 +37,7 @@ struct SettingsQualitySlider: View {
     SettingsCapsuleSlider.value(forX: x, in: scale)
   }
 
-  /// Display preset label shown at the trailing edge for exact reference values only.
+  /// Display preset label for exact reference values only.
   static func presetLabel(for percent: Int) -> String? {
     switch percent {
     case 30: return "Normal"
@@ -39,27 +46,57 @@ struct SettingsQualitySlider: View {
     }
   }
 
-  /// Spoken accessibility value, e.g. `"30%, Normal"` or `"50%"`.
-  static func accessibilityValue(for quality: CompressionQuality) -> String {
-    SettingsCapsuleSlider.accessibilityValue(for: quality.percent, preset: presetLabel)
+  /// Spoken accessibility value, e.g. `"70%, Normal"` (Quality) or `"−30%, Normal"` (Compression).
+  static func accessibilityValue(
+    for quality: CompressionQuality, mode: CompressionScaleMode = .quality
+  ) -> String {
+    let formatted = mode.formattedPercent(for: quality.percent)
+    if let preset = presetLabel(for: quality.percent) {
+      return "\(formatted), \(preset)"
+    }
+    return formatted
   }
 
-  /// The inner edge handle is drawn only when the fill is at least 16 pt wide.
-  static func showsEdgeLine(forPercent percent: Int) -> Bool {
-    SettingsCapsuleSlider.showsEdgeLine(for: percent, in: scale)
+  /// The inner edge handle is drawn only when the green fill is at least 16 pt
+  /// wide and the handle will not collide with the active percentage label.
+  static func showsEdgeLine(
+    forPercent percent: Int,
+    mode: CompressionScaleMode = .quality,
+    width: CGFloat = Metrics.qualityCapsuleWidth
+  ) -> Bool {
+    let clamped = CompressionQuality(percent).percent
+    let dividerX = SettingsCapsuleSlider.x(for: clamped, in: scale, width: width)
+    let greenWidth = width - dividerX
+    guard greenWidth >= Metrics.qualityEdgeLineMinFillWidth else { return false }
+    switch mode {
+    case .quality:
+      return greenWidth >= 48
+    case .compression:
+      return dividerX >= 48
+    }
   }
 
-  /// Whether a preset tick notch falls inside the filled portion of the capsule.
+  /// Whether a preset tick notch falls inside the green (remaining quality) portion of the capsule.
   static func isTickInFill(tickPercent: Int, currentPercent: Int) -> Bool {
-    CompressionQuality(tickPercent).percent <= CompressionQuality(currentPercent).percent
+    CompressionQuality(tickPercent).percent >= CompressionQuality(currentPercent).percent
   }
 
   var body: some View {
+    let mode = activeMode
     SettingsCapsuleSlider(
       title,
       value: Binding(get: { quality.percent }, set: { quality = CompressionQuality($0) }),
-      scale: Self.scale, preset: Self.presetLabel)
-    .accessibilityHint("5% is least compression, 100% is most compression")
+      scale: Self.scale,
+      preset: Self.presetLabel,
+      fillFromTrailing: true,
+      valueLabel: { mode.formattedPercent(for: $0) },
+      leadingPreset: mode == .quality,
+      edgeLineVisible: { value, _, width in
+        Self.showsEdgeLine(forPercent: value, mode: mode, width: width)
+      },
+      accessibilityText: { Self.accessibilityValue(for: CompressionQuality($0), mode: mode) }
+    )
+    .accessibilityHint(mode.accessibilityHint)
   }
 }
 
@@ -108,6 +145,11 @@ struct SettingsCapsuleSlider: View {
   let scale: Scale
   let width: CGFloat
   let preset: (Int) -> String?
+  let fillFromTrailing: Bool
+  let valueLabel: ((Int) -> String)?
+  let leadingPreset: Bool
+  let edgeLineVisible: ((Int, Scale, CGFloat) -> Bool)?
+  let accessibilityText: ((Int) -> String)?
   let onPreview: ((Int) -> Void)?
   let onCommit: ((Int) -> Void)?
 
@@ -121,6 +163,11 @@ struct SettingsCapsuleSlider: View {
     _ title: String, value: Binding<Int>, scale: Scale,
     width: CGFloat = Metrics.qualityCapsuleWidth,
     preset: @escaping (Int) -> String?,
+    fillFromTrailing: Bool = false,
+    valueLabel: ((Int) -> String)? = nil,
+    leadingPreset: Bool = false,
+    edgeLineVisible: ((Int, Scale, CGFloat) -> Bool)? = nil,
+    accessibilityText: ((Int) -> String)? = nil,
     onPreview: ((Int) -> Void)? = nil,
     onCommit: ((Int) -> Void)? = nil
   ) {
@@ -129,11 +176,16 @@ struct SettingsCapsuleSlider: View {
     self.scale = scale
     self.width = width
     self.preset = preset
+    self.fillFromTrailing = fillFromTrailing
+    self.valueLabel = valueLabel
+    self.leadingPreset = leadingPreset
+    self.edgeLineVisible = edgeLineVisible
+    self.accessibilityText = accessibilityText
     self.onPreview = onPreview
     self.onCommit = onCommit
   }
 
-  /// Horizontal fill width (pt) for `value`, clamped to the scale.
+  /// Horizontal divider / fill coordinate (pt) for `value`, clamped to the scale.
   static func x(
     for value: Int, in scale: Scale, width: CGFloat = Metrics.qualityCapsuleWidth
   ) -> CGFloat {
@@ -211,8 +263,20 @@ struct SettingsCapsuleSlider: View {
 
   var body: some View {
     let current = shown
-    let fillWidth = Self.x(for: current, in: scale, width: width)
+    let dividerX = Self.x(for: current, in: scale, width: width)
+    let fillWidth = fillFromTrailing ? (width - dividerX) : dividerX
     let capsuleShape = Capsule()
+    let formattedValue = valueLabel?(current) ?? "\(current)%"
+    let presetText = preset(current)
+    let showEdge =
+      edgeLineVisible?(current, scale, width)
+      ?? Self.showsEdgeLine(for: current, in: scale, width: width)
+    let edgeX = fillFromTrailing
+      ? dividerX + Metrics.qualityEdgeLineTrailingInset + Metrics.qualityEdgeLineWidth / 2
+      : dividerX - Metrics.qualityEdgeLineTrailingInset - Metrics.qualityEdgeLineWidth / 2
+    let a11yValue =
+      accessibilityText?(current)
+      ?? Self.accessibilityValue(for: current, preset: preset)
 
     ZStack(alignment: .leading) {
       if isFocused && isEnabled {
@@ -222,7 +286,7 @@ struct SettingsCapsuleSlider: View {
           .frame(width: width, height: Metrics.qualityCapsuleHeight)
       }
 
-      ZStack(alignment: .leading) {
+      ZStack(alignment: fillFromTrailing ? .trailing : .leading) {
         capsuleShape
           .fill(PinaxPalette.Settings.qualityTrack)
 
@@ -231,12 +295,13 @@ struct SettingsCapsuleSlider: View {
           startPoint: .top,
           endPoint: .bottom
         )
-        .frame(width: fillWidth, height: Metrics.qualityCapsuleHeight)
+        .frame(width: max(0, fillWidth), height: Metrics.qualityCapsuleHeight)
 
         ForEach(scale.ticks, id: \.self) { tick in
+          let inFill = fillFromTrailing ? (tick >= current) : (tick <= current)
           Rectangle()
             .fill(
-              tick <= current
+              inFill
                 ? PinaxPalette.Settings.qualityTickFilled
                 : PinaxPalette.Settings.qualityTick
             )
@@ -244,27 +309,39 @@ struct SettingsCapsuleSlider: View {
             .position(x: Self.x(for: tick, in: scale, width: width), y: Metrics.qualityCapsuleHeight / 2)
         }
 
-        if Self.showsEdgeLine(for: current, in: scale, width: width) {
+        if showEdge {
           RoundedRectangle(cornerRadius: Metrics.qualityEdgeLineRadius, style: .continuous)
             .fill(PinaxPalette.Settings.qualityEdgeLine)
             .frame(width: Metrics.qualityEdgeLineWidth, height: Metrics.qualityEdgeLineHeight)
-            .position(
-              x: fillWidth - Metrics.qualityEdgeLineTrailingInset - Metrics.qualityEdgeLineWidth / 2,
-              y: Metrics.qualityCapsuleHeight / 2
-            )
+            .position(x: edgeX, y: Metrics.qualityCapsuleHeight / 2)
             .allowsHitTesting(false)
         }
 
         HStack {
-          Text("\(current)%")
-            .font(.system(size: Metrics.qualityLabelFontSize, weight: .semibold))
-            .monospacedDigit()
-            .foregroundStyle(Color.white)
-          Spacer(minLength: 0)
-          if let preset = preset(current) {
-            Text(preset)
-              .font(.system(size: Metrics.qualityLabelFontSize, weight: .regular))
-              .foregroundStyle(PinaxPalette.Settings.qualityPresetText)
+          if leadingPreset {
+            if let presetText {
+              Text(presetText)
+                .font(.system(size: Metrics.qualityLabelFontSize, weight: .regular))
+                .foregroundStyle(PinaxPalette.Settings.qualityPresetText)
+            }
+            Spacer(minLength: 0)
+            Text(formattedValue)
+              .font(.system(size: Metrics.qualityLabelFontSize, weight: .semibold))
+              .monospacedDigit()
+              .foregroundStyle(fillWidth >= 32 ? Color.white : Color.primary)
+          } else {
+            Text(formattedValue)
+              .font(.system(size: Metrics.qualityLabelFontSize, weight: .semibold))
+              .monospacedDigit()
+              .foregroundStyle(
+                fillFromTrailing ? (dividerX >= 32 ? Color.primary : Color.white) : Color.white)
+            Spacer(minLength: 0)
+            if let presetText {
+              Text(presetText)
+                .font(.system(size: Metrics.qualityLabelFontSize, weight: .regular))
+                .foregroundStyle(
+                  fillFromTrailing ? Color.white.opacity(0.9) : PinaxPalette.Settings.qualityPresetText)
+            }
           }
         }
         .padding(.horizontal, Metrics.qualityLabelHorizontalInset)
@@ -297,7 +374,7 @@ struct SettingsCapsuleSlider: View {
     .sensoryFeedback(.alignment, trigger: tickCrossCount)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(title)
-    .accessibilityValue(Self.accessibilityValue(for: current, preset: preset))
+    .accessibilityValue(a11yValue)
     .accessibilityAdjustableAction { direction in
       guard isEnabled else { return }
       switch direction {

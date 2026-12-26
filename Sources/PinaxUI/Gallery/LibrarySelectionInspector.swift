@@ -321,6 +321,7 @@ struct OptimizeSelectionPopover: View {
   /// speaks of it alone.
   var image: OptimizeImageSubject? = nil
   let dismiss: () -> Void
+  @AppStorage(CompressionScaleMode.storageKey) private var scaleMode: CompressionScaleMode = .quality
 
   private typealias Metrics = DesignMetrics.librarySelection
 
@@ -356,8 +357,8 @@ struct OptimizeSelectionPopover: View {
 
   private func qualityRow(locked: Bool) -> some View {
     HStack(spacing: Metrics.popoverSpacing) {
-      Text("Compression")
-      SettingsQualitySlider("Compression", quality: $optimize.quality)
+      Text(scaleMode.rowTitle)
+      SettingsQualitySlider(scaleMode.rowTitle, quality: $optimize.quality, mode: scaleMode)
         .disabled(locked)
     }
   }

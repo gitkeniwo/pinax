@@ -375,6 +375,7 @@ struct ProjectUsageDocumentRows: View {
 struct ProjectCompressionSection: View {
   let row: ProjectSettingsRow
   @ObservedObject var model: ProjectSettingsModel
+  @AppStorage(CompressionScaleMode.storageKey) private var scaleMode: CompressionScaleMode = .quality
 
   static let title = "Compression"
   /// Compressing files on this Mac has its own settings page.
@@ -471,8 +472,8 @@ struct ProjectCompressionSection: View {
             }
           }
           SettingsRowDivider()
-          SettingsRow(Self.qualityTitle) {
-            SettingsQualitySlider(Self.qualityTitle, quality: quality)
+          SettingsRow(scaleMode.rowTitle) {
+            SettingsQualitySlider(scaleMode.rowTitle, quality: quality, mode: scaleMode)
           }
           SettingsRowDivider()
           SettingsRow(Self.outputFormatTitle) {

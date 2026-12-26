@@ -25,6 +25,7 @@ struct OptimizePageView: View {
 }
 
 private struct OptimizePageContent: View {
+  @AppStorage(CompressionScaleMode.storageKey) private var scaleMode: CompressionScaleMode = .quality
   enum GroupMode: String, CaseIterable {
     case byFilename = "By Filename"
     case byFolder = "By Folder"
@@ -254,7 +255,7 @@ private struct OptimizePageContent: View {
   }
 
   private var qualitySlider: some View {
-    SettingsQualitySlider("Compression", quality: $model.quality)
+    SettingsQualitySlider(scaleMode.rowTitle, quality: $model.quality, mode: scaleMode)
       .disabled(model.isMeasuring || model.isApplying)
   }
 
