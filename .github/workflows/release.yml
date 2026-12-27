@@ -13,6 +13,9 @@ on:
       version:
         description: Version to release (x.y.z)
         required: true
+      sync_ref:
+        description: Branch, tag or commit of pinax-sync to build
+        default: main
 
 permissions:
   contents: read
@@ -100,6 +103,21 @@ jobs:
       TAG: v${{ inputs.version }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      # Only a job in the `release` environment can see them.
+      - name: Check the secrets
+        env:
+          HAS_CERTIFICATE: ${{ secrets.SIGNING_CERT_P12 != '' }}
+          HAS_SYNC_REPO: ${{ secrets.PINAX_SYNC_REPO != '' }}
+          HAS_SYNC_KEY: ${{ secrets.PINAX_SYNC_DEPLOY_KEY != '' }}
+        run: |
+          MISSING=
+          [ "$HAS_CERTIFICATE" = true ] || MISSING="$MISSING SIGNING_CERT_P12"
+          [ "$HAS_SYNC_REPO" = true ] || MISSING="$MISSING PINAX_SYNC_REPO"
+          [ "$HAS_SYNC_KEY" = true ] || MISSING="$MISSING PINAX_SYNC_DEPLOY_KEY"
+          if [ -n "$MISSING" ]; then
+            echo "error: a release needs these secrets, see docs/RELEASING.md:$MISSING" >&2
+            exit 1
+          fi
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -113,6 +131,18 @@ jobs:
           SIGNING_CERT_P12: ${{ secrets.SIGNING_CERT_P12 }}
           SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
         run: Scripts/ci-import-cert.sh
+      # Prints only which step failed. The script removes the key and the
+      # sources, also when it fails.
+      - name: Build pinax-sync
+        env:
+          PINAX_SYNC_REPO: ${{ secrets.PINAX_SYNC_REPO }}
+          PINAX_SYNC_DEPLOY_KEY: ${{ secrets.PINAX_SYNC_DEPLOY_KEY }}
+          PINAX_SYNC_REF: ${{ inputs.sync_ref }}
+        run: Scripts/ci-build-sync.sh "$RUNNER_TEMP/sync"
+      # For a script that was killed before it could clean up.
+      - name: Remove the sources of pinax-sync
+        if: always()
+        run: rm -rf "$RUNNER_TEMP"/sync-build.*
       - uses: actions/cache@v4
         id: helpers
         with:
@@ -127,13 +157,19 @@ jobs:
         run: brew install nasm
       - name: Build
         run: |
+          export PINAX_SYNC_TOOL="$RUNNER_TEMP/sync/pinax-sync"
           Scripts/build-dist.sh "$VERSION" "$VERSION" "$RUNNER_TEMP/dist"
           Scripts/render-tap.sh "$VERSION" "$RUNNER_TEMP/dist"
+      - name: Check the files
+        env:
+          PINAX_SYNC_REPO: ${{ secrets.PINAX_SYNC_REPO }}
+        run: Scripts/check-release.sh "$VERSION" "$RUNNER_TEMP/dist"
       - name: Create the GitHub release and its tag
         run: |
           DIST="$RUNNER_TEMP/dist"
           gh release create "$TAG" --target "$GITHUB_SHA" --title "Pinax $VERSION" --notes-file "$DIST/NOTES.md" \
-            "$DIST/Pinax-$VERSION.zip" "$DIST/pinax-cli-$VERSION.zip" "$DIST/SHA256SUMS"
+            "$DIST/Pinax-$VERSION.zip" "$DIST/pinax-cli-$VERSION.zip" \
+            "$DIST/pinax-sync-$VERSION.zip" "$DIST/SHA256SUMS"
       - name: Push the Homebrew tap
         env:
           TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
