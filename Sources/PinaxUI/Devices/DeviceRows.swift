@@ -308,6 +308,14 @@ private struct DeviceNameField: View {
 
 /// A phone in words.
 enum DeviceWords {
+  static let mismatchedTool = "The installed tool does not match this Pinax. Update Pinax."
+
+  /// `system`: the macOS version that would do.
+  static func noTool(_ system: String?) -> String {
+    system.map { "The sync tool needs macOS \($0) or later." }
+      ?? "This build of Pinax can’t install the sync tool."
+  }
+
   /// Nil when the tool cannot say.
   static func macToken(_ status: SyncStatus) -> String? {
     switch status.tokenState {

@@ -1,0 +1,26 @@
+class PinaxSync < Formula
+  desc "Syncs a Pinax library with Pinax on the iPhone"
+  homepage "https://github.com/gitkeniwo/pinax"
+  url "@BASE_URL@/v@VERSION@/pinax-sync-@VERSION@.zip"
+  version "@VERSION@"
+  sha256 "@SYNC_SHA256@"
+
+  depends_on macos: :sequoia
+
+  def install
+    bin.install "pinax-sync"
+  end
+
+  def caveats
+    <<~EOS
+      To set up syncing, pair an iPhone and sync every minute:
+        pinax-sync setup
+        pinax-sync pair
+        pinax-sync install
+    EOS
+  end
+
+  test do
+    assert_match "USAGE", shell_output("#{bin}/pinax-sync --help")
+  end
+end

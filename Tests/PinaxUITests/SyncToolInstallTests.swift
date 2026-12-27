@@ -21,23 +21,7 @@ import Testing
   private var tool: SyncToolProcess { SyncToolProcess(executable: installed, bundled: carried) }
 
   private func build(_ url: URL, version: String?) throws {
-    let folder = url.deletingLastPathComponent()
-    let source = folder.appending(path: "tool.c")
-    try "int main(void) { return 0; }".write(to: source, atomically: true, encoding: .utf8)
-    var arguments = ["clang", source.path, "-o", url.path]
-    if let version {
-      let plist = folder.appending(path: "info.plist")
-      try PropertyListSerialization.data(
-        fromPropertyList: ["CFBundleVersion": version], format: .xml, options: 0
-      ).write(to: plist)
-      arguments += ["-Wl,-sectcreate,__TEXT,__info_plist,\(plist.path)"]
-    }
-    let compiler = Process()
-    compiler.executableURL = URL(filePath: "/usr/bin/xcrun")
-    compiler.arguments = arguments
-    try compiler.run()
-    compiler.waitUntilExit()
-    try #require(compiler.terminationStatus == 0)
+    try SyncToolFixture.build(url, version: version)
   }
 
   private func bytes(_ url: URL) throws -> Data { try Data(contentsOf: url) }
@@ -46,8 +30,8 @@ import Testing
   func install() async throws {
     defer { try? FileManager.default.removeItem(at: root) }
     try build(carried, version: "12")
-    #expect(tool.isBundled && tool.canInstall && !tool.isInstalled)
-    #expect(try await tool.install().status == 0)
+    #expect(tool.hasSource && !tool.isDownload && tool.canInstall && !tool.isInstalled)
+    try await tool.install()
     #expect(try bytes(installed) == bytes(carried))
     #expect(SyncToolProcess.version(of: installed) == .build(12))
     let permissions = try FileManager.default.attributesOfItem(atPath: installed.path)
@@ -76,7 +60,7 @@ import Testing
     let before = try bytes(installed)
     #expect(!tool.canInstall)
     try await tool.updateIfOlder()
-    _ = try await tool.install()
+    try await tool.install()
     #expect(try bytes(installed) == before)
   }
 
@@ -88,19 +72,20 @@ import Testing
     #expect(!FileManager.default.fileExists(atPath: installed.path))
   }
 
-  @Test("Without a carried tool nothing is updated, and installing needs the script")
-  func noCarriedTool() async throws {
+  @Test("A build with neither a carried tool nor a download installs nothing and says so")
+  @MainActor
+  func noSource() async throws {
     defer { try? FileManager.default.removeItem(at: root) }
     try build(installed, version: nil)
     let before = try bytes(installed)
-    #expect(!tool.isBundled && !tool.canInstall)
+    #expect(!tool.hasSource && !tool.canInstall)
     try await tool.updateIfOlder()
     #expect(try bytes(installed) == before)
-    let script = root.appending(path: "install.sh")
-    try "exit 0".write(to: script, atomically: true, encoding: .utf8)
-    let scripted = SyncToolProcess(executable: installed, installer: script, bundled: carried)
-    #expect(scripted.canInstall && !scripted.isBundled)
-    #expect(try await scripted.install().status == 0)
+    try FileManager.default.removeItem(at: installed)
+    let model = DevicesModel(tool: tool)
+    await model.refresh()
+    #expect(model.state == .missingTool && !model.canInstall && model.homebrewCommand == nil)
+    #expect(DevicesSummary(model).subtitle == "This build of Pinax can’t install the sync tool.")
   }
 
   @Test("A folder that cannot be written keeps the old tool, and the page offers the update")
@@ -118,7 +103,7 @@ import Testing
 
     let model = DevicesModel(tool: tool)
     await model.refresh()
-    #expect(model.state == .outdatedTool && model.canInstall && model.isBundled)
+    #expect(model.state == .outdatedTool && model.canInstall)
     #expect(DevicesSummary(model).title == "Update the sync tool")
     #expect(DevicesSummary(model).subtitle.hasPrefix("Pinax could not write to "))
     await model.install()

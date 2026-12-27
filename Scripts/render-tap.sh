@@ -1,6 +1,7 @@
 #!/bin/bash
-# Renders the Homebrew cask, formula and tap README for a release built by
-# Scripts/build-dist.sh into <out-dir>/tap.
+# Renders the Homebrew cask, formulas and tap README for a release built by
+# Scripts/build-dist.sh into <out-dir>/tap. The pinax-sync formula is left out
+# when the build has no pinax-sync zip.
 #
 #     Scripts/render-tap.sh <version> <out-dir> [<base-url>]
 #
@@ -19,6 +20,10 @@ cd "$ROOT"
 
 APP_SHA256="$(shasum -a 256 "$OUT/Pinax-$VERSION.zip" | cut -d' ' -f1)"
 CLI_SHA256="$(shasum -a 256 "$OUT/pinax-cli-$VERSION.zip" | cut -d' ' -f1)"
+SYNC_SHA256=
+if [ -f "$OUT/pinax-sync-$VERSION.zip" ]; then
+  SYNC_SHA256="$(shasum -a 256 "$OUT/pinax-sync-$VERSION.zip" | cut -d' ' -f1)"
+fi
 
 TAP="$OUT/tap"
 rm -rf "$TAP"
@@ -27,10 +32,12 @@ render() {
   sed -e "s|@VERSION@|$VERSION|g" \
       -e "s|@APP_SHA256@|$APP_SHA256|g" \
       -e "s|@CLI_SHA256@|$CLI_SHA256|g" \
+      -e "s|@SYNC_SHA256@|$SYNC_SHA256|g" \
       -e "s|@BASE_URL@|$BASE_URL|g" "$1" > "$2"
 }
 render Packaging/homebrew-pinax/Casks/pinax.rb.in "$TAP/Casks/pinax.rb"
 render Packaging/homebrew-pinax/Formula/pinax.rb.in "$TAP/Formula/pinax.rb"
+[ -z "$SYNC_SHA256" ] || render Packaging/homebrew-pinax/Formula/pinax-sync.rb.in "$TAP/Formula/pinax-sync.rb"
 cp Packaging/homebrew-pinax/README.md "$TAP/README.md"
 if grep -rn "@[A-Z_0-9]*@" "$TAP"; then
   echo "error: unrendered placeholders above" >&2

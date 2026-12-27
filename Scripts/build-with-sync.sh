@@ -5,23 +5,24 @@
 #     Scripts/build-with-sync.sh <output folder>     # -> <folder>/PinaxApp.app
 #
 # Environment:
-#   PINAX_SYNC_REPO      the tool's repository. Default ~/ws/pinax-ios.
+#   PINAX_SYNC_REPO      a checkout of the tool's repository. Required.
 #   PINAX_SYNC_SCRATCH   SwiftPM scratch path for the tool.
 #   PINAX_DERIVED_DATA   the app's derived data. Default .build/with-sync.
 set -euo pipefail
 
+repo="${PINAX_SYNC_REPO:?set it to a checkout of the repository of pinax-sync}"
 [ $# -eq 1 ] || { echo "usage: Scripts/build-with-sync.sh <output folder>" >&2; exit 64; }
+repo="$(cd "$repo" && pwd)"
 mkdir -p "$1"
 out="$(cd "$1" && pwd)"
 cd "$(dirname "$0")/.."
 
-repo="${PINAX_SYNC_REPO:-$HOME/ws/pinax-ios}"
 derived="${PINAX_DERIVED_DATA:-$PWD/.build/with-sync}"
 built="$(mktemp -d)"
 trap 'rm -rf "$built"' EXIT
 identifier=tech.gitkeniwo.pinax-sync
 
-signed_as() { codesign -dvv "$1" 2>&1 | grep -E '^(Identifier|TeamIdentifier|CDHash)=|^Authority=Apple Development'; }
+signed_as() { codesign -dvv "$1" 2>&1 | grep -E '^(Identifier|TeamIdentifier|CDHash)='; }
 
 "$repo/Scripts/build-sync.sh" "$built"
 # An unsigned tool would replace a signed one, and the Keychain would not know it.

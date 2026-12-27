@@ -14,6 +14,10 @@
 #   PINAX_SIGN_IDENTITY   codesign identity. Default "-" (ad-hoc). A stable
 #                         identity keeps Keychain "Always Allow" across updates.
 #   PINAX_SIGN_KEYCHAIN   keychain that holds the identity (optional).
+#   PINAX_SYNC_TOOL       a built and signed pinax-sync (optional). It is zipped
+#                         as it is, as pinax-sync-<version>.zip, and the app is
+#                         told where the release has it and its checksum. Without
+#                         it, the app says that it cannot install the tool.
 
 set -euo pipefail
 
@@ -26,6 +30,8 @@ ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 
 SIGN_IDENTITY="${PINAX_SIGN_IDENTITY:--}"
+SYNC_TOOL="${PINAX_SYNC_TOOL:-}"
+SYNC_ZIP="pinax-sync-$VERSION.zip"
 KEYCHAIN_ARGS=()
 [ -n "${PINAX_SIGN_KEYCHAIN:-}" ] && KEYCHAIN_ARGS=(--keychain "$PINAX_SIGN_KEYCHAIN")
 # Offset so build numbers keep increasing past the builds made before the
@@ -76,6 +82,23 @@ done
 ditto "$HELPERS/licenses" "$CLI_ROOT/share/pinax/licenses"
 cp "$(swift build -c release --arch arm64 --arch x86_64 --scratch-path "$OUT/swiftpm" --show-bin-path)/pinax" "$CLI"
 
+if [ -n "$SYNC_TOOL" ]; then
+  step "Packing pinax-sync"
+  codesign --verify --strict --all-architectures "$SYNC_TOOL"
+  mkdir "$OUT/stage/sync"
+  cp "$SYNC_TOOL" "$OUT/stage/sync/pinax-sync"
+  chmod 755 "$OUT/stage/sync/pinax-sync"
+  rm -f "$OUT/$SYNC_ZIP"
+  ditto -c -k --norsrc --noextattr "$OUT/stage/sync" "$OUT/$SYNC_ZIP"
+  # Before signing, so that the app's signature covers them.
+  tell_app() { /usr/libexec/PlistBuddy -c "Add :PinaxSyncTool$1 string $2" "$APP/Contents/Info.plist"; }
+  tell_app Build "$("$OUT/stage/sync/pinax-sync" --version)"
+  tell_app URL "https://github.com/gitkeniwo/pinax/releases/download/v$VERSION/$SYNC_ZIP"
+  tell_app SHA256 "$(shasum -a 256 "$OUT/$SYNC_ZIP" | cut -d' ' -f1)"
+  tell_app Size "$(stat -f %z "$OUT/$SYNC_ZIP")"
+  tell_app MinimumSystem "$(vtool -show-build "$SYNC_TOOL" | awk '$1 == "minos" { print $2; exit }')"
+fi
+
 step "Signing (identity '$SIGN_IDENTITY')"
 sign() { codesign --force --timestamp=none ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$SIGN_IDENTITY" "$@"; }
 # Nested code first: signing the app seals what is already inside it.
@@ -108,5 +131,7 @@ echo "cli architectures:          $(lipo -archs "$CLI")"
 step "Zipping"
 (cd "$OUT/stage" && ditto -c -k --keepParent Pinax.app "$OUT/Pinax-$LABEL.zip")
 ditto -c -k "$CLI_ROOT" "$OUT/pinax-cli-$LABEL.zip"
-(cd "$OUT" && shasum -a 256 "Pinax-$LABEL.zip" "pinax-cli-$LABEL.zip" > SHA256SUMS)
+ASSETS=("Pinax-$LABEL.zip" "pinax-cli-$LABEL.zip")
+[ -z "$SYNC_TOOL" ] || ASSETS+=("$SYNC_ZIP")
+(cd "$OUT" && shasum -a 256 "${ASSETS[@]}" > SHA256SUMS)
 cat "$OUT/SHA256SUMS"
