@@ -6,6 +6,13 @@ Entries marked **Upgrade note** need action before or after upgrading.
 
 ## Unreleased
 
+### Added
+- `pinax-sync`, the tool that syncs with the iPhone, is now a download of its own. Settings › Devices › Install fetches it from the release, checks it and puts it in `~/.local/bin`; nothing is downloaded until you click. Pinax keeps a tool it finds there up to date.
+- `brew install gitkeniwo/pinax/pinax-sync` installs the tool with Homebrew, for a Mac without the app. Pinax also finds and uses that copy, and leaves updating it to Homebrew.
+
+### Fixed
+- 0.4.9 and 0.4.10 were missing `pinax-sync`, although their notes said Pinax bundles it, so Settings › Devices could not install it. Update Pinax to get it.
+
 ## 0.4.10 — 2026-12-27
 
 ### Added
