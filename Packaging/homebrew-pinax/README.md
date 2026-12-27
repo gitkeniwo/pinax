@@ -7,7 +7,11 @@ Homebrew tap for Pinax, a self-hosted image catalog for macOS.
 ```sh
 brew install --cask gitkeniwo/pinax/pinax   # the app
 brew install gitkeniwo/pinax/pinax          # the pinax command-line tool
+brew install gitkeniwo/pinax/pinax-sync     # syncs with Pinax on the iPhone
 ```
+
+The app installs `pinax-sync` by itself when asked to in Settings › Devices.
+The formula is for a Mac without the app.
 
 Pinax is not notarized. macOS blocks the first open of every new version:
 open System Settings › Privacy & Security and click "Open Anyway".
