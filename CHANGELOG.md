@@ -6,6 +6,13 @@ Entries marked **Upgrade note** need action before or after upgrading.
 
 ## Unreleased
 
+## 0.4.10 — 2026-12-27
+
+### Added
+- Settings › Devices now saves an iPhone pairing token in the Keychain (with an `iPhone token` row to add, change, or remove it, and a "Remember for other iPhones" toggle when pairing), allowing future pairings to issue a QR code directly after Touch ID or password verification, or using a one-off token instead.
+- The pairing QR code view adds a Copy Code button (marked concealed on the pasteboard and cleared automatically after a minute or on quit), plus clear recovery cards when the saved token is refused, locked, or offline.
+- Paired device details now note when an access key is shared with other paired iPhones ("Shared with …").
+
 ## 0.4.9 — 2026-12-26
 
 ### Added
