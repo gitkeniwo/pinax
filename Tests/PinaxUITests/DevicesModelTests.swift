@@ -211,16 +211,17 @@ import Testing
     model.stopRefreshing()
   }
 
-  @Test("An install that fails says so and leaves the command to run by hand")
+  @Test("An install that fails says so and can be tried again")
   func installFails() async {
     let tool = FakeSyncTool(isInstalled: false, canInstall: true) { _ in
-      SyncToolOutput(status: 1, output: "", errorOutput: "error: no such module")
+      SyncToolOutput(status: 1, output: "", errorOutput: "No connection.")
     }
     let model = DevicesModel(tool: tool)
     await model.refresh()
     await model.install()
     #expect(model.state == .missingTool && model.failure?.work == .installing)
     #expect(DevicesSummary(model).title == "The sync tool was not installed")
+    #expect(DevicesSummary(model).subtitle == "No connection." && model.canInstall)
   }
 
   // MARK: - The Mac's token and the rest

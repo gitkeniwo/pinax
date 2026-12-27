@@ -25,12 +25,12 @@ final class FakeSyncTool: SyncToolRunning, @unchecked Sendable {
   }
 
   /// Kept as a call of its own; one that succeeds leaves the tool installed.
-  func install() async throws -> SyncToolOutput {
+  func install() async throws {
     let call = Call(arguments: ["install-tool"])
     lock.withLock { made.append(call) }
     let output = try await answer(call)
-    if output.status == 0 { lock.withLock { installed = true } }
-    return output
+    guard output.status == 0 else { throw SyncToolError.failed(output.errorOutput) }
+    lock.withLock { installed = true }
   }
 
   var calls: [Call] { lock.withLock { made } }
@@ -109,5 +109,44 @@ final class FakeSyncTool: SyncToolRunning, @unchecked Sendable {
     if let reason { object["reason"] = reason }
     let data = try! JSONSerialization.data(withJSONObject: object)
     return SyncToolOutput(status: 1, output: String(decoding: data, as: UTF8.self))
+  }
+}
+
+/// Small programs in the sync tool's place, with a build number linked in as the
+/// real one has.
+enum SyncToolFixture {
+  struct Failed: Error { var command: String }
+
+  static func build(_ url: URL, version: String?) throws {
+    let folder = url.deletingLastPathComponent()
+    let source = folder.appending(path: "tool.c")
+    try "int main(void) { return 0; }".write(to: source, atomically: true, encoding: .utf8)
+    var arguments = ["clang", source.path, "-o", url.path]
+    if let version {
+      let plist = folder.appending(path: "info.plist")
+      try PropertyListSerialization.data(
+        fromPropertyList: ["CFBundleVersion": version], format: .xml, options: 0
+      ).write(to: plist)
+      arguments += ["-Wl,-sectcreate,__TEXT,__info_plist,\(plist.path)"]
+    }
+    try run("/usr/bin/xcrun", arguments)
+  }
+
+  static func sign(_ url: URL, identifier: String) throws {
+    try run("/usr/bin/codesign", ["--force", "--sign", "-", "--identifier", identifier, url.path])
+  }
+
+  static func zip(_ file: URL, to archive: URL) throws {
+    try run("/usr/bin/ditto", ["-c", "-k", "--norsrc", file.path, archive.path])
+  }
+
+  private static func run(_ command: String, _ arguments: [String]) throws {
+    let process = Process()
+    process.executableURL = URL(filePath: command)
+    process.arguments = arguments
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    process.waitUntilExit()
+    guard process.terminationStatus == 0 else { throw Failed(command: command) }
   }
 }

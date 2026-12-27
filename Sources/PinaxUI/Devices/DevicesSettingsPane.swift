@@ -63,6 +63,7 @@ struct DevicesSettingsContent: View {
           scrollTarget: scrollTarget, scrollAnimation: motion, onScrolled: { scrollTarget = nil }
         ) {
           head
+          if let command = model.homebrewCommand { terminal(command) }
           if let status = model.status {
             DevicesPhonesSection(
               model: model,
@@ -78,10 +79,6 @@ struct DevicesSettingsContent: View {
                   isAppActive: { NSApp.isActive })
               })
             syncing(status)
-          } else if model.state == .missingTool || model.state == .outdatedTool,
-            !model.isBundled, !model.canInstall || model.failure?.work == .installing
-          {
-            terminal
           }
         }
         .animation(motion, value: openings)
@@ -174,9 +171,12 @@ struct DevicesSettingsContent: View {
         .disabled(!isLibraryOpen)
       }
     } else if model.canInstall {
-      installButton
-        .buttonStyle(.borderedProminent)
-        .tint(PinaxPalette.accentFill)
+      HStack(spacing: DesignMetrics.spacing.s) {
+        installButton
+          .buttonStyle(.borderedProminent)
+          .tint(PinaxPalette.accentFill)
+        cancelInstallButton
+      }
     } else {
       checkAgain
     }
@@ -190,6 +190,12 @@ struct DevicesSettingsContent: View {
       Task { await model.install() }
     }
     .disabled(model.work != nil)
+  }
+
+  @ViewBuilder private var cancelInstallButton: some View {
+    if model.canCancelInstall {
+      Button("Cancel") { model.cancelInstall() }
+    }
   }
 
   private var checkAgain: some View {
@@ -212,6 +218,7 @@ struct DevicesSettingsContent: View {
         }
         .disabled(model.work != nil)
       case .outdatedTool where model.canInstall:
+        cancelInstallButton
         installButton
       default:
         checkAgain
@@ -407,17 +414,17 @@ struct DevicesSettingsContent: View {
     .disabled(!FileManager.default.fileExists(atPath: path))
   }
 
-  /// For when the app cannot install the tool itself.
-  private var terminal: some View {
-    SettingsSection(model.state == .missingTool ? "Install" : "Update") {
+  /// For a tool the app must not replace.
+  private func terminal(_ command: String) -> some View {
+    SettingsSection("Sync tool") {
       SettingsGroup {
-        SettingsRow("Run in Terminal") {
-          SettingsCodeChip(SyncToolProcess.updateCommand)
+        SettingsRow("Update in Terminal") {
+          SettingsCodeChip(command)
             .fixedSize()
             .textSelection(.enabled)
           Button("Copy") {
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(SyncToolProcess.updateCommand, forType: .string)
+            NSPasteboard.general.setString(command, forType: .string)
           }
         }
       }
@@ -480,7 +487,7 @@ struct DevicesSummary: Equatable {
       if model.work == .installing {
         self.init(
           symbol: .info, title: isMissing ? "Installing…" : "Updating…",
-          subtitle: model.isBundled ? "" : "Building the sync tool takes a few minutes.")
+          subtitle: "")
       } else if let failure = model.failure, failure.work == .installing {
         self.init(
           symbol: .failure,
@@ -489,14 +496,13 @@ struct DevicesSummary: Equatable {
       } else if let problem = model.updateProblem {
         self.init(symbol: .warning, title: "Update the sync tool", subtitle: problem)
       } else if isMissing {
-        self.init(
-          title: "Sync with your iPhone", subtitle: "First, install the sync tool on this Mac.")
+        self.init(title: "Sync with your iPhone", subtitle: Self.installing(model))
       } else {
         self.init(
           symbol: .warning, title: "Update the sync tool",
-          subtitle: model.isBundled && !model.canInstall
-            ? "The installed tool does not match this Pinax. Update Pinax."
-            : "The installed tool is older than this page.")
+          subtitle: model.canInstall || model.homebrewCommand != nil
+            ? "The installed tool is older than this page."
+            : model.hasSource ? DeviceWords.mismatchedTool : DeviceWords.noTool(model.requiredSystem))
       }
     case .notSetUp:
       if case .settingUp = model.work {
@@ -569,6 +575,13 @@ struct DevicesSummary: Equatable {
     case .removingPhoneToken: "The saved iPhone token was not removed"
     case .pairingSaved: "Could not pair iPhone"
     }
+  }
+
+  @MainActor
+  private static func installing(_ model: DevicesModel) -> String {
+    guard model.canInstall else { return DeviceWords.noTool(model.requiredSystem) }
+    let size = model.downloadSize.map { " (\(PinaxFormat.fileSize($0)))" } ?? ""
+    return "First, install the sync tool on this Mac\(size)."
   }
 
   static func lastSync(_ status: SyncStatus, now: Date = .now) -> String {

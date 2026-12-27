@@ -18,15 +18,25 @@ public struct SyncToolOutput: Equatable, Sendable {
 /// travel nowhere else.
 public protocol SyncToolRunning: Sendable {
   var isInstalled: Bool { get }
-  /// The app carries the tool, so installing copies it.
-  var isBundled: Bool { get }
-  /// There is something to install: a carried tool that is not older than the
-  /// installed one, or the script that builds and installs it.
+  /// This build of the app has a tool to install, carried or to download.
+  var hasSource: Bool { get }
+  /// Installing downloads it; otherwise it only copies.
+  var isDownload: Bool { get }
+  /// The size of that download, where it is known.
+  var downloadSize: Int64? { get }
+  /// The macOS version the tool needs, where this Mac's is older.
+  var requiredSystem: String? { get }
+  /// There is something to install: a tool newer than the installed one, which
+  /// Homebrew does not manage.
   var canInstall: Bool { get }
-  /// Copies the carried tool; without one runs the script, which takes minutes.
-  func install() async throws -> SyncToolOutput
-  /// Replaces an installed tool that is older than the carried one. It installs
-  /// nothing where there is none.
+  /// Homebrew installed the tool, so only Homebrew replaces it.
+  var isHomebrewManaged: Bool { get }
+  /// The installed tool is older than the one that belongs to this app.
+  var isOlderThanSource: Bool { get }
+  /// Copies the carried tool, or downloads, checks and copies one.
+  func install() async throws
+  /// Replaces an installed tool that is older than the app's. It installs, and
+  /// downloads, nothing where there is none.
   func updateIfOlder() async throws
   /// Throws `SyncToolError.timedOut`, or `CancellationError` when the calling
   /// task was cancelled; the tool has been told to stop in either case.
@@ -34,22 +44,28 @@ public protocol SyncToolRunning: Sendable {
 }
 
 extension SyncToolRunning {
-  public var isBundled: Bool { false }
+  public var hasSource: Bool { canInstall }
+  public var isDownload: Bool { false }
+  public var downloadSize: Int64? { nil }
+  public var requiredSystem: String? { nil }
+  public var isHomebrewManaged: Bool { false }
+  public var isOlderThanSource: Bool { false }
   public func updateIfOlder() async throws {}
 }
 
-/// `pinax-sync` in `~/.local/bin`, installed from the copy the app carries, or
-/// by the script in a build without one.
+/// `pinax-sync` in `~/.local/bin`, installed from the copy the app carries or
+/// from the release's download, or the one Homebrew installed.
 public struct SyncToolProcess: SyncToolRunning {
-  /// Builds the tool and puts it where `init` looks for it.
-  static let updateCommand = "~/ws/pinax-ios/Scripts/install-sync.sh"
+  static let homebrewCommand = "brew upgrade gitkeniwo/pinax/pinax-sync"
 
-  let executable: URL
-  let installer: URL
+  /// Where the app installs it.
+  let target: URL
+  /// Other places it may be in, after `target`.
+  let others: [URL]
   /// The tool inside the app, which may not be there.
   let bundled: URL?
-  /// A first build fetches and compiles everything.
-  private static let installTimeout: TimeInterval = 30 * 60
+  let download: SyncToolDownload?
+  private let fetch: SyncToolDownload.Fetch
   /// How long the tool has to end after SIGTERM before SIGKILL.
   static let killDelay: TimeInterval = 2
 
@@ -57,39 +73,66 @@ public struct SyncToolProcess: SyncToolRunning {
     self.init(
       executable: FileManager.default.homeDirectoryForCurrentUser
         .appending(path: ".local/bin/pinax-sync"),
-      installer: URL(filePath: (Self.updateCommand as NSString).expandingTildeInPath),
-      bundled: Bundle.main.bundleURL.appending(path: "Contents/Helpers/pinax-sync"))
+      others: ["/opt/homebrew/bin/pinax-sync", "/usr/local/bin/pinax-sync"].map { URL(filePath: $0) },
+      bundled: Bundle.main.bundleURL.appending(path: "Contents/Helpers/pinax-sync"),
+      download: SyncToolDownload(info: Bundle.main.infoDictionary ?? [:]))
   }
 
-  init(executable: URL, installer: URL = URL(filePath: "/nonexistent"), bundled: URL? = nil) {
-    self.executable = executable
-    self.installer = installer
+  init(
+    executable: URL, others: [URL] = [], bundled: URL? = nil, download: SyncToolDownload? = nil,
+    fetch: @escaping SyncToolDownload.Fetch = SyncToolDownload.fetch
+  ) {
+    target = executable
+    self.others = others
     self.bundled = bundled
+    self.download = download
+    self.fetch = fetch
   }
 
-  public var isInstalled: Bool {
-    FileManager.default.isExecutableFile(atPath: executable.path)
+  /// The first one there is, or where it would be installed.
+  var executable: URL { ([target] + others).first(where: Self.isExecutable) ?? target }
+
+  private static func isExecutable(_ file: URL) -> Bool {
+    FileManager.default.isExecutableFile(atPath: file.path)
   }
 
-  public var isBundled: Bool { carried != nil }
+  public var isInstalled: Bool { Self.isExecutable(executable) }
+
+  public var isHomebrewManaged: Bool {
+    isInstalled && executable.resolvingSymlinksInPath().pathComponents.contains("Cellar")
+  }
+
+  public var hasSource: Bool { source != nil }
+  public var isDownload: Bool { if case .download = source { true } else { false } }
+  public var downloadSize: Int64? { isDownload ? download?.byteSize : nil }
+
+  public var requiredSystem: String? {
+    guard source == nil, let system = download?.minimumSystem else { return nil }
+    return system.minorVersion == 0
+      ? "\(system.majorVersion)" : "\(system.majorVersion).\(system.minorVersion)"
+  }
 
   public var canInstall: Bool {
-    guard let carried else { return FileManager.default.fileExists(atPath: installer.path) }
-    return !isInstalled || Self.isOlder(executable, than: carried)
+    hasSource && !isHomebrewManaged && (!isInstalled || isOlderThanSource)
   }
 
-  public func install() async throws -> SyncToolOutput {
-    if let carried {
-      try await copy(carried) { !isInstalled || Self.isOlder(executable, than: carried) }
-      return SyncToolOutput(status: 0, output: "")
-    }
-    return try await run(
-      URL(filePath: "/bin/bash"), [installer.path], input: nil, timeout: Self.installTimeout)
+  public var isOlderThanSource: Bool {
+    guard isInstalled, let build = sourceBuild else { return false }
+    return Self.isOlder(executable, than: build)
+  }
+
+  public func install() async throws {
+    try await install { canInstall }
   }
 
   public func updateIfOlder() async throws {
-    guard let carried else { return }
-    try await copy(carried) { isInstalled && Self.isOlder(executable, than: carried) }
+    // Only a tool the app may have put there, never one in another place.
+    let isWanted: @Sendable () -> Bool = { Self.isExecutable(target) && canInstall }
+    do {
+      try await install(if: isWanted)
+    } catch let error as SyncToolError where error == SyncToolDownload.unreachable {
+      // The installed one goes on working; the next launch tries again.
+    }
   }
 
   public func run(_ arguments: [String], input: Data?, timeout: TimeInterval) async throws
@@ -98,15 +141,72 @@ public struct SyncToolProcess: SyncToolRunning {
     try await run(executable, arguments, input: input, timeout: timeout)
   }
 
-  // MARK: - The carried tool
+  // MARK: - The app's tool
 
-  private var carried: URL? {
-    bundled.flatMap { FileManager.default.isExecutableFile(atPath: $0.path) ? $0 : nil }
+  private enum Source {
+    case carried(URL)
+    case download(SyncToolDownload)
+  }
+
+  private var source: Source? {
+    if let bundled, Self.isExecutable(bundled) { return .carried(bundled) }
+    return download.flatMap { $0.runsHere ? .download($0) : nil }
+  }
+
+  /// Nil when it cannot be compared.
+  private var sourceBuild: Int? {
+    switch source {
+    case .carried(let tool): if case .build(let build) = Self.version(of: tool) { build } else { nil }
+    case .download(let download): download.build
+    case nil: nil
+    }
+  }
+
+  private func install(if isWanted: @escaping @Sendable () -> Bool) async throws {
+    guard isWanted() else { return }
+    switch source {
+    case .carried(let tool): try await copy(tool, if: isWanted)
+    case .download(let download): try await install(download, if: isWanted)
+    case nil: return
+    }
+  }
+
+  /// Nothing outside a temporary folder changes before every check has passed.
+  private func install(_ download: SyncToolDownload, if isWanted: @escaping @Sendable () -> Bool)
+    async throws
+  {
+    let folder = FileManager.default.temporaryDirectory
+      .appending(path: "pinax-sync-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(
+      at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let archive = folder.appending(path: "pinax-sync.zip")
+    do {
+      try await fetch(download.url, archive)
+    } catch {
+      try Task.checkCancellation()
+      throw SyncToolDownload.unreachable
+    }
+    try Task.checkCancellation()
+    guard try SyncToolDownload.sha256(of: archive) == download.sha256 else {
+      throw SyncToolDownload.damaged
+    }
+    let unpacked = folder.appending(path: "tool")
+    let result = try await run(
+      URL(filePath: "/usr/bin/ditto"), ["-x", "-k", archive.path, unpacked.path], input: nil,
+      timeout: 60)
+    let tool = unpacked.appending(path: "pinax-sync")
+    let kind = try? FileManager.default.attributesOfItem(atPath: tool.path)[.type] as? FileAttributeType
+    guard result.status == 0, kind == .typeRegular, SyncToolDownload.isSigned(tool),
+      Self.version(of: tool) == .build(download.build)
+    else { throw SyncToolDownload.damaged }
+    try Task.checkCancellation()
+    try await copy(tool, if: isWanted)
   }
 
   /// The build number linked into a tool, read without running it.
   enum Version: Equatable {
-    /// A tool from before the numbers, which the script installed.
+    /// A tool from before the numbers.
     case none
     case build(Int)
     case unreadable
@@ -118,32 +218,31 @@ public struct SyncToolProcess: SyncToolRunning {
     return (value as? String).flatMap { Int($0) }.map(Version.build) ?? .unreadable
   }
 
-  /// Whether the carried tool may replace the installed one: never when it is
-  /// not newer, or when the two cannot be compared.
-  static func isOlder(_ installed: URL, than carried: URL) -> Bool {
-    guard case .build(let new) = version(of: carried) else { return false }
+  /// Whether a tool with the number `build` may replace the installed one: never
+  /// when it is not newer, or when the two cannot be compared.
+  static func isOlder(_ installed: URL, than build: Int) -> Bool {
     switch version(of: installed) {
-    case .none: return true
-    case .build(let old): return old < new
-    case .unreadable: return false
+    case .none: true
+    case .build(let old): old < build
+    case .unreadable: false
     }
   }
 
   /// One copy at a time: the launch and the page may both ask.
   private static let copying = NSLock()
 
-  /// Puts `carried` in place if `isWanted` still says so. The file is copied as
+  /// Puts `tool` in place if `isWanted` still says so. The file is copied as
   /// it is, since its signature is what the Keychain knows it by, and renamed
   /// over the old one, which may be running.
-  private func copy(_ carried: URL, if isWanted: @escaping @Sendable () -> Bool) async throws {
-    let target = executable
+  private func copy(_ tool: URL, if isWanted: @escaping @Sendable () -> Bool) async throws {
+    let target = target
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
       DispatchQueue.global(qos: .userInitiated).async {
         continuation.resume(
           with: Result {
             try Self.copying.withLock {
               guard isWanted() else { return }
-              try Self.replace(target, with: carried)
+              try Self.replace(target, with: tool)
             }
           })
       }

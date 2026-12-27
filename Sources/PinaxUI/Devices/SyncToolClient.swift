@@ -200,14 +200,17 @@ struct SyncToolClient: Sendable {
 
   var isInstalled: Bool { tool?.isInstalled ?? false }
   var canInstall: Bool { tool?.canInstall ?? false }
-  var isBundled: Bool { tool?.isBundled ?? false }
+  var hasSource: Bool { tool?.hasSource ?? false }
+  var isDownload: Bool { tool?.isDownload ?? false }
+  var downloadSize: Int64? { tool?.downloadSize }
+  var requiredSystem: String? { tool?.requiredSystem }
+  var isHomebrewManaged: Bool { tool?.isHomebrewManaged ?? false }
+  var isOlderThanSource: Bool { tool?.isOlderThanSource ?? false }
 
   /// Puts the tool in place, new or over an old one.
   func install() async throws {
     guard let tool, tool.canInstall else { throw SyncToolError.notInstalled }
-    guard try await tool.install().status == 0 else {
-      throw SyncToolError.failed("Run the command below in Terminal to see why.")
-    }
+    try await tool.install()
   }
 
   // MARK: - iPhones

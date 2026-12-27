@@ -61,11 +61,15 @@ public final class DevicesModel: ObservableObject {
 
   /// Why the installed tool, older than the app's, could not be replaced.
   @Published private(set) var updateProblem: String?
+  /// Updates a tool Homebrew manages, while it is too old.
+  @Published private(set) var homebrewCommand: String?
 
   let client: SyncToolClient
   let pasteboard: PairingCodePasteboard
   /// The update begun at launch; gives its problem.
   private var update: Task<String?, Never>?
+  /// The install the user asked for.
+  private var installation: Task<Void, any Error>?
   private static let refreshInterval = Duration.seconds(60)
   /// While someone is scanning a code.
   private static let pairingInterval = Duration.seconds(10)
@@ -88,13 +92,21 @@ public final class DevicesModel: ObservableObject {
       do {
         try await tool.updateIfOlder()
         return nil
+      } catch is CancellationError {
+        return nil
       } catch {
         return UserFacingErrorMessage.resolve(error)
       }
     }
+    guard tool.isDownload else { return }
+    Task { [weak self] in
+      await self?.finishUpdate()
+      self?.refreshIfShown()
+    }
   }
 
-  /// Nothing is asked of the tool before the update is through.
+  /// Nothing is asked of the tool before a copy is through. A download takes
+  /// longer, and the installed tool answers meanwhile.
   private func finishUpdate() async {
     guard let update else { return }
     let problem = await update.value
@@ -160,7 +172,7 @@ public final class DevicesModel: ObservableObject {
   }
 
   func refresh() async {
-    await finishUpdate()
+    if !client.isDownload { await finishUpdate() }
     if updateProblem != nil {
       // Until the old tool is gone, by the button or by other hands.
       if client.isInstalled, client.canInstall {
@@ -196,6 +208,10 @@ public final class DevicesModel: ObservableObject {
       answer = .failed(UserFacingErrorMessage.resolve(error))
     }
     guard current == generation else { return }
+    // Without a tool of its own to compare with, the app goes by the answer.
+    let isTooOld = client.isOlderThanSource || (answer == .outdatedTool && !client.hasSource)
+    homebrewCommand =
+      client.isHomebrewManaged && isTooOld ? SyncToolProcess.homebrewCommand : nil
     // An open form outlasts an answer that did not come.
     if case .failed = answer, isFormOpen, status != nil { return }
     if let list, devices != list.devices { devices = list.devices }
@@ -314,18 +330,36 @@ public final class DevicesModel: ObservableObject {
   // MARK: - The tool
 
   var canInstall: Bool { client.canInstall }
-  var isBundled: Bool { client.isBundled }
+  var hasSource: Bool { client.hasSource }
+  var downloadSize: Int64? { client.downloadSize }
+  var requiredSystem: String? { client.requiredSystem }
+  /// A download can be stopped; a copy is over at once.
+  var canCancelInstall: Bool { work == .installing && client.isDownload }
 
   /// Installs or updates it, then asks again what there is.
   func install() async {
-    await perform(.installing) { try await $0.install() }
-    if state == .outdatedTool, failure == nil {
-      failure = Failure(
-        work: .installing,
-        message: isBundled
-          ? "The installed tool does not match this Pinax. Update Pinax."
-          : "The tool built is still too old. Update pinax-ios first.")
+    guard work == nil else { return }
+    let pending = update
+    let task = Task { [client] in
+      // The update from the launch may be doing just this.
+      if let pending {
+        _ = await pending.value
+        try Task.checkCancellation()
+        if client.isInstalled, !client.canInstall { return }
+      }
+      try await client.install()
     }
+    installation = task
+    await perform(.installing) { _ in try await task.value }
+    installation = nil
+    if state == .outdatedTool, failure == nil, !canInstall, homebrewCommand == nil {
+      failure = Failure(work: .installing, message: DeviceWords.mismatchedTool)
+    }
+  }
+
+  func cancelInstall() {
+    update?.cancel()
+    installation?.cancel()
   }
 
   func allowDeletes() async {
@@ -372,6 +406,7 @@ public final class DevicesModel: ObservableObject {
     refreshTask?.cancel()
     do {
       try await body(client)
+    } catch is CancellationError where kind == .installing {
     } catch {
       failure = Failure(work: kind, message: UserFacingErrorMessage.resolve(error))
     }
