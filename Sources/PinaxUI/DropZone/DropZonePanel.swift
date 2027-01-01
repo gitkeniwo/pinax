@@ -8,6 +8,13 @@ import SwiftUI
 /// dragging out of, which a SwiftUI `Window` cannot promise.
 final class DropZonePanel: NSPanel {
   static let defaultSize = DropZoneSize.defaultSize
+  /// Visible on every Space and over full-screen apps, stationary in Mission
+  /// Control and out of window cycling. `.moveToActiveSpace` is mutually
+  /// exclusive with `.canJoinAllSpaces`, so recovery re-asserts this set
+  /// instead of switching behaviors.
+  static let defaultCollectionBehavior: NSWindow.CollectionBehavior = [
+    .canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle,
+  ]
 
   /// False while unattended: the panel must not take key focus from the app
   /// the user is dragging out of. On only while a review waits, so Esc and
@@ -29,7 +36,7 @@ final class DropZonePanel: NSPanel {
     // `.stationary` + `.ignoresCycle` keep the panel out of Space/window-cycle
     // focus restoration so switching to another Space or app doesn't flash
     // the panel and snap back to the gallery's Space.
-    collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+    collectionBehavior = Self.defaultCollectionBehavior
     becomesKeyOnlyIfNeeded = true
     isOpaque = false
     backgroundColor = .clear
@@ -413,6 +420,7 @@ final class DropZonePanelHost {
   /// meanwhile; at once under Reduce Motion.
   private func disappear(_ panel: DropZonePanel) {
     guard !viewState.reducesMotion else {
+      detachBesideWindow()
       panel.orderOut(nil)
       panel.alphaValue = 1
       viewState.isPanelHidden = true
@@ -431,6 +439,7 @@ final class DropZonePanelHost {
       MainActor.assumeIsolated {
         guard let self, let panel, self.hideGeneration == generation else { return }
         self.isHiding = false
+        self.detachBesideWindow()
         panel.orderOut(nil)
         panel.alphaValue = 1
         self.viewState.isPanelHidden = true
@@ -492,16 +501,30 @@ final class DropZonePanelHost {
       .receive(on: DispatchQueue.main)
       .sink { [weak self] beside in
         MainActor.assumeIsolated {
-          if beside != nil { self?.placeBeside() }
+          if beside != nil {
+            self?.placeBeside()
+          } else {
+            self?.detachBesideWindow()
+          }
         }
       }
     return panel
   }
 
+  /// Unhooks the side preview from the panel and takes its window off
+  /// screen. The window is kept for the next hover unless a rebuild discards it.
+  private func detachBesideWindow() {
+    guard let window = besideWindow else { return }
+    if let parent = window.parent {
+      parent.removeChildWindow(window)
+    }
+    window.orderOut(nil)
+  }
+
   /// Puts the preview's window against the panel's side that faces the
   /// screen's middle, as tall as the panel, and attaches it.
   private func placeBeside() {
-    guard let panel, panel.isVisible else { return }
+    guard let panel, panel.isVisible, viewState.hover.beside != nil else { return }
     let window = besideWindow ?? makeBesideWindow()
     let visible = (panel.screen ?? targetScreen())?.visibleFrame ?? panel.frame
     let side: HorizontalEdge = panel.frame.midX > visible.midX ? .leading : .trailing
@@ -517,16 +540,17 @@ final class DropZonePanelHost {
   }
 
   private func makeBesideWindow() -> NSPanel {
-    let window = NSPanel(
+    let window = DropZoneBesidePanel(
       contentRect: .zero, styleMask: [.nonactivatingPanel, .borderless], backing: .buffered,
       defer: false)
+    window.becomesKeyOnlyIfNeeded = true
     window.isOpaque = false
     window.backgroundColor = .clear
     window.hasShadow = false
     window.ignoresMouseEvents = true
     window.hidesOnDeactivate = false
     window.level = .floating
-    window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+    window.collectionBehavior = DropZonePanel.defaultCollectionBehavior
     let hosting = NSHostingView(
       rootView: DropZoneBesideRoot(
         hover: viewState.hover, state: viewState, placement: besidePlacement))
@@ -786,6 +810,14 @@ private extension NSScreen {
   var displayID: CGDirectDisplayID? {
     deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
   }
+}
+
+/// The side preview's child window. It only draws, so it must never become
+/// key or main — a plain `NSPanel` logs a `makeKeyWindow` warning when its
+/// parent is ordered front.
+private final class DropZoneBesidePanel: NSPanel {
+  override var canBecomeKey: Bool { false }
+  override var canBecomeMain: Bool { false }
 }
 
 /// Which side of its panel the side preview stands on.

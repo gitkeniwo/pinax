@@ -227,13 +227,14 @@ import Testing
 
   @Test("DropZonePanel stays stationary, non-cycling, and non-activating across Spaces")
   @MainActor func panelSpaceAndFocusIsolation() {
+    let expected: NSWindow.CollectionBehavior = [
+      .canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle,
+    ]
+    #expect(DropZonePanel.defaultCollectionBehavior == expected)
     let panel = DropZonePanel(contentView: NSView(), size: DropZonePanel.defaultSize)
     #expect(panel.styleMask.contains(.nonactivatingPanel))
     #expect(panel.level == .floating)
-    #expect(
-      panel.collectionBehavior.isSuperset(of: [
-        .canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle,
-      ]))
+    #expect(panel.collectionBehavior == expected)
     #expect(!panel.isFloatingPanel)
     #expect(!panel.hidesOnDeactivate)
     #expect(panel.becomesKeyOnlyIfNeeded)
@@ -241,7 +242,89 @@ import Testing
     #expect(!panel.canBecomeMain)
   }
 
+  @Test("The beside preview window cannot become key or main and detaches with hover or hide")
+  func besideWindowLifecycle() async throws {
+    let preferences = PreferencesStore(defaults: try makeDefaults())
+    let host = makePanelHost(preferences: preferences)
+    let cardID = UUID()
+    host.viewState.reducesMotion = true
+    defer {
+      host.viewState.hover.cardHover(false, cardID: cardID, image: nil)
+      host.refresh(visible: false, reviewing: false, hasCards: false, isDragActive: false)
+      host.panel?.orderOut(nil)
+    }
+
+    host.refresh(visible: true, reviewing: false, hasCards: false, isDragActive: false)
+    await spin { host.panel?.isVisible == true }
+    let panel = try #require(host.panel)
+
+    let image = try #require(makeImage())
+    host.viewState.hover.delay = .zero
+    host.viewState.hover.cardFrames[cardID] = CGRect(x: 0, y: 60, width: 200, height: 90)
+    host.viewState.hover.cardHover(true, cardID: cardID, image: image)
+    await spin { host.besideWindow?.parent === panel }
+    let beside = try #require(host.besideWindow)
+
+    #expect(!beside.canBecomeKey)
+    #expect(!beside.canBecomeMain)
+    #expect(beside.becomesKeyOnlyIfNeeded)
+    #expect(beside.ignoresMouseEvents)
+    #expect(!beside.isOpaque)
+    #expect(beside.backgroundColor == .clear)
+    #expect(beside.level == .floating)
+    #expect(beside.collectionBehavior == DropZonePanel.defaultCollectionBehavior)
+
+    // Pointer leaves the card: the child window is unhooked and hidden.
+    host.viewState.hover.cardHover(false, cardID: cardID, image: nil)
+    await spin { beside.parent == nil && !beside.isVisible }
+    #expect(beside.parent == nil)
+    #expect(!beside.isVisible)
+
+    // Hover again, then hide the panel: the child leaves with its parent.
+    host.viewState.hover.cardHover(true, cardID: cardID, image: image)
+    await spin { beside.parent === panel }
+    #expect(beside.parent === panel)
+    host.refresh(visible: false, reviewing: false, hasCards: false, isDragActive: false)
+    await spin { !panel.isVisible && beside.parent == nil }
+    #expect(!panel.isVisible)
+    #expect(beside.parent == nil)
+    #expect(!beside.isVisible)
+  }
+
   // MARK: - Helpers
+
+  private func makeDefaults() throws -> UserDefaults {
+    try #require(UserDefaults(suiteName: "pinaxui-panel-motion-\(UUID().uuidString)"))
+  }
+
+  private func makePanelHost(preferences: PreferencesStore) -> DropZonePanelHost {
+    DropZonePanelHost(
+      preferences: preferences,
+      look: .upload(preferences),
+      corner: { .topRight },
+      frame: { visibleFrame, size in
+        NSRect(
+          x: visibleFrame.maxX - size.width, y: visibleFrame.maxY - size.height,
+          width: size.width, height: size.height)
+      },
+      content: { _ in
+        NSView(frame: NSRect(origin: .zero, size: DropZonePanel.defaultSize))
+      },
+      onPointerEnter: {},
+      onPointerExit: {},
+      onPointerActivity: {},
+      maxHeight: { _, _ in CGFloat(DropZoneSize.heightRange.upperBound) },
+      extraPlacementEvents: []
+    )
+  }
+
+  private func makeImage() -> CGImage? {
+    let context = CGContext(
+      data: nil, width: 40, height: 30, bitsPerComponent: 8, bytesPerRow: 0,
+      space: CGColorSpaceCreateDeviceRGB(),
+      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    return context?.makeImage()
+  }
 
   private func makeDirectory() -> URL {
     FileManager.default.temporaryDirectory
