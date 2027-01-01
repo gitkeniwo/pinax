@@ -1549,7 +1549,7 @@ public final class PinaxAppModel: ObservableObject {
   /// 30 days, newest first) as done cards. Enables the zone like ⌘⇧D does —
   /// the shown panel is a live drop target.
   public func showDropZoneFromMenuBar() async {
-    guard let dropZone, let gallery else { return }
+    guard let dropZone else { return }
     if !preferences.isDropZoneEnabled {
       preferences.isDropZoneEnabled = true
     }
@@ -1558,10 +1558,19 @@ public final class PinaxAppModel: ObservableObject {
       zone.presentSession()
       return
     }
+    // No gallery or a failed read still opens the panel as a live drop
+    // target: the menu command must never fail silently.
+    guard let gallery else {
+      zone.presentRecent([], memberships: [:])
+      return
+    }
     var query = AssetQuery()
     query.limit = 10
     query.since = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-30 * 24 * 3600))
-    guard let page = try? await gallery.catalog.page(query) else { return }
+    guard let page = try? await gallery.catalog.page(query) else {
+      zone.presentRecent([], memberships: [:])
+      return
+    }
     let memberships =
       (try? await gallery.catalog.projectMemberships(
         assetIDs: page.items.compactMap(\.asset.id))) ?? [:]

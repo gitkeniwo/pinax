@@ -262,6 +262,29 @@ import Testing
     #expect(zone.cards.first?.filename.hasPrefix("pinax-") == true)
   }
 
+  @Test("Menu bar ▸ Show Drop Zone still enables and opens a live drop target when the catalog read fails")
+  func menuBarShowDropZoneCatalogFailureFallback() async throws {
+    let (database, directory) = try makeUITestDatabase()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let defaults = try makeDefaults()
+    defaults.set(false, forKey: "pinax.dropZone.enabled")
+    let app = PinaxAppModel(dockIcon: inertDockIcon, defaults: defaults, databaseOpener: { database })
+    await app.start()
+    let zone = try #require(app.dropZone?.model)
+    #expect(!app.preferences.isDropZoneEnabled)
+    #expect(app.gallery != nil)
+    try database.close()
+    #expect(!zone.isWindowVisible)
+
+    let show = try #require(showDropZoneAction(app))
+    show()
+    await waitUntil { zone.isWindowVisible }
+    #expect(app.preferences.isDropZoneEnabled)
+    #expect(zone.isWindowVisible)
+    #expect(zone.cards.isEmpty)
+    zone.dismiss()
+  }
+
   @Test("Menu bar ▸ Show Drop Zone is clickable once the app has started, and not before")
   func menuBarShowDropZoneEnabled() async throws {
     let (database, directory) = try makeUITestDatabase()
