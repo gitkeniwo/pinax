@@ -58,6 +58,10 @@ public struct DropZoneView: View {
   /// leaves (Cancel in review), which no other change animates.
   private var cardsClear: Animation? { motion.cardRemoval(reducesMotion: reducesMotion) }
 
+  /// In compact mode the panel is the dragging/empty size, so even with
+  /// existing cards it draws the empty state instead of a clipped list.
+  private var showsEmptyState: Bool { model.cards.isEmpty || state.isCompactMode }
+
   public var body: some View {
     ZStack(alignment: .top) {
       layer(.content).zIndex(Layer.content.rawValue)
@@ -83,8 +87,10 @@ public struct DropZoneView: View {
     .overlay(alignment: .topLeading) { preview }
     // Help that would reach Review's bar goes above its button.
     .dropZoneHelpLayer(
-      bottomReserve: model.isReviewing
-        ? DesignMetrics.dropZone.reviewBarHeight : DesignMetrics.dropZone.panelBottomInset)
+      bottomReserve: showsEmptyState
+        ? DesignMetrics.dropZone.panelBottomInset
+        : model.isReviewing
+          ? DesignMetrics.dropZone.reviewBarHeight : DesignMetrics.dropZone.panelBottomInset)
     .coordinateSpace(name: Self.space)
     .modifier(PanelMotionReporter(report: motionReport))
     .modifier(PanelHookup(
@@ -185,7 +191,7 @@ public struct DropZoneView: View {
     case .scrim:
       if state.isDropTargeted { dragScrim.transition(.opacity) }
     case .viewfinder:
-      if model.cards.isEmpty || state.isDropTargeted {
+      if showsEmptyState || state.isDropTargeted {
         belowHeader { viewfinder.dropZoneLayout(.viewfinder) }
           .transition(.opacity)
       }
@@ -211,7 +217,7 @@ public struct DropZoneView: View {
 
   @ViewBuilder
   private var content: some View {
-    if model.cards.isEmpty {
+    if showsEmptyState {
       emptyStateContent
     } else {
       // The cards scroll under Review's floating pills, as the compress
@@ -427,6 +433,10 @@ final class DropZoneViewState: ObservableObject {
   /// True while a panel host's window is ordered out so periodic status
   /// timelines avoid firing in the background.
   @Published var isPanelHidden = false
+  /// True while the panel is at its compact dragging/empty size: both zone
+  /// views draw the empty state rather than a results list clipped by the
+  /// smaller window.
+  @Published var isCompactMode = false
   /// Each card's status motion as drawn (`DropZoneMotionKey`); like
   /// `layoutFrames`, for a test only.
   var motions: [UUID: DropZoneMotion] = [:]

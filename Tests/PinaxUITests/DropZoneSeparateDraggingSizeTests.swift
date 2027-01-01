@@ -188,6 +188,7 @@ import Testing
     model.drop(fileURLs: [URL(fileURLWithPath: "/pinax-sep/a.png")])
     await waitUntil { !controller.isCompactMode && panel.frame.size == CGSize(width: 360, height: 440) }
     #expect(!controller.isCompactMode)
+    #expect(!controller.viewState.isCompactMode)
     #expect(panel.contentMinSize == CGSize(width: 280, height: 280))
     #expect(panel.contentMaxSize.width == 560)
     let expandedFrame = panel.frame
@@ -208,6 +209,7 @@ import Testing
     model.dragDidChange(fileURLs: [URL(fileURLWithPath: "/pinax-sep/b.png")], modifiers: [])
     await spin(0.1)
     #expect(!controller.isCompactMode)
+    #expect(!controller.viewState.isCompactMode)
     #expect(panel.frame.size == CGSize(width: 380, height: 300))
     model.dragDidEnd()
 
@@ -219,9 +221,24 @@ import Testing
     model.dragDidChange(fileURLs: [URL(fileURLWithPath: "/pinax-sep/c.png")], modifiers: [])
     await waitUntil { panel.isVisible }
     #expect(controller.isCompactMode)
+    #expect(controller.viewState.isCompactMode)
     #expect(panel.frame.size == CGSize(width: 260, height: 210))
+    // Compact with history draws the empty state, not the clipped results list.
+    await waitUntil {
+      controller.viewState.layoutFrames[DropZoneLayoutKey.Part(card: nil, role: .emptyState)]
+        != nil
+    }
+    #expect(
+      controller.viewState.layoutFrames[DropZoneLayoutKey.Part(card: nil, role: .emptyState)]
+        != nil)
+    for card in model.cards {
+      #expect(
+        controller.viewState.layoutFrames[DropZoneLayoutKey.Part(card: card.id, role: .card)]
+          == nil)
+    }
     model.dragDidEnd()
     await waitUntil { !panel.isVisible }
+    #expect(!controller.viewState.isCompactMode)
   }
 
   // MARK: - Real Compress Panel Sizing
@@ -247,6 +264,7 @@ import Testing
     await waitUntil { controller.panelWindow?.isVisible == true }
     let panel = try #require(controller.panelWindow)
     #expect(controller.isCompactMode)
+    #expect(controller.viewState.isCompactMode)
     #expect(panel.frame.size == CGSize(width: 230, height: 200))
     #expect(panel.contentMinSize == CGSize(width: 200, height: 180))
 
@@ -257,6 +275,55 @@ import Testing
     await waitUntil { controller.placementRecomputations >= placed + 2 }
     #expect(compressPrefs.draggingSize == CGSize(width: 250, height: 190))
     #expect(compressPrefs.size == CGSize(width: 350, height: 430))
+  }
+
+  @Test("Compress panel with history opens compact from a hidden drag and shows results on demand")
+  func compressPanelCompactStateWithHistory() async throws {
+    let defaults = try makeDefaults("compress-history")
+    let preferences = PreferencesStore(defaults: defaults)
+    preferences.isDropZoneEnabled = false
+    let compressPrefs = preferences.localCompress
+    compressPrefs.isEnabled = true
+    compressPrefs.corner = .bottomRight
+    compressPrefs.setSize(CGSize(width: 280, height: 338))
+    compressPrefs.setDraggingSize(CGSize(width: 240, height: 220))
+    compressPrefs.usesSeparateDraggingSize = true
+
+    let model = CompressZoneModel(preferences: compressPrefs, preview: true)
+    model.seedPreview(
+      cards: [
+        CompressZoneModel.Card(
+          original: URL(fileURLWithPath: "/pinax-sep/history.jpg"),
+          phase: .waiting)
+      ],
+      draggedFileURLs: [])
+    let controller = CompressZoneController(model: model, preferences: preferences, hub: DragHub())
+    controller.viewState.reducesMotion = true
+    defer { controller.setEnabled(false) }
+
+    // Hidden with history, a drag brings it up compact and the view hides the list.
+    model.dragDidChange(fileURLs: [URL(fileURLWithPath: "/pinax-sep/drag.jpg")], modifiers: [])
+    await waitUntil { controller.panelWindow?.isVisible == true }
+    let panel = try #require(controller.panelWindow)
+    #expect(controller.isCompactMode)
+    #expect(controller.viewState.isCompactMode)
+    #expect(panel.frame.size == CGSize(width: 240, height: 220))
+    let compactView = CompressZoneView(
+      model: model, state: controller.viewState, isPreview: true)
+    #expect(compactView.showsEmptyState)
+    model.dragDidEnd()
+    await waitUntil { !panel.isVisible }
+    #expect(!controller.viewState.isCompactMode)
+
+    // Shown on demand with its history, it is at results size again.
+    model.revealOnDemand()
+    await waitUntil { panel.isVisible }
+    #expect(!controller.isCompactMode)
+    #expect(!controller.viewState.isCompactMode)
+    #expect(panel.frame.size == CGSize(width: 280, height: 338))
+    let resultsView = CompressZoneView(
+      model: model, state: controller.viewState, isPreview: true)
+    #expect(!resultsView.showsEmptyState)
   }
 
   // MARK: - Helpers

@@ -38,6 +38,9 @@ struct CompressZoneView: View {
   static let clearAll = "Clear All"
 
   private var isEmpty: Bool { model.cards.isEmpty && model.batch == nil }
+  /// In compact mode the window is the dragging/empty size: draw the empty
+  /// state rather than clipping the recorded list to the smaller panel.
+  var showsEmptyState: Bool { isEmpty || state.isCompactMode }
 
   var body: some View {
     ZStack(alignment: .top) {
@@ -58,7 +61,7 @@ struct CompressZoneView: View {
           .transition(.opacity)
           .zIndex(1)
       }
-      if isEmpty || state.isDropTargeted {
+      if showsEmptyState || state.isDropTargeted {
         belowHeader { DropZoneViewfinder(ink: palette.ink) }
           .transition(.opacity)
           .zIndex(2)
@@ -86,7 +89,7 @@ struct CompressZoneView: View {
     .overlay(alignment: .topLeading) { preview }
     // Help that would reach the bottom pills goes above its button.
     .dropZoneHelpLayer(
-      bottomReserve: isEmpty ? M.panelBottomInset : M.panelBottomInset + M.barHeight)
+      bottomReserve: showsEmptyState ? M.panelBottomInset : M.panelBottomInset + M.barHeight)
     .overlay(alignment: .topLeading) {
       CompressCardPopoverOverlay(
         popover: cardPopover, model: model, panelSize: panelSize, reducesMotion: reducesMotion)
@@ -97,7 +100,7 @@ struct CompressZoneView: View {
       if targeted { cardPopover.dismiss() }
     }
     .onChange(of: state.layout) { _, _ in cardPopover.dismiss() }
-    .onChange(of: isEmpty) { _, empty in
+    .onChange(of: showsEmptyState) { _, empty in
       if empty { cardPopover.dismiss() }
     }
     .onChange(of: cardPopover.activeCardID) { oldID, newID in
@@ -143,7 +146,7 @@ struct CompressZoneView: View {
 
   @ViewBuilder
   private var content: some View {
-    if isEmpty {
+    if showsEmptyState {
       emptyState
     } else {
       // The cards scroll under the two bottom pills.

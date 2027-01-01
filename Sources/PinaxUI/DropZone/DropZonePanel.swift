@@ -232,7 +232,15 @@ final class DropZonePanelHost {
   private let maxHeight: @MainActor (NSRect, Bool) -> CGFloat
   private(set) var panel: DropZonePanel?
   /// Whether the panel is currently using its compact dragging/empty size.
-  private(set) var isCompactMode = false
+  private(set) var isCompactMode = false {
+    didSet {
+      // The view hides the results list in compact mode, so a shrinking panel
+      // never draws a clipped list. Publish only on an actual change.
+      if viewState.isCompactMode != isCompactMode {
+        viewState.isCompactMode = isCompactMode
+      }
+    }
+  }
   /// Test seam: whether AppKit puts the panel on the active Space. Production
   /// asks `NSWindow.isOnActiveSpace`; tests can simulate a stranded panel.
   var panelIsOnActiveSpace: (NSPanel) -> Bool = { $0.isOnActiveSpace }
@@ -580,7 +588,7 @@ final class DropZonePanelHost {
     ) { [weak self] _ in
       Task { @MainActor [weak self] in self?.panelDidEndResize() }
     }
-    applyLook()
+    applyLook(recomputeCompact: false)
     besideCancellable = viewState.hover.$beside
       .receive(on: DispatchQueue.main)
       .sink { [weak self] beside in
@@ -663,18 +671,20 @@ final class DropZonePanelHost {
   /// panel's appearance — the behind-window material and the SwiftUI
   /// palette both follow it — and Match System leaves it to the system.
   /// Only this panel's appearance is touched, never the app's.
-  private func applyLook() {
+  private func applyLook(recomputeCompact: Bool = true) {
     applyLookCount += 1
     viewState.layout = look.layout()
     viewState.transparency = look.transparency()
     panel?.appearance = look.appearance().nsAppearance
-    if lastVisible {
-      let wasAlreadyVisible = (panel?.isVisible == true) && !isHiding
-      isCompactMode = computeCompactMode(
-        wasAlreadyVisible: wasAlreadyVisible, hasCards: lastHasCards,
-        isDragActive: lastIsDragActive)
-    } else if !look.usesSeparateDraggingSize() {
-      isCompactMode = false
+    if recomputeCompact {
+      if lastVisible {
+        let wasAlreadyVisible = (panel?.isVisible == true) && !isHiding
+        isCompactMode = computeCompactMode(
+          wasAlreadyVisible: wasAlreadyVisible, hasCards: lastHasCards,
+          isDragActive: lastIsDragActive)
+      } else if !look.usesSeparateDraggingSize() {
+        isCompactMode = false
+      }
     }
     updateSizeLimits()
     // Settings ▸ Size; a live resize in progress is left alone.
