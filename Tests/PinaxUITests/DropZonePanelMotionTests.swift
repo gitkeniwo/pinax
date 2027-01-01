@@ -242,6 +242,70 @@ import Testing
     #expect(!panel.canBecomeMain)
   }
 
+  @Test("A visible panel left off the active Space is pulled back, or rebuilt when AppKit refuses")
+  func activeSpaceRecovery() async throws {
+    let preferences = PreferencesStore(defaults: try makeDefaults())
+    let host = makePanelHost(preferences: preferences)
+    host.viewState.reducesMotion = true
+    defer {
+      host.refresh(visible: false, reviewing: false, hasCards: false, isDragActive: false)
+      host.panel?.orderOut(nil)
+    }
+
+    host.refresh(visible: true, reviewing: false, hasCards: false, isDragActive: false)
+    let original = try #require(host.panel)
+    #expect(original.isVisible)
+    #expect(host.panelRebuildCount == 0)
+
+    // First refresh check and recovery's guard see it off-Space; re-asserting
+    // the collection behavior and ordering front brings it back.
+    var checks = 0
+    host.panelIsOnActiveSpace = { panel in
+      guard panel === original else { return true }
+      checks += 1
+      return checks >= 3
+    }
+    host.refresh(visible: true, reviewing: false, hasCards: false, isDragActive: false)
+    #expect(host.panel === original)
+    #expect(original.isVisible)
+    #expect(host.panelRebuildCount == 0)
+    #expect(checks == 3)
+
+    // AppKit keeps refusing the reused window: it is replaced on the active Space.
+    host.panelIsOnActiveSpace = { panel in panel !== original }
+    host.refresh(visible: true, reviewing: false, hasCards: false, isDragActive: false)
+    #expect(host.panelRebuildCount == 1)
+    let rebuilt = try #require(host.panel)
+    #expect(rebuilt !== original)
+    #expect(rebuilt.isVisible)
+    #expect(rebuilt.collectionBehavior == DropZonePanel.defaultCollectionBehavior)
+    #expect(!original.isVisible)
+  }
+
+  @Test("An active-Space rebuild uses the current review state, not the previous one")
+  func activeSpaceRebuildUsesCurrentReviewState() async throws {
+    let preferences = PreferencesStore(defaults: try makeDefaults())
+    let host = makePanelHost(preferences: preferences)
+    host.viewState.reducesMotion = true
+    defer {
+      host.refresh(visible: false, reviewing: false, hasCards: false, isDragActive: false)
+      host.panel?.orderOut(nil)
+    }
+
+    host.refresh(visible: true, reviewing: true, hasCards: false, isDragActive: false)
+    let original = try #require(host.panel)
+    #expect(original.canBecomeKey)
+
+    // Review ends in the same refresh that rebuilds a stranded panel: the new
+    // panel must not inherit the previous review's key eligibility.
+    host.panelIsOnActiveSpace = { panel in panel !== original }
+    host.refresh(visible: true, reviewing: false, hasCards: false, isDragActive: false)
+    let rebuilt = try #require(host.panel)
+    #expect(rebuilt !== original)
+    #expect(host.panelRebuildCount == 1)
+    #expect(!rebuilt.canBecomeKey)
+  }
+
   @Test("The beside preview window cannot become key or main and detaches with hover or hide")
   func besideWindowLifecycle() async throws {
     let preferences = PreferencesStore(defaults: try makeDefaults())

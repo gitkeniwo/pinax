@@ -233,6 +233,9 @@ final class DropZonePanelHost {
   private(set) var panel: DropZonePanel?
   /// Whether the panel is currently using its compact dragging/empty size.
   private(set) var isCompactMode = false
+  /// Test seam: whether AppKit puts the panel on the active Space. Production
+  /// asks `NSWindow.isOnActiveSpace`; tests can simulate a stranded panel.
+  var panelIsOnActiveSpace: (NSPanel) -> Bool = { $0.isOnActiveSpace }
   private var lastVisible = false
   private var lastHasCards = false
   private var lastIsDragActive = false
@@ -245,10 +248,12 @@ final class DropZonePanelHost {
   private var placementCancellables: [AnyCancellable] = []
   private var screenObserver: (any NSObjectProtocol)?
   private var reduceMotionObserver: (any NSObjectProtocol)?
+  private var activeSpaceObserver: (any NSObjectProtocol)?
   private var resizeObserver: (any NSObjectProtocol)?
   private var resizeStartObserver: (any NSObjectProtocol)?
   private(set) var applyLookCount = 0
   private(set) var placementCheckCount = 0
+  private(set) var panelRebuildCount = 0
   /// The display the visible panel was last placed on. With "follow cursor"
   /// on, a drag that crosses between displays re-places the zone onto the
   /// display the cursor is now on.
@@ -313,6 +318,15 @@ final class DropZonePanelHost {
         self?.viewState.reducesMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
       }
     }
+    // WindowServer can leave a reused panel assigned to the Space it was last
+    // ordered on. Pull a visible panel back when the active Space changes.
+    activeSpaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.activeSpaceDidChangeNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in self?.activeSpaceDidChange() }
+    }
   }
 
   deinit {
@@ -321,6 +335,9 @@ final class DropZonePanelHost {
     }
     if let reduceMotionObserver {
       NSWorkspace.shared.notificationCenter.removeObserver(reduceMotionObserver)
+    }
+    if let activeSpaceObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(activeSpaceObserver)
     }
     if let resizeStartObserver {
       NotificationCenter.default.removeObserver(resizeStartObserver)
@@ -356,7 +373,7 @@ final class DropZonePanelHost {
       isCompactMode = computeCompactMode(
         wasAlreadyVisible: wasAlreadyVisible, hasCards: hasCards, isDragActive: isDragActive)
       let compactChanged = wasAlreadyVisible && previousCompact != isCompactMode
-      let panel = ensurePanel()
+      var panel = ensurePanel()
       let screen = targetScreen()
       let screenID = screen?.displayID
       let crossedScreens =
@@ -370,11 +387,21 @@ final class DropZonePanelHost {
       if !panel.isVisible || crossedScreens || compactChanged {
         position(panel, on: screen, animated: compactChanged && !crossedScreens)
         if !panel.isVisible {
+          panel.collectionBehavior = DropZonePanel.defaultCollectionBehavior
           appear(panel, corner: corner())
         }
       }
+      // A visible panel can still be parked on the Space it was last ordered
+      // on. Re-assert its Space behavior and bring it back; rebuild it only if
+      // AppKit still refuses the reused window.
+      var panelRebuilt = false
+      if panel.isVisible, !panelIsOnActiveSpace(panel) {
+        let previous = panel
+        panel = recoverPanelOnActiveSpace(reviewing: reviewing) ?? panel
+        panelRebuilt = panel !== previous
+      }
       panel.allowsBecomingKey = reviewing
-      if reviewing, !wasReviewing { panel.makeKey() }
+      if reviewing, !wasReviewing, !panelRebuilt { panel.makeKey() }
       wasReviewing = reviewing
     } else {
       if let panel, panel.isVisible, !isHiding {
@@ -459,6 +486,63 @@ final class DropZonePanelHost {
       context.timingFunction = CAMediaTimingFunction(name: .easeOut)
       panel.animator().alphaValue = alpha
     }
+  }
+
+  /// The active Space changed: a visible panel WindowServer left behind on
+  /// the old Space is pulled back, and rebuilt if AppKit still refuses it.
+  private func activeSpaceDidChange() {
+    guard lastVisible, let panel, panel.isVisible, !isHiding,
+      !panelIsOnActiveSpace(panel)
+    else { return }
+    recoverPanelOnActiveSpace(reviewing: wasReviewing)
+  }
+
+  /// Re-asserts the shared-Space behavior, places the panel on the current
+  /// Space's screen and orders it front. If AppKit still reports the reused
+  /// window off the active Space, replaces it with a fresh `DropZonePanel`.
+  @discardableResult
+  private func recoverPanelOnActiveSpace(reviewing: Bool) -> DropZonePanel? {
+    guard let panel, !panelIsOnActiveSpace(panel) else { return nil }
+    panel.collectionBehavior = DropZonePanel.defaultCollectionBehavior
+    position(panel, on: targetScreen())
+    panel.orderFrontRegardless()
+    if panelIsOnActiveSpace(panel) { return panel }
+    return rebuildPanelOnActiveSpace(reviewing: reviewing)
+  }
+
+  private func rebuildPanelOnActiveSpace(reviewing: Bool) -> DropZonePanel {
+    panelRebuildCount += 1
+    tearDownPanel()
+    let rebuilt = ensurePanel()
+    rebuilt.collectionBehavior = DropZonePanel.defaultCollectionBehavior
+    rebuilt.alphaValue = 1
+    position(rebuilt, on: targetScreen())
+    rebuilt.orderFrontRegardless()
+    viewState.isPanelHidden = false
+    rebuilt.allowsBecomingKey = reviewing
+    if reviewing { rebuilt.makeKey() }
+    return rebuilt
+  }
+
+  /// Removes everything attached to the old panel before replacing it.
+  private func tearDownPanel() {
+    detachBesideWindow()
+    besideWindow = nil
+    besideCancellable = nil
+    if let resizeStartObserver {
+      NotificationCenter.default.removeObserver(resizeStartObserver)
+      self.resizeStartObserver = nil
+    }
+    if let resizeObserver {
+      NotificationCenter.default.removeObserver(resizeObserver)
+      self.resizeObserver = nil
+    }
+    panel?.orderOut(nil)
+    panel = nil
+    isHiding = false
+    hideGeneration += 1
+    isAppearing = false
+    placedScreenID = nil
   }
 
   /// Re-runs placement unconditionally for an already-visible panel — the
