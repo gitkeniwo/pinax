@@ -138,6 +138,9 @@ struct DropZonePreviewColumn: View {
     .onChange(of: uploadPreviewSize, initial: true) { _, size in
       preview.state.panelSize = size
     }
+    .onChange(of: preferences.dropZoneUsesSeparateDraggingSize, initial: true) { _, uses in
+      preview.setUsesSeparateDraggingSize(uses)
+    }
     .onChange(of: compress.layout, initial: true) { _, layout in
       compressPreview.state.layout = layout
     }
@@ -146,6 +149,9 @@ struct DropZonePreviewColumn: View {
     }
     .onChange(of: compressPreviewSize, initial: true) { _, size in
       compressPreview.state.panelSize = size
+    }
+    .onChange(of: compress.usesSeparateDraggingSize, initial: true) { _, uses in
+      compressPreview.setUsesSeparateDraggingSize(uses)
     }
   }
 

@@ -134,9 +134,50 @@ import Testing
           == "330 × 491 pt · Results & Review size")
     }
 
+    #expect(G.usesCompactMode(for: .empty, usesSeparateDraggingSize: true))
+    #expect(G.usesCompactMode(for: .dragging, usesSeparateDraggingSize: true))
+    #expect(!G.usesCompactMode(for: .review, usesSeparateDraggingSize: true))
+    #expect(!G.usesCompactMode(for: .results, usesSeparateDraggingSize: true))
+    #expect(!G.usesCompactMode(for: .dragging, usesSeparateDraggingSize: false))
+
     // Drag art scales cleanly inside compact panel content heights.
     #expect(ZoneDragArt.scale(forContentHeight: 166) < 0.85)
     #expect(ZoneDragArt.scale(forContentHeight: 126) >= 0.35)
+  }
+
+  @Test("Settings previews sync compact mode with separate dragging size and stage")
+  func previewCompactModeSync() throws {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("pinax-sep-preview-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let upload = DropZonePreviewController(directory: directory)
+    upload.show(.dragging, projects: [], projectSlug: nil)
+    #expect(!upload.state.isCompactMode)
+    upload.setUsesSeparateDraggingSize(true)
+    #expect(upload.state.isCompactMode)
+    #expect(upload.model.cards.count == 6)
+    upload.show(.results, projects: [], projectSlug: nil)
+    #expect(!upload.state.isCompactMode)
+    upload.show(.dragging, projects: [], projectSlug: nil)
+    #expect(upload.state.isCompactMode)
+    upload.setUsesSeparateDraggingSize(false)
+    #expect(!upload.state.isCompactMode)
+    #expect(upload.state.isDropTargeted)
+
+    let defaults = try makeDefaults("preview-compact")
+    let compressPrefs = LocalCompressPreferences(defaults: defaults)
+    let compress = CompressZonePreviewController(preferences: compressPrefs, directory: directory)
+    compress.show(.dragging)
+    #expect(!compress.state.isCompactMode)
+    compress.setUsesSeparateDraggingSize(true)
+    #expect(compress.state.isCompactMode)
+    compress.show(.results)
+    #expect(!compress.state.isCompactMode)
+    compress.show(.empty)
+    #expect(compress.state.isCompactMode)
+    compress.setUsesSeparateDraggingSize(false)
+    #expect(!compress.state.isCompactMode)
   }
 
   // MARK: - Real Upload Panel Sizing & Anchoring

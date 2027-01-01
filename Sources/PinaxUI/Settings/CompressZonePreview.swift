@@ -31,6 +31,7 @@ final class CompressZonePreviewController: ObservableObject {
   @Published private(set) var stage: DropZonePreviewStage = .results
   let directory: URL
   private var pictures: DropZonePreviewSamples.Pictures?
+  private var usesSeparateDraggingSize = false
 
   init(preferences: LocalCompressPreferences, directory: URL = DropZonePreviewSamples.defaultDirectory)
   {
@@ -48,6 +49,18 @@ final class CompressZonePreviewController: ObservableObject {
       draggedFileURLs: stage == .dragging
         ? DropZonePreviewSamples.draggedFileURLs(for: .dragging, pictures: pictures) : [])
     state.isDropTargeted = stage == .dragging
+    syncCompactMode()
+  }
+
+  func setUsesSeparateDraggingSize(_ uses: Bool) {
+    guard usesSeparateDraggingSize != uses else { return }
+    usesSeparateDraggingSize = uses
+    syncCompactMode()
+  }
+
+  private func syncCompactMode() {
+    state.isCompactMode = DropZonePreviewGeometry.usesCompactMode(
+      for: stage, usesSeparateDraggingSize: usesSeparateDraggingSize)
   }
 
   /// Four cards: a PNG saved as a JPEG beside it, a JPEG replaced in

@@ -390,6 +390,13 @@ enum DropZonePreviewGeometry {
     stage == .empty || stage == .dragging
   }
 
+  /// Whether the preview panel draws its compact mode for `stage`.
+  static func usesCompactMode(
+    for stage: DropZonePreviewStage, usesSeparateDraggingSize: Bool
+  ) -> Bool {
+    usesSeparateDraggingSize && usesCompactSize(for: stage)
+  }
+
   /// The panel size shown in the preview for `stage`.
   static func previewSize(
     stage: DropZonePreviewStage,
@@ -397,7 +404,7 @@ enum DropZonePreviewGeometry {
     resultsSize: CGSize,
     draggingSize: CGSize
   ) -> CGSize {
-    if usesSeparateDraggingSize && usesCompactSize(for: stage) {
+    if usesCompactMode(for: stage, usesSeparateDraggingSize: usesSeparateDraggingSize) {
       return draggingSize
     }
     return resultsSize
@@ -451,6 +458,7 @@ final class DropZonePreviewController: ObservableObject {
   @Published private(set) var stage: DropZonePreviewStage = .results
   let directory: URL
   private(set) var pictures: DropZonePreviewSamples.Pictures?
+  private var usesSeparateDraggingSize = false
 
   init(
     directory: URL = DropZonePreviewSamples.defaultDirectory,
@@ -478,6 +486,21 @@ final class DropZonePreviewController: ObservableObject {
       draggedFileURLs: DropZonePreviewSamples.draggedFileURLs(for: stage, pictures: pictures),
       projects: projects, selectedProjectSlug: projectSlug)
     state.isDropTargeted = stage == .dragging
+    syncCompactMode()
+  }
+
+  /// The settings preview's frame uses the compact dragging size under the
+  /// same conditions the live panel reports compact mode, so its content
+  /// must switch too.
+  func setUsesSeparateDraggingSize(_ uses: Bool) {
+    guard usesSeparateDraggingSize != uses else { return }
+    usesSeparateDraggingSize = uses
+    syncCompactMode()
+  }
+
+  private func syncCompactMode() {
+    state.isCompactMode = DropZonePreviewGeometry.usesCompactMode(
+      for: stage, usesSeparateDraggingSize: usesSeparateDraggingSize)
   }
 
   // MARK: Replay
@@ -519,6 +542,7 @@ final class DropZonePreviewController: ObservableObject {
     replaySteps = []
     stage = .results
     state.isDropTargeted = false
+    syncCompactMode()
     let pictures = self.pictures ?? DropZonePreviewSamples.pictures(in: directory)
     self.pictures = pictures
     model.seedPreview(
