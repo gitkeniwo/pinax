@@ -435,7 +435,7 @@ final class FakeLibraryPresenter: LibraryPresenting {
     #expect(place("/Volumes/Drive/Photos/Trip") == ["Drive", "Photos"])
   }
 
-  @Test("The library's name gives way to the project's, down to 56, and takes 45 % at most")
+  @Test("The library's name gives way to the project's, down to 56 and then altogether, and takes 45 % at most")
   func dropZoneWidths() {
     func widths(_ project: CGFloat, _ library: CGFloat) -> [CGFloat] {
       let found = DropZonePickerLayout.nameWidths(
@@ -445,8 +445,10 @@ final class FakeLibraryPresenter: LibraryPresenting {
     #expect(widths(40, 60) == [40, 60])
     #expect(widths(40, 300) == [40, 90])
     #expect(widths(70, 300) == [70, 70])
-    #expect(widths(300, 300) == [84, 56])
-    #expect(widths(300, 30) == [110, 30])
+    #expect(widths(84, 300) == [84, 56])
+    #expect(widths(85, 300) == [85, 0])
+    #expect(widths(300, 300) == [140, 0])
+    #expect(widths(300, 30) == [140, 0])
   }
 
   // MARK: - The page without a library

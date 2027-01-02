@@ -7,15 +7,19 @@ struct DropZonePickerLayout: Layout {
   private typealias Metrics = DesignMetrics.dropZone
 
   /// What is left to the two names, each with its own width at most. The
-  /// library gives way first, down to its minimum, then the project.
+  /// library gives way first, down to its minimum and then altogether; only
+  /// then does the project.
   static func nameWidths(
     project: CGFloat, library: CGFloat, room: CGFloat, pill: CGFloat
   ) -> (project: CGFloat, library: CGFloat) {
     let widest = min(library, pill * Metrics.libraryNameShare)
     let narrowest = min(widest, Metrics.libraryNameMinWidth)
-    let libraryWidth = min(max(min(widest, room - project), narrowest), max(room, 0))
+    let left = min(widest, room - project)
+    let libraryWidth = left < narrowest ? 0 : left
     return (min(project, max(room - libraryWidth, 0)), libraryWidth)
   }
+
+  private static let offPanel: CGFloat = 10_000
 
   /// A collapsed header's short pill: the parts closer, so its name fits.
   var isTight = false
@@ -51,7 +55,12 @@ struct DropZonePickerLayout: Layout {
       project: sizes[1].width, library: sizes[3].width, room: end - start - spacing,
       pill: bounds.width + 2 * Metrics.pillPadding)
     place(1, x: start, width: widths.project)
-    place(3, x: end, width: widths.library, anchor: .trailing)
+    if widths.library > 0 {
+      place(3, x: end, width: widths.library, anchor: .trailing)
+    } else {
+      // A layout cannot leave a subview out: hidden, well off the panel.
+      place(3, x: bounds.maxX + Self.offPanel, width: sizes[3].width)
+    }
   }
 }
 
