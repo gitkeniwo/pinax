@@ -383,10 +383,8 @@ final class DropZonePanelHost {
     if visible {
       viewState.isPanelHidden = false
       let wasAlreadyVisible = (panel?.isVisible == true) && !isHiding
-      let previousCompact = isCompactMode
       isCompactMode = computeCompactMode(
         wasAlreadyVisible: wasAlreadyVisible, hasCards: hasCards, isDragActive: isDragActive)
-      let compactChanged = wasAlreadyVisible && previousCompact != isCompactMode
       var panel = ensurePanel()
       let screen = targetScreen()
       let screenID = screen?.displayID
@@ -399,8 +397,13 @@ final class DropZonePanelHost {
         animateAlpha(of: panel, to: 1)
         logState("shown", of: panel)
       }
-      if !panel.isVisible || crossedScreens || compactChanged {
-        position(panel, on: screen, animated: compactChanged && !crossedScreens)
+      // By the window itself, not by what changed here: a panel shown again
+      // while it fades out is still on screen at its old size.
+      let needsResize =
+        panel.isVisible && !panel.inLiveResize
+        && screen.map { panel.frame.size != frame($0.visibleFrame, activeSize).size } == true
+      if !panel.isVisible || crossedScreens || needsResize {
+        position(panel, on: screen, animated: needsResize && !crossedScreens)
         if !panel.isVisible {
           panel.collectionBehavior = DropZonePanel.defaultCollectionBehavior
           appear(panel, corner: corner())

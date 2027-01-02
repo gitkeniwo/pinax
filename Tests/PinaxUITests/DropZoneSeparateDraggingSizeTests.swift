@@ -282,6 +282,42 @@ import Testing
     #expect(!controller.viewState.isCompactMode)
   }
 
+  @Test("A panel shown again while it fades out takes the size its content calls for")
+  func shownAgainWhileHiding() async throws {
+    let defaults = try makeDefaults("shown-while-hiding")
+    let preferences = PreferencesStore(defaults: defaults)
+    preferences.setDropZoneSize(CGSize(width: 360, height: 440))
+    preferences.setDropZoneDraggingSize(CGSize(width: 240, height: 220))
+    preferences.dropZoneUsesSeparateDraggingSize = true
+
+    let thumbnails = ThumbnailCache(
+      cacheDirectory: FileManager.default.temporaryDirectory
+        .appendingPathComponent("pinax-sep-drag-\(UUID().uuidString)", isDirectory: true),
+      fetcher: { _ in throw URLError(.unsupportedURL) })
+    let model = DropZoneModel(service: InstantUploadService(), thumbnails: thumbnails)
+    model.copiesURLsAutomatically = false
+    let controller = DropZoneController(model: model, preferences: preferences)
+    controller.viewState.reducesMotion = false
+    defer { controller.setEnabled(false) }
+
+    model.revealOnDemand()
+    await waitUntil { controller.panelWindow?.isVisible == true }
+    let panel = try #require(controller.panelWindow)
+    await spin(0.5)
+    #expect(panel.frame.size == CGSize(width: 240, height: 220))
+
+    // Cards arrive while the empty panel is still fading out.
+    model.dismiss()
+    // The sink runs on the next turn of the main queue: let it start the fade.
+    await waitUntil { panel.alphaValue < 1 || controller.windowChanges.last == .disappeared(animated: true) }
+    #expect(controller.windowChanges.last == .disappeared(animated: true))
+    model.drop(fileURLs: [URL(fileURLWithPath: "/pinax-sep/a.png")])
+    await waitUntil { panel.frame.size == CGSize(width: 360, height: 440) }
+    #expect(!controller.isCompactMode)
+    #expect(panel.isVisible)
+    #expect(panel.frame.size == CGSize(width: 360, height: 440))
+  }
+
   // MARK: - Real Compress Panel Sizing
 
   @Test("Compress panel uses compact dragging size when empty and writes back edge resizes to active slot")
