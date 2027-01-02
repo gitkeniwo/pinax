@@ -204,7 +204,6 @@ struct BatchCompressModelTests {
     #expect(!model.canRestore([ids[0]]), "nothing to restore before the run")
     model.start()
     await waitUntil { model.phase == .finished }
-    #expect(!model.hasExceptions, "compressed rows get no mark")
     #expect(model.canRestore([ids[2]]))
     await model.restoreOriginals(of: [ids[2]])
     #expect(model.rows.first { $0.id == ids[2] }?.status == .restored)

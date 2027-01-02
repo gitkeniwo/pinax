@@ -760,17 +760,6 @@ public final class BatchCompressModel: ObservableObject {
 
   // MARK: Showing
 
-  /// Rows that get a mark in the status column: skipped, failed, not
-  /// started, and the ones being worked on. Compressed rows get none.
-  public var hasExceptions: Bool {
-    rows.contains { row in
-      switch row.status {
-      case .skipped, .failed, .notStarted, .working: return true
-      default: return false
-      }
-    }
-  }
-
   /// The batch's total size before compressing.
   public var sourceBytes: Int64 { rows.reduce(0) { $0 + Int64($1.sourceBytes) } }
 

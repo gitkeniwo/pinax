@@ -464,8 +464,8 @@ struct BatchRowMenu: View {
 // MARK: Table
 
 /// The table: rows of 28 with an 18 pt thumbnail; Name takes the width
-/// that is left and truncates in the middle. Results mark only the
-/// exceptions, and the status column goes when there are none.
+/// that is left and truncates in the middle. With results, the status
+/// column marks only the exceptions.
 struct BatchCompressTable: View {
   @ObservedObject var model: BatchCompressModel
   /// Below 760: the Type (Format) column hides.
@@ -476,7 +476,7 @@ struct BatchCompressTable: View {
 
   var body: some View {
     let columns = BatchTableColumns(
-      results: showsResults, status: showsResults && model.hasExceptions, type: !isNarrow)
+      results: showsResults, status: showsResults, type: !isNarrow)
     VStack(spacing: 0) {
       header(columns)
       Divider()
@@ -579,7 +579,7 @@ struct BatchCompressTable: View {
 struct BatchTableColumns: Equatable {
   /// Format, After, Saved, Dimensions in place of Type.
   var results: Bool
-  /// The status column: only when some row is an exception.
+  /// The status column: shown with the results.
   var status: Bool
   /// Type (preparing) or Format (results); hidden below 760.
   var type: Bool
@@ -714,6 +714,9 @@ struct BatchCompressRowView: View {
         .font(.system(size: 12))
         .foregroundStyle(row.isFailed ? PinaxPalette.red : .secondary)
         .help(reason)
+    } else {
+      // An empty view takes no frame, which would shift the columns.
+      Text("")
     }
   }
 }

@@ -32,7 +32,7 @@ struct BatchCompressForm: View {
           }
           SettingsRowDivider()
           SettingsRow("Adaptive PNG ↔ JPEG") {
-            SettingsRowSwitch("Adaptive PNG ↔ JPEG", isOn: $model.parameters.adaptive)
+            SettingsRowSwitch("Adaptive PNG ↔ JPEG", isOn: adaptiveShown)
               .disabled(model.parameters.convertTo != .keepFormat)
           }
           SettingsRowDivider()
@@ -69,6 +69,13 @@ struct BatchCompressForm: View {
         }
       }
     }
+  }
+
+  /// Off while converting to a fixed format; the stored choice stays.
+  private var adaptiveShown: Binding<Bool> {
+    Binding(
+      get: { model.parameters.convertTo == .keepFormat && model.parameters.adaptive },
+      set: { model.parameters.adaptive = $0 })
   }
 
   /// The inspector is as wide as the slider, so the row is the bar alone, at
