@@ -137,15 +137,17 @@ public enum ImageCompressor {
 
   /// `compress`, and for a copy that saves too little, its size handed to
   /// `notSmallerSize` before the original is kept. `encoders` replaces the
-  /// ones the options name.
+  /// ones the options name. A copy that needs the full bitmap decoded holds a
+  /// slot of `decodeGate` meanwhile; the `jpegoptim` fast path takes none.
   static func compress(
     _ data: Data, options: CompressionOptions, rules: FormatRules = .default,
     encoders: Encoders? = nil,
+    decodeGate: DispatchSemaphore? = nil,
     notSmallerSize: ((Int) -> Void)?
   ) -> CompressionResult {
     compressCore(
-      data, options: options, rules: rules, encoders: encoders, notSmallerSize: notSmallerSize,
-      extractTraits: false
+      data, options: options, rules: rules, encoders: encoders, decodeGate: decodeGate,
+      notSmallerSize: notSmallerSize, extractTraits: false
     ).result
   }
 
@@ -156,14 +158,14 @@ public enum ImageCompressor {
     encoders: Encoders? = nil
   ) -> (result: CompressionResult, traits: SourceTraits?) {
     compressCore(
-      data, options: options, rules: rules, encoders: encoders, notSmallerSize: nil,
-      extractTraits: true)
+      data, options: options, rules: rules, encoders: encoders, decodeGate: nil,
+      notSmallerSize: nil, extractTraits: true)
   }
 
   private static func compressCore(
     _ data: Data, options: CompressionOptions, rules: FormatRules,
-    encoders: Encoders?, notSmallerSize: ((Int) -> Void)?,
-    extractTraits: Bool
+    encoders: Encoders?, decodeGate: DispatchSemaphore?,
+    notSmallerSize: ((Int) -> Void)?, extractTraits: Bool
   ) -> (result: CompressionResult, traits: SourceTraits?) {
     let encoders = encoders ?? Encoders(options.encoders)
     if looksLikeMarkup(data) {
@@ -289,6 +291,11 @@ public enum ImageCompressor {
         EncoderLog.fallback(.jpegoptim, "failed", detail: failure.description)
       }
     }
+
+    // From here the bitmap is decoded. The gate is always taken before a
+    // process slot, never while one is held.
+    decodeGate?.wait()
+    defer { decodeGate?.signal() }
 
     var decodedPNG: CGImage?
     var isTransparent = false

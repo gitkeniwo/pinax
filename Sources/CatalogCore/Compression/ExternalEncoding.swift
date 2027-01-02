@@ -8,6 +8,11 @@ import ImageIO
 enum ExternalEncoding {
   // MARK: - JPEG
 
+  /// From this size `jpegoptim` writes progressive only: trying baseline too
+  /// (`--auto-mode`) encodes twice for next to no gain. On small files
+  /// baseline can win, and trying both is cheap.
+  static let progressiveOnlyMinimumBytes = 256 * 1024
+
   /// `image` (8-bit RGB or gray, opaque) as a mozjpeg JPEG whose header
   /// segments are the ones ImageIO writes for the same color space and
   /// properties, so the color profile and metadata match the ImageIO path.
@@ -54,14 +59,14 @@ enum ExternalEncoding {
       "--stdout",
       "--force",
       "--max", String(maxQuality),
-      "--auto-mode",
+      data.count >= progressiveOnlyMinimumBytes ? "--all-progressive" : "--auto-mode",
     ]
     if removesMetadata {
       arguments.append(contentsOf: ["--strip-com", "--strip-exif", "--strip-iptc", "--strip-xmp"])
     } else {
       arguments.append("--keep-all")
     }
-    let result = ExternalProcess.run(jpegoptim, arguments: arguments) { write in
+    let result = ExternalProcess.run(jpegoptim, arguments: arguments, lane: .jpegoptim) { write in
       _ = data.withUnsafeBytes { write($0) }
     }
     switch result {

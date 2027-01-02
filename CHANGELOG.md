@@ -8,6 +8,7 @@ Entries marked **Upgrade note** need action before or after upgrading.
 
 ### Changed
 - Compress Images ends with Done, or Compress Remaining after a cancelled run. History moved to the toolbar, and Trash Compressed Copies and Restore Originals to a ⋯ menu. The Save rows are now named Same format and New format.
+- Compressing a batch of JPEGs is faster: up to four files are compressed at once, depending on the Mac, and JPEGs of 256 KB or more are written as progressive without also trying baseline.
 
 ### Fixed
 - In Compress Images, waiting images line up with the other rows, and names no longer shift when a run ends.

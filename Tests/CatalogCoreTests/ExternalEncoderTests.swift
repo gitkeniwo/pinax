@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import Testing
+import os
 
 @testable import CatalogCore
 
@@ -191,7 +192,7 @@ import Testing
 
   // MARK: - Running processes
 
-  @Test func atMostTwoProcessesRunAtOnce() async throws {
+  @Test func atMostTwoGeneralProcessesRunAtOnce() async throws {
     let sleeper = URL(fileURLWithPath: "/bin/sh")
     let start = Date()
     try await withThrowingTaskGroup(of: Data.self) { group in
@@ -208,6 +209,112 @@ import Testing
     }
     // Six runs of 0.3 s, two at a time: at least three rounds.
     #expect(Date().timeIntervalSince(start) >= 0.85)
+  }
+
+  @Test func jpegoptimLaneRunsFourAtOnceBesideAFullGeneralLane() async throws {
+    let folder = FileManager.default.temporaryDirectory
+      .appendingPathComponent("pinax-lanes-\(UUID().uuidString)")
+    let running = folder.appendingPathComponent("running")
+    try FileManager.default.createDirectory(at: running, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+
+    // Holds a general slot until `release` exists.
+    let blocker = """
+      cd "$0" && touch "blocker-$$" || exit 1
+      i=0; while [ ! -e release ]; do i=$((i+1)); [ $i -gt 600 ] && exit 1; sleep 0.05; done
+      """
+    // Reports how many run beside it, and ends only once four have met.
+    let member = """
+      cd "$0" && touch "running/$$" || exit 1
+      count=$(ls running | wc -l); [ $count -ge 4 ] && touch four
+      i=0; while [ ! -e four ]; do i=$((i+1)); [ $i -gt 400 ] && exit 1; sleep 0.05; done
+      sleep 0.2; rm "running/$$"; echo $count
+      """
+    // All on plain threads: while the slots are held, other tests may fill
+    // both the cooperative pool and the dispatch pool waiting for them.
+    @Sendable func start(
+      _ script: String, _ lane: ExternalProcess.Lane, in group: DispatchGroup,
+      output: @escaping @Sendable (String) -> Void
+    ) {
+      group.enter()
+      Thread.detachNewThread {
+        defer { group.leave() }
+        let result = ExternalProcess.run(
+          URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", script, folder.path], lane: lane
+        ) { _ in }
+        let text = String(decoding: (try? result.get()) ?? Data("failed".utf8), as: UTF8.self)
+        output(text.trimmingCharacters(in: .whitespacesAndNewlines))
+      }
+    }
+
+    let (held, counts, blocked) = await withCheckedContinuation { continuation in
+      Thread.detachNewThread {
+        let blockers = DispatchGroup()
+        let members = DispatchGroup()
+        let blocked = OSAllocatedUnfairLock(initialState: [String]())
+        let counts = OSAllocatedUnfairLock(initialState: [String]())
+        for _ in 0..<2 {
+          start(blocker, .general, in: blockers) { text in blocked.withLock { $0.append(text) } }
+        }
+        var held = 0
+        for _ in 0..<600 where held < 2 {
+          Thread.sleep(forTimeInterval: 0.05)
+          held = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+            .filter { $0.hasPrefix("blocker-") }.count
+        }
+        for _ in 0..<6 {
+          start(member, .jpegoptim, in: members) { text in counts.withLock { $0.append(text) } }
+        }
+        members.wait()
+        FileManager.default.createFile(
+          atPath: folder.appendingPathComponent("release").path, contents: nil)
+        blockers.wait()
+        continuation.resume(
+          returning: (held, counts.withLock { $0 }, blocked.withLock { $0 }))
+      }
+    }
+    #expect(held == 2)
+    #expect(blocked == ["", ""])
+    let numbers = counts.compactMap { Int($0) }
+    #expect(numbers.count == 6, "\(counts)")
+    #expect(numbers.max() == 4, "\(counts)")
+  }
+
+  @Test func onlyTheDecodePathWaitsForTheDecodeGate() throws {
+    let source = try photoJPEG(width: 400, height: 300)
+    let gate = DispatchSemaphore(value: 0)
+
+    /// Compresses on a thread of its own; signalled when it returns.
+    func start(_ encoders: ImageCompressor.Encoders) -> DispatchSemaphore {
+      let done = DispatchSemaphore(value: 0)
+      Thread.detachNewThread {
+        _ = ImageCompressor.compress(
+          source, options: CompressionOptions(longestEdge: nil), encoders: encoders,
+          decodeGate: gate, notSmallerSize: nil)
+        done.signal()
+      }
+      return done
+    }
+
+    // A stand-in jpegoptim hands the JPEG back: the fast path, no gate.
+    let folder = FileManager.default.temporaryDirectory
+      .appendingPathComponent("pinax-gate-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let script = folder.appendingPathComponent("jpegoptim")
+    try "#!/bin/sh\ncat\n".write(to: script, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+    let fast = start(
+      .init(cjpeg: nil, jpegoptim: script, oxipng: nil, usesLibjpegScale: true))
+    #expect(fast.wait(timeout: .now() + 30) == .success)
+
+    // Without it the bitmap is decoded, which waits for a slot and gives it
+    // back.
+    let decoding = start(.builtIn)
+    #expect(decoding.wait(timeout: .now() + 0.3) == .timedOut)
+    gate.signal()
+    #expect(decoding.wait(timeout: .now() + 30) == .success)
+    #expect(gate.wait(timeout: .now()) == .success)
   }
 
   @Test func largeInputAndOutputDoNotStall() throws {
@@ -475,6 +582,18 @@ import Testing
     #expect(keepArgs == [
       "--stdin", "--stdout", "--force", "--max", "58", "--auto-mode", "--keep-all",
     ])
+
+    // From 256 KB on, progressive only. Bytes after the image's end set the
+    // size exactly.
+    for (size, mode) in [(262_143, "--auto-mode"), (262_144, "--all-progressive")] {
+      let padded = source + Data(count: size - source.count)
+      _ = ImageCompressor.compress(
+        padded, options: CompressionOptions(longestEdge: nil, quality: 64, removesMetadata: false),
+        rules: rules, encoders: encoders, notSmallerSize: nil)
+      let args = try String(contentsOf: argsFile, encoding: .utf8)
+        .split(separator: "\n").map(String.init)
+      #expect(args == ["--stdin", "--stdout", "--force", "--max", "58", mode, "--keep-all"])
+    }
 
     // Failing jpegoptim falls back to ImageIO.
     let failing = ImageCompressor.Encoders(

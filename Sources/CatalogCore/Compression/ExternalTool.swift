@@ -96,9 +96,10 @@ enum ExternalTool: String, CaseIterable, Sendable {
   }
 }
 
-/// Runs an external encoder: bytes in on stdin, bytes out on stdout. At most
-/// two run at once in the whole process, whoever asks (uploads, Optimize,
-/// local compression); a caller over the limit waits for a slot.
+/// Runs an external encoder: bytes in on stdin, bytes out on stdout. Each
+/// run takes a slot in its `Lane`, which limits how many run at once in the
+/// whole process, whoever asks (uploads, Optimize, local compression); a
+/// caller over the limit waits for a slot.
 ///
 /// The calling thread does all the work: it starts the process with
 /// `posix_spawn` and moves stdin, stdout and stderr through one `poll`
@@ -108,11 +109,27 @@ enum ExternalProcess {
     let description: String
   }
 
-  static let maximumConcurrent = 2
+  /// The two lanes are independent: a full one does not hold up the other.
+  enum Lane {
+    /// Encoders that need much memory or use several threads themselves.
+    case general
+    /// `jpegoptim`, which is single-threaded and works on the compressed
+    /// bytes, so more of it can run.
+    case jpegoptim
+
+    var maximumConcurrent: Int {
+      switch self {
+      case .general: return 2
+      case .jpegoptim: return 4
+      }
+    }
+  }
+
   /// A run that takes longer is stopped and counts as failed.
   static let timeout: TimeInterval = 120
 
-  private static let slots = DispatchSemaphore(value: maximumConcurrent)
+  private static let generalSlots = DispatchSemaphore(value: Lane.general.maximumConcurrent)
+  private static let jpegoptimSlots = DispatchSemaphore(value: Lane.jpegoptim.maximumConcurrent)
 
   /// Runs `executable` with `arguments`, feeding stdin from `input`, which
   /// calls its argument with each chunk in turn and stops when that returns
@@ -120,9 +137,15 @@ enum ExternalProcess {
   static func run(
     _ executable: URL,
     arguments: [String],
+    lane: Lane = .general,
     timeout: TimeInterval = timeout,
     input: (_ write: (UnsafeRawBufferPointer) -> Bool) -> Void
   ) -> Result<Data, Failure> {
+    let slots =
+      switch lane {
+      case .general: generalSlots
+      case .jpegoptim: jpegoptimSlots
+      }
     slots.wait()
     defer { slots.signal() }
 
