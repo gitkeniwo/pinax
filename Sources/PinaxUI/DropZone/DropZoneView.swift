@@ -63,12 +63,17 @@ public struct DropZoneView: View {
   private var showsEmptyState: Bool { model.cards.isEmpty || state.isCompactMode }
 
   public var body: some View {
-    ZStack(alignment: .top) {
-      layer(.content).zIndex(Layer.content.rawValue)
-      layer(.scrim).zIndex(Layer.scrim.rawValue)
-      layer(.viewfinder).zIndex(Layer.viewfinder.rawValue)
-      layer(.dragContent).zIndex(Layer.dragContent.rawValue)
-      layer(.header).zIndex(Layer.header.rawValue)
+    GeometryReader { geometry in
+      let size = ZonePanelLayout(size: geometry.size)
+      ZStack(alignment: .top) {
+        layer(.content, size).zIndex(Layer.content.rawValue)
+        layer(.scrim, size).zIndex(Layer.scrim.rawValue)
+        layer(.viewfinder, size).zIndex(Layer.viewfinder.rawValue)
+        layer(.dragContent, size).zIndex(Layer.dragContent.rawValue)
+        layer(.header, size).zIndex(Layer.header.rawValue)
+      }
+      .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
+      .environment(\.zonePanelLayout, size)
     }
     // A drag entering or leaving: blur, saturation, fade and scrim together.
     .animation(motion.drag(reducesMotion: reducesMotion), value: state.isDropTargeted)
@@ -173,7 +178,9 @@ public struct DropZoneView: View {
   }
 
   @ViewBuilder
-  private func layer(_ layer: Layer) -> some View {
+  private func layer(_ layer: Layer, _ size: ZonePanelLayout) -> some View {
+    // On a small panel a drag takes the header's place too.
+    let dragTakesPanel = size.isSmall && state.isDropTargeted
     switch layer {
     case .content:
       belowHeader {
@@ -192,24 +199,32 @@ public struct DropZoneView: View {
       if state.isDropTargeted { dragScrim.transition(.opacity) }
     case .viewfinder:
       if showsEmptyState || state.isDropTargeted {
-        belowHeader { viewfinder.dropZoneLayout(.viewfinder) }
+        belowHeader(coversHeader: dragTakesPanel) { viewfinder.dropZoneLayout(.viewfinder) }
           .transition(.opacity)
       }
     case .dragContent:
-      if state.isDropTargeted { belowHeader { dragOverlayContent }.transition(.opacity) }
+      if state.isDropTargeted {
+        belowHeader(coversHeader: dragTakesPanel) { dragOverlayContent }.transition(.opacity)
+      }
     case .header:
-      header
+      header(size)
         .frame(height: DesignMetrics.dropZone.headerHeight)
         .dropZoneHeaderInsets()
+        .opacity(dragTakesPanel ? 0 : 1)
+        .allowsHitTesting(!dragTakesPanel)
+        .accessibilityHidden(dragTakesPanel)
         // Drawn last, read first.
         .accessibilitySortPriority(1)
     }
   }
 
-  /// The content area: the panel inset all round, below the header's slot.
-  private func belowHeader(@ViewBuilder _ content: () -> some View) -> some View {
-    VStack(spacing: DesignMetrics.dropZone.headerGap) {
-      Color.clear.frame(height: DesignMetrics.dropZone.headerHeight)
+  /// The content area: the panel inset all round, below the header's slot,
+  /// or over it too.
+  private func belowHeader(
+    coversHeader: Bool = false, @ViewBuilder _ content: () -> some View
+  ) -> some View {
+    VStack(spacing: coversHeader ? 0 : DesignMetrics.dropZone.headerGap) {
+      Color.clear.frame(height: coversHeader ? 0 : DesignMetrics.dropZone.headerHeight)
       content()
     }
     .dropZoneContentInsets()
@@ -243,10 +258,11 @@ public struct DropZoneView: View {
     }
   }
 
-  private var header: some View {
+  func header(_ size: ZonePanelLayout) -> some View {
     HStack(spacing: DesignMetrics.dropZone.headerSpacing) {
-      projectPicker
+      projectPicker(size)
       DropZoneHeaderButtons(
+        isCollapsed: size.collapsesHeader,
         isPinned: model.isPinned, togglePin: model.togglePin,
         openGallery: { [model] in model.onOpenGallery?() },
         openSettings: { [model] in model.onOpenDropZoneSettings?() },
@@ -256,7 +272,7 @@ public struct DropZoneView: View {
 
   /// The app's current project as a framed pill: All Projects uploads into no
   /// project.
-  private var projectPicker: some View {
+  private func projectPicker(_ size: ZonePanelLayout) -> some View {
     Menu {
       Picker("Project", selection: $model.selectedProjectSlug) {
         Text("All Projects").tag(String?.none)
@@ -266,8 +282,13 @@ public struct DropZoneView: View {
       }
       .pickerStyle(.inline)
       .labelsHidden()
+      if size.collapsesHeader {
+        DropZoneCollapsedMenuItems(
+          openGallery: { [model] in model.onOpenGallery?() },
+          openSettings: { [model] in model.onOpenDropZoneSettings?() })
+      }
     } label: {
-      DropZonePickerLayout {
+      DropZonePickerLayout(isTight: size.collapsesHeader) {
         Image(systemName: "folder")
           .foregroundStyle(palette.secondary)
         Text(selectedProjectTitle)
@@ -278,7 +299,7 @@ public struct DropZoneView: View {
         Image(systemName: "chevron.down")
           .imageScale(.small)
           .foregroundStyle(palette.secondary)
-        if let name = model.libraryName {
+        if !size.collapsesHeader, let name = model.libraryName {
           Text(name)
             .fontWeight(.regular)
             .foregroundStyle(palette.secondary)
@@ -509,9 +530,26 @@ enum PasteboardWriter {
   }
 }
 
+/// The header's Gallery and Settings, in the pill's menu on a panel too
+/// narrow for their buttons.
+struct DropZoneCollapsedMenuItems: View {
+  static let settingsTitle = "Drop Zone Settings…"
+
+  let openGallery: () -> Void
+  let openSettings: () -> Void
+
+  var body: some View {
+    Divider()
+    Button(DropZoneHeaderButtons.galleryHelp, action: openGallery)
+    Button(Self.settingsTitle, action: openSettings)
+  }
+}
+
 /// The header's four buttons after the pill: Pin, Gallery, Settings ▸ Drop
-/// Zone and Close, 24 pt each, 1 pt apart, their help below them.
+/// Zone and Close, 24 pt each, 1 pt apart, their help below them. Collapsed,
+/// Pin and Close only.
 struct DropZoneHeaderButtons: View {
+  var isCollapsed = false
   let isPinned: Bool
   let togglePin: () -> Void
   let openGallery: () -> Void
@@ -534,20 +572,22 @@ struct DropZoneHeaderButtons: View {
       .dropZoneHelp(isPinned ? "Unpin" : "Pin")
       .accessibilityLabel(isPinned ? "Unpin" : "Pin")
       .dropZoneLayout(.action("Pin"))
-      Button(action: openGallery) {
-        Image(systemName: Self.gallerySymbol)
+      if !isCollapsed {
+        Button(action: openGallery) {
+          Image(systemName: Self.gallerySymbol)
+        }
+        .buttonStyle(DropZoneGlyphButtonStyle(symbol: Self.gallerySymbol, place: .header))
+        .dropZoneHelp(Self.galleryHelp)
+        .accessibilityLabel(Self.galleryHelp)
+        .dropZoneLayout(.action("Gallery"))
+        Button(action: openSettings) {
+          Image(systemName: Self.settingsSymbol)
+        }
+        .buttonStyle(DropZoneGlyphButtonStyle(symbol: Self.settingsSymbol, place: .header))
+        .dropZoneHelp(Self.settingsHelp)
+        .accessibilityLabel(Self.settingsHelp)
+        .dropZoneLayout(.action("Settings"))
       }
-      .buttonStyle(DropZoneGlyphButtonStyle(symbol: Self.gallerySymbol, place: .header))
-      .dropZoneHelp(Self.galleryHelp)
-      .accessibilityLabel(Self.galleryHelp)
-      .dropZoneLayout(.action("Gallery"))
-      Button(action: openSettings) {
-        Image(systemName: Self.settingsSymbol)
-      }
-      .buttonStyle(DropZoneGlyphButtonStyle(symbol: Self.settingsSymbol, place: .header))
-      .dropZoneHelp(Self.settingsHelp)
-      .accessibilityLabel(Self.settingsHelp)
-      .dropZoneLayout(.action("Settings"))
       Button(action: close) {
         Image(systemName: "xmark.circle.fill")
       }

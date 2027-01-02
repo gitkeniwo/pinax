@@ -11,6 +11,7 @@ struct DropZoneEmptyState: View {
   /// Set while there is no backend: the words change and the button shows.
   var setUpBackend: (() -> Void)?
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.zonePanelLayout) private var layout
 
   private var palette: DropZonePalette { .of(colorScheme) }
   private typealias M = DesignMetrics.dropZone
@@ -28,15 +29,18 @@ struct DropZoneEmptyState: View {
   }
 
   var body: some View {
-    VStack(spacing: M.illustrationGap) {
-      ZoneTablet(kind: .upload)
+    VStack(spacing: layout.illustrationGap) {
+      // A small panel has no room for both the tablet and the button.
+      if !layout.isSmall || setUpBackend == nil {
+        ZoneEmptyTablet(kind: .upload)
+      }
       VStack(spacing: M.textSpacing) {
         Text(title)
-          .pinaxTitle()
+          .zoneTitle()
           .foregroundStyle(palette.primary)
         Text(destination)
           .foregroundStyle(palette.secondary)
-          .pinaxSecondary()
+          .zoneSubtitle()
         if let setUpBackend {
           Button("Set Up Backend…", action: setUpBackend)
             .buttonStyle(ReviewButtonStyle(isPrimary: true))
@@ -93,12 +97,11 @@ struct DropZoneDragOverlay: View {
     ) {
       VStack(spacing: M.textSpacing) {
         Text(title)
-          .pinaxTitle()
-          .fontWeight(.bold)
+          .zoneTitle(isBold: true)
           .foregroundStyle(palette.primary)
         Text(subtitle)
           .foregroundStyle(palette.secondary)
-          .pinaxSecondary()
+          .zoneSubtitle()
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -109,14 +112,17 @@ struct DropZoneDragOverlay: View {
 
 /// The viewfinder: four rounded corner brackets just
 /// inside the content area, in the illustration's ink — one layer for the
-/// empty state and a drag alike.
+/// empty state and a drag alike. Smaller on a small panel.
 struct DropZoneViewfinder: View {
   let ink: Color
+
+  @Environment(\.zonePanelLayout) private var layout
 
   private typealias M = DesignMetrics.dropZone
 
   var body: some View {
-    ViewfinderBrackets(length: M.bracketLength, radius: M.bracketRadius, inset: M.bracketInset)
+    ViewfinderBrackets(
+      length: layout.bracketLength, radius: layout.bracketRadius, inset: layout.bracketInset)
       .stroke(ink, style: StrokeStyle(lineWidth: M.bracketWidth, lineCap: .round))
       .allowsHitTesting(false)
       .accessibilityHidden(true)

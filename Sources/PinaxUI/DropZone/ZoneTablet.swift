@@ -225,19 +225,23 @@ struct ZoneDragArt: View {
 }
 
 /// The drag's art over its words, centred in the content area; the art,
-/// not the words, shrinks in a short one.
+/// not the words, shrinks in a short one or on a small panel.
 struct ZoneDragLayout<Words: View>: View {
   let kind: DropZoneKind
   let drag: DraggedImages
   let reducesMotion: Bool
   @ViewBuilder let words: () -> Words
+  @Environment(\.zonePanelLayout) private var layout
 
   private typealias M = DesignMetrics.dropZone
 
   var body: some View {
     GeometryReader { geometry in
-      let scale = ZoneDragArt.scale(forContentHeight: geometry.size.height)
-      VStack(spacing: M.dragArtGap) {
+      let scale =
+        layout.isSmall
+        ? layout.smallDragScale(forContentHeight: geometry.size.height)
+        : ZoneDragArt.scale(forContentHeight: geometry.size.height)
+      VStack(spacing: layout.isSmall ? M.smallDragArtGap : M.dragArtGap) {
         ZoneDragArt(kind: kind, drag: drag, reducesMotion: reducesMotion)
           .scaleEffect(scale)
           .frame(width: M.dragArtWidth * scale, height: M.tabletTallHeight * scale)

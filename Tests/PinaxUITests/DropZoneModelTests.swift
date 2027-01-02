@@ -1072,8 +1072,8 @@ private final class CountingPasteboard: DragPasteboardReading, @unchecked Sendab
     model.onOpenDropZoneSettings = { settingsOpened += 1 }
     var galleryOpened = 0
     model.onOpenGallery = { galleryOpened += 1 }
-    // The body the panel hosts (`DropZoneController` → `DropZoneView(model:)`),
-    // down to its header's buttons.
+    // The header of the view the panel hosts (`DropZoneController` →
+    // `DropZoneView(model:)`), down to its buttons.
     func headerButtons(in view: Any) -> DropZoneHeaderButtons? {
       if let buttons = view as? DropZoneHeaderButtons { return buttons }
       let mirror = Mirror(reflecting: view)
@@ -1084,7 +1084,7 @@ private final class CountingPasteboard: DragPasteboardReading, @unchecked Sendab
       return nil
     }
     func press(_ symbol: String) throws {
-      let header = try #require(headerButtons(in: DropZoneView(model: model).body))
+      let header = try #require(headerButtons(in: DropZoneView(model: model).header(.regular)))
       let action = buttonAction(
         in: header.body,
         label: { Mirror(reflecting: $0).descendant("provider", "base", "name") as? String == symbol })

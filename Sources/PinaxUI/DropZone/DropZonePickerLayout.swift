@@ -17,11 +17,14 @@ struct DropZonePickerLayout: Layout {
     return (min(project, max(room - libraryWidth, 0)), libraryWidth)
   }
 
-  private static let spacing = DesignMetrics.spacing.s
+  /// A collapsed header's short pill: the parts closer, so its name fits.
+  var isTight = false
+
+  private var spacing: CGFloat { isTight ? DesignMetrics.spacing.xs : DesignMetrics.spacing.s }
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
     let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
-    let ideal = sizes.map(\.width).reduce(0, +) + Self.spacing * CGFloat(max(sizes.count - 1, 0))
+    let ideal = sizes.map(\.width).reduce(0, +) + spacing * CGFloat(max(sizes.count - 1, 0))
     // As wide as it may be, like a label whose project fills the row.
     return CGSize(width: proposal.width ?? ideal, height: sizes.map(\.height).max() ?? 0)
   }
@@ -38,14 +41,14 @@ struct DropZonePickerLayout: Layout {
     }
     place(0, x: bounds.minX, width: sizes[0].width)
     place(2, x: bounds.maxX, width: sizes[2].width, anchor: .trailing)
-    let start = bounds.minX + sizes[0].width + Self.spacing
-    let end = bounds.maxX - sizes[2].width - Self.spacing
+    let start = bounds.minX + sizes[0].width + spacing
+    let end = bounds.maxX - sizes[2].width - spacing
     guard subviews.count > 3 else {
       place(1, x: start, width: max(end - start, 0))
       return
     }
     let widths = Self.nameWidths(
-      project: sizes[1].width, library: sizes[3].width, room: end - start - Self.spacing,
+      project: sizes[1].width, library: sizes[3].width, room: end - start - spacing,
       pill: bounds.width + 2 * Metrics.pillPadding)
     place(1, x: start, width: widths.project)
     place(3, x: end, width: widths.library, anchor: .trailing)

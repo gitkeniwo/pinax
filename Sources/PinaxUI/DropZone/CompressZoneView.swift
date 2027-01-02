@@ -43,39 +43,49 @@ struct CompressZoneView: View {
   var showsEmptyState: Bool { isEmpty || state.isCompactMode }
 
   var body: some View {
-    ZStack(alignment: .top) {
-      belowHeader { content }
-        // Snap blur/saturation so RenderBox does not re-execute a full-panel
-        // offscreen blur pass on every frame of the drag transition; opacity,
-        // wash, viewfinder and overlay still cross-fade smoothly.
-        .blur(radius: state.isDropTargeted ? M.dragBlur : 0)
-        .saturation(state.isDropTargeted ? M.dragSaturation : 1)
-        .animation(nil, value: state.isDropTargeted)
-        .opacity(state.isDropTargeted ? M.dragContentOpacity : 1)
-        .zIndex(0)
-      if state.isDropTargeted {
-        palette.dropWash
-          .clipShape(RoundedRectangle(cornerRadius: M.panelRadius, style: .continuous))
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-          .allowsHitTesting(false)
-          .transition(.opacity)
-          .zIndex(1)
+    GeometryReader { geometry in
+      let size = ZonePanelLayout(size: geometry.size)
+      // On a small panel a drag takes the header's place too.
+      let dragTakesPanel = size.isSmall && state.isDropTargeted
+      ZStack(alignment: .top) {
+        belowHeader { content(size) }
+          // Snap blur/saturation so RenderBox does not re-execute a full-panel
+          // offscreen blur pass on every frame of the drag transition; opacity,
+          // wash, viewfinder and overlay still cross-fade smoothly.
+          .blur(radius: state.isDropTargeted ? M.dragBlur : 0)
+          .saturation(state.isDropTargeted ? M.dragSaturation : 1)
+          .animation(nil, value: state.isDropTargeted)
+          .opacity(state.isDropTargeted ? M.dragContentOpacity : 1)
+          .zIndex(0)
+        if state.isDropTargeted {
+          palette.dropWash
+            .clipShape(RoundedRectangle(cornerRadius: M.panelRadius, style: .continuous))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .allowsHitTesting(false)
+            .transition(.opacity)
+            .zIndex(1)
+        }
+        if showsEmptyState || state.isDropTargeted {
+          belowHeader(coversHeader: dragTakesPanel) { DropZoneViewfinder(ink: palette.ink) }
+            .transition(.opacity)
+            .zIndex(2)
+        }
+        if state.isDropTargeted {
+          belowHeader(coversHeader: dragTakesPanel) { dragOverlay }
+            .transition(.opacity)
+            .zIndex(3)
+        }
+        header(size)
+          .frame(height: M.headerHeight)
+          .dropZoneHeaderInsets()
+          .opacity(dragTakesPanel ? 0 : 1)
+          .allowsHitTesting(!dragTakesPanel)
+          .accessibilityHidden(dragTakesPanel)
+          .accessibilitySortPriority(1)
+          .zIndex(4)
       }
-      if showsEmptyState || state.isDropTargeted {
-        belowHeader { DropZoneViewfinder(ink: palette.ink) }
-          .transition(.opacity)
-          .zIndex(2)
-      }
-      if state.isDropTargeted {
-        belowHeader { dragOverlay }
-          .transition(.opacity)
-          .zIndex(3)
-      }
-      header
-        .frame(height: M.headerHeight)
-        .dropZoneHeaderInsets()
-        .accessibilitySortPriority(1)
-        .zIndex(4)
+      .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
+      .environment(\.zonePanelLayout, size)
     }
     .animation(motion.drag(reducesMotion: reducesMotion), value: state.isDropTargeted)
     .animation(motion.cardRemoval(reducesMotion: reducesMotion), value: isEmpty)
@@ -136,18 +146,20 @@ struct CompressZoneView: View {
     }
   }
 
-  private func belowHeader(@ViewBuilder _ content: () -> some View) -> some View {
-    VStack(spacing: M.headerGap) {
-      Color.clear.frame(height: M.headerHeight)
+  private func belowHeader(
+    coversHeader: Bool = false, @ViewBuilder _ content: () -> some View
+  ) -> some View {
+    VStack(spacing: coversHeader ? 0 : M.headerGap) {
+      Color.clear.frame(height: coversHeader ? 0 : M.headerHeight)
       content()
     }
     .dropZoneContentInsets()
   }
 
   @ViewBuilder
-  private var content: some View {
+  private func content(_ size: ZonePanelLayout) -> some View {
     if showsEmptyState {
-      emptyState
+      emptyState(size)
     } else {
       // The cards scroll under the two bottom pills.
       ZStack(alignment: .bottom) {
@@ -163,16 +175,16 @@ struct CompressZoneView: View {
     }
   }
 
-  private var emptyState: some View {
-    VStack(spacing: M.illustrationGap) {
-      ZoneTablet(kind: .compress)
+  private func emptyState(_ size: ZonePanelLayout) -> some View {
+    VStack(spacing: size.illustrationGap) {
+      ZoneEmptyTablet(kind: .compress)
       VStack(spacing: M.textSpacing) {
         Text(Self.emptyTitle)
-          .pinaxTitle()
+          .zoneTitle()
           .foregroundStyle(palette.primary)
         Text(model.destinationSummary)
           .foregroundStyle(palette.secondary)
-          .pinaxSecondary()
+          .zoneSubtitle()
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -184,12 +196,11 @@ struct CompressZoneView: View {
     ) {
       VStack(spacing: M.textSpacing) {
         Text(Self.dragTitle)
-          .pinaxTitle()
-          .fontWeight(.bold)
+          .zoneTitle(isBold: true)
           .foregroundStyle(palette.primary)
         Text(model.dragDestinationSummary)
           .foregroundStyle(palette.secondary)
-          .pinaxSecondary()
+          .zoneSubtitle()
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -308,10 +319,11 @@ struct CompressZoneView: View {
     .frame(maxHeight: .infinity)
   }
 
-  private var header: some View {
+  private func header(_ size: ZonePanelLayout) -> some View {
     HStack(spacing: M.headerSpacing) {
-      quickMenu
+      quickMenu(size)
       DropZoneHeaderButtons(
+        isCollapsed: size.collapsesHeader,
         isPinned: model.isPinned, togglePin: model.togglePin,
         openGallery: { [model] in model.onOpenGallery?() },
         openSettings: { [model] in model.onOpenDropZoneSettings?() },
@@ -320,7 +332,7 @@ struct CompressZoneView: View {
   }
 
   /// The header pill: Compress, and behind it the quick settings.
-  private var quickMenu: some View {
+  private func quickMenu(_ size: ZonePanelLayout) -> some View {
     Menu {
       Picker(preferences.scaleMode.rowTitle, selection: $preferences.quality) {
         ForEach(Self.qualityChoices(current: preferences.quality), id: \.self) { quality in
@@ -337,8 +349,13 @@ struct CompressZoneView: View {
       }
       Divider()
       Button("Compress Settings…") { model.onOpenSettings?() }
+      if size.collapsesHeader {
+        DropZoneCollapsedMenuItems(
+          openGallery: { [model] in model.onOpenGallery?() },
+          openSettings: { [model] in model.onOpenDropZoneSettings?() })
+      }
     } label: {
-      DropZonePickerLayout {
+      DropZonePickerLayout(isTight: size.collapsesHeader) {
         Image(systemName: CompressingRing.symbol)
           .foregroundStyle(palette.secondary)
         Text(Self.headerTitle)

@@ -380,6 +380,31 @@ public enum DesignMetrics {
     public static let bracketWidth: CGFloat = 2
     public static let bracketRadius: CGFloat = 14
     public static let bracketInset: CGFloat = 6
+    /// Small panels. Under `smallPanelSide` wide the header keeps only the
+    /// pill, Pin and Close; under it tall, or under `narrowPanelWidth`, the
+    /// brackets and the gap to the words shrink and a drag takes the whole
+    /// panel. Under `narrowPanelWidth` the title is body-sized.
+    public static let smallPanelSide: CGFloat = 260
+    public static let narrowPanelWidth: CGFloat = 240
+    public static let smallBracketLength: CGFloat = 16
+    public static let smallBracketRadius: CGFloat = 10
+    public static let smallBracketInset: CGFloat = 2
+    public static let smallIllustrationGap: CGFloat = 10
+    /// The words' side room, clear of the brackets' arms.
+    public static let smallWordsInset: CGFloat = 4
+    /// The empty tablet is the content area's height less this, no smaller
+    /// than the minimum and no larger than `tabletWidth`.
+    public static let tabletHeightReserve: CGFloat = 84
+    public static let smallTabletMinimum: CGFloat = 48
+    /// A small panel's drag art: at most this scale, this far above the
+    /// words, art and words this far in from top and bottom together.
+    public static let smallDragScale: CGFloat = 0.9
+    public static let smallDragArtGap: CGFloat = 8
+    public static let smallDragMargins: CGFloat = 26
+    /// Line heights the drag art leaves room for.
+    public static let titleLineHeight: CGFloat = 22
+    public static let narrowTitleLineHeight: CGFloat = 16
+    public static let subtitleLineHeight: CGFloat = 14
     /// The empty state's art, the zone's tablet; the words sit 14 below it.
     public static let illustrationGap: CGFloat = 14
     /// The tablet: a flat faceted slab in the zone's colour, drawn in a box
