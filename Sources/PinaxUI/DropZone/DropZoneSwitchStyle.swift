@@ -17,7 +17,13 @@ struct DropZoneSwitchStyle: ToggleStyle {
     } label: {
       ZStack(alignment: isOn ? .trailing : .leading) {
         Capsule()
-          .fill(isOn ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary))
+          .fill(
+            isOn
+              ? AnyShapeStyle(.tint)
+              : isEnabled
+                ? AnyShapeStyle(.quaternary)
+                // Dimmed with the rest, it still reads as a grey capsule.
+                : AnyShapeStyle(Color.primary.opacity(M.switchDisabledOffFill)))
         Circle()
           .fill(.white)
           .shadow(color: .black.opacity(M.switchKnobShadowOpacity), radius: 0.5, y: 0.5)
@@ -27,10 +33,18 @@ struct DropZoneSwitchStyle: ToggleStyle {
       .contentShape(Capsule())
       .animation(reducesMotion ? nil : .snappy(duration: 0.15), value: isOn)
     }
-    .buttonStyle(.plain)
-    .opacity(isEnabled ? 1 : M.switchDisabledOpacity)
+    .buttonStyle(DropZoneUndimmedButtonStyle())
+    .opacity(isEnabled ? 1 : M.reviewDimmedOpacity)
     .accessibilityValue(isOn ? "On" : "Off")
     .accessibilityAddTraits(.isToggle)
+  }
+}
+
+/// The label as it is, disabled or not: `.plain` dims a disabled one by
+/// itself, and what is drawn here is dimmed once, by `reviewDimmedOpacity`.
+struct DropZoneUndimmedButtonStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label.opacity(configuration.isPressed ? 0.7 : 1)
   }
 }
 
@@ -40,5 +54,6 @@ extension DesignMetrics.dropZone {
   static let switchHeight: CGFloat = 15
   static let switchKnobInset: CGFloat = 1.5
   static let switchKnobShadowOpacity = 0.3
-  static let switchDisabledOpacity = 0.5
+  /// A switch that is off and cannot be turned: its capsule before dimming.
+  static let switchDisabledOffFill = 0.24
 }

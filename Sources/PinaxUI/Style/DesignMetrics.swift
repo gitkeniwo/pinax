@@ -363,7 +363,7 @@ public enum DesignMetrics {
     public static let reviewButtonHeight: CGFloat = 22
     public static let reviewButtonRadius: CGFloat = 6
     public static let reviewButtonPadding: CGFloat = 10
-    public static let reviewDimmedOpacity: Double = 0.4
+    public static let reviewDimmedOpacity: Double = 0.6
     /// Review's settings button: 22 pt round on a card, 20 pt in the
     /// summary pill, 16 pt in a Shelf capsule. Its popover is at most 250 pt
     /// wide, 4 pt off the button and 8 pt inside the panel.

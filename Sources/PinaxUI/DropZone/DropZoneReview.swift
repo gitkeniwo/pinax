@@ -61,10 +61,11 @@ struct DropZoneReviewSwitch: View {
           .foregroundStyle(palette.primary)
           .pinaxSecondary()
           .lineLimit(1)
+          .opacity(enabled ? 1 : DesignMetrics.dropZone.reviewDimmedOpacity)
       }
     }
+    // The switch dims itself.
     .disabled(!enabled)
-    .opacity(enabled ? 1 : DesignMetrics.dropZone.reviewDimmedOpacity)
     .fixedSize()
     // Outside `disabled`, so a switch that is off for good still says why.
     .dropZoneHelp(Self.disabledReason(card) ?? Self.label)

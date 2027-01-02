@@ -151,7 +151,7 @@ struct DropZoneShelfConvertPill: View {
         DropZoneImageFormatFace(text: words)
           .opacity(enabled ? 1 : M.reviewDimmedOpacity)
       }
-      .buttonStyle(.plain)
+      .buttonStyle(DropZoneUndimmedButtonStyle())
       .fixedSize()
       .disabled(!enabled)
       .help(words == choice.listLabel ? choice.listLabel : choice.shortHelp)
