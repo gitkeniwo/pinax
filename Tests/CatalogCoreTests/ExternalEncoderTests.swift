@@ -583,16 +583,20 @@ import os
       "--stdin", "--stdout", "--force", "--max", "58", "--auto-mode", "--keep-all",
     ])
 
-    // From 256 KB on, progressive only. Bytes after the image's end set the
-    // size exactly.
-    for (size, mode) in [(262_143, "--auto-mode"), (262_144, "--all-progressive")] {
+    // From 256 KB on, progressive only, unless the quality is low. Bytes
+    // after the image's end set the size exactly.
+    for (size, strength, max, mode) in [
+      (262_143, 64, "58", "--auto-mode"), (262_144, 64, "58", "--all-progressive"),
+      (262_144, 100, "18", "--auto-mode"),
+    ] as [(Int, CompressionQuality, String, String)] {
       let padded = source + Data(count: size - source.count)
       _ = ImageCompressor.compress(
-        padded, options: CompressionOptions(longestEdge: nil, quality: 64, removesMetadata: false),
+        padded,
+        options: CompressionOptions(longestEdge: nil, quality: strength, removesMetadata: false),
         rules: rules, encoders: encoders, notSmallerSize: nil)
       let args = try String(contentsOf: argsFile, encoding: .utf8)
         .split(separator: "\n").map(String.init)
-      #expect(args == ["--stdin", "--stdout", "--force", "--max", "58", mode, "--keep-all"])
+      #expect(args == ["--stdin", "--stdout", "--force", "--max", max, mode, "--keep-all"])
     }
 
     // Failing jpegoptim falls back to ImageIO.
