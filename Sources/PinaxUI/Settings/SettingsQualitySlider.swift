@@ -336,11 +336,14 @@ struct SettingsCapsuleSlider: View {
               .monospacedDigit()
               .foregroundStyle(fillWidth >= 32 ? Color.white : Color.primary)
           } else {
+            // Near the leading end the value would straddle the fill's edge,
+            // so it moves inside the fill.
+            let insideFill = fillFromTrailing && dividerX < 48
             Text(formattedValue)
               .font(.system(size: Metrics.qualityLabelFontSize, weight: .semibold))
               .monospacedDigit()
-              .foregroundStyle(
-                fillFromTrailing ? (dividerX >= 32 ? Color.primary : Color.white) : Color.white)
+              .foregroundStyle(fillFromTrailing && !insideFill ? Color.primary : Color.white)
+              .padding(.leading, insideFill ? dividerX : 0)
             Spacer(minLength: 0)
             if let presetText {
               Text(presetText)
