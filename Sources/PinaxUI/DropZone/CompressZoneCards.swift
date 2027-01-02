@@ -281,6 +281,20 @@ struct CompressFormatChoice: Equatable {
     }
   }
 
+  /// This card's choice for `output` asked of every card: its own format by
+  /// name is Keep, and a format that cannot be kept has no Keep.
+  func output(matching output: LocalOutputFormat) -> LocalOutputFormat? {
+    let own: LocalOutputFormat? =
+      switch sourceKind {
+      case "PNG": .png
+      case "JPEG": .jpeg
+      case "WEBP": .webp
+      default: nil
+      }
+    if output == .keepFormat { return own == nil ? nil : .keepFormat }
+    return output == own ? .keepFormat : output
+  }
+
   /// The List's pill where the full label does not fit: `→ JPEG`, or the
   /// label itself when the format stayed.
   var shortLabel: String {

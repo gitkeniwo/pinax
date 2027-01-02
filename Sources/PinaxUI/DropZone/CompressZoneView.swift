@@ -349,6 +349,7 @@ struct CompressZoneView: View {
       }
       Toggle(CompressSettingsPane.metadataTitle, isOn: $preferences.keepsMetadata)
       Divider()
+      convertAllMenu
       Button("Compress Settings…") { model.onOpenSettings?() }
       if size.collapsesHeader {
         DropZoneCollapsedMenuItems(
@@ -374,6 +375,33 @@ struct CompressZoneView: View {
     .buttonStyle(DropZonePillButtonStyle())
     .help(Self.headerTitle)
     .accessibilityLabel(Self.headerTitle)
+  }
+
+  static let convertAllTitle = "Convert All to"
+
+  /// Every image in the zone to one format, this once.
+  private var convertAllMenu: some View {
+    let shared = model.sharedOutput
+    return Menu(Self.convertAllTitle) {
+      ForEach(BatchCompressParameters.ConvertTo.allCases, id: \.self) { value in
+        let output = Self.output(value)
+        Toggle(
+          value.title,
+          isOn: Binding(
+            get: { shared == output },
+            set: { _ in model.convertAll(to: output) }))
+      }
+    }
+    .disabled(model.convertibleCards.isEmpty)
+  }
+
+  private static func output(_ value: BatchCompressParameters.ConvertTo) -> LocalOutputFormat {
+    switch value {
+    case .keepFormat: .keepFormat
+    case .jpeg: .jpeg
+    case .png: .png
+    case .webp: .webp
+    }
   }
 
   static func qualityMenuTitle(_ mode: CompressionScaleMode) -> String {

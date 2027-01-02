@@ -247,6 +247,8 @@ public final class CompressZoneModel: ObservableObject {
   /// The runs under way and the cards each has yet to start, in order.
   private var runs: [UUID: Task<Void, Never>] = [:]
   private var queued: [UUID: [UUID]] = [:]
+  /// Convert All's copies still being made.
+  private var conversions: [UUID: Task<Void, Never>] = [:]
   /// The cards the progress line counts: those added since the zone was
   /// last idle.
   private var progressIDs: Set<UUID> = []
@@ -708,6 +710,7 @@ public final class CompressZoneModel: ObservableObject {
     for image in receiving.values { image.cancel() }
     receiving = [:]
     for task in runs.values { task.cancel() }
+    for task in conversions.values { task.cancel() }
   }
 
   private func handOff(
@@ -879,6 +882,76 @@ public final class CompressZoneModel: ObservableObject {
     redo(id, ref: ref, settings: cardSettings(for: cards[index]))
   }
 
+  /// The cards the header menu converts together: those with a format pill.
+  var convertibleCards: [(card: Card, choice: CompressFormatChoice)] {
+    cards.compactMap { card in
+      guard card.result?.backup != nil, let choice = CompressFormatChoice(card) else { return nil }
+      return (card, choice)
+    }
+  }
+
+  /// The output every convertible card already has, for the menu's
+  /// checkmark; nil when they differ or there is none.
+  var sharedOutput: LocalOutputFormat? {
+    let choices = convertibleCards.map(\.choice)
+    guard !choices.isEmpty else { return nil }
+    // Keep format first: a PNG kept as it is is also "PNG".
+    return [LocalOutputFormat.keepFormat, .jpeg, .png, .webp].first { output in
+      choices.allSatisfy { $0.output(matching: output) == $0.current }
+    }
+  }
+
+  /// The header menu's Convert All to: each card's format pill, set at once.
+  /// No setting changes. The copies are made one at a time, since two of one
+  /// run would write over each other's record.
+  public func convertAll(to output: LocalOutputFormat) {
+    guard !isPreview else { return }
+    var waiting: [(id: UUID, ref: LocalBackupRef, settings: LocalCompressSettings, before: Card)] = []
+    for (card, choice) in convertibleCards {
+      guard let wanted = choice.output(matching: output), wanted != choice.current,
+        let ref = card.result?.backup, let index = cards.firstIndex(where: { $0.id == card.id })
+      else { continue }
+      cards[index].requestedOutput = wanted
+      waiting.append((card.id, ref, cardSettings(for: cards[index]), card))
+    }
+    guard !waiting.isEmpty else { return }
+    if !isProcessing { progressIDs = [] }
+    for item in waiting {
+      setPhase(.compressing, for: item.id)
+      progressIDs.insert(item.id)
+    }
+    restartCountdown()
+    let compressor = self.compressor
+    let id = UUID()
+    conversions[id] = Task { [weak self, waiting] in
+      for item in waiting {
+        guard let self, self.cards.contains(where: { $0.id == item.id }) else { continue }
+        // Stop All: a card not yet started stays as it was.
+        if Task.isCancelled {
+          self.putBack(item.before)
+          continue
+        }
+        let result = await compressor.redo(item.ref, settings: item.settings)
+        self.applyRedo(result, to: item.id)
+      }
+      self?.conversions[id] = nil
+    }
+  }
+
+  private func putBack(_ card: Card) {
+    guard let index = cards.firstIndex(where: { $0.id == card.id }) else { return }
+    cards[index] = card
+    progressIDs.remove(card.id)
+    restartCountdown()
+  }
+
+  private func applyRedo(_ result: LocalCompressResult, to id: UUID) {
+    guard let index = cards.firstIndex(where: { $0.id == id }) else { return }
+    cards[index].phase = .done(result)
+    if result.backup != nil { cards[index].result = result }
+    restartCountdown()
+  }
+
   /// Recompresses a card with a per-card compression strength override.
   public func setCompression(_ id: UUID, _ quality: CompressionQuality) {
     recompressCard(id) { $0.requestedCompression = quality }
@@ -944,12 +1017,7 @@ public final class CompressZoneModel: ObservableObject {
     let compressor = self.compressor
     Task { [weak self] in
       let result = await compressor.redo(ref, settings: settings)
-      await MainActor.run { [weak self] in
-        guard let self, let index = self.cards.firstIndex(where: { $0.id == id }) else { return }
-        self.cards[index].phase = .done(result)
-        if result.backup != nil { self.cards[index].result = result }
-        self.restartCountdown()
-      }
+      await MainActor.run { [weak self] in self?.applyRedo(result, to: id) }
     }
   }
 

@@ -609,6 +609,59 @@ import UniformTypeIdentifiers
     #expect(box.trashed.contains { $0.hasSuffix("hero.jpg") })
   }
 
+  @Test("Convert All changes every card with a format pill, and no setting")
+  func convertAll() async throws {
+    let box = try Box()
+    defer { box.remove() }
+    let model = box.model()
+    let first = try box.photo("one.png", seed: 3, type: .png)
+    let second = try box.photo("two.png", seed: 4, type: .png)
+    model.drop(fileURLs: [first, second])
+    await waitUntil { model.cards.count == 2 && model.cards.allSatisfy(\.isCompressed) }
+    let convertTo = model.preferences.convertTo
+    #expect(model.sharedOutput == .jpeg)
+
+    // A restored card has no pill: it is left as it is.
+    let restored = try #require(model.cards.first { $0.original.lastPathComponent == "two.png" })
+    model.restore(restored.id)
+    await waitUntil { model.cards.contains { $0.phase == .movedToTrash || $0.phase == .restored } }
+    let kept = try #require(model.cards.first { $0.id != restored.id })
+    #expect(model.convertibleCards.map(\.card.id) == [kept.id])
+
+    // PNG asked of a PNG is Keep.
+    model.convertAll(to: .png)
+    await waitUntil { !model.isProcessing }
+    let after = try #require(model.cards.first { $0.id == kept.id })
+    #expect(after.requestedOutput == .keepFormat)
+    #expect(model.sharedOutput == .keepFormat)
+    #expect(model.cards.first { $0.id == restored.id }?.requestedOutput == nil)
+    #expect(model.preferences.convertTo == convertTo)
+
+    model.convertAll(to: .jpeg)
+    #expect(model.cards.first { $0.id == kept.id }?.phase == .compressing)
+    #expect(model.convertibleCards.isEmpty, "a card being made cannot change")
+    await waitUntil { !model.isProcessing }
+    #expect(model.sharedOutput == .jpeg)
+  }
+
+  @Test("Convert All makes both cards of one run again, each keeping its own record")
+  func convertAllOfOneRun() async throws {
+    let box = try Box()
+    defer { box.remove() }
+    let model = box.model()
+    let files = [
+      try box.photo("one.png", seed: 3, type: .png), try box.photo("two.png", seed: 4, type: .png),
+    ]
+    model.drop(fileURLs: files)
+    await waitUntil { model.cards.count == 2 && model.cards.allSatisfy(\.isCompressed) }
+    model.convertAll(to: .keepFormat)
+    await waitUntil { !model.isProcessing }
+    #expect(model.cards.allSatisfy { $0.requestedOutput == .keepFormat && $0.backup != nil })
+    model.convertAll(to: .jpeg)
+    await waitUntil { !model.isProcessing }
+    #expect(model.cards.allSatisfy { $0.file.pathExtension == "jpg" && $0.backup != nil })
+  }
+
   @Test("A copy edited afterwards is not restored; a deleted backup reads as expired")
   func refusedAndExpired() async throws {
     let box = try Box()
