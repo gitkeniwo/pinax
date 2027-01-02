@@ -6,12 +6,28 @@ Entries marked **Upgrade note** need action before or after upgrading.
 
 ## Unreleased
 
+## 0.4.12 — 2027-01-02
+
+### Added
+- In Upload review, each reviewed card and the summary pill have a settings button that opens one popover for compression quality, Downscale and Keep metadata. A change applies to that review alone and makes only the affected copies again.
+- Settings › Compress adds a Transparent images setting: leave transparent images as they are, flatten those at most 0.1% transparent (the default), convert them to JPEG, or convert them to WebP. The command line and Library Optimize behave as before.
+- The Compress zone's quick menu offers compression quality in 5% steps plus the current value, adds Keep metadata, and names the submenu Compression Quality when the quality scale is shown.
+- The Compress zone's quick menu adds Convert All to, which sets every card's format as its own pill would without changing settings, for this run only; cards without a format pill are skipped.
+- The Upload Zone and Compress Zone fit small panels: under 260 pt wide the header keeps the pill, Pin and Close, with Gallery and Settings in the pill's menu. Small panels get a smaller tablet, brackets and title, and a drag takes the whole panel.
+
 ### Changed
 - Compress Images ends with Done, or Compress Remaining after a cancelled run. History moved to the toolbar, and Trash Compressed Copies and Restore Originals to a ⋯ menu. The Save rows are now named Same format and New format.
 - Compressing a batch of JPEGs is faster: up to four files are compressed at once, depending on the Mac, and JPEGs of 256 KB or more are written as progressive without also trying baseline, except at very low quality.
 
 ### Fixed
-- In Compress Images, waiting images line up with the other rows, and names no longer shift when a run ends.
+- Drop zone panels stranded on an inactive Space recover, a panel shown again while fading out resizes correctly, and the side preview fades out before its window closes.
+- The Drop Zone's side preview no longer takes keyboard focus and closes with its panel.
+- The Drop Zone opens a live target when reading the catalog from the menu bar fails.
+- Compact Drop Zone panels show the empty state, and Drop Zone settings previews follow Compact layout changes.
+- In Drop Zone headers, the library name hides before the project name truncates.
+- In Compress Images, waiting images line up with the other rows, names no longer shift when a run ends, and the table's columns stay in line. Adaptive shows as off when unused.
+- In the Compress Zone, a batch shows its stack at the size of a single thumbnail.
+- Disabled controls in Upload review stay readable.
 - Low compression values stay readable on the slider.
 
 ## 0.4.11 — 2026-12-27
