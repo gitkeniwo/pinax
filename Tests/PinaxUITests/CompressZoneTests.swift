@@ -839,7 +839,8 @@ import UniformTypeIdentifiers
     let files = try (0..<8).map { try box.photo("\($0).jpg", seed: UInt64(20 + $0)) }
     model.drop(fileURLs: files)
     await waitUntil { model.cards.count == 8 }
-    #expect(model.cards.filter { $0.phase == .compressing }.count <= 2)
+    #expect(
+      model.cards.filter { $0.phase == .compressing }.count <= LocalCompressor.defaultConcurrency)
     model.stopAll()
     await waitUntil { !model.isProcessing }
     #expect(model.cards.count < 8)
