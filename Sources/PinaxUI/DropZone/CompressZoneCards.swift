@@ -1421,8 +1421,9 @@ struct CompressBatchCardView: View, Equatable {
     }
   }
 
-  /// Up to three thumbnails, fanned a little, in the thumbnail's square,
-  /// with the single card's ring round them: the share done while running.
+  /// Up to three thumbnails: the front one as a single card's, the others
+  /// fanned out behind it, and the single card's ring: the share done while
+  /// running.
   private var stack: some View {
     let side = M.thumbnail
     let shown = Array(batch.thumbnails.prefix(3))
@@ -1431,13 +1432,15 @@ struct CompressBatchCardView: View, Equatable {
         Image(decorative: image, scale: 1)
           .resizable()
           .aspectRatio(contentMode: .fill)
-          .frame(width: side - 8, height: side - 8)
+          .frame(width: side, height: side)
           .clipShape(RoundedRectangle(cornerRadius: M.thumbnailRadius, style: .continuous))
           .overlay(
             RoundedRectangle(cornerRadius: M.thumbnailRadius, style: .continuous)
-              .strokeBorder(palette.paper, lineWidth: 1.5))
+              .strokeBorder(palette.paper, lineWidth: 1.5)
+              // Outside the front photo, which is a single card's size.
+              .padding(index == 0 ? -1.5 : 0))
           .rotationEffect(.degrees([0, -7, 7][index]))
-          .offset(x: [0, -3, 3][index], y: [2, 0, -1][index])
+          .offset(x: [0, -3, 3][index], y: [0, -1, -1][index])
       }
       if shown.isEmpty {
         RoundedRectangle(cornerRadius: M.thumbnailRadius, style: .continuous)
