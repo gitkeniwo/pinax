@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import OSLog
 import SwiftUI
 
 /// The floating, never-focus-stealing surface for both the drop target and
@@ -252,6 +253,11 @@ final class DropZonePanelHost {
   private(set) var besideWindow: NSPanel?
   private let besidePlacement = DropZoneBesidePlacement()
   private var besideCancellable: AnyCancellable?
+  /// The side preview's window waiting out its view's fade before it goes.
+  private var besideDetach: Task<Void, Never>?
+  /// How long that takes. A test stretches it.
+  var besideFade: Duration = .seconds(DropZoneChromeMotion.groundFade)
+  private static let log = Logger(subsystem: "app.pinax", category: "drop-zone")
   private var lookCancellable: AnyCancellable?
   private var placementCancellables: [AnyCancellable] = []
   private var screenObserver: (any NSObjectProtocol)?
@@ -391,12 +397,14 @@ final class DropZonePanelHost {
         hideGeneration += 1
         isHiding = false
         animateAlpha(of: panel, to: 1)
+        logState("shown", of: panel)
       }
       if !panel.isVisible || crossedScreens || compactChanged {
         position(panel, on: screen, animated: compactChanged && !crossedScreens)
         if !panel.isVisible {
           panel.collectionBehavior = DropZonePanel.defaultCollectionBehavior
           appear(panel, corner: corner())
+          logState("shown", of: panel)
         }
       }
       // A visible panel can still be parked on the Space it was last ordered
@@ -499,6 +507,7 @@ final class DropZonePanelHost {
   /// The active Space changed: a visible panel WindowServer left behind on
   /// the old Space is pulled back, and rebuilt if AppKit still refuses it.
   private func activeSpaceDidChange() {
+    if let panel { logState("active Space changed", of: panel) }
     guard lastVisible, let panel, panel.isVisible, !isHiding,
       !panelIsOnActiveSpace(panel)
     else { return }
@@ -511,6 +520,7 @@ final class DropZonePanelHost {
   @discardableResult
   private func recoverPanelOnActiveSpace(reviewing: Bool) -> DropZonePanel? {
     guard let panel, !panelIsOnActiveSpace(panel) else { return nil }
+    logState("recovering", of: panel)
     panel.collectionBehavior = DropZonePanel.defaultCollectionBehavior
     position(panel, on: targetScreen())
     panel.orderFrontRegardless()
@@ -520,6 +530,7 @@ final class DropZonePanelHost {
 
   private func rebuildPanelOnActiveSpace(reviewing: Bool) -> DropZonePanel {
     panelRebuildCount += 1
+    if let panel { logState("rebuilding", of: panel) }
     tearDownPanel()
     let rebuilt = ensurePanel()
     rebuilt.collectionBehavior = DropZonePanel.defaultCollectionBehavior
@@ -529,7 +540,18 @@ final class DropZonePanelHost {
     viewState.isPanelHidden = false
     rebuilt.allowsBecomingKey = reviewing
     if reviewing { rebuilt.makeKey() }
+    logState("rebuilt", of: rebuilt)
     return rebuilt
+  }
+
+  /// One line per event, to follow the panel across Spaces in Console.
+  private func logState(_ event: String, of panel: NSPanel) {
+    let number = panel.windowNumber
+    let isVisible = panel.isVisible
+    let isOnActiveSpace = panel.isOnActiveSpace
+    Self.log.notice(
+      "\(event, privacy: .public): window \(number), visible \(isVisible), on active Space \(isOnActiveSpace)"
+    )
   }
 
   /// Removes everything attached to the old panel before replacing it.
@@ -594,18 +616,33 @@ final class DropZonePanelHost {
       .sink { [weak self] beside in
         MainActor.assumeIsolated {
           if beside != nil {
+            self?.besideDetach?.cancel()
             self?.placeBeside()
           } else {
-            self?.detachBesideWindow()
+            self?.detachBesideWindowAfterFade()
           }
         }
       }
     return panel
   }
 
+  /// The pointer left: the preview fades out in its window, which goes
+  /// once it has. A preview that returns first cancels this.
+  private func detachBesideWindowAfterFade() {
+    besideDetach?.cancel()
+    let fade = besideFade
+    besideDetach = Task { @MainActor [weak self] in
+      try? await Task.sleep(for: fade)
+      guard !Task.isCancelled else { return }
+      self?.detachBesideWindow()
+    }
+  }
+
   /// Unhooks the side preview from the panel and takes its window off
   /// screen. The window is kept for the next hover unless a rebuild discards it.
   private func detachBesideWindow() {
+    besideDetach?.cancel()
+    besideDetach = nil
     guard let window = besideWindow else { return }
     if let parent = window.parent {
       parent.removeChildWindow(window)

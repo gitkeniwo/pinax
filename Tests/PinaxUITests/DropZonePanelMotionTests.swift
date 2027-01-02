@@ -338,7 +338,22 @@ import Testing
     #expect(beside.level == .floating)
     #expect(beside.collectionBehavior == DropZonePanel.defaultCollectionBehavior)
 
-    // Pointer leaves the card: the child window is unhooked and hidden.
+    // Pointer leaves the card: the window stays while its preview fades,
+    // and a preview that returns keeps it.
+    host.besideFade = .seconds(60)
+    host.viewState.hover.cardHover(false, cardID: cardID, image: nil)
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(beside.parent === panel)
+    #expect(beside.isVisible)
+    host.besideFade = .milliseconds(300)
+    host.viewState.hover.cardHover(true, cardID: cardID, image: image)
+    host.viewState.hover.cardHover(false, cardID: cardID, image: nil)
+    try await Task.sleep(for: .milliseconds(50))
+    host.viewState.hover.cardHover(true, cardID: cardID, image: image)
+    try await Task.sleep(for: .milliseconds(500))
+    #expect(beside.parent === panel)
+
+    // Gone for good, the child window is unhooked and hidden.
     host.viewState.hover.cardHover(false, cardID: cardID, image: nil)
     await spin { beside.parent == nil && !beside.isVisible }
     #expect(beside.parent == nil)
