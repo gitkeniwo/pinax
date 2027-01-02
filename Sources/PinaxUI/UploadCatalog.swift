@@ -224,6 +224,8 @@ public struct UploadCatalog: DropZoneService {
   private let database: DatabasePool
   private let credentialsLoader: @Sendable (Backend) throws -> BackendCredentials?
   private let uploaderFactory: @Sendable (Backend, BackendCredentials) -> any Uploader
+  /// The app's setting for transparent images, read for each copy.
+  private let transparency: @Sendable () -> TransparentImageHandling?
 
   public init(
     database: DatabasePool,
@@ -232,11 +234,13 @@ public struct UploadCatalog: DropZoneService {
     },
     uploaderFactory: @escaping @Sendable (Backend, BackendCredentials) -> any Uploader = {
       S3Uploader(backend: $0, credentials: $1)
-    }
+    },
+    transparency: @escaping @Sendable () -> TransparentImageHandling? = { nil }
   ) {
     self.database = database
     self.credentialsLoader = credentialsLoader
     self.uploaderFactory = uploaderFactory
+    self.transparency = transparency
   }
 
   public func projects() throws -> [Project] {
@@ -259,7 +263,8 @@ public struct UploadCatalog: DropZoneService {
   /// compressed.
   public func prepare(_ fileURL: URL, projectSlug: String?) async throws -> PreparedDrop {
     let (pipeline, project) = try makePipeline(projectSlug: projectSlug)
-    let options = CompressionChoice.project.options(for: project)
+    var options = CompressionChoice.project.options(for: project)
+    options?.transparency = transparency()
     let prepared = try await pipeline.prepare(fileURL: fileURL, compression: options)
     return PreparedDrop(
       pipeline: pipeline, upload: prepared, projectSlug: projectSlug,
@@ -302,6 +307,7 @@ public struct UploadCatalog: DropZoneService {
     }
     let dimensions =
       overrides.downscale == nil ? nil : ImageProbe.dimensions(ofFileAt: fileURL)
+    options.transparency = transparency()
     overrides.apply(
       to: &options, sourceLongestEdge: dimensions.map { max($0.width, $0.height) })
     let prepared = try await pipeline.prepare(

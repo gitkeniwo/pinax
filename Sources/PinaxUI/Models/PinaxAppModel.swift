@@ -468,7 +468,8 @@ public final class PinaxAppModel: ObservableObject {
       externalsClaimer: CatalogExternalsClaimer(database: database),
       externalsMigrator: CatalogExternalsMigrator(
         database: database, credentialsLoader: loadCredentials,
-        commands: commandApprovals.policy, runner: commandRunner),
+        commands: commandApprovals.policy, runner: commandRunner,
+        transparency: preferences.localCompress.transparencyReader),
       bucketImporter: bucketImporter,
       missingObjectsChecker: missingObjectsChecker,
       domainMigrator: CatalogDomainMigrator(
@@ -555,7 +556,9 @@ public final class PinaxAppModel: ObservableObject {
       galleryModel?.downloadFolder = folder
     }
     let zoneModel = DropZoneModel(
-      service: UploadCatalog(database: database, credentialsLoader: loadCredentials),
+      service: UploadCatalog(
+        database: database, credentialsLoader: loadCredentials,
+        transparency: preferences.localCompress.transparencyReader),
       thumbnails: thumbnails,
       quickLook: quickLook,
       linkHealth: healthStore

@@ -200,7 +200,7 @@ struct CompressCardStatus: Equatable {
   /// "left as it is" where the file was looked at and kept.
   static func reason(_ skip: LocalCompressSkip) -> String {
     switch skip {
-    case .compressor(.notSmaller), .compressor(.tooManyColors):
+    case .compressor(.notSmaller), .compressor(.tooManyColors), .compressor(.transparent):
       "\(skip.title) · left as it is"
     default:
       skip.title

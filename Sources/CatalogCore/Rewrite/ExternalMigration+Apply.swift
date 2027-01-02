@@ -26,6 +26,7 @@ extension ExternalMigration {
     backupRoot: URL = RewriteApplier.defaultBackupRoot(),
     now: Date = Date(),
     compression: CompressionChoice = .project,
+    transparency: TransparentImageHandling? = nil,
     cancellation: ExternalMigrationCancellation = ExternalMigrationCancellation(),
     progress: (@Sendable (ExternalMigrationProgress) -> Void)? = nil,
     processExists: (Int32) -> Bool = RunLog.processExists,
@@ -224,7 +225,11 @@ extension ExternalMigration {
         return WorkItem(
           index: index, firstURL: first, urls: group.urls, cachePath: downloads[first]!.cachePath,
           project: project, pipeline: pipeline,
-          compressionOptions: compression.options(for: project), otherProjectIDs: others)
+          compressionOptions: compression.options(for: project).map {
+            var options = $0
+            options.transparency = transparency
+            return options
+          }, otherProjectIDs: others)
       }
 
       var outcomes = [GroupWorkOutcome?](repeating: nil, count: workItems.count)

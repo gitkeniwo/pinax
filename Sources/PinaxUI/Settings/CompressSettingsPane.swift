@@ -37,6 +37,15 @@ struct CompressSettingsPane: View {
   static let metadataSubtitle = "Color profiles are always kept."
   static let keepsLargerTitle = "Keep if larger"
   static let downscaleTitle = "Downscale"
+  static let transparencyTitle = "Transparent images"
+  static func transparencyLabel(_ value: TransparentImageHandling) -> String {
+    switch value {
+    case .leave: "Don't compress"
+    case .flattenNearlyOpaque: "Flatten if nearly opaque"
+    case .jpeg: "Convert to JPEG"
+    case .webp: "Convert to WebP"
+    }
+  }
   static let longestEdgeTitle = "Longest edge"
   static let retentionTitle = "Keep originals for"
   static let historyRetentionTitle = "Keep history"
@@ -157,6 +166,16 @@ struct CompressSettingsPane: View {
         }
         SettingsRowDivider()
         SettingsRow(Self.convertTitle) { convertMenu }
+        SettingsRowDivider()
+        SettingsRow(Self.transparencyTitle) {
+          SettingsMenuPicker(Self.transparencyTitle, selection: $preferences.transparentImages) {
+            ForEach(TransparentImageHandling.allCases, id: \.self) { value in
+              Text(Self.transparencyLabel(value)).tag(value)
+            }
+          } label: {
+            Text(Self.transparencyLabel(preferences.transparentImages))
+          }
+        }
         SettingsRowDivider()
         SettingsRow(Self.adaptiveTitle) {
           SettingsRowSwitch(Self.adaptiveTitle, isOn: $preferences.adaptive)

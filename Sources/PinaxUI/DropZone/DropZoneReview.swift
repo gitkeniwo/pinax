@@ -33,8 +33,9 @@ struct DropZoneReviewSwitch: View {
     case .notSmaller:
       return "Compressing wouldn't make this image smaller."
     case .notCompressible:
-      return prepared.traits?.isAnimated == true
-        ? "Animated images are sent as they are."
+      if prepared.traits?.isAnimated == true { return "Animated images are sent as they are." }
+      return prepared.traits?.isTransparent == true
+        ? "Transparent images are sent as they are."
         : "Pinax can't compress this format, so the original is sent."
     case .inLibrary:
       return "This image is already in the library, so nothing is sent."

@@ -192,7 +192,7 @@ public enum ImageCompressor {
     // JPEG, PNG and WebP can stay in their own format (WebP requires `cwebp`).
     // Other formats are read only when converted, which a rewrite in place never does.
     let format = SourceFormat(typeIdentifier: typeIdentifier)
-    let wantsWebP: Bool
+    var wantsWebP: Bool
     if let format {
       let keepsWebP =
         format == .webp && (rules.keepsFormat || !options.convertsToJPEG.contains(.webp))
@@ -292,14 +292,21 @@ public enum ImageCompressor {
 
     var decodedPNG: CGImage?
     var isTransparent = false
+    var isNearlyOpaque = false
     // ImageIO only sets kCGImagePropertyHasAlpha to true when an alpha channel
     // is present (and omits it when absent), so non-true guarantees opaque.
     if format != .jpeg && (properties[kCGImagePropertyHasAlpha] as? Bool) == true {
-      let check: (isTransparent: Bool, reusablePNG: CGImage?)? = {
+      let check: (isTransparent: Bool, isNearlyOpaque: Bool, reusablePNG: CGImage?)? = {
         guard let fullImage = CGImageSourceCreateImageAtIndex(source, 0, sourceOptions) else {
           return nil
         }
-        let transparent = hasTransparentPixels(fullImage)
+        // Counted only as far as the setting needs.
+        let limit =
+          options.transparency == .flattenNearlyOpaque
+          ? Int(
+            Double(fullImage.width * fullImage.height)
+              * TransparentImageHandling.nearlyOpaqueShare) : 0
+        let count = nonOpaquePixels(fullImage, stoppingAbove: limit)
         let reusable: CGImage? =
           if format == .png,
             orientation == 1,
@@ -311,13 +318,47 @@ public enum ImageCompressor {
           } else {
             nil
           }
-        return (transparent, reusable)
+        return (count > 0, count <= limit, reusable)
       }()
       guard let check else {
         return (.skipped(.unreadable), nil)
       }
       isTransparent = check.isTransparent
+      isNearlyOpaque = check.isNearlyOpaque
       decodedPNG = check.reusablePNG
+    }
+
+    // The traits say what the source is, whatever is then done with it.
+    let sourceIsTransparent = isTransparent
+    var isFlattened = false
+    var onlyJPEG = false
+    if isTransparent, let handling = options.transparency {
+      let mayConvert =
+        !rules.keepsFormat && !rules.prefersPNG
+        && (convertibleFormat.map(options.convertsToJPEG.contains) ?? false)
+      switch handling {
+      case .leave:
+        let traits =
+          extractTraits
+          ? SourceTraits(format: convertibleFormat, isTransparent: true) : nil
+        return (.skipped(.transparent), traits)
+      case .flattenNearlyOpaque:
+        if isNearlyOpaque && mayConvert && !wantsWebP {
+          isTransparent = false
+          isFlattened = true
+        }
+      case .jpeg:
+        if mayConvert && !rules.prefersWebP {
+          isTransparent = false
+          isFlattened = true
+          onlyJPEG = true
+          wantsWebP = false
+        }
+      case .webp:
+        if mayConvert && !rules.prefersJPEG && encoders.cwebp != nil {
+          wantsWebP = true
+        }
+      }
     }
 
     let decoded: CGImage?
@@ -339,7 +380,7 @@ public enum ImageCompressor {
     }
     let traits =
       extractTraits
-      ? SourceTraits(format: convertibleFormat, isTransparent: isTransparent)
+      ? SourceTraits(format: convertibleFormat, isTransparent: sourceIsTransparent)
       : nil
     let metadata = options.removesMetadata ? nil : properties
     let sourceByteSize = data.count
@@ -379,8 +420,9 @@ public enum ImageCompressor {
       }
     } else {
       // A PNG, or a source whose transparency JPEG would lose.
-      if format == .png && !(rules.prefersJPEG && !isTransparent) || isTransparent
-        || rules.prefersPNG
+      if !onlyJPEG
+        && (format == .png && !(rules.prefersJPEG && !isTransparent) || isTransparent
+          || rules.prefersPNG)
       {
         var externalQuantized: Data?
         if let pngquant = encoders.pngquant {
@@ -424,14 +466,14 @@ public enum ImageCompressor {
       case _ where rules.prefersPNG: triesJPEG = false
       case .png:
         triesJPEG =
-          !isTransparent && !rules.keepsFormat && rules.pngMayBecomeJPEG
+          !isTransparent && !rules.keepsFormat && (rules.pngMayBecomeJPEG || onlyJPEG)
           && options.convertsToJPEG.contains(.png)
       case .jpeg: triesJPEG = true
       case .heic, .heif, .webp, .avif, .jxl, .bmp, .tiff: triesJPEG = !isTransparent
       }
       if triesJPEG {
         guard
-          let image = eightBitImage(from: decoded, knownOpaque: format == .png),
+          let image = eightBitImage(from: decoded, knownOpaque: format == .png && !isFlattened),
           let encoded = encodeJPEG(
             image, quality: options.quality, sourceProperties: metadata, encoders: encoders)
         else {
@@ -611,17 +653,24 @@ public enum ImageCompressor {
   /// `opaqueAlpha`. An alpha channel that is opaque everywhere, common in
   /// screenshots, does not count.
   static func hasTransparentPixels(_ image: CGImage) -> Bool {
+    nonOpaquePixels(image, stoppingAbove: 0) > 0
+  }
+
+  /// How many pixels have an alpha under `opaqueAlpha`, counting no further
+  /// than one past `limit`.
+  static func nonOpaquePixels(_ image: CGImage, stoppingAbove limit: Int) -> Int {
     switch image.alphaInfo {
     case .none, .noneSkipFirst, .noneSkipLast:
-      return false
+      return 0
     default:
       break
     }
     let width = image.width
     let height = image.height
     if width == 0 || height == 0 {
-      return false
+      return 0
     }
+    var count = 0
 
     if let alphaOffset = directAlphaByteOffset(for: image),
       let cfData = image.dataProvider?.data,
@@ -640,22 +689,26 @@ public enum ImageCompressor {
           var offset = 0
           while offset < pairLimit {
             let word = rowPtr.loadUnaligned(fromByteOffset: offset, as: UInt64.self)
-            if (word & wordMask) != wordMask,
-              rowPtr.load(fromByteOffset: offset + alphaOffset, as: UInt8.self) < opaqueAlpha
-                || rowPtr.load(fromByteOffset: offset + 4 + alphaOffset, as: UInt8.self)
-                  < opaqueAlpha
-            {
-              return true
+            if (word & wordMask) != wordMask {
+              if rowPtr.load(fromByteOffset: offset + alphaOffset, as: UInt8.self) < opaqueAlpha {
+                count += 1
+              }
+              if rowPtr.load(fromByteOffset: offset + 4 + alphaOffset, as: UInt8.self) < opaqueAlpha
+              {
+                count += 1
+              }
+              if count > limit { return count }
             }
             offset += 8
           }
           if (width & 1) != 0,
             rowPtr.load(fromByteOffset: tailOffset, as: UInt8.self) < opaqueAlpha
           {
-            return true
+            count += 1
+            if count > limit { return count }
           }
         }
-        return false
+        return count
       }
     }
 
@@ -671,7 +724,7 @@ public enum ImageCompressor {
       let pixels = context.data
     else {
       // Cannot inspect it: treat as transparent so it is left alone.
-      return true
+      return width * height
     }
     context.setBlendMode(.copy)
     context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
@@ -680,10 +733,11 @@ public enum ImageCompressor {
     for row in 0..<height {
       let start = bytes + row * bytesPerRow + 3
       for column in 0..<width where start[column * 4] < opaqueAlpha {
-        return true
+        count += 1
+        if count > limit { return count }
       }
     }
-    return false
+    return count
   }
 
   /// Byte offset of alpha inside a 32-bit 8-bpc pixel when the data provider

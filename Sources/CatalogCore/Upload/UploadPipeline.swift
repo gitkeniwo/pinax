@@ -196,7 +196,8 @@ public final class UploadPipeline: Sendable {
   ) async throws -> UploadOutcome {
     let backendID = try checkedBackendID()
     let preflight = try readPreflight(for: fileURL)
-    let fingerprint = compression?.fingerprint ?? "original"
+    let fingerprint =
+      compression.map { "\($0.fingerprint)-\($0.transparency?.rawValue ?? "")" } ?? "original"
     let workKey = "\(backendID):\(preflight.sha256):\(fingerprint):\(force):\(dryRun)"
     let task = await coordinator.task(for: workKey) { [self] in
       let prepared = try prepare(
@@ -287,7 +288,9 @@ public final class UploadPipeline: Sendable {
         match: match, compression: result, sourceTraits: resolvedTraits, sourceData: data)
     }
     var sha256 = preflightSHA256
-    var match = try catalogMatch(backendID: backendID, sourceSHA256: sha256, options: options)
+    var match = try catalogMatch(
+      backendID: backendID, sourceSHA256: sha256, options: options,
+      source: { try prefetchedData ?? dataReader(fileURL) })
     if match != nil, !force {
       return prepared(sha256, match, nil)
     }
@@ -298,7 +301,8 @@ public final class UploadPipeline: Sendable {
     let payloadSHA256 = Hashing.sha256(of: data)
     if payloadSHA256 != sha256 {
       sha256 = payloadSHA256
-      match = try catalogMatch(backendID: backendID, sourceSHA256: sha256, options: options)
+      match = try catalogMatch(
+        backendID: backendID, sourceSHA256: sha256, options: options, source: { data })
       if match != nil, !force {
         return prepared(sha256, match, data)
       }
@@ -313,7 +317,8 @@ public final class UploadPipeline: Sendable {
   ) -> ImageCompressor.SourceTraits? {
     if case .compressedCopy(let asset) = match,
       asset.mime == "image/jpeg",
-      let sourceMime = UploadCompressionFacts(asset: asset)?.sourceMime
+      let facts = UploadCompressionFacts(asset: asset), facts.options.transparency == nil,
+      case let sourceMime = facts.sourceMime
     {
       // A compressed JPEG copy never comes from an animated or transparent source.
       return ImageCompressor.SourceTraits(format: ConvertibleFormat(mime: sourceMime))
@@ -528,7 +533,8 @@ public final class UploadPipeline: Sendable {
   /// The catalog's asset for an original: stored as it is, or else a copy
   /// compressed from it with the same options.
   private func catalogMatch(
-    backendID: Int64, sourceSHA256: String, options: CompressionOptions?
+    backendID: Int64, sourceSHA256: String, options: CompressionOptions?,
+    source: () throws -> Data
   ) throws -> PreparedUpload.Match? {
     if let asset = try existingAsset(backendID: backendID, sha256: sourceSHA256) {
       return .original(asset)
@@ -541,11 +547,21 @@ public final class UploadPipeline: Sendable {
         .fetchAll(db)
     }
     let fingerprint = options.fingerprint
-    return copies.first {
+    let alike = copies.filter {
       UploadCompressionFacts.fingerprint(inMeta: $0.meta)
         .map(CompressionOptions.normalizedFingerprint) == fingerprint
     }
-      .map(PreparedUpload.Match.compressedCopy)
+    if let same = alike.first(where: {
+      UploadCompressionFacts.transparency(inMeta: $0.meta) == options.transparency
+    }) {
+      return .compressedCopy(same)
+    }
+    // A copy made under another transparency setting serves only a source
+    // the setting does not touch: an opaque one.
+    guard let other = alike.first,
+      ImageCompressor.traits(of: try source())?.isTransparent == false
+    else { return nil }
+    return .compressedCopy(other)
   }
 
   /// Inserts the uploaded asset (or updates a force-re-uploaded one) and

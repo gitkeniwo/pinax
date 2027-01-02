@@ -15,6 +15,8 @@ public struct LocalCompressParameters: Codable, Hashable, Sendable {
   /// The source formats converted, sorted.
   public var converts: [String]
   public var keepsLarger: Bool
+  /// The app's setting for transparent images, when the run had one.
+  public var transparency: String?
 
   public init(_ settings: LocalCompressSettings) {
     quality = settings.options.quality.percent
@@ -24,6 +26,7 @@ public struct LocalCompressParameters: Codable, Hashable, Sendable {
     output = settings.output.rawValue
     converts = settings.options.convertsToJPEG.map(\.rawValue).sorted()
     keepsLarger = settings.keepsLarger
+    transparency = settings.options.transparency?.rawValue
   }
 }
 

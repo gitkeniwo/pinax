@@ -36,6 +36,10 @@ public struct CompressionOptions: Hashable, Codable, Sendable {
   public var convertsToJPEG: Set<ConvertibleFormat>
   /// Preferred output format for converted/compressed uploads.
   public var outputFormat: CompressionOutputFormat
+  /// The app's setting for images with transparent pixels; nil keeps them
+  /// transparent. Not part of the fingerprint, which it would change for
+  /// opaque images too: a stored copy records it beside the fingerprint.
+  public var transparency: TransparentImageHandling?
   /// Which encoders write the copy. Not stored and not part of the
   /// fingerprint: a copy made by either is an equivalent copy.
   public var encoders: CompressionEncoders
@@ -46,7 +50,8 @@ public struct CompressionOptions: Hashable, Codable, Sendable {
     removesMetadata: Bool = true,
     convertsToJPEG: Set<ConvertibleFormat> = ConvertibleFormat.defaults,
     outputFormat: CompressionOutputFormat = .automatic,
-    encoders: CompressionEncoders = .automatic
+    encoders: CompressionEncoders = .automatic,
+    transparency: TransparentImageHandling? = nil
   ) {
     self.longestEdge = longestEdge
     self.quality = quality
@@ -54,10 +59,11 @@ public struct CompressionOptions: Hashable, Codable, Sendable {
     self.convertsToJPEG = convertsToJPEG
     self.outputFormat = outputFormat
     self.encoders = encoders
+    self.transparency = transparency
   }
 
   private enum CodingKeys: String, CodingKey {
-    case longestEdge, quality, removesMetadata, convertsToJPEG, outputFormat
+    case longestEdge, quality, removesMetadata, convertsToJPEG, outputFormat, transparency
   }
 
   public init(from decoder: Decoder) throws {
@@ -71,6 +77,8 @@ public struct CompressionOptions: Hashable, Codable, Sendable {
     outputFormat =
       try values.decodeIfPresent(CompressionOutputFormat.self, forKey: .outputFormat)
       ?? .automatic
+    transparency = try values.decodeIfPresent(
+      TransparentImageHandling.self, forKey: .transparency)
     encoders = .automatic
   }
 
@@ -83,6 +91,7 @@ public struct CompressionOptions: Hashable, Codable, Sendable {
     if outputFormat != .automatic {
       try container.encode(outputFormat, forKey: .outputFormat)
     }
+    try container.encodeIfPresent(transparency, forKey: .transparency)
   }
 
   public static let `default` = CompressionOptions()

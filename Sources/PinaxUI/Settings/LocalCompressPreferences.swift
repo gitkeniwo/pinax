@@ -247,6 +247,22 @@ public final class LocalCompressPreferences: ObservableObject {
   }
 
   /// 1 keeps the size; 0.5 halves the sides.
+  /// The stored `transparentImages`, for work off the main actor.
+  var transparencyReader: @Sendable () -> TransparentImageHandling? {
+    // `UserDefaults` is safe to read from any thread.
+    nonisolated(unsafe) let defaults = defaults
+    return { TransparentImageHandling.stored(in: defaults) }
+  }
+
+  /// What every copy the app makes does with transparent images.
+  @Published public var transparentImages: TransparentImageHandling {
+    didSet {
+      if oldValue != transparentImages {
+        defaults.set(transparentImages.rawValue, forKey: TransparentImageHandling.defaultsKey)
+      }
+    }
+  }
+
   @Published public var downscale: Double {
     didSet { if oldValue != downscale { defaults.set(downscale, forKey: Keys.downscale) } }
   }
@@ -404,6 +420,7 @@ public final class LocalCompressPreferences: ObservableObject {
     _adaptive = Published(wrappedValue: snapshot.adaptive)
     _keepsLarger = Published(wrappedValue: snapshot.keepsLarger)
     _downscale = Published(wrappedValue: snapshot.downscale)
+    _transparentImages = Published(wrappedValue: TransparentImageHandling.stored(in: defaults))
     _keepsMetadata = Published(wrappedValue: snapshot.keepsMetadata)
     _retentionDays = Published(wrappedValue: snapshot.retentionDays)
     _historyRetention = Published(wrappedValue: snapshot.historyRetention)
@@ -470,7 +487,7 @@ public final class LocalCompressPreferences: ObservableObject {
   /// Everything a drop on the zone, the batch window and the menu bar's
   /// Compress Images… start from.
   public var settings: LocalCompressSettings {
-    LocalCompressDefaults.settings(
+    var settings = LocalCompressDefaults.settings(
       quality: quality,
       longestEdge: longestEdge,
       convertTo: convertTo,
@@ -479,6 +496,8 @@ public final class LocalCompressPreferences: ObservableObject {
       keepsLarger: keepsLarger,
       downscale: downscale,
       placement: placement)
+    settings.options.transparency = transparentImages
+    return settings
   }
 
   /// Days as the menu names them: `7 days`, `1 day`.

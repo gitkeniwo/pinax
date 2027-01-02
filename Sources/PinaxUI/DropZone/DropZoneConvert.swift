@@ -7,20 +7,25 @@ struct DropZoneConvertChoice: Equatable {
   let format: ConvertibleFormat
   /// The card's copy was made with the format in the set.
   let converts: Bool
-  /// A converted source becomes PNG, not JPEG.
-  let isTransparent: Bool
+  /// What converting makes of the source.
+  let target: String
   /// "HEIC → JPEG" when the copy is in another format.
   let formatChange: String?
 
-  /// Nil when there is nothing to choose: a JPEG, a transparent PNG, an
-  /// animation, another format, or an image the library already has.
+  /// Nil when there is nothing to choose: a JPEG, a transparent PNG that
+  /// stays one, an animation, another format, or an image the library already has.
   init?(prepared: PreparedDrop) {
     guard prepared.originalReason != .inLibrary, let traits = prepared.traits, !traits.isAnimated,
-      let format = traits.format, !(format == .png && traits.isTransparent)
+      let format = traits.format,
+      !(format == .png && traits.isTransparent && prepared.compression?.formatChange == nil)
     else { return nil }
     self.format = format
     converts = prepared.convertsToJPEG.contains(format)
-    isTransparent = traits.isTransparent
+    switch prepared.compression?.mime {
+    case "image/jpeg": target = "JPEG"
+    case "image/webp" where format != .webp: target = "WebP"
+    default: target = traits.isTransparent ? "PNG" : "JPEG"
+    }
     formatChange = prepared.compression?.formatChange
   }
 
@@ -53,7 +58,7 @@ struct DropZoneConvertChoice: Equatable {
   /// The two choices, the usual one first: converting, except for a PNG.
   func items(checked: Bool) -> [Item] {
     let convert = Item(
-      converts: true, title: isTransparent ? "Convert to PNG" : "Convert to JPEG", note: nil,
+      converts: true, title: "Convert to \(target)", note: nil,
       isChecked: checked)
     let keep = Item(
       converts: false, title: "Keep \(format.displayName)",

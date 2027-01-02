@@ -31,6 +31,8 @@ public struct BatchCompressParameters: Hashable, Sendable {
   public var keepsMetadata: Bool
   public var keepsLarger: Bool
   public var downscale: Double
+  /// The app's setting for transparent images, carried through.
+  public var transparency: TransparentImageHandling?
   public var longestEdge: Int?
   /// The formats that become JPEG with Keep format; carried over from the
   /// settings, not shown here.
@@ -63,6 +65,7 @@ public struct BatchCompressParameters: Hashable, Sendable {
     keepsMetadata = !settings.options.removesMetadata
     keepsLarger = settings.keepsLarger
     downscale = settings.downscale ?? 1
+    transparency = settings.options.transparency
     longestEdge = settings.options.longestEdge
   }
 
@@ -80,7 +83,7 @@ public struct BatchCompressParameters: Hashable, Sendable {
       case .replace: .replace
       case .folder(let url): .folder(url)
       }
-    return LocalCompressDefaults.settings(
+    var settings = LocalCompressDefaults.settings(
       quality: quality,
       longestEdge: longestEdge,
       convertTo: convertTo,
@@ -90,6 +93,8 @@ public struct BatchCompressParameters: Hashable, Sendable {
       downscale: downscale,
       convertsToJPEG: convertsToJPEG,
       placement: LocalPlacement(sameFormat: same, changedFormat: changed))
+    settings.options.transparency = transparency
+    return settings
   }
 
   // MARK: Describing a change

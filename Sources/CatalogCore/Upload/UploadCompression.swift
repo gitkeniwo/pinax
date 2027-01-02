@@ -80,6 +80,8 @@ public struct UploadCompressionFacts: Equatable, Sendable {
         options.outputFormat = .webp
       }
     }
+    options.transparency = (record["transparency"] as? String)
+      .flatMap(TransparentImageHandling.init(rawValue:))
     self.init(
       options: options,
       sourceSHA256: sourceSHA256,
@@ -96,6 +98,12 @@ public struct UploadCompressionFacts: Equatable, Sendable {
     record(inMeta: meta)?["fingerprint"] as? String
   }
 
+  /// The transparency setting a compressed asset was made under.
+  static func transparency(inMeta meta: String) -> TransparentImageHandling? {
+    (record(inMeta: meta)?["transparency"] as? String)
+      .flatMap(TransparentImageHandling.init(rawValue:))
+  }
+
   /// `meta` with these facts under `compression`, every other key kept.
   func merged(intoMeta meta: String) -> String {
     var object =
@@ -108,6 +116,7 @@ public struct UploadCompressionFacts: Equatable, Sendable {
       "source_mime": sourceMime,
     ]
     record["longest_edge"] = options.longestEdge
+    record["transparency"] = options.transparency?.rawValue
     record["source_width"] = sourceWidth
     record["source_height"] = sourceHeight
     object["compression"] = record

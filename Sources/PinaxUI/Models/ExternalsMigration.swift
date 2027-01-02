@@ -69,6 +69,8 @@ public struct CatalogExternalsMigrator: ExternalsMigrating {
   /// For the rescans after an apply.
   let commands: CommandSourcePolicy
   private let runner: CommandSourceRunning
+  /// The app's setting for transparent images, read when a run applies.
+  private let transparency: @Sendable () -> TransparentImageHandling?
 
   public init(
     database: CatalogDatabasePool,
@@ -78,8 +80,10 @@ public struct CatalogExternalsMigrator: ExternalsMigrating {
     },
     cacheRoot: URL = ExternalMigration.defaultCacheRoot(),
     commands: CommandSourcePolicy = .deny,
-    runner: CommandSourceRunning = ShellCommandRunner()
+    runner: CommandSourceRunning = ShellCommandRunner(),
+    transparency: @escaping @Sendable () -> TransparentImageHandling? = { nil }
   ) {
+    self.transparency = transparency
     self.commands = commands
     self.runner = runner
     self.cacheRoot = cacheRoot
@@ -115,7 +119,7 @@ public struct CatalogExternalsMigrator: ExternalsMigrating {
     return try await ExternalMigration.apply(
       fromRun: runID, allowedSources: allowedSources, database: database,
       uploader: S3Uploader(backend: backend, credentials: credentials), cacheRoot: cacheRoot,
-      compression: compression, cancellation: cancellation, progress: progress, commands: commands,
+      compression: compression, transparency: transparency(), cancellation: cancellation, progress: progress, commands: commands,
       runner: runner)
   }
 
