@@ -25,6 +25,8 @@ public enum UploadCatalogError: Error, Equatable, CustomStringConvertible {
 /// A file looked up and, when its project asks, recompressed: ready to
 /// upload.
 public struct PreparedDrop: Sendable {
+  /// Tells one preparation of a file from the next.
+  let id = UUID()
   /// Why a file can only go up as it is.
   public enum OriginalReason: Equatable, Sendable {
     /// The copy saved too little.
@@ -54,6 +56,8 @@ public struct PreparedDrop: Sendable {
   public let traits: ImageCompressor.SourceTraits?
   /// The formats the copy was made to convert.
   public let convertsToJPEG: Set<ConvertibleFormat>
+  /// What the copy was made with.
+  public let settings: ReviewSettings
   /// The image came from Photos: an original sent as it is loses its GPS
   /// position first.
   public var removesLocation = false
@@ -65,7 +69,8 @@ public struct PreparedDrop: Sendable {
     sourceByteSize: Int64? = nil, sourceWidth: Int? = nil, sourceHeight: Int? = nil,
     compressesByDefault: Bool? = nil, originalReason: OriginalReason? = nil,
     traits: ImageCompressor.SourceTraits? = nil,
-    convertsToJPEG: Set<ConvertibleFormat> = ConvertibleFormat.defaults
+    convertsToJPEG: Set<ConvertibleFormat> = ConvertibleFormat.defaults,
+    settings: ReviewSettings = ReviewSettings()
   ) {
     self.fileURL = fileURL
     self.projectSlug = projectSlug
@@ -77,15 +82,17 @@ public struct PreparedDrop: Sendable {
     self.originalReason = compression == nil ? (originalReason ?? .notSmaller) : nil
     self.traits = traits
     self.convertsToJPEG = convertsToJPEG
+    self.settings = settings
     self.pending = nil
   }
 
   init(
     pipeline: UploadPipeline, upload: PreparedUpload, projectSlug: String?,
     compressesByDefault: Bool, reusedCopy: CardCompression? = nil,
-    traits: ImageCompressor.SourceTraits? = nil
+    traits: ImageCompressor.SourceTraits? = nil, downscale: Double? = nil
   ) {
     self.fileURL = upload.fileURL
+    self.settings = ReviewSettings(upload.compressionOptions ?? .default, downscale: downscale)
     self.projectSlug = projectSlug
     if let image = upload.compression?.compressedImage, let options = upload.compressionOptions {
       self.compression = CardCompression(image: image, options: options)
@@ -145,6 +152,12 @@ public protocol DropZoneService: Sendable {
   func prepareForReview(
     _ fileURL: URL, projectSlug: String?, convertsToJPEG: Set<ConvertibleFormat>
   ) async throws -> PreparedDrop
+  /// The same with the settings the user changed during the review;
+  /// `convertsToJPEG` nil follows the project.
+  func prepareForReview(
+    _ fileURL: URL, projectSlug: String?, convertsToJPEG: Set<ConvertibleFormat>?,
+    overrides: ReviewOverrides
+  ) async throws -> PreparedDrop
   /// Sends a prepared file: its compressed copy when it has one, unless
   /// `useOriginal`.
   func upload(_ prepared: PreparedDrop, useOriginal: Bool) async throws -> UploadOutcome
@@ -175,6 +188,18 @@ extension DropZoneService {
     _ fileURL: URL, projectSlug: String?, convertsToJPEG: Set<ConvertibleFormat>
   ) async throws -> PreparedDrop {
     try await prepareForReview(fileURL, projectSlug: projectSlug)
+  }
+
+  /// A service with no settings of its own prepares it as before.
+  public func prepareForReview(
+    _ fileURL: URL, projectSlug: String?, convertsToJPEG: Set<ConvertibleFormat>?,
+    overrides: ReviewOverrides
+  ) async throws -> PreparedDrop {
+    if let convertsToJPEG {
+      return try await prepareForReview(
+        fileURL, projectSlug: projectSlug, convertsToJPEG: convertsToJPEG)
+    }
+    return try await prepareForReview(fileURL, projectSlug: projectSlug)
   }
 
   public func recordSingleUpload(
@@ -253,8 +278,17 @@ public struct UploadCatalog: DropZoneService {
     try await review(fileURL, projectSlug: projectSlug, convertsToJPEG: convertsToJPEG)
   }
 
+  public func prepareForReview(
+    _ fileURL: URL, projectSlug: String?, convertsToJPEG: Set<ConvertibleFormat>?,
+    overrides: ReviewOverrides
+  ) async throws -> PreparedDrop {
+    try await review(
+      fileURL, projectSlug: projectSlug, convertsToJPEG: convertsToJPEG, overrides: overrides)
+  }
+
   private func review(
-    _ fileURL: URL, projectSlug: String?, convertsToJPEG: Set<ConvertibleFormat>?
+    _ fileURL: URL, projectSlug: String?, convertsToJPEG: Set<ConvertibleFormat>?,
+    overrides: ReviewOverrides = ReviewOverrides()
   ) async throws -> PreparedDrop {
     let (pipeline, project) = try makePipeline(projectSlug: projectSlug)
     let projectOptions = CompressionChoice.project.options(for: project)
@@ -266,6 +300,10 @@ public struct UploadCatalog: DropZoneService {
     {
       options.convertsToJPEG = formats
     }
+    let dimensions =
+      overrides.downscale == nil ? nil : ImageProbe.dimensions(ofFileAt: fileURL)
+    overrides.apply(
+      to: &options, sourceLongestEdge: dimensions.map { max($0.width, $0.height) })
     let prepared = try await pipeline.prepare(
       fileURL: fileURL, compression: options, includeSourceTraits: true)
     // A copy the library already holds was not made again; a dry run of its
@@ -278,7 +316,7 @@ public struct UploadCatalog: DropZoneService {
     return PreparedDrop(
       pipeline: pipeline, upload: prepared, projectSlug: projectSlug,
       compressesByDefault: projectOptions != nil, reusedCopy: reused,
-      traits: prepared.sourceTraits)
+      traits: prepared.sourceTraits, downscale: overrides.downscale)
   }
 
   private func makePipeline(projectSlug: String?) throws -> (UploadPipeline, Project?) {

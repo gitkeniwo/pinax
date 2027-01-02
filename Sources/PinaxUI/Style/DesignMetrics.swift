@@ -364,6 +364,23 @@ public enum DesignMetrics {
     public static let reviewButtonRadius: CGFloat = 6
     public static let reviewButtonPadding: CGFloat = 10
     public static let reviewDimmedOpacity: Double = 0.4
+    /// Review's settings button: 22 pt round on a card, 20 pt in the
+    /// summary pill, 16 pt in a Shelf capsule. Its popover is at most 250 pt
+    /// wide, 4 pt off the button and 8 pt inside the panel.
+    public static let settingsButton: CGFloat = 22
+    public static let settingsBarButton: CGFloat = 20
+    public static let settingsImageButton: CGFloat = 16
+    public static let settingsGlyph: CGFloat = 11
+    public static let settingsButtonInset: CGFloat = 6
+    public static let settingsCompactInset: CGFloat = 3
+    public static let settingsGround: Double = 0.05
+    public static let settingsOpenGround: Double = 0.14
+    public static let settingsPopoverWidth: CGFloat = 250
+    public static let settingsPopoverPadding: CGFloat = 10
+    public static let settingsPopoverRadius: CGFloat = 12
+    public static let settingsPopoverGap: CGFloat = 4
+    public static let settingsPopoverMargin: CGFloat = 8
+    public static let settingsSegmentHeight: CGFloat = 20
     /// A card beside a review that is not part of it: thumbnail and words
     /// at half strength.
     public static let reviewAsideOpacity: Double = 0.5

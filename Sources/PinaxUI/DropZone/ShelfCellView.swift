@@ -6,10 +6,24 @@ import SwiftUI
 /// status, and the project token on a line of its own. Under the pointer the
 /// actions float on a glass pill inside the image's bottom edge, clear of the
 /// status; the full words are in the tooltips.
-struct ShelfCellView: View {
+struct ShelfCellView: View, Equatable {
   let card: DropZoneModel.UploadCard
-  @ObservedObject var model: DropZoneModel
+  /// Not observed: the grid redraws a cell when its key changes.
+  let model: DropZoneModel
   @ObservedObject var state: DropZoneViewState
+  private let key: DropZoneCardKey
+
+  init(card: DropZoneModel.UploadCard, model: DropZoneModel, state: DropZoneViewState) {
+    self.card = card
+    self.model = model
+    self.state = state
+    key = DropZoneCardKey(
+      card: card, model: model, isSettingsOpen: state.reviewSettings.target == .card(card.id))
+  }
+
+  static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.key == rhs.key && lhs.model === rhs.model && lhs.state === rhs.state
+  }
   @Environment(\.colorScheme) private var colorScheme
   @State private var hovered = false
 
@@ -76,6 +90,10 @@ struct ShelfCellView: View {
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .contentShape(Rectangle())
+    // Where the settings popover stands.
+    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(DropZoneView.space)) } action: {
+      state.hover.cardFrames[card.id] = $0
+    }
     .onHover { hovered = $0 }
     .contextMenu {
       DropZoneCardContextMenu(
@@ -160,7 +178,14 @@ struct ShelfCellView: View {
   /// In review, always shown: the switch on a capsule of the picture's
   /// glass, the format pill's height, inside the image's top-right corner.
   private var reviewSwitch: some View {
-    DropZoneReviewSwitch(card: card, model: model, showsLabel: false)
+    HStack(spacing: M.imagePillButtonGap) {
+      DropZoneReviewSwitch(card: card, model: model, showsLabel: false)
+      DropZoneSettingsButton(
+        isOpen: state.reviewSettings.target == .card(card.id), size: M.settingsImageButton,
+        disabledReason: DropZoneSettingsButton.disabledReason(card),
+        isEnabled: DropZoneModel.canAdjust(card), label: DropZoneSettingsButton.help
+      ) { [state, id = card.id] in state.reviewSettings.toggle(.card(id)) }
+    }
       .padding(.horizontal, M.imageSwitchPadding)
       .frame(height: M.formatPillHeight)
       .dropZoneImageGlass(Capsule())

@@ -195,6 +195,81 @@ import Testing
         == "Compressing wouldn't make this image smaller.")
   }
 
+  @Test("A setting makes only its card's copy again, and Upload waits for it")
+  func settingsOfOneCard() async {
+    let service = ReviewService()
+    let model = makeModel(service)
+    model.drop(
+      fileURLs: ["IMG_2817.jpg", "banner-wide.jpg"].map(Self.url), modifiers: [.shift])
+    await waitUntil { model.cards.count == 2 && model.cards.allSatisfy(\.phase.isReview) }
+    func card(_ name: String) -> DropZoneModel.UploadCard {
+      model.cards.first { $0.filename == name }!
+    }
+    let id = card("IMG_2817.jpg").id
+
+    service.holdPreparing(for: "IMG_2817.jpg")
+    model.setReviewSetting(.quality(CompressionQuality(40)), for: [id])
+    #expect(card("IMG_2817.jpg").isRecompressing)
+    #expect(card("IMG_2817.jpg").reviewSettings?.quality == CompressionQuality(40))
+    #expect(!card("banner-wide.jpg").isRecompressing)
+    #expect(model.reviewSummary.isRecompressing)
+    model.uploadReviewed()
+    #expect(service.uploads.isEmpty)
+    #expect(model.cards.filter(\.phase.isReview).count == 2)
+
+    service.releasePreparing()
+    await waitUntil { !model.reviewSummary.isRecompressing }
+    #expect(service.remade.map(\.name) == ["IMG_2817.jpg"])
+    #expect(card("IMG_2817.jpg").prepared?.settings.quality == CompressionQuality(40))
+  }
+
+  @Test("The batch's settings read Mixed where cards differ, and leave out what cannot change")
+  func settingsOfTheBatch() async {
+    let service = ReviewService()
+    let model = makeModel(service)
+    model.drop(
+      fileURLs: ["IMG_2817.jpg", "banner-wide.jpg"].map(Self.url), modifiers: [.shift])
+    await waitUntil { model.cards.count == 2 && model.cards.allSatisfy(\.phase.isReview) }
+    func card(_ name: String) -> DropZoneModel.UploadCard {
+      model.cards.first { $0.filename == name }!
+    }
+    #expect(model.adjustableReviewCards.count == 2)
+
+    model.setReviewSetting(.keepsMetadata(true), for: [card("IMG_2817.jpg").id])
+    await waitUntil { !model.reviewSummary.isRecompressing }
+    let values = DropZoneReviewValues(cards: model.adjustableReviewCards)
+    #expect(values.keepsMetadata == nil)
+    #expect(values.quality == CompressionQuality.default.percent)
+    // Each follows its project's longest edge, so their shares differ.
+    #expect(values.downscale == nil)
+
+    model.setReviewSetting(.downscale(0.5), for: Set(model.adjustableReviewCards.map(\.id)))
+    await waitUntil { !model.reviewSummary.isRecompressing }
+    let halved = DropZoneReviewValues(cards: model.adjustableReviewCards)
+    #expect(halved.downscale == 0.5)
+    #expect(halved.isSelected(0.5))
+
+    model.setCompresses(card("banner-wide.jpg").id, false)
+    #expect(model.adjustableReviewCards.map(\.filename) == ["IMG_2817.jpg"])
+    #expect(
+      DropZoneSettingsButton.disabledReason(card("banner-wide.jpg"))
+        == DropZoneSettingsButton.compressOff)
+  }
+
+  @Test("The settings popover stands below its button, else above, else inside the panel")
+  func settingsPlacement() {
+    let size = CGSize(width: 250, height: 180)
+    func place(_ y: CGFloat, height: CGFloat) -> [CGFloat] {
+      let found = DropZoneReviewSettingsOverlay.placement(
+        anchor: CGRect(x: 280, y: y, width: 22, height: 22), size: size,
+        panel: CGSize(width: 320, height: height))
+      return [found.origin.x, found.origin.y, found.isAbove ? 1 : 0]
+    }
+    #expect(place(40, height: 480) == [52, 66, 0])
+    #expect(place(400, height: 480) == [52, 216, 1])
+    #expect(place(100, height: 280) == [52, 92, 0])
+  }
+
   @Test("A reviewed card's project menu works and prepares it again for that project")
   func projectInReview() async {
     let service = ReviewService()
@@ -471,6 +546,7 @@ private final class ReviewService: DropZoneService, @unchecked Sendable {
   private var heldName: String?
   private var uploadsHeld = false
   private var failingUploadNames: Set<String> = []
+  private var remakes: [(name: String, overrides: ReviewOverrides)] = []
 
   var prepares: Int { lock.withLock { prepareCount } }
   var reviewPrepares: Int { lock.withLock { reviewPrepareCount } }
@@ -523,6 +599,23 @@ private final class ReviewService: DropZoneService, @unchecked Sendable {
         fileURL: fileURL, projectSlug: projectSlug, sourceByteSize: 412_000, sourceWidth: 2880,
         sourceHeight: 1800, originalReason: .notSmaller)
     }
+  }
+
+  /// What the user changed, for each copy made again with it.
+  var remade: [(name: String, overrides: ReviewOverrides)] { lock.withLock { remakes } }
+
+  func prepareForReview(
+    _ fileURL: URL, projectSlug: String?, convertsToJPEG: Set<ConvertibleFormat>?,
+    overrides: ReviewOverrides
+  ) async throws -> PreparedDrop {
+    let base = try await prepareForReview(fileURL, projectSlug: projectSlug)
+    guard overrides != ReviewOverrides() else { return base }
+    lock.withLock { remakes.append((fileURL.lastPathComponent, overrides)) }
+    return PreparedDrop(
+      fileURL: fileURL, projectSlug: projectSlug, compression: base.compression,
+      sourceByteSize: base.sourceByteSize, sourceWidth: base.sourceWidth,
+      sourceHeight: base.sourceHeight, originalReason: base.originalReason,
+      settings: overrides.applied(to: base.settings))
   }
 
   func upload(_ prepared: PreparedDrop, useOriginal: Bool) async throws -> UploadOutcome {

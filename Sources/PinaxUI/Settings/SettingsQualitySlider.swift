@@ -152,6 +152,8 @@ struct SettingsCapsuleSlider: View {
   let accessibilityText: ((Int) -> String)?
   let onPreview: ((Int) -> Void)?
   let onCommit: ((Int) -> Void)?
+  /// Stands for several values that differ: an empty capsule until a drag.
+  let isMixed: Bool
 
   @Environment(\.isEnabled) private var isEnabled
   @FocusState private var isFocused: Bool
@@ -169,7 +171,8 @@ struct SettingsCapsuleSlider: View {
     edgeLineVisible: ((Int, Scale, CGFloat) -> Bool)? = nil,
     accessibilityText: ((Int) -> String)? = nil,
     onPreview: ((Int) -> Void)? = nil,
-    onCommit: ((Int) -> Void)? = nil
+    onCommit: ((Int) -> Void)? = nil,
+    isMixed: Bool = false
   ) {
     self.title = title
     self._value = value
@@ -183,6 +186,7 @@ struct SettingsCapsuleSlider: View {
     self.accessibilityText = accessibilityText
     self.onPreview = onPreview
     self.onCommit = onCommit
+    self.isMixed = isMixed
   }
 
   /// Horizontal divider / fill coordinate (pt) for `value`, clamped to the scale.
@@ -264,13 +268,15 @@ struct SettingsCapsuleSlider: View {
   var body: some View {
     let current = shown
     let dividerX = Self.x(for: current, in: scale, width: width)
-    let fillWidth = fillFromTrailing ? (width - dividerX) : dividerX
+    let isBlank = isMixed && dragValue == nil
+    let fillWidth = isBlank ? 0 : fillFromTrailing ? (width - dividerX) : dividerX
     let capsuleShape = Capsule()
     let formattedValue = valueLabel?(current) ?? "\(current)%"
     let presetText = preset(current)
     let showEdge =
-      edgeLineVisible?(current, scale, width)
-      ?? Self.showsEdgeLine(for: current, in: scale, width: width)
+      !isBlank
+      && (edgeLineVisible?(current, scale, width)
+        ?? Self.showsEdgeLine(for: current, in: scale, width: width))
     let edgeX = fillFromTrailing
       ? dividerX + Metrics.qualityEdgeLineTrailingInset + Metrics.qualityEdgeLineWidth / 2
       : dividerX - Metrics.qualityEdgeLineTrailingInset - Metrics.qualityEdgeLineWidth / 2
@@ -345,6 +351,7 @@ struct SettingsCapsuleSlider: View {
           }
         }
         .padding(.horizontal, Metrics.qualityLabelHorizontalInset)
+        .opacity(isBlank ? 0 : 1)
         .allowsHitTesting(false)
 
         capsuleShape
@@ -374,7 +381,7 @@ struct SettingsCapsuleSlider: View {
     .sensoryFeedback(.alignment, trigger: tickCrossCount)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(title)
-    .accessibilityValue(a11yValue)
+    .accessibilityValue(isBlank ? "Mixed" : a11yValue)
     .accessibilityAdjustableAction { direction in
       guard isEnabled else { return }
       switch direction {

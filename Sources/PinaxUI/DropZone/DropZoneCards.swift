@@ -222,6 +222,8 @@ struct DropZoneCardStatus: Equatable {
       self.init(.compressing, "Compressing", "Compressing…", "Compressing", nil)
     case .uploading:
       self.init(.uploading, "Uploading", "Uploading…", "Uploading", nil)
+    case .review where card.isRecompressing:
+      self.init(.compressing, "Compressing", "Compressing…", "Compressing", nil)
     case .review(let useOriginal):
       let review = Review(
         prepared: card.prepared ?? PreparedDrop(fileURL: card.fileURL, projectSlug: card.projectSlug),
@@ -1459,15 +1461,79 @@ struct DropZoneLinkWarningButton: View {
 
 // MARK: - List card
 
+/// What a card's face is drawn from, so a change to one card leaves the
+/// others as they are.
+struct DropZoneCardKey: Equatable {
+  private let id: UUID
+  private let phase: DropZoneModel.UploadCard.Phase
+  private let filename: String
+  private let fileURL: URL
+  private let projectSlug: String?
+  private let moveError: String?
+  private let landedAt: Date?
+  private let compression: CardCompression?
+  private let thumbnail: ObjectIdentifier?
+  private let prepared: UUID?
+  private let reconversion: UUID?
+  private let backendSlug: String?
+  private let isNotReceived: Bool
+  private let isReviewed: Bool
+  private let isAside: Bool
+  private let linkWarning: DropZoneLinkWarning?
+  private let isSettingsOpen: Bool
+  private let projectNames: [String]
+
+  @MainActor
+  init(card: DropZoneModel.UploadCard, model: DropZoneModel, isSettingsOpen: Bool) {
+    id = card.id
+    phase = card.phase
+    filename = card.filename
+    fileURL = card.fileURL
+    projectSlug = card.projectSlug
+    moveError = card.moveError
+    landedAt = card.landedAt
+    compression = card.compression
+    thumbnail = card.thumbnail.map(ObjectIdentifier.init)
+    prepared = card.prepared?.id
+    reconversion = card.reconversion?.token
+    backendSlug = card.backendSlug
+    isNotReceived = card.isNotReceived
+    isReviewed = model.reviewBatch.contains(card.id)
+    isAside = model.isAsideFromReview(card.id)
+    linkWarning = DropZoneLinkWarning.resolve(card: card, in: model.linkHealth)
+    self.isSettingsOpen = isSettingsOpen
+    projectNames = model.projects.map { "\($0.slug) \($0.name)" }
+  }
+}
+
 /// One dropped item as a List row: the 54 pt status thumbnail; the name; the
 /// status words; size · bytes and the project token; the action row, always all
 /// out. Every phase is the same height, so a card that finishes uploading does
 /// not move the list — a failure's message takes the meta line's place.
-struct ResultCardView: View {
+struct ResultCardView: View, Equatable {
   let card: DropZoneModel.UploadCard
-  @ObservedObject var model: DropZoneModel
+  /// Not observed: the list redraws a card when its key changes.
+  let model: DropZoneModel
   @ObservedObject var state: DropZoneViewState
-  var compact = false
+  var compact: Bool
+  private let key: DropZoneCardKey
+
+  init(
+    card: DropZoneModel.UploadCard, model: DropZoneModel, state: DropZoneViewState,
+    compact: Bool = false
+  ) {
+    self.card = card
+    self.model = model
+    self.state = state
+    self.compact = compact
+    key = DropZoneCardKey(
+      card: card, model: model, isSettingsOpen: state.reviewSettings.target == .card(card.id))
+  }
+
+  static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.key == rhs.key && lhs.compact == rhs.compact && lhs.model === rhs.model
+      && lhs.state === rhs.state
+  }
   @Environment(\.colorScheme) private var colorScheme
   @State private var hovered = false
 
@@ -1496,6 +1562,13 @@ struct ResultCardView: View {
           .dropZoneLayout(.remove, card: card.id)
       }
     }
+    .overlay(alignment: .topTrailing) {
+      if model.reviewBatch.contains(card.id) {
+        settingsButton
+          .padding(.top, compact ? M.settingsCompactInset : M.settingsButtonInset)
+          .padding(.trailing, compact ? M.settingsCompactInset : M.settingsButtonInset)
+      }
+    }
     .onHover { inside in
       hovered = inside
       if compact { state.hover.cardHover(inside, cardID: card.id, image: card.thumbnail) }
@@ -1510,6 +1583,14 @@ struct ResultCardView: View {
       if canRemove { model.removeCard(card.id) }
     }
     .dropZoneLayout(.card, card: card.id)
+  }
+
+  private var settingsButton: some View {
+    DropZoneSettingsButton(
+      isOpen: state.reviewSettings.target == .card(card.id),
+      disabledReason: DropZoneSettingsButton.disabledReason(card),
+      isEnabled: DropZoneModel.canAdjust(card), label: DropZoneSettingsButton.help
+    ) { [state, id = card.id] in state.reviewSettings.toggle(.card(id)) }
   }
 
   private var listRow: some View {
@@ -1532,8 +1613,11 @@ struct ResultCardView: View {
             .lineLimit(1)
             .truncationMode(.middle)
             .help(card.fileURL.path)
-            // Room for the × at all times, so nothing moves when it shows.
-            .padding(.trailing, M.removeButtonSize)
+            // Room for the × at all times, so nothing moves when it shows;
+            // in review, for the settings button.
+            .padding(
+              .trailing,
+              model.reviewBatch.contains(card.id) ? M.settingsButton : M.removeButtonSize)
             .dropZoneLayout(.filename, card: card.id)
           Group {
             statusLine
@@ -1767,6 +1851,10 @@ struct ResultCardView: View {
   /// after for a recompressed copy; while that copy uploads, before → after
   /// alone; otherwise nothing.
   var metaText: String {
+    if card.isRecompressing {
+      return PinaxFormat.dimensions(
+        width: card.prepared?.sourceWidth, height: card.prepared?.sourceHeight) ?? ""
+    }
     if card.phase.isReview { return status.review?.meta ?? "" }
     if card.phase == .uploading { return card.compression?.sizeChange ?? "" }
     guard case .done(let outcome) = card.phase else { return "" }

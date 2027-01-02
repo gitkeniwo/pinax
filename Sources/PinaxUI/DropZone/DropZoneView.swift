@@ -12,6 +12,7 @@ public struct DropZoneView: View {
 
   @ObservedObject var model: DropZoneModel
   @ObservedObject var state: DropZoneViewState
+  @ObservedObject private var reviewSettings: DropZoneReviewSettingsState
   /// Settings ▸ Drop Zone's preview: drawn the same, but no drop target,
   /// and nothing reported back for the app's own panel to read.
   let isPreview: Bool
@@ -25,6 +26,7 @@ public struct DropZoneView: View {
   init(model: DropZoneModel, state: DropZoneViewState, isPreview: Bool = false) {
     self.model = model
     self.state = state
+    self.reviewSettings = state.reviewSettings
     self.isPreview = isPreview
   }
 
@@ -90,6 +92,16 @@ public struct DropZoneView: View {
       in: RoundedRectangle(cornerRadius: DesignMetrics.dropZone.panelRadius, style: .continuous),
       tint: palette.panelTint, rim: palette.panelRim)
     .overlay(alignment: .topLeading) { preview }
+    .overlay(alignment: .topLeading) {
+      DropZoneReviewSettingsOverlay(
+        popover: reviewSettings, model: model, hover: state.hover,
+        isCompact: state.layout == .compact, isShelf: state.layout == .shelf,
+        reducesMotion: reducesMotion)
+    }
+    .onChange(of: state.isDropTargeted) { _, _ in reviewSettings.dismiss() }
+    .onChange(of: state.layout) { _, _ in reviewSettings.dismiss() }
+    .onChange(of: state.isPanelHidden) { _, _ in reviewSettings.dismiss() }
+    .onChange(of: model.reviewBatch) { _, _ in reviewSettings.dismiss() }
     // Help that would reach Review's bar goes above its button.
     .dropZoneHelpLayer(
       bottomReserve: showsEmptyState
@@ -247,7 +259,7 @@ public struct DropZoneView: View {
         .dropZoneUnderBars(
           bottom: model.isReviewing ? .review : .edge, isSuspended: state.isDropTargeted)
         if model.isReviewing {
-          DropZoneReviewBar(model: model, handlesKeys: !isPreview)
+          DropZoneReviewBar(model: model, settings: reviewSettings, handlesKeys: !isPreview)
             .dropZoneLayout(.reviewBar)
             .transition(motion.reviewBarTransition)
         }
@@ -377,6 +389,7 @@ public struct DropZoneView: View {
       ) {
         ForEach(Array(model.cards.enumerated()), id: \.element.id) { index, card in
           ResultCardView(card: card, model: model, state: state, compact: compact)
+            .equatable()
             .dropZoneEdgeBlur()
             .dropZoneStatusRings()
             .transition(motion.cardTransition(index: index, reducesMotion: reducesMotion))
@@ -404,6 +417,7 @@ public struct DropZoneView: View {
       ) {
         ForEach(Array(model.cards.enumerated()), id: \.element.id) { index, card in
           ShelfCellView(card: card, model: model, state: state)
+            .equatable()
             .dropZoneEdgeBlur()
             .dropZoneStatusRings()
             .transition(motion.cardTransition(index: index, reducesMotion: reducesMotion))
@@ -443,6 +457,8 @@ final class DropZoneViewState: ObservableObject {
   /// The hovered image, enlarged. Its own object, which the cards do not
   /// observe, so the pointer's moves never redraw the list.
   let hover = DropZoneHoverPreview()
+  /// Review's open settings popover. Its own object for the same reason.
+  let reviewSettings = DropZoneReviewSettingsState()
   /// Settings ▸ Drop Zone ▸ Layout, pushed by the controller.
   @Published var layout: DropZoneLayout = .list
   /// Settings ▸ Drop Zone ▸ Look ▸ Transparency, pushed by the controller.

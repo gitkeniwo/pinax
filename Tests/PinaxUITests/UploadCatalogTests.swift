@@ -250,6 +250,19 @@ import Testing
       }
       #expect(uploader.uploadedKeys.isEmpty, "preparing sends nothing")
 
+      // Settings changed during the review stand over the project's.
+      var overrides = ReviewOverrides()
+      overrides.set(.downscale(0.1))
+      overrides.set(.quality(CompressionQuality(40)))
+      overrides.set(.keepsMetadata(true))
+      let changed = try await catalog.prepareForReview(
+        file, projectSlug: "blog", convertsToJPEG: nil, overrides: overrides)
+      #expect(changed.settings.downscale == 0.1)
+      #expect(changed.settings.longestEdge == 300)
+      #expect(changed.settings.quality == CompressionQuality(40))
+      #expect(changed.settings.keepsMetadata)
+      #expect(changed.compression?.options.longestEdge == 300)
+
       let outcome = try await catalog.upload(
         try await catalog.prepareForReview(file, projectSlug: "notes"), useOriginal: true)
       #expect(outcome.byteSize == Int64(photo.count))

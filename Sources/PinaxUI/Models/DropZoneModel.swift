@@ -33,6 +33,10 @@ public final class DropZoneModel: ObservableObject {
     /// Tells a later choice's result from an earlier one's.
     let token = UUID()
     let converts: Bool
+    /// Upload waits for it: the user changed its settings.
+    var holdsUpload = false
+    /// The formats it converts; nil keeps the prepared file's.
+    var formats: Set<ConvertibleFormat>?
     /// The card's switch was off when Upload sent it on.
     var keepsOriginal = false
   }
@@ -91,6 +95,14 @@ public final class DropZoneModel: ObservableObject {
     /// Set while a reviewed card's copy is made again for another choice of
     /// format; `prepared` is the old one until then.
     var reconversion: Reconversion?
+    /// What the user changed for this card during its review.
+    var overrides = ReviewOverrides()
+    /// Its settings changed and the copy is being made again.
+    var isRecompressing: Bool { reconversion?.holdsUpload == true }
+    /// The settings as chosen, made or being made; nil before it is prepared.
+    var reviewSettings: ReviewSettings? {
+      prepared.map { overrides.applied(to: $0.settings) }
+    }
     /// The catalog row behind a card that Show Drop Zone brought up from the
     /// catalog; nil for a card dropped in this run.
     public let catalogItem: CatalogAssetItem?
@@ -649,17 +661,80 @@ public final class DropZoneModel: ObservableObject {
       converts != (card.reconversion?.converts ?? choice.converts)
     else { return }
     // Back to what the card already holds.
-    guard converts != choice.converts else {
+    let isChanged = card.reviewSettings != prepared.settings
+    guard converts != choice.converts || isChanged else {
       cards[index].reconversion = nil
       return
     }
     var formats = prepared.convertsToJPEG
     if converts { formats.insert(choice.format) } else { formats.remove(choice.format) }
-    let reconversion = Reconversion(converts: converts)
+    let reconversion = Reconversion(converts: converts, holdsUpload: isChanged, formats: formats)
     cards[index].reconversion = reconversion
     reprepare(
       id, fileURL: card.fileURL, projectSlug: card.projectSlug, formats: formats,
-      reconversion: reconversion)
+      overrides: card.overrides, reconversion: reconversion)
+  }
+
+  // MARK: Review settings
+
+  /// A reviewed card's settings can be changed: it is prepared, its copy is
+  /// the one to be sent, or a copy was only not worth sending.
+  static func canAdjust(_ card: UploadCard) -> Bool {
+    guard case .review(let useOriginal) = card.phase, let prepared = card.prepared else {
+      return false
+    }
+    if card.canCompress { return !useOriginal }
+    return prepared.originalReason == .notSmaller
+      && DropZoneConvertChoice(prepared: prepared)?.keepsOriginal != true
+  }
+
+  /// The cards the summary's settings change; none while one of the batch is
+  /// still being prepared for the first time.
+  var adjustableReviewCards: [UploadCard] {
+    let batch = reviewCards
+    guard batch.allSatisfy(\.phase.isReview) else { return [] }
+    return batch.filter(Self.canAdjust)
+  }
+
+  /// Changes a setting of these reviewed cards, for this review only, and
+  /// makes their copies again.
+  func setReviewSetting(_ change: ReviewOverrides.Change, for ids: Set<UUID>) {
+    guard !isPreview else { return }
+    var updated = cards
+    var jobs: [RemakeJob] = []
+    for index in updated.indices where ids.contains(updated[index].id) {
+      var card = updated[index]
+      guard reviewBatch.contains(card.id), Self.canAdjust(card), let prepared = card.prepared,
+        let shown = card.reviewSettings
+      else { continue }
+      var overrides = card.overrides
+      overrides.set(change)
+      let wanted = overrides.applied(to: prepared.settings)
+      guard wanted != shown else { continue }
+      card.overrides = overrides
+      let formats = card.reconversion?.formats ?? prepared.convertsToJPEG
+      if wanted == prepared.settings, formats == prepared.convertsToJPEG,
+        card.projectSlug == prepared.projectSlug
+      {
+        card.reconversion = nil
+      } else {
+        let reconversion = Reconversion(
+          converts: card.reconversion?.converts
+            ?? DropZoneConvertChoice(prepared: prepared)?.converts ?? false,
+          holdsUpload: true, formats: formats)
+        card.reconversion = reconversion
+        jobs.append(
+          RemakeJob(
+            id: card.id, fileURL: card.fileURL, projectSlug: card.projectSlug, formats: formats,
+            overrides: overrides, reconversion: reconversion))
+      }
+      updated[index] = card
+    }
+    cards = updated
+    let work = jobs
+    Task { [weak self] in
+      await boundedForEach(work) { [weak self] job in await self?.remake(job) }
+    }
   }
 
   /// A reviewed card's project menu: the card is prepared again for the
@@ -669,33 +744,53 @@ public final class DropZoneModel: ObservableObject {
     guard card.projectSlug != slug, card.reconversion == nil, let prepared = card.prepared
     else { return }
     let reconversion = Reconversion(
-      converts: DropZoneConvertChoice(prepared: prepared)?.converts ?? false)
+      converts: DropZoneConvertChoice(prepared: prepared)?.converts ?? false,
+      formats: prepared.convertsToJPEG)
     cards[index].projectSlug = slug
     cards[index].reconversion = reconversion
     reprepare(
       card.id, fileURL: card.fileURL, projectSlug: slug, formats: prepared.convertsToJPEG,
-      reconversion: reconversion)
+      overrides: card.overrides, reconversion: reconversion)
+  }
+
+  /// One copy to make again.
+  private struct RemakeJob: Sendable {
+    let id: UUID
+    let fileURL: URL
+    let projectSlug: String?
+    let formats: Set<ConvertibleFormat>
+    let overrides: ReviewOverrides
+    let reconversion: Reconversion
   }
 
   private func reprepare(
     _ id: UUID, fileURL: URL, projectSlug: String?, formats: Set<ConvertibleFormat>,
-    reconversion: Reconversion
+    overrides: ReviewOverrides, reconversion: Reconversion
   ) {
-    let service = self.service
-    Task { [weak self] in
-      do {
-        let prepared = try await service.prepareForReview(
-          fileURL, projectSlug: projectSlug, convertsToJPEG: formats)
-        self?.holdReconverted(prepared, for: id, token: reconversion.token)
-      } catch {
-        guard let self, let index = self.cards.firstIndex(where: { $0.id == id }),
-          self.cards[index].reconversion?.token == reconversion.token
-        else { return }
-        self.cards[index].reconversion = nil
-        self.recordPreparedReviewFailure(
-          for: id, fileURL: fileURL, projectSlug: projectSlug, error: error)
-        self.settle(.failed(Self.failureMessage(error)), for: id)
-      }
+    let job = RemakeJob(
+      id: id, fileURL: fileURL, projectSlug: projectSlug, formats: formats, overrides: overrides,
+      reconversion: reconversion)
+    Task { [weak self] in await self?.remake(job) }
+  }
+
+  private func remake(_ job: RemakeJob) async {
+    let id = job.id
+    // A later change has already taken its place.
+    guard cards.first(where: { $0.id == id })?.reconversion?.token == job.reconversion.token
+    else { return }
+    do {
+      let prepared = try await service.prepareForReview(
+        job.fileURL, projectSlug: job.projectSlug, convertsToJPEG: job.formats,
+        overrides: job.overrides)
+      holdReconverted(prepared, for: id, token: job.reconversion.token)
+    } catch {
+      guard let index = cards.firstIndex(where: { $0.id == id }),
+        cards[index].reconversion?.token == job.reconversion.token
+      else { return }
+      cards[index].reconversion = nil
+      recordPreparedReviewFailure(
+        for: id, fileURL: job.fileURL, projectSlug: job.projectSlug, error: error)
+      settle(.failed(Self.failureMessage(error)), for: id)
     }
   }
 
@@ -734,7 +829,7 @@ public final class DropZoneModel: ObservableObject {
   /// Upload: every ready card goes as it is set; one still preparing goes
   /// once it is ready. Links are copied when the last of them lands.
   public func uploadReviewed() {
-    guard !isPreview, !reviewBatch.isEmpty else { return }
+    guard !isPreview, !reviewBatch.isEmpty, !reviewSummary.isRecompressing else { return }
     let ids = reviewBatch
     reviewBatch = []
     // A card whose copy is being made again waits for it, as one still
@@ -1398,9 +1493,12 @@ public struct ReviewSummary: Equatable {
   public let canCompressAll: Bool
   /// A ready card is set to its copy (Use Originals acts).
   public let canUseOriginals: Bool
+  /// A card's settings changed and its copy is not ready: Upload waits.
+  public let isRecompressing: Bool
 
   init(cards: [DropZoneModel.UploadCard]) {
     count = cards.count
+    isRecompressing = cards.contains(where: \.isRecompressing)
     var source: Int64 = 0
     var upload: Int64 = 0
     var anyOriginal = false

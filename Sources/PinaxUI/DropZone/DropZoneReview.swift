@@ -79,6 +79,7 @@ struct DropZoneReviewSwitch: View {
 /// and Upload (Return) across the rest of the width.
 struct DropZoneReviewBar: View {
   @ObservedObject var model: DropZoneModel
+  @ObservedObject var settings: DropZoneReviewSettingsState
   /// The app's panel answers Esc and Return; the settings preview must not
   /// take them from the Settings window.
   let handlesKeys: Bool
@@ -131,11 +132,13 @@ struct DropZoneReviewBar: View {
     let words = Self.words(summary)
     VStack(spacing: M.barGap) {
       // Where the panel is narrow the sizes go first, then the word
-      // "images" and "Use"; the count and the saving always stay.
+      // "images" and "Use", and last the symbol; the count and the saving
+      // always stay.
       ViewThatFits(in: .horizontal) {
         choiceRow(summary, words[0], short: false)
         choiceRow(summary, words[1], short: false)
         choiceRow(summary, words[2], short: true)
+        choiceRow(summary, Self.bare(words[2]), short: true)
       }
       HStack(spacing: M.barGap) {
         cancelButton
@@ -145,16 +148,44 @@ struct DropZoneReviewBar: View {
     .frame(maxWidth: .infinity)
   }
 
+  /// The shortest words without their symbol, for the narrowest bar.
+  private static func bare(_ words: Words) -> Words {
+    var bare = words
+    bare.showsSymbol = false
+    return bare
+  }
+
   private func choiceRow(_ summary: ReviewSummary, _ words: Words, short: Bool) -> some View {
     HStack(spacing: M.barGap) {
-      summaryPill(words)
-        .help(summary.text)
+      summaryPill(words, help: summary.text)
       pair(summary, short: short)
     }
   }
 
   /// `5 images 8,8 MB → 1,8 MB −83%`, the count bold, the saving green.
-  private func summaryPill(_ words: Words) -> some View {
+  private func summaryPill(_ words: Words, help: String) -> some View {
+    HStack(spacing: M.barSummaryGap) {
+      summaryWords(words)
+        .help(help)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      batchButton
+    }
+    .padding(.leading, M.barSummaryPadding)
+    .padding(.trailing, (M.barHeight - M.settingsBarButton) / 2)
+    .modifier(DropZoneBarPill())
+  }
+
+  private var batchButton: some View {
+    DropZoneSettingsButton(
+      isOpen: settings.target == .batch, size: M.settingsBarButton,
+      isEnabled: !model.adjustableReviewCards.isEmpty, label: DropZoneSettingsButton.batchHelp
+    ) { [settings] in settings.toggle(.batch) }
+    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(DropZoneView.space)) } action: {
+      [settings] in settings.batchAnchor = $0
+    }
+  }
+
+  private func summaryWords(_ words: Words) -> some View {
     let palette = DropZonePalette.of(colorScheme)
     return HStack(spacing: M.barSummaryGap) {
       if words.showsSymbol {
@@ -176,9 +207,6 @@ struct DropZoneReviewBar: View {
     .lineLimit(1)
     // The bare count gives way rather than push the bar past the panel.
     .fixedSize(horizontal: !words.showsSymbol, vertical: false)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .padding(.horizontal, M.barSummaryPadding)
-    .modifier(DropZoneBarPill())
   }
 
   /// Compress All | Use Originals on one pill, a hairline between; the
@@ -225,6 +253,7 @@ struct DropZoneReviewBar: View {
       .defaultAction
     )
     .buttonStyle(ReviewUploadButtonStyle())
+    .disabled(summary.isRecompressing)
   }
 
   @ViewBuilder
