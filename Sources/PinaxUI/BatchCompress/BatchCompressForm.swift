@@ -7,6 +7,7 @@ import SwiftUI
 struct BatchCompressForm: View {
   @ObservedObject var model: BatchCompressModel
   @AppStorage(CompressionScaleMode.storageKey) private var scaleMode: CompressionScaleMode = .quality
+  @FocusState private var isEditingLongestEdge: Bool
 
   var body: some View {
     VStack(alignment: .leading, spacing: BatchCompressMetrics.sectionGap) {
@@ -63,12 +64,15 @@ struct BatchCompressForm: View {
               .textFieldStyle(.roundedBorder)
               .multilineTextAlignment(.trailing)
               .frame(width: BatchCompressMetrics.edgeFieldWidth)
+              .focused($isEditingLongestEdge)
               .accessibilityLabel("Longest edge in pixels")
               .help("Pixels")
           }
         }
       }
     }
+    .onChange(of: isEditingLongestEdge) { _, editing in model.isEditingLongestEdge = editing }
+    .onDisappear { model.isEditingLongestEdge = false }
   }
 
   /// Off while converting to a fixed format; the stored choice stays.

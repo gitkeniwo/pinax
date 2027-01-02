@@ -6,6 +6,13 @@ Entries marked **Upgrade note** need action before or after upgrading.
 
 ## Unreleased
 
+### Changed
+- Compress Images ends with Done, or Compress Remaining after a cancelled run. History moved to the toolbar, and Trash Compressed Copies and Restore Originals to a ⋯ menu. The Save rows are now named Same format and New format.
+
+### Fixed
+- In Compress Images, waiting images line up with the other rows, and names no longer shift when a run ends.
+- Low compression values stay readable on the slider.
+
 ## 0.4.11 — 2026-12-27
 
 ### Added

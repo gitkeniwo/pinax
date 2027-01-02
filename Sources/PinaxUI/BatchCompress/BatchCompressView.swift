@@ -157,8 +157,8 @@ struct BatchCompressView: View {
     .navigationSubtitle(model.subtitle)
     .toolbar {
       ToolbarItemGroup(placement: .primaryAction) {
-        // From the right: the inspector toggle, Grid | Table, then the zoom
-        // (Grid only), so the switch keeps its place in both modes.
+        // From the right: the inspector toggle, History, Grid | Table, then
+        // the zoom (Grid only), so the switch keeps its place in both modes.
         if viewMode == .grid {
           BatchZoomControls(cellSize: $cellSize)
         }
@@ -168,6 +168,17 @@ struct BatchCompressView: View {
         }
         .pickerStyle(.segmented)
         .labelStyle(.titleOnly)
+        if let showHistory = model.showHistory {
+          Button { showHistory(model.runIDs) } label: {
+            if isNarrow {
+              historyLabel.labelStyle(.iconOnly)
+            } else {
+              historyLabel.labelStyle(.titleAndIcon)
+            }
+          }
+          .help("Compress History")
+          .accessibilityLabel("Compress History")
+        }
         Button {
           if isNarrow {
             withAnimation(.easeOut(duration: 0.18)) { showsOverlayInspector.toggle() }
@@ -181,6 +192,10 @@ struct BatchCompressView: View {
         .accessibilityLabel(inspectorShown ? "Hide Inspector" : "Show Inspector")
       }
     }
+  }
+
+  private var historyLabel: some View {
+    Label("History", systemImage: "clock.arrow.circlepath")
   }
 
   private var inspectorShown: Bool { isNarrow ? showsOverlayInspector : showsDockedInspector }
@@ -278,7 +293,7 @@ struct BatchCompressButton: View {
     Button { model.start() } label: {
       Text(Self.title(model.rows.count)).lineLimit(1)
     }
-    .keyboardShortcut(.defaultAction)
+    .keyboardShortcut(model.isEditingLongestEdge ? nil : .defaultAction)
     .buttonStyle(.borderedProminent)
     .tint(PinaxPalette.accentFill)
     .disabled(model.phase != .preparing || model.rows.isEmpty || model.isAdding)
@@ -288,10 +303,11 @@ struct BatchCompressButton: View {
 // MARK: Status bar
 
 /// Along the bottom: `84 images · drop to add more, ⌫ to remove` while
-/// preparing, progress while running, then the summary with Restore
-/// Originals at the end. The phase's buttons sit at its right end: Reset
-/// and Compress N, Cancel, or Apply to Selection / Apply to All beside
-/// Restore Originals.
+/// preparing, progress while running, then the summary, or what the form
+/// changes once it differs. The buttons sit at its right end: Reset and
+/// Compress N, or Cancel; afterwards the ⋯ menu and Done, with Apply to
+/// Selection / Apply to All, Compress Remaining N or Show in Finder (and
+/// Apply to All while some rows were compressed with other settings).
 struct BatchStatusBar: View {
   @ObservedObject var model: BatchCompressModel
 
@@ -337,53 +353,94 @@ struct BatchStatusBar: View {
           .foregroundStyle(PinaxPalette.red)
         if model.isAdding { ProgressView().controlSize(.mini) }
       }
+    } else if model.barState == .changed {
+      changesSummary
     } else {
       Self.summary(model.totals, bytesBefore: model.sourceBytes)
     }
   }
 
+  /// `Compression 16 → 40 · 3 selected`.
+  private var changesSummary: some View {
+    let changes = model.changes
+    let selected = model.selection.isEmpty ? "" : " · \(model.selection.count) selected"
+    return (Text(changes).fontWeight(.semibold) + Text(selected).foregroundStyle(.secondary))
+      .monospacedDigit()
+      .help(changes + selected)
+  }
+
   @ViewBuilder private var trailing: some View {
-    if model.phase == .running || model.isRedoing {
+    switch model.barState {
+    case .running:
       Button("Cancel", action: model.cancel)
         .keyboardShortcut(.cancelAction)
-    } else if model.phase == .preparing {
+    case .preparing:
       Button("Reset") { model.reset() }
         .disabled(model.isBusy)
       BatchCompressButton(model: model)
-    } else {
-      Button("Apply to Selection") { model.apply(toSelection: true) }
-        .disabled(!model.canApplyToSelection)
+    case .changed:
+      moreMenu
+      doneButton
+      if !model.selection.isEmpty {
+        Button("Apply to Selection") { model.apply(toSelection: true) }
+          .disabled(!model.canApplyToSelection)
+      }
       Button("Apply to All") { model.apply(toSelection: false) }
         .buttonStyle(.borderedProminent)
         .tint(PinaxPalette.accentFill)
         .disabled(!model.canApplyToAll)
-      if let showHistory = model.showHistory {
-        Button { showHistory(model.runIDs) } label: {
-          Image(systemName: "clock.arrow.circlepath")
-        }
-        .buttonStyle(.borderless)
-        .foregroundStyle(.secondary)
-        .help("Compress History")
-        .accessibilityLabel("Compress History")
+    case .notStarted:
+      moreMenu
+      doneButton
+      Button("Compress Remaining \(model.totals.notStarted)") { model.compressRemaining() }
+        .keyboardShortcut(returnShortcut)
+        .buttonStyle(.borderedProminent)
+        .tint(PinaxPalette.accentFill)
+        .disabled(model.isBusy)
+    case .finished:
+      moreMenu
+      showInFinderButton
+      if model.canApplyToAll {
+        Button("Apply to All") { model.apply(toSelection: false) }
       }
-      if model.isBesideOnly {
-        Button(CompressHistoryModel.trashCompressedCopiesTitle) {
-          Task { await model.trashCompressedCopies() }
-        }
-        .help(CompressHistoryModel.trashCompressedCopiesHelp)
-        .disabled(model.restorableBesideRows.isEmpty || model.isBusy)
-      } else {
-        if model.hasBesideRows {
-          Button(CompressHistoryModel.trashCompressedCopiesTitle) {
-            Task { await model.trashCompressedCopies() }
-          }
-          .help(CompressHistoryModel.trashCompressedCopiesHelp)
-          .disabled(model.restorableBesideRows.isEmpty || model.isBusy)
-        }
-        Button("Restore Originals") { Task { await model.restoreReplacedOriginals() } }
-          .disabled(model.restorableReplacedRows.isEmpty || model.isBusy)
-      }
+      doneButton
+        .keyboardShortcut(returnShortcut)
+        .buttonStyle(.borderedProminent)
+        .tint(PinaxPalette.accentFill)
     }
+  }
+
+  /// Return runs the primary button, except while it commits Longest edge.
+  private var returnShortcut: KeyboardShortcut? {
+    model.isEditingLongestEdge ? nil : .defaultAction
+  }
+
+  private var doneButton: some View {
+    Button("Done") { model.closeWindow?() }
+  }
+
+  private var showInFinderButton: some View {
+    let compressed = model.rows.filter { $0.status == .compressed }.map(\.id)
+    return Button("Show in Finder") { model.showInFinder(compressed) }
+      .disabled(!model.hasFiles(compressed))
+  }
+
+  private var moreMenu: some View {
+    Menu {
+      Button(CompressHistoryModel.trashCompressedCopiesTitle) {
+        Task { await model.trashCompressedCopies() }
+      }
+      .help(CompressHistoryModel.trashCompressedCopiesHelp)
+      .disabled(model.restorableBesideRows.isEmpty || model.isBusy)
+      Button("Restore Originals") { Task { await model.restoreReplacedOriginals() } }
+        .disabled(model.restorableReplacedRows.isEmpty || model.isBusy)
+    } label: {
+      Image(systemName: "ellipsis")
+    }
+    .menuStyle(.button)
+    .menuIndicator(.hidden)
+    .fixedSize()
+    .accessibilityLabel("More")
   }
 
   /// `82 done · 1 failed · 1 skipped · 96,2 MB → 14,7 MB · −85%`.
@@ -397,6 +454,7 @@ struct BatchStatusBar: View {
     if totals.failed > 0 { part("\(totals.failed) failed") }
     if totals.skipped > 0 { part("\(totals.skipped) skipped") }
     if totals.restored > 0 { part("\(totals.restored) restored") }
+    if totals.notStarted > 0 { part("\(totals.notStarted) not started") }
     if totals.compressed > 0 {
       part(
         "\(PinaxFormat.fileSize(totals.bytesBefore)) → \(PinaxFormat.fileSize(totals.bytesAfter))")

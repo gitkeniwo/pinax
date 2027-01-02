@@ -307,6 +307,70 @@ struct BatchCompressModelTests {
     }
   }
 
+  @Test("The bar follows the run and the form, also after Apply to Selection")
+  func barStates() async throws {
+    let box = try BatchSandbox()
+    defer { box.remove() }
+    let urls = try (1...2).map { try box.write(try noisyJPEG(seed: UInt32($0)), "s\($0).jpg") }
+    let model = box.model()
+    await model.add(urls)
+    #expect(model.barState == .preparing)
+    model.start()
+    #expect(model.barState == .running)
+    await waitUntil { model.phase == .finished }
+    #expect(model.barState == .finished)
+
+    let applied = model.parameters
+    model.parameters.quality = CompressionQuality(64)
+    #expect(model.barState == .changed)
+    model.parameters = applied
+    #expect(model.barState == .finished)
+
+    model.parameters.quality = CompressionQuality(64)
+    model.select(model.rows[0].id)
+    model.apply(toSelection: true)
+    #expect(model.barState == .running)
+    await waitUntil { !model.isRedoing }
+    #expect(model.barState == .finished, "the form is what was applied last")
+    #expect(model.canApplyToAll, "the other row still has the old settings")
+    model.apply(toSelection: false)
+    await waitUntil { !model.isRedoing }
+    #expect(!model.canApplyToAll)
+    #expect(model.barState == .finished)
+  }
+
+  @Test("Compress Remaining runs only the rows not started")
+  func compressRemaining() async throws {
+    let box = try BatchSandbox()
+    defer { box.remove() }
+    let jpeg = try noisyJPEG()
+    let urls = try (1...12).map { try box.write(jpeg, "r\($0).jpg") }
+    let model = box.model()
+    await model.add(urls)
+    model.start()
+    model.cancel()
+    await waitUntil { model.phase == .finished }
+    let done = model.rows.filter { $0.status == .compressed }
+    let left = model.rows.filter { $0.status == .notStarted }.count
+    #expect(left > 0)
+    #expect(model.totals.notStarted == left)
+    #expect(model.barState == .notStarted)
+
+    model.parameters.quality = CompressionQuality(64)
+    #expect(model.barState == .changed, "changed settings win over rows not started")
+    model.compressRemaining()
+    #expect(model.phase == .running)
+    #expect(model.progress.total == left)
+    await waitUntil { model.phase == .finished }
+    #expect(model.totals.notStarted == 0)
+    #expect(model.totals.compressed == 12)
+    #expect(model.applied == model.parameters)
+    #expect(model.barState == .finished)
+    for row in done {
+      #expect(model.rows.first { $0.id == row.id } == row)
+    }
+  }
+
   @Test("close() clears cached thumbnails while keeping rows and runIDs intact for restore")
   func closeClearsThumbnailsKeepsRestoreState() async throws {
     let box = try BatchSandbox()

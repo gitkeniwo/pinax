@@ -18,6 +18,18 @@ public final class BatchCompressModel: ObservableObject {
     case finished
   }
 
+  /// Which buttons the status bar offers.
+  public enum BarState: Equatable, Sendable {
+    case preparing
+    /// A run or an Apply is under way.
+    case running
+    /// The form differs from what was applied, and some row can be redone.
+    case changed
+    /// Some rows were cancelled before they started.
+    case notStarted
+    case finished
+  }
+
   public enum SortColumn: Equatable, Sendable {
     case name, type, size
   }
@@ -89,8 +101,12 @@ public final class BatchCompressModel: ObservableObject {
   public var activity: () -> LocalCompressActivity?
   /// After a run or Apply ends: the activity panel rereads its runs.
   public var onActivity: () -> Void = {}
-  /// The status bar's history button: the history, this window's runs open.
+  /// The toolbar's history button: the history, this window's runs open.
   public var showHistory: (([String]) -> Void)?
+  /// Done: closes the window showing this batch.
+  public var closeWindow: (() -> Void)?
+  /// The Longest edge field has focus, where Return only commits it.
+  @Published public var isEditingLongestEdge = false
 
   private var task: Task<Void, Never>?
   private var anchor: BatchCompressRow.ID?
@@ -275,12 +291,35 @@ public final class BatchCompressModel: ObservableObject {
     let ids = rows.map(\.id)
     let files = rows.map(\.source)
     run(ids: ids, files: files, parameters: parameters, skipsMarked: true) { [weak self] in
-      guard let self else { return }
-      for index in self.rows.indices where !self.rows[index].isFinished {
-        self.rows[index].status = .notStarted
-      }
-      self.phase = .finished
+      self?.finishRun()
     }
+  }
+
+  /// Compress Remaining: one run of the rows a cancel left not started,
+  /// with the form's settings. Other rows stay as they are.
+  public func compressRemaining() {
+    guard phase == .finished, !isBusy else { return }
+    let targets = rows.filter { $0.status == .notStarted }
+    guard !targets.isEmpty else { return }
+    let parameters = self.parameters
+    applied = parameters
+    phase = .running
+    for index in rows.indices where rows[index].status == .notStarted {
+      rows[index].status = .waiting
+    }
+    run(
+      ids: targets.map(\.id), files: targets.map(\.source), parameters: parameters,
+      skipsMarked: true
+    ) { [weak self] in
+      self?.finishRun()
+    }
+  }
+
+  private func finishRun() {
+    for index in rows.indices where !rows[index].isFinished {
+      rows[index].status = .notStarted
+    }
+    phase = .finished
   }
 
   /// Cancel: finished files stay as they are; the rest are left alone.
@@ -399,6 +438,7 @@ public final class BatchCompressModel: ObservableObject {
     public var skipped = 0
     public var failed = 0
     public var restored = 0
+    public var notStarted = 0
     /// Of the compressed: added to Photos, or saved because that failed.
     public var addedToPhotos = 0
     public var savedInstead = 0
@@ -424,7 +464,8 @@ public final class BatchCompressModel: ObservableObject {
       case .skipped: totals.skipped += 1
       case .failed: totals.failed += 1
       case .restored: totals.restored += 1
-      case .waiting, .working, .notStarted: break
+      case .notStarted: totals.notStarted += 1
+      case .waiting, .working: break
       }
     }
     return totals
@@ -447,16 +488,8 @@ public final class BatchCompressModel: ObservableObject {
     restorableRows.filter(\.isBeside)
   }
 
-  public var hasReplacedRows: Bool {
-    rows.contains { $0.status == .compressed && $0.replacedOriginal }
-  }
-
   public var hasBesideRows: Bool {
     rows.contains { $0.status == .compressed && $0.isBeside }
-  }
-
-  public var isBesideOnly: Bool {
-    hasBesideRows && !hasReplacedRows
   }
 
   /// Restore Originals: every copy goes back to its original. All
@@ -567,15 +600,27 @@ public final class BatchCompressModel: ObservableObject {
 
   public var canApplyToAll: Bool { !isBusy && !targets(selectionOnly: false).isEmpty }
 
+  public var barState: BarState {
+    if phase == .running || isRedoing { return .running }
+    if phase == .preparing { return .preparing }
+    if parameters != applied && !targets(selectionOnly: false).isEmpty { return .changed }
+    return rows.contains { $0.status == .notStarted } ? .notStarted : .finished
+  }
+
   /// `Compression 30 → 64 · 3 selected`, or `No changes to apply`.
   public var changeSummary: String {
     guard canApplyToAll || canApplyToSelection else { return "No changes to apply" }
-    let baseline =
-      selectedRows.lazy.compactMap(\.parameters).first ?? applied ?? BatchCompressParameters(defaults())
-    var parts = parameters.changes(from: baseline)
-    if parts.isEmpty { parts = ["Settings differ"] }
+    var parts = [changes]
     if !selection.isEmpty { parts.append("\(selection.count) selected") }
     return parts.joined(separator: " · ")
+  }
+
+  /// What the form changes: `Compression 30 → 64`.
+  public var changes: String {
+    let baseline =
+      selectedRows.lazy.compactMap(\.parameters).first ?? applied ?? BatchCompressParameters(defaults())
+    let parts = parameters.changes(from: baseline)
+    return parts.isEmpty ? "Settings differ" : parts.joined(separator: " · ")
   }
 
   /// Apply to Selection / Apply to All: each row starts again from its
