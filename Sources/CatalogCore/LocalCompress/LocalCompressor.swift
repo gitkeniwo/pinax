@@ -28,8 +28,22 @@ public struct LocalCompressor: Sendable {
   /// Moves a copy Pinax wrote out of the way when restoring.
   public let trash: @Sendable (URL) throws -> Void
 
+  /// One core fewer than the machine has, between 2 and 4.
+  public static let defaultConcurrency = min(
+    4, max(2, ProcessInfo.processInfo.activeProcessorCount - 1))
+
+  /// At most two files in the process hold a decoded bitmap at once, however
+  /// many are compressed: they take much more memory than the rest.
+  private static let decodeGate = DispatchSemaphore(value: 2)
+
+  /// Where copies are made. `makeCopy` blocks its thread while it waits for
+  /// an encoder, which Swift's cooperative pool must not do.
+  private static let copyQueue = DispatchQueue(
+    label: "app.pinax.local-compress", attributes: .concurrent, autoreleaseFrequency: .workItem)
+
   public init(
-    store: LocalBackupStore = LocalBackupStore(), concurrency: Int = 2,
+    store: LocalBackupStore = LocalBackupStore(),
+    concurrency: Int = LocalCompressor.defaultConcurrency,
     trash: @escaping @Sendable (URL) throws -> Void = LocalCompressor.moveToTrash
   ) {
     self.store = store
@@ -260,7 +274,7 @@ public struct LocalCompressor: Sendable {
 
     let compressed: CompressedImage
     let sourceSHA256: String
-    switch Self.makeCopy(of: source, settings: settings, fileSize: fileSize) {
+    switch await Self.makeCopy(of: source, settings: settings, fileSize: fileSize) {
     case .image(let image, let sha256): (compressed, sourceSHA256) = (image, sha256)
     case .finished(let result): return result
     }
@@ -347,9 +361,21 @@ public struct LocalCompressor: Sendable {
     return result(.compressed, backup: ref)
   }
 
+  /// `makeCopyBlocking` on `copyQueue`. Task-local values do not reach it.
+  private static func makeCopy(
+    of source: URL, settings: LocalCompressSettings, fileSize: Int
+  ) async -> MadeCopy {
+    await withCheckedContinuation { continuation in
+      copyQueue.async {
+        continuation.resume(
+          returning: makeCopyBlocking(of: source, settings: settings, fileSize: fileSize))
+      }
+    }
+  }
+
   /// Reads, hashes and compresses inside a pool, so ImageIO's buffers go as
   /// soon as the copy is made, then lets the source bytes go too.
-  private static func makeCopy(
+  private static func makeCopyBlocking(
     of source: URL, settings: LocalCompressSettings, fileSize: Int
   ) -> MadeCopy {
     autoreleasepool {
@@ -385,7 +411,7 @@ public struct LocalCompressor: Sendable {
           sourceLongestEdge: settings.downscale == nil ? nil : Self.longestEdge(of: data))
         switch ImageCompressor.compress(
           data, options: options, rules: settings.formatRules,
-          notSmallerSize: nil)
+          decodeGate: decodeGate, notSmallerSize: nil)
         {
         case .skipped(let reason):
           return .finished(
@@ -411,7 +437,7 @@ public struct LocalCompressor: Sendable {
   ) async -> LocalCompressResult {
     let fileSize = (try? source.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
     if additions.isAllowed() {
-      switch Self.makeCopy(of: source, settings: settings, fileSize: fileSize) {
+      switch await Self.makeCopy(of: source, settings: settings, fileSize: fileSize) {
       case .finished(var result):
         result.photos = .notAdded
         if result.skip != nil { additions.discard(source) }
