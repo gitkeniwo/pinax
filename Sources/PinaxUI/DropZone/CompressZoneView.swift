@@ -334,7 +334,7 @@ struct CompressZoneView: View {
   /// The header pill: Compress, and behind it the quick settings.
   private func quickMenu(_ size: ZonePanelLayout) -> some View {
     Menu {
-      Picker(preferences.scaleMode.rowTitle, selection: $preferences.quality) {
+      Picker(Self.qualityMenuTitle(preferences.scaleMode), selection: $preferences.quality) {
         ForEach(Self.qualityChoices(current: preferences.quality), id: \.self) { quality in
           Text(preferences.scaleMode.formattedPercent(for: quality.percent)).tag(quality)
         }
@@ -347,6 +347,7 @@ struct CompressZoneView: View {
             .tag(CompressSameFormatChoice.folder)
         }
       }
+      Toggle(CompressSettingsPane.metadataTitle, isOn: $preferences.keepsMetadata)
       Divider()
       Button("Compress Settings…") { model.onOpenSettings?() }
       if size.collapsesHeader {
@@ -375,9 +376,13 @@ struct CompressZoneView: View {
     .accessibilityLabel(Self.headerTitle)
   }
 
-  /// The compression presets, and the current value where it is not one.
+  static func qualityMenuTitle(_ mode: CompressionScaleMode) -> String {
+    mode == .quality ? "Compression Quality" : mode.rowTitle
+  }
+
+  /// Every 5 % of strength up to 85, and the current value where it is not one.
   static func qualityChoices(current: CompressionQuality) -> [CompressionQuality] {
-    var choices = [5, 30, 64, 85].map { CompressionQuality($0) }
+    var choices = stride(from: 5, through: 85, by: 5).map { CompressionQuality($0) }
     if !choices.contains(current) { choices.append(current) }
     return choices.sorted()
   }

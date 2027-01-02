@@ -1007,12 +1007,14 @@ import UniformTypeIdentifiers
     #expect(CompressFormatChooser.label(.webp, sourceKind: "PNG") == "WebP")
     #expect(CompressFormatChooser.label(.keepFormat, sourceKind: "PNG") == "PNG")
     #expect(CompressZoneModel.format(ofMime: "image/webp") == .webp)
+    let steps = Array(stride(from: 5, through: 85, by: 5))
     #expect(
-      CompressZoneView.qualityChoices(current: CompressionQuality(30)).map(\.percent)
-        == [5, 30, 64, 85])
+      CompressZoneView.qualityChoices(current: CompressionQuality(30)).map(\.percent) == steps)
     #expect(
-      CompressZoneView.qualityChoices(current: CompressionQuality(50)).map(\.percent)
-        == [5, 30, 50, 64, 85])
+      CompressZoneView.qualityChoices(current: CompressionQuality(64)).map(\.percent)
+        == (steps + [64]).sorted())
+    #expect(CompressZoneView.qualityMenuTitle(.quality) == "Compression Quality")
+    #expect(CompressZoneView.qualityMenuTitle(.compression) == "Compression")
   }
 
   private func hostCompressZone(width: CGFloat, layout: DropZoneLayout) async throws
@@ -1045,6 +1047,19 @@ import UniformTypeIdentifiers
   }
 
   // MARK: Helpers
+
+  @Test("Keep metadata, as the zone's menu toggles it, reaches the settings a drop compresses with")
+  func keepsMetadataReachesTheZone() throws {
+    let (preferences, _) = try makePreferences()
+    let model = CompressZoneModel(preferences: preferences)
+    for origin in [ImageOrigin.file, .otherApp, .photos] {
+      #expect(model.settings(for: origin).options.removesMetadata)
+    }
+    preferences.keepsMetadata = true
+    for origin in [ImageOrigin.file, .otherApp, .photos] {
+      #expect(!model.settings(for: origin).options.removesMetadata)
+    }
+  }
 
   private func makePreferences() throws -> (LocalCompressPreferences, UserDefaults) {
     let suite = "compress-zone-\(UUID().uuidString)"
